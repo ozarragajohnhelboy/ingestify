@@ -15,16 +15,8 @@ import { ALL_WEEKDAYS } from "../../lib/analyticsDateFilter.js";
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
 const INTERVAL_PRESETS = [
-  { label: "Raw",   value: "raw",  hint: "Per vehicle event" },
-  { label: "1m",    value: "1m",   hint: "1 minute" },
-  { label: "5m",    value: "5m",   hint: "5 minutes" },
   { label: "15m",   value: "15m",  hint: "15 minutes" },
-  { label: "30m",   value: "30m",  hint: "30 minutes" },
   { label: "1h",    value: "1h",   hint: "1 hour" },
-  { label: "2h",    value: "2h",   hint: "2 hours" },
-  { label: "4h",    value: "4h",   hint: "4 hours" },
-  { label: "6h",    value: "6h",   hint: "6 hours" },
-  { label: "12h",   value: "12h",  hint: "12 hours" },
   { label: "Daily", value: "24h",  hint: "24 hours / 1 day" },
 ];
 
@@ -383,8 +375,7 @@ export default function McFilterBar({
 
   // ── Interval helpers ────────────────────────────────────────────────────────
   const intervalPresetMinutes = {
-    raw: 0, "1m": 1, "5m": 5, "15m": 15, "30m": 30,
-    "1h": 60, "2h": 120, "4h": 240, "6h": 360, "12h": 720, "24h": 1440,
+    "15m": 15, "1h": 60, "24h": 1440,
   };
   // Min depends on native file interval; hour unit uses hours (e.g. 60min → min 1hr).
   const customIntervalMinMinutes = Math.max(1, minIntervalMinutes);
@@ -394,7 +385,7 @@ export default function McFilterBar({
   const customIntervalMaxValue = customIntervalUnit === "hr" ? 24 : 1440;
   const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
     const mins = intervalPresetMinutes[opt.value] ?? 0;
-    return mins === 0 || mins >= minIntervalMinutes;
+    return mins >= minIntervalMinutes;
   });
   const currentInterval = isCustomInterval ? "custom" : timeInterval;
 

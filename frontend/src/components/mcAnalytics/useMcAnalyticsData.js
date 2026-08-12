@@ -379,22 +379,27 @@ export function resetFilters(setters) {
 }
 
 const INTERVAL_PRESET_MINUTES = {
+  "15m": 15,
+  "1h": 60,
+  "24h": 24 * 60,
+};
+
+/** Parse legacy/disallowed preset keys still stored in session state. */
+const LEGACY_INTERVAL_PRESET_MINUTES = {
   raw: 0,
   "1m": 1,
   "5m": 5,
-  "15m": 15,
   "30m": 30,
-  "1h": 60,
   "2h": 120,
   "4h": 240,
   "6h": 360,
   "12h": 720,
-  "24h": 24 * 60,
+  ...INTERVAL_PRESET_MINUTES,
 };
 
 function parseIntervalMinutes(value) {
   const raw = String(value || "1h").trim().toLowerCase();
-  if (INTERVAL_PRESET_MINUTES[raw] != null) return INTERVAL_PRESET_MINUTES[raw];
+  if (LEGACY_INTERVAL_PRESET_MINUTES[raw] != null) return LEGACY_INTERVAL_PRESET_MINUTES[raw];
   const custom = raw.match(/^custom:(\d+)$/);
   if (custom) return Math.max(1, Number(custom[1]) || 60);
   return 60;
@@ -402,7 +407,6 @@ function parseIntervalMinutes(value) {
 
 function intervalMinutesToPreset(minutes) {
   const preset = Object.entries(INTERVAL_PRESET_MINUTES)
-    .filter(([key]) => key !== "raw")
     .find(([, value]) => value === minutes);
   return preset?.[0] ?? `custom:${minutes}`;
 }
@@ -426,21 +430,30 @@ function detectNativeIntervalMinutes(rawRows) {
 }
 
 function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
+  const min = Math.max(1, minIntervalMinutes || 1);
   const parsed = parseIntervalMinutes(value);
   const raw = String(value || "").trim().toLowerCase();
-  if (parsed === 0) return "raw";
+
   if (raw.startsWith("custom:")) {
-    return `custom:${Math.max(1, parsed || 1)}`;
+    return `custom:${Math.max(min, parsed || min)}`;
   }
-  if (parsed < minIntervalMinutes) {
-    const nextPreset = Object.entries(INTERVAL_PRESET_MINUTES)
-      .filter(([key, mins]) => key !== "raw" && mins >= minIntervalMinutes)
-      .sort((a, b) => a[1] - b[1])[0];
-    if (nextPreset) return nextPreset[0];
-    return `custom:${minIntervalMinutes}`;
+
+  const allowedPresets = Object.entries(INTERVAL_PRESET_MINUTES)
+    .filter(([, mins]) => mins >= min)
+    .sort((a, b) => a[1] - b[1]);
+
+  if (INTERVAL_PRESET_MINUTES[raw] != null && INTERVAL_PRESET_MINUTES[raw] >= min) {
+    return raw;
   }
-  const presetEntry = Object.entries(INTERVAL_PRESET_MINUTES).find(([, mins]) => mins === parsed);
-  return presetEntry?.[0] ?? `custom:${parsed}`;
+
+  const exactPreset = allowedPresets.find(([, mins]) => mins === parsed);
+  if (exactPreset) return exactPreset[0];
+
+  if (parsed >= min) {
+    return `custom:${parsed}`;
+  }
+
+  return allowedPresets[0]?.[0] ?? `custom:${min}`;
 }
 
 export function useMcAnalyticsData(analyticsRows, options = {}) {
@@ -1129,8 +1142,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const [peakMode, setPeakMode] = useState("atr");
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rawRows, { intervalMinutes: minIntervalMinutes, kind, peakMode }),
-    [rawRows, minIntervalMinutes, kind, peakMode],
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind, peakMode }),
+    [rows, minIntervalMinutes, kind, peakMode],
   );
 
   const coverageTimeline = useMemo(() => {

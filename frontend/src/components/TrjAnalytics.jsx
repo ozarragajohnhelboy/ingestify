@@ -1349,6 +1349,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
   const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
+  // Statistics per Day always aggregates the combined upload (all TRJ files),
+  // not the per-day file selector — filters still apply on top.
+  const combinedTrjRows = useMemo(() => {
+    const combined = analyticsRows.find((f) => String(f.id).startsWith("trj-all-"));
+    return combined?.rows?.length ? combined.rows : rawRows;
+  }, [analyticsRows, rawRows]);
   const selectedExportKinds = useMemo(
     () => TRJ_EXPORT_KINDS.filter((exportKind) => exportSel[exportKind]),
     [exportSel],
@@ -1363,6 +1369,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       ? rawRows
       : rawRows.filter((row) => String(row.zone_index) === zoneFilter),
     [rawRows, zoneFilter],
+  );
+  const combinedZoneFilteredRows = useMemo(
+    () => zoneFilter === "all"
+      ? combinedTrjRows
+      : combinedTrjRows.filter((row) => String(row.zone_index) === zoneFilter),
+    [combinedTrjRows, zoneFilter],
   );
 
   // A multi-zone upload returns both the aggregate validation and one
@@ -1561,11 +1573,28 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [zoneFilteredRows, includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
   );
 
-  const availableDates = useMemo(
-    () => availableDatesFromRows(zoneFilteredRows),
-    [zoneFilteredRows],
+  const dailyStatsRows = useMemo(
+    () =>
+      combinedZoneFilteredRows.filter((r) => {
+        if (!includeBikes && trjRowIsBike(r)) return false;
+        if (movement !== "all" && r.movement !== movement) return false;
+        if (lane !== "all" && String(r.lane) !== lane) return false;
+        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
+        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
+        if (dateFilter !== "all" && String(r.interval_start).slice(0, 10) !== dateFilter) return false;
+        if (!isAllWeekdays(selectedDays)) {
+          const dow = weekdayFromIso(r.interval_start);
+          if (dow == null || !selectedDays.includes(dow)) return false;
+        }
+        return true;
+      }),
+    [combinedZoneFilteredRows, includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
   );
 
+  const availableDates = useMemo(
+    () => availableDatesFromRows(combinedZoneFilteredRows),
+    [combinedZoneFilteredRows],
+  );
   useEffect(() => {
     if (dateFilter !== "all" && !availableDates.includes(dateFilter)) {
       setDateFilter("all");
@@ -2489,7 +2518,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const windowSlots = peakWindowSlots(slotMinutes);
 
     const days = new Map();
-    for (const r of rows) {
+    for (const r of dailyStatsRows) {
       const m = String(r.interval_start || "").match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
       if (!m) continue;
       let hour = Number(m[2]);
@@ -2608,7 +2637,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           windowSlots,
         };
       });
-  }, [rows, kind, missingFileKeys, peakMode]);
+  }, [dailyStatsRows, kind, missingFileKeys, peakMode]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -4403,12 +4432,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         </select>
                       </label>
                     )}
-                    rowLabelWidthClass="w-14"
+                    rowLabelWidthClass="w-10"
                     cellWidthClass="w-5"
                     cellHeightClass="h-7"
                     cellTextClass="text-[8px]"
                     rowIntrinsicHeight={28}
-                    legendPadClass="pl-14"
+                    legendPadClass="pl-10"
                     headerWrapClass="w-5 h-20 relative text-[9px] font-semibold"
                     renderHeaderLabel={(col) => (
                       <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
@@ -4427,12 +4456,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     layout={overviewLayout}
                     fillWidth={overviewLayout === "vertical"}
                     title="Class Traffic Pattern Percentage"
-                    rowLabelWidthClass="w-14"
+                    rowLabelWidthClass="w-10"
                     cellWidthClass="w-5"
                     cellHeightClass="h-7"
                     cellTextClass="text-[8px]"
                     rowIntrinsicHeight={28}
-                    legendPadClass="pl-14"
+                    legendPadClass="pl-10"
                     headerWrapClass="w-5 h-20 relative text-[9px] font-semibold"
                     renderHeaderLabel={(col) => (
                       <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
