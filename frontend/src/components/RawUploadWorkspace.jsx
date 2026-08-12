@@ -50,6 +50,9 @@ export default function RawUploadWorkspace({
   uploadProgressPanel,
 }) {
   const btResultTab = u.dataVisualOpen ? "datavis" : u.dbValidationOpen ? "dbcheck" : "results";
+  const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length || 0;
+  const trjSelectedFolderCount = u.trjSourcePrefixes?.length || 0;
+  const canConfirmTrjFolderSelection = trjPendingFolderCount > 0;
   const onBtResultTabChange = (id) => {
     if (id === btResultTab) return;
     if (id === "dbcheck") u.onToggleDbValidation?.();
@@ -293,26 +296,26 @@ export default function RawUploadWorkspace({
                 <div className="mt-3 flex justify-end">
                   <button
                     type="button"
-                    key={`trj-select-${u.trjPendingFolderPrefixes?.length || 0}-${(u.trjSourcePrefixes?.length || 0) > 0 ? "done" : "pick"}`}
-                    onClick={u.onConfirmTrjFolderSelection}
-                    disabled={!u.canConfirmTrjFolderSelection && (u.trjSourcePrefixes?.length || 0) === 0}
+                    key={`trj-select-${trjPendingFolderCount}-${trjSelectedFolderCount > 0 ? "done" : "pick"}`}
+                    onClick={() => u.onConfirmTrjFolderSelection?.(u.trjPendingFolderPrefixes || [])}
+                    disabled={!canConfirmTrjFolderSelection && trjSelectedFolderCount === 0}
                     className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      (u.trjSourcePrefixes?.length || 0) > 0
+                      trjSelectedFolderCount > 0
                         ? u.d
-                          ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
-                          : "border-emerald-400 bg-emerald-50 text-emerald-700"
-                        : u.canConfirmTrjFolderSelection
+                          ? "cursor-pointer border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
+                          : "cursor-pointer border-emerald-400 bg-emerald-50 text-emerald-700"
+                        : canConfirmTrjFolderSelection
                           ? u.d
-                            ? "trj-select-attention border-blue-400 bg-blue-600 text-white shadow-md shadow-blue-500/30 hover:bg-blue-500"
-                            : "trj-select-attention border-blue-500 bg-blue-600 text-white shadow-md shadow-blue-500/25 hover:bg-blue-500"
+                            ? "trj-select-attention cursor-pointer border-blue-400 bg-blue-600 text-white shadow-md shadow-blue-500/30 hover:bg-blue-500"
+                            : "trj-select-attention cursor-pointer border-blue-500 bg-blue-600 text-white shadow-md shadow-blue-500/25 hover:bg-blue-500"
                           : u.d
                             ? "cursor-not-allowed border-[#1e3052] text-slate-500"
                             : "cursor-not-allowed border-slate-200 text-slate-400"
                     }`}
                   >
-                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select"}
-                    {(u.trjSourcePrefixes?.length || 0) === 0 && (u.trjPendingFolderPrefixes?.length || 0) > 0
-                      ? ` (${u.trjPendingFolderPrefixes.length})`
+                    {trjSelectedFolderCount > 0 ? "Selected" : "Select"}
+                    {trjSelectedFolderCount === 0 && trjPendingFolderCount > 0
+                      ? ` (${trjPendingFolderCount})`
                       : null}
                   </button>
                 </div>

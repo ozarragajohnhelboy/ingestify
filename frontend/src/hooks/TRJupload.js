@@ -11,8 +11,13 @@ import {
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { startUploadConnectivityWatch, probeInternetConnectivity } from "../lib/connectivityProbe.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, inferTrjProjectIdFromLocalFolder, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
-import { unicodeAlnumClass } from "../lib/textChars.js";
+import {
+  buildDestinationPrefix,
+  extractProjectCodeFromTrjFolder,
+  inferTrjProjectIdFromLocalFolder,
+  isTrjIdInput,
+  sanitizeTrjIdInput,
+} from "../lib/uploadClassification.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
@@ -48,14 +53,6 @@ function trjFolderLabel(prefix) {
 function isHiddenTrjRootFolder(prefix) {
   const parts = String(prefix || "").replace(/\\/g, "/").split("/").filter(Boolean);
   return parts.length === 1 && HIDDEN_TRJ_ROOT_FOLDERS.has(parts[0]);
-}
-
-function extractProjectCodeFromTrjFolder(prefix) {
-  const alnum = unicodeAlnumClass("");
-  const match = String(prefix || "").match(
-    new RegExp(`(?:^|[^${alnum}])([${alnum}]{2}-[${alnum}]{6})(?=$|[^${alnum}])`, "u"),
-  );
-  return match?.[1] || "";
 }
 
 function trjDbFileOnlyMissingIntervals(file) {
@@ -691,7 +688,7 @@ export function useTrjUpload({
     setTrjPendingFolderPrefixes((prev) => [...prev, normalized]);
   };
 
-  const onConfirmTrjFolderSelection = () => {
+  const onConfirmTrjFolderSelection = (prefixes = trjPendingFolderPrefixes) => {
     if (trjSourcePrefixes.length) {
       setTrjSourcePrefixes([]);
       setTrjPendingFolderPrefixes([]);
@@ -703,8 +700,9 @@ export function useTrjUpload({
       return;
     }
 
-    if (!canConfirmTrjFolderSelection) return;
-    onSelectTrjFolders(trjPendingFolderPrefixes);
+    const nextPrefixes = Array.isArray(prefixes) ? prefixes : [];
+    if (!nextPrefixes.length) return;
+    onSelectTrjFolders(nextPrefixes);
   };
 
   const onSelectTrjFolders = async (prefixes) => {
