@@ -25,13 +25,17 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
         const winColor = {
           amPeriod: d ? "#fbbf24" : "#d97706",
           amPeak: d ? "#f59e0b" : "#b45309",
+          noonPeriod: d ? "#34d399" : "#059669",
+          noonPeak: d ? "#10b981" : "#047857",
           pmPeriod: d ? "#fb923c" : "#ea580c",
           pmPeak: d ? "#f97316" : "#c2410c",
         };
         const peakAccentColor = {
           amPeriod: winColor.amPeak,
+          noonPeriod: winColor.noonPeak,
           pmPeriod: winColor.pmPeak,
           amPeak: d ? "#fde68a" : "#92400e",
+          noonPeak: d ? "#a7f3d0" : "#065f46",
           pmPeak: d ? "#fed7aa" : "#7c2d12",
         };
         const pinnedRange = statPinned?.dayKey === day.dayKey ? statPinned : null;
@@ -83,7 +87,9 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                     const primaryStart = blk.startSlot;
                     const primaryEnd = blk.endSlot;
                     const totalCol = blk.cols?.TOTAL;
-                    const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
+                    const peakStart = blk.key.endsWith("Peak") && Number.isInteger(totalCol?.peakStart)
+                      ? totalCol.peakStart
+                      : null;
                     const peakEnd = peakStart != null ? peakStart + day.windowSlots : null;
                     const blkActive = range && range.key === blk.key;
                     return (
@@ -140,9 +146,9 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                         </tr>
                         {[
                           ["Volume", (cd) => fmtV(cd?.volume)],
-                          ["Peak Hour", (cd) => cd?.peakHour ?? "—"],
-                          ["Peak Vol", (cd) => fmtV(cd?.peakVolume)],
-                          ["PHF", (cd) => fmtP(cd?.phf)],
+                          ...(blk.key.endsWith("Peak")
+                            ? [["PHF", (cd) => fmtP(cd?.phf)]]
+                            : []),
                         ].map(([rowLabel, get]) => (
                           <tr key={rowLabel}>
                             <td className={`text-left py-0.5 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -192,6 +198,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                   {[
                     ["amPeriod", "AM period"],
                     ["amPeak", "AM peak"],
+                    ["noonPeriod", "Noon period"],
+                    ["noonPeak", "Noon peak"],
                     ["pmPeriod", "PM period"],
                     ["pmPeak", "PM peak"],
                   ].map(([k, lbl]) => (
@@ -253,8 +261,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                       activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
                     >
                       {chartIntervals.map((it, i) => {
-                        const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
-                        const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                        const peakWin = it.wins.find((w) => w.endsWith("Peak"));
+                        const periodWin = it.wins.find((w) => w.endsWith("Period"));
                         const inRange = Boolean(range && it.inPrimaryRange);
                         const inSelectedPeakRange = Boolean(range && it.inSelectedPeakRange);
                         const fill = inRange

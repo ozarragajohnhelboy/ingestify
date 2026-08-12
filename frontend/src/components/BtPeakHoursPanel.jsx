@@ -36,8 +36,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
       key: blk.key,
       primaryStart: blk.start,
       primaryEnd: blk.end,
-      peakStart: blk.peakStartMinutes,
-      peakEnd: blk.peakStartMinutes != null
+      peakStart: blk.key.endsWith("Peak") ? blk.peakStartMinutes : null,
+      peakEnd: blk.key.endsWith("Peak") && blk.peakStartMinutes != null
         ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
         : null,
     });
@@ -58,22 +58,27 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
   const mutedLabel = d ? "text-slate-500" : "text-slate-400";
   const strongText = d ? "text-slate-100" : "text-slate-900";
   const winColor = {
-    // Same hues in light + dark so AM/PM stay tellable across themes.
     amPeriod: "#eab308",
     amPeak: "#facc15",
+    noonPeriod: "#22c55e",
+    noonPeak: "#10b981",
     pmPeriod: "#3b82f6",
     pmPeak: "#2563eb",
   };
   const peakAccentColor = {
     amPeriod: winColor.amPeak,
+    noonPeriod: winColor.noonPeak,
     pmPeriod: winColor.pmPeak,
     amPeak: "#fde047",
+    noonPeak: "#6ee7b7",
     pmPeak: "#60a5fa",
   };
   /** Outline on the peak-hour bars — orange for AM, light blue for PM (both themes). */
   const peakHighlightStroke = {
     amPeriod: "#f97316",
     amPeak: "#f97316",
+    noonPeriod: "#059669",
+    noonPeak: "#059669",
     pmPeriod: "#93c5fd",
     pmPeak: "#93c5fd",
   };
@@ -111,6 +116,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
   const peakLegendItems = [
     ["amPeriod", "AM period"],
     ["amPeak", "AM peak"],
+    ["noonPeriod", "Noon period"],
+    ["noonPeak", "Noon peak"],
     ["pmPeriod", "PM period"],
     ["pmPeak", "PM peak"],
   ];
@@ -248,8 +255,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                         key: blk.key,
                         primaryStart: blk.start,
                         primaryEnd: blk.end,
-                        peakStart: blk.peakStartMinutes,
-                        peakEnd: blk.peakStartMinutes != null
+                        peakStart: blk.key.endsWith("Peak") ? blk.peakStartMinutes : null,
+                        peakEnd: blk.key.endsWith("Peak") && blk.peakStartMinutes != null
                           ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
                           : null,
                       });
@@ -265,8 +272,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                           key: blk.key,
                           primaryStart: blk.start,
                           primaryEnd: blk.end,
-                          peakStart: blk.peakStartMinutes,
-                          peakEnd: blk.peakStartMinutes != null
+                          peakStart: blk.key.endsWith("Peak") ? blk.peakStartMinutes : null,
+                          peakEnd: blk.key.endsWith("Peak") && blk.peakStartMinutes != null
                             ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
                             : null,
                         };
@@ -303,9 +310,9 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                     </tr>
                     {[
                       ["Volume", (cd) => fmtV(cd?.volume)],
-                      ["Peak Hour", (cd) => cd?.peakHour ?? "—"],
-                      ["Peak Vol", (cd) => fmtV(cd?.peakVolume)],
-                      ["PHF", (cd) => fmtP(cd?.phf)],
+                      ...(blk.key.endsWith("Peak")
+                        ? [["PHF", (cd) => fmtP(cd?.phf)]]
+                        : []),
                     ].map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
                         <td className={`text-left py-1 pr-2 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -368,8 +375,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                   activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
                 >
                   {chartIntervals.map((it, i) => {
-                    const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
-                    const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                    const peakWin = it.wins.find((w) => w.endsWith("Peak"));
+                    const periodWin = it.wins.find((w) => w.endsWith("Period"));
                     const inRange = Boolean(range && it.inPrimaryRange);
                     const inSelectedPeakRange = Boolean(range && it.inSelectedPeakRange);
                     const fill = inRange

@@ -1,4 +1,12 @@
 /** DB interval_start wall-clock is GMT+8; analytics charts/reports use UTC. */
+import {
+  computeDailyPeakBlockCols,
+  DAILY_PEAK_BLOCKS,
+  dailyPeakWinsForSlot,
+  formatPeakHourRangeFromSlots,
+  peakWindowSlots,
+} from "../../lib/dailyPeakBlocks.js";
+
 const DB_INTERVAL_GMT8_OFFSET_MS = 8 * 60 * 60 * 1000;
 const INTERVAL_START_WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/;
 const INTERVAL_HAS_TIMEZONE_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
@@ -904,16 +912,10 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
   const nativeSlotMinutes = intervalMinutes >= 60 ? 60 : 15;
   const slotMinutes = nativeSlotMinutes;
   const slotsPerDay = Math.round((24 * 60) / slotMinutes);
-  const windowSlots = Math.max(1, Math.round(60 / slotMinutes));
+  const windowSlots = peakWindowSlots(slotMinutes);
 
   const BOUND_OF = { N: "NT", S: "ST", E: "ET", W: "WT" };
   const ALL_BOUNDS = ["NT", "ST", "ET", "WT"];
-  const PERIODS = [
-    { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 720 },
-    { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 720, end: 1440 },
-    { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 420, end: 540 },
-    { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 960, end: 1080 },
-  ];
 
   const slotIso = (dayKey, slot) => {
     const minuteOfDay = slot * slotMinutes;
@@ -959,47 +961,6 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     }
   }
 
-  const computeCol = (arr, startSlot, endSlot, labels) => {
-    let volume = 0;
-    for (let s = startSlot; s < endSlot; s++) volume += arr[s];
-    const nativeSlots = Math.max(1, Math.round(nativeSlotMinutes / slotMinutes));
-    const useAlignedStarts = nativeSlotMinutes >= 60;
-    const firstStart = useAlignedStarts
-      ? Math.ceil(startSlot / nativeSlots) * nativeSlots
-      : startSlot;
-    const startStep = useAlignedStarts ? nativeSlots : 1;
-    let bestSum = -1;
-    let bestStart = -1;
-    for (let s = firstStart; s + windowSlots <= endSlot; s += startStep) {
-      let sum = 0;
-      for (let i = 0; i < windowSlots; i += 1) {
-        sum += arr[s + i] ?? 0;
-      }
-      if (sum > bestSum) { bestSum = sum; bestStart = s; }
-    }
-    if (bestStart < 0 || bestSum <= 0) {
-      return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
-    }
-    let peakSubHour = 0;
-    for (let i = 0; i < windowSlots; i += 1) {
-      peakSubHour = Math.max(peakSubHour, arr[bestStart + i] ?? 0);
-    }
-    const peakLabel = labels[bestStart] || fmtMinuteOfDay(bestStart * slotMinutes);
-    const subHourFactor = nativeSlotMinutes < 60 && 60 % nativeSlotMinutes === 0
-      ? 60 / nativeSlotMinutes
-      : null;
-    const phf = subHourFactor && peakSubHour > 0
-      ? Number((bestSum / (subHourFactor * peakSubHour)).toFixed(3))
-      : null;
-    return {
-      volume,
-      peakHour: peakLabel,
-      peakVolume: bestSum,
-      peakStart: bestStart,
-      phf,
-    };
-  };
-
   const startSlotOf = (minutes) => minutes / slotMinutes;
   const endSlotOf = (minutes) => minutes / slotMinutes;
 
@@ -1008,58 +969,58 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     .map(([dayKey, day]) => {
       const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
       const cols = [...dirs, "TOTAL"];
-      const blocks = PERIODS.map((p) => {
-        const startSlot = startSlotOf(p.start);
-        const endSlot = endSlotOf(p.end);
+      const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => {
+        const startSlot = startSlotOf(blockDef.start);
+        const endSlot = endSlotOf(blockDef.end);
         let covered = false;
-        for (let s = startSlot; s < endSlot && !covered; s++) covered = day.present[s];
-        const colData = {};
-        for (const c of cols) {
-          colData[c] = covered
-            ? computeCol(day.slots[c], startSlot, endSlot, day.labels)
-            : null;
-        }
-        return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
+        for (let s = startSlot; s < endSlot && !covered; s += 1) covered = day.present[s];
+        const slotsByCol = Object.fromEntries(cols.map((c) => [c, day.slots[c]]));
+        const { cols: colData, note, peakStart, peakStartMinutes } = covered
+          ? computeDailyPeakBlockCols(slotsByCol, cols, blockDef, {
+            slotMinutes,
+            labels: day.labels,
+            nativeSlotMinutes,
+            formatPeakLabel: (bestStart, labels, windowSlots) => (
+              formatPeakHourRangeFromSlots(bestStart, windowSlots, {
+                labels,
+                slotMinutes,
+                formatMinute: fmtMinuteOfDay,
+              })
+            ),
+          })
+          : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: blockDef.note, peakStart: null, peakStartMinutes: null };
+        return {
+          key: blockDef.key,
+          label: blockDef.label,
+          note,
+          covered,
+          cols: colData,
+          startSlot,
+          endSlot,
+          peakStart,
+          peakStartMinutes,
+        };
       });
 
       const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-      const winStart = {
-        amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
-        pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
-        amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
-        pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
-      };
-      const inWindow = (slot, start) => start != null && slot >= start && slot < start + windowSlots;
-      const inFixedBlock = (slot, blockKey) => {
-        const blk = byKey[blockKey];
-        return blk ? slot >= blk.startSlot && slot < blk.endSlot : false;
-      };
-      const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
-      const slotInWin = (slot, key) => {
-        if (key === "amPeak" || key === "pmPeak") return inFixedBlock(slot, key);
-        return inWindow(slot, winStart[key]);
-      };
       const intervals = [];
-      for (let s = 0; s < slotsPerDay; s++) {
+      for (let s = 0; s < slotsPerDay; s += 1) {
         const iso = day.isos[s] || slotIso(dayKey, s);
         intervals.push({
           slot: s,
           label: day.labels[s] || fmtIntervalLabel(iso, { intervalMinutes: slotMinutes }),
           total: day.slots.TOTAL[s],
-          wins: WIN_KEYS.filter((k) => slotInWin(s, k)),
+          wins: dailyPeakWinsForSlot(s, blocks, windowSlots),
           missingFile: day.missing[s],
         });
       }
       const peakOf = (blk) => {
         const t = blk.cols.TOTAL;
-        return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+        return t?.peakStart != null ? { hour: blk.note, vol: t.volume } : null;
       };
-      const peaks = {
-        amPeriod: peakOf(byKey.amPeriod),
-        pmPeriod: peakOf(byKey.pmPeriod),
-        amPeak: peakOf(byKey.amPeak),
-        pmPeak: peakOf(byKey.pmPeak),
-      };
+      const peaks = Object.fromEntries(
+        DAILY_PEAK_BLOCKS.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
+      );
 
       const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
       const [y, mo, dd] = dayKey.split("-").map(Number);

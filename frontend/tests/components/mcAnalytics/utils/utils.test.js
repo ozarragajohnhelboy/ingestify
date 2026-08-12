@@ -285,9 +285,9 @@ describe("computeMcDailyStatistics", () => {
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
     expect(amPeak?.covered).toBe(true);
-    expect(amPeak?.cols?.TOTAL?.peakHour).toBe("7am");
-    expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
+    expect(amPeak?.note).toMatch(/7 AM/i);
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
+    expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
   });
 
   it("keeps class 2400 rows on the survey day, not the next calendar day", () => {
@@ -318,8 +318,10 @@ describe("computeMcDailyStatistics", () => {
       }
     }
     const stats = computeMcDailyStatistics(rows, { intervalMinutes: 15, kind: "volume" });
+    const amPeriod = stats[0]?.blocks?.find((block) => block.key === "amPeriod");
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
+    expect(amPeriod?.cols?.TOTAL?.phf).toBeNull();
     expect(amPeak?.covered).toBe(true);
     expect(amPeak?.cols?.TOTAL?.phf).toBeGreaterThan(0);
     expect(amPeak?.cols?.TOTAL?.phf).toBeLessThan(1);

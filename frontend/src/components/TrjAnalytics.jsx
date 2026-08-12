@@ -23,6 +23,13 @@ import {
   LabelList,
 } from "recharts";
 import SegmentedTabs from "./SegmentedTabs.jsx";
+import {
+  computeDailyPeakBlockCols,
+  DAILY_PEAK_BLOCKS,
+  dailyPeakWinsForSlot,
+  formatPeakHourRangeFromSlots,
+  peakWindowSlots,
+} from "../lib/dailyPeakBlocks.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -2314,144 +2321,111 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [rows, kind, timeMode, missingFileKeys]);
 
   // ── Per-Day Peak-Hour Statistics (ALG "STATISTICS" block) ──────────
-  // One entry per calendar day. For each of four periods — the AM/PM
-  // half-days plus the fixed AM (7–9) / PM (4–6) commute windows — we
-  // report, per cardinal bound (NB/SB/EB/WB, taken from the movement's
-  // first letter) and Total: total volume, the peak 60-minute sliding
-  // window (4 consecutive 15-min intervals lying fully inside the period),
-  // that window's volume, and the Peak Hour Factor = peakVolume / (4 ×
-  // busiest 15-min in the window). A period with no intervals collected in
-  // its window renders as N/A (e.g. a PM-only dataset blanks the AM rows).
+  // Three periods (AM / Noon / PM) plus one clock-aligned peak hour in each.
+  // PHF is computed for peak blocks only.
   const dailyStatistics = useMemo(() => {
     const BOUND_OF = { N: "NB", S: "SB", E: "EB", W: "WB" };
     const ALL_BOUNDS = ["NB", "SB", "EB", "WB"];
-    const PERIODS = [
-      { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 720 },
-      { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 720, end: 1440 },
-      { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 420, end: 540 },
-      { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 960, end: 1080 },
-    ];
+    const slotMinutes = 15;
+    const slotsPerDay = 96;
+    const windowSlots = peakWindowSlots(slotMinutes);
 
-    // Group into per-day, per-bound 96-slot (15-min) volume arrays. A
-    // `present` mask records which slots actually had a row, so a real zero
-    // stays distinct from an uncollected gap (drives the N/A logic).
     const days = new Map();
     for (const r of rows) {
       const m = String(r.interval_start || "").match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
       if (!m) continue;
       let hour = Number(m[2]);
-      if (kind === "class") hour = (hour + 1) % 24; // backend stores class -1h
+      if (kind === "class") hour = (hour + 1) % 24;
       const slot = hour * 4 + Math.floor(Number(m[3]) / 15);
       if (slot < 0 || slot > 95) continue;
       let day = days.get(m[1]);
       if (!day) {
         day = {
-          slots: { TOTAL: new Array(96).fill(0) },
-          present: new Array(96).fill(false),
-          missing: new Array(96).fill(false),
+          slots: { TOTAL: new Array(slotsPerDay).fill(0) },
+          present: new Array(slotsPerDay).fill(false),
+          missing: new Array(slotsPerDay).fill(false),
           bounds: new Set(),
+          labels: new Array(slotsPerDay).fill(null),
         };
         days.set(m[1], day);
       }
       const value = r.count_value ?? 0;
       day.present[slot] = true;
       day.slots.TOTAL[slot] += value;
+      day.labels[slot] = fmtClock(slot * slotMinutes);
       const bound = BOUND_OF[String(r.movement || "").trim().toUpperCase()[0]];
       if (bound) {
-        if (!day.slots[bound]) day.slots[bound] = new Array(96).fill(0);
+        if (!day.slots[bound]) day.slots[bound] = new Array(slotsPerDay).fill(0);
         day.slots[bound][slot] += value;
         day.bounds.add(bound);
       }
     }
 
-    // Flag missing-file windows (no source TRJ uploaded) on each day's slot
-    // grid so the chart can mark them — distinct from a present-but-empty zero.
-    // Class files are stored at −1h, so shift to display time before bucketing.
     for (const key of missingFileKeys) {
       const ms = parseIntervalMs(key);
       if (!Number.isFinite(ms)) continue;
       const dt = new Date(ms + (kind === "class" ? 60 * 60 * 1000 : 0));
       const dayKey = dt.toISOString().slice(0, 10);
       const day = days.get(dayKey);
-      if (!day) continue; // only mark gaps inside days that have data
+      if (!day) continue;
       const slot = dt.getUTCHours() * 4 + Math.floor(dt.getUTCMinutes() / 15);
       if (slot >= 0 && slot <= 95) day.missing[slot] = true;
     }
-
-    // Volume, peak 60-min window, and PHF for one column over [startSlot, endSlot).
-    const computeCol = (arr, startSlot, endSlot) => {
-      let volume = 0;
-      for (let s = startSlot; s < endSlot; s++) volume += arr[s];
-      let bestSum = -1;
-      let bestStart = -1;
-      for (let s = startSlot; s + 4 <= endSlot; s++) {
-        const sum = arr[s] + arr[s + 1] + arr[s + 2] + arr[s + 3];
-        if (sum > bestSum) { bestSum = sum; bestStart = s; } // strict > keeps earliest on ties
-      }
-      if (bestStart < 0 || bestSum <= 0) {
-        return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
-      }
-      const peak15 = Math.max(arr[bestStart], arr[bestStart + 1], arr[bestStart + 2], arr[bestStart + 3]);
-      return {
-        volume,
-        peakHour: fmtClock(bestStart * 15),
-        peakVolume: bestSum,
-        peakStart: bestStart,
-        phf: peak15 > 0 ? Number((bestSum / (4 * peak15)).toFixed(3)) : null,
-      };
-    };
 
     return [...days.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([dayKey, day]) => {
         const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
         const cols = [...dirs, "TOTAL"];
-        const blocks = PERIODS.map((p) => {
-          const startSlot = p.start / 15;
-          const endSlot = p.end / 15;
+        const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => {
+          const startSlot = blockDef.start / slotMinutes;
+          const endSlot = blockDef.end / slotMinutes;
           let covered = false;
-          for (let s = startSlot; s < endSlot && !covered; s++) covered = day.present[s];
-          const colData = {};
-          for (const c of cols) colData[c] = covered ? computeCol(day.slots[c], startSlot, endSlot) : null;
-          return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
+          for (let s = startSlot; s < endSlot && !covered; s += 1) covered = day.present[s];
+          const slotsByCol = Object.fromEntries(cols.map((c) => [c, day.slots[c]]));
+          const { cols: colData, note, peakStart, peakStartMinutes } = covered
+            ? computeDailyPeakBlockCols(slotsByCol, cols, blockDef, {
+              slotMinutes,
+              labels: day.labels,
+              formatPeakLabel: (bestStart, labels, windowSlots) => (
+                formatPeakHourRangeFromSlots(bestStart, windowSlots, {
+                  labels,
+                  slotMinutes,
+                  formatMinute: fmtClock,
+                })
+              ),
+            })
+            : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: blockDef.note, peakStart: null, peakStartMinutes: null };
+          return {
+            key: blockDef.key,
+            label: blockDef.label,
+            note,
+            covered,
+            cols: colData,
+            startSlot,
+            endSlot,
+            peakStart,
+            peakStartMinutes,
+          };
         });
 
-        // 15-minute volume bars for the day's chart. We highlight the exact
-        // 60-minute peak window (4 contiguous bars) of the day's dominant AM
-        // and PM peaks — the 0–12 / 12–24 half-day Totals — so the highlight
-        // lands on the tallest stretch instead of a single clock-hour bar
-        // that a rolling peak (e.g. 4:30 PM) can never line up with.
         const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-        // Each of the four stats blocks highlights its own 60-min peak window
-        // (4 contiguous bars). The half-day period peaks and the 7–9 / 4–6
-        // rush peaks can coincide, so a slot may belong to two windows at once.
-        const winStart = {
-          amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
-          pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
-          amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
-          pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
-        };
-        const inWindow = (slot, start) => start != null && slot >= start && slot < start + 4;
-        const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
         const intervals = [];
-        for (let s = 0; s < 96; s++) {
+        for (let s = 0; s < slotsPerDay; s += 1) {
           intervals.push({
-            label: fmtClock(s * 15),
+            label: day.labels[s] || fmtClock(s * slotMinutes),
             total: day.slots.TOTAL[s],
-            wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+            wins: dailyPeakWinsForSlot(s, blocks, windowSlots),
             missingFile: day.missing[s],
           });
         }
         const peakOf = (blk) => {
           const t = blk.cols.TOTAL;
-          return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+          return t?.peakStart != null ? { hour: blk.note, vol: t.volume } : null;
         };
-        const peaks = {
-          amPeriod: peakOf(byKey.amPeriod),
-          pmPeriod: peakOf(byKey.pmPeriod),
-          amPeak: peakOf(byKey.amPeak),
-          pmPeak: peakOf(byKey.pmPeak),
-        };
+        const peaks = Object.fromEntries(
+          DAILY_PEAK_BLOCKS.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
+        );
 
         const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
         const [y, mo, dd] = dayKey.split("-").map(Number);
@@ -2459,10 +2433,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         const label = dateObj.toLocaleDateString("en-US", {
           weekday: "short", month: "short", day: "numeric", year: "numeric",
         });
-        // Compact tab label, e.g. "10/12 Sun".
         const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
         const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
-        return { dayKey, label, shortLabel, cols, blocks, intervals, peaks, dailyTotal, missingCount };
+        return {
+          dayKey,
+          label,
+          shortLabel,
+          cols,
+          blocks,
+          intervals,
+          peaks,
+          dailyTotal,
+          missingCount,
+          windowSlots,
+        };
       });
   }, [rows, kind, missingFileKeys]);
 
@@ -4760,10 +4744,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     // with the rush-peak color and outlined in the period color.
                     const barBase = d ? "#38bdf8" : "#3b82f6";
                     const winColor = {
-                      amPeriod: d ? "#fbbf24" : "#d97706", // amber
-                      pmPeriod: d ? "#fb923c" : "#ea580c", // orange
-                      amPeak: d ? "#f472b6" : "#be185d", // pink
-                      pmPeak: d ? "#c084fc" : "#9333ea", // violet
+                      amPeriod: d ? "#fbbf24" : "#d97706",
+                      amPeak: d ? "#f472b6" : "#be185d",
+                      noonPeriod: d ? "#34d399" : "#059669",
+                      noonPeak: d ? "#10b981" : "#047857",
+                      pmPeriod: d ? "#fb923c" : "#ea580c",
+                      pmPeak: d ? "#c084fc" : "#9333ea",
                     };
                     // Active slot range highlighted from the stats table hover.
                     const range = statHover?.dayKey === day.dayKey ? statHover : null;
@@ -4793,12 +4779,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               </thead>
                               {day.blocks.map((blk) => {
                                 const accent = winColor[blk.key];
-                                // Hovering a stats block lights up its entire
-                                // half-day in the chart (AM = 12 AM–12 PM, PM =
-                                // 12 PM–12 AM), peak window included; the other
-                                // half drops to the plain blue baseline.
-                                const isAm = blk.key.startsWith("am");
-                                const peakStart = blk.covered ? blk.cols.TOTAL?.peakStart ?? null : null;
+                                const peakStart = blk.key.endsWith("Peak") && blk.covered
+                                  ? blk.cols.TOTAL?.peakStart ?? null
+                                  : null;
                                 const blkActive = range && range.key === blk.key;
                                 return (
                                   <tbody
@@ -4808,10 +4791,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                       setStatHover({
                                         dayKey: day.dayKey,
                                         key: blk.key,
-                                        start: isAm ? 0 : 48,
-                                        end: isAm ? 48 : 96,
+                                        start: blk.startSlot,
+                                        end: blk.endSlot,
                                         peakStart,
-                                        peakEnd: peakStart != null ? peakStart + 4 : null,
+                                        peakEnd: peakStart != null ? peakStart + day.windowSlots : null,
                                       })
                                     }
                                     onMouseLeave={() => setStatHover(null)}
@@ -4832,9 +4815,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     </tr>
                                     {[
                                       ["Volume", (cd) => fmtV(cd?.volume)],
-                                      ["Peak Hour", (cd) => cd?.peakHour ?? "—"],
-                                      ["Peak Vol", (cd) => fmtV(cd?.peakVolume)],
-                                      ["PHF", (cd) => fmtP(cd?.phf)],
+                                      ...(blk.key.endsWith("Peak")
+                                        ? [["PHF", (cd) => fmtP(cd?.phf)]]
+                                        : []),
                                     ].map(([rowLabel, get]) => (
                                       <tr key={rowLabel}>
                                         <td className={`text-left py-0.5 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -4885,6 +4868,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               {[
                                 ["amPeriod", "AM period"],
                                 ["amPeak", "AM peak"],
+                                ["noonPeriod", "Noon period"],
+                                ["noonPeak", "Noon peak"],
                                 ["pmPeriod", "PM period"],
                                 ["pmPeak", "PM peak"],
                               ].map(([k, lbl]) => (
@@ -4964,8 +4949,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     // (no hover): fill with the rush-peak color
                                     // and outline in the period color so the
                                     // overlap stays visible; otherwise blue base.
-                                    const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
-                                    const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                                    const peakWin = it.wins.find((w) => w.endsWith("Peak"));
+                                    const periodWin = it.wins.find((w) => w.endsWith("Period"));
                                     const baseFill = it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
                                     const baseStroke = peakWin && periodWin ? winColor[periodWin] : undefined;
                                     // While hovering a stats block, only that
