@@ -236,12 +236,11 @@ describe("flowArrowDraw", () => {
     expect(n.x).toBeCloseTo(s.x, 5);
   });
 
-  it("builds a classic U-turn horseshoe (wide bowl, short stems)", () => {
+  it("builds a road-sign U-turn (loop on top, tip pointing down)", () => {
     const body = arrowTemplateSvgBody("uturn", 40);
-    expect(body).toMatch(/A[\d.]+,[\d.]+ 0 0,1/);
-    expect(body).not.toMatch(/A[\d.]+,[\d.]+ 0 1,/);
-    // Wide bowl radius (~0.58 * size), not a skinny hairpin.
-    expect(body).toMatch(/A2[0-9](\.\d+)?,2[0-9]/);
+    expect(body).toMatch(/C-?[\d.]+,/);
+    expect(body).toMatch(/polygon/i);
+    expect(body).not.toMatch(/\sA[\d.]+,[\d.]+ /);
   });
 
   it("builds svg bodies for all templates", () => {

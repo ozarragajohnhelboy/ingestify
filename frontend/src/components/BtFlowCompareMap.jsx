@@ -40,7 +40,13 @@ import {
   parseKmzOrKmlFile,
   summarizeKmzMatch,
 } from "../lib/kmzPinCoords.js";
-import { BtFlowPinGridModal } from "./BtFlowPinGridModal.jsx";
+import { BtFlowGridMapModal } from "./BtFlowGridMapModal.jsx";
+import {
+  formatGridMapArrowRowLabel,
+  formatPinDirectionRowLabel,
+  buildGridMapArrowRows,
+  pinDirectionRowsForSlots,
+} from "../lib/pinDirectionList.js";
 import {
   FLOW_INFO_BOX_SIDE_OFFSET_PX,
   FLOW_PIN_H,
@@ -130,45 +136,60 @@ const POPUP_W = FLOW_POPUP_W;
 const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
 const INFO_BOX_CARET_LEFT_PX = 12;
 
-/**
- * Through travel pairs for pin info list — matches arrow south-out / north-in style.
- * Four corridor lines cover all eight slot values without duplicating L rows.
- */
-const PIN_DIRECTION_LIST_ROWS = [
-  { code: "NT", parts: [{ label: "south-out", slot: "NT" }, { label: "north-in", slot: "ST" }] },
-  { code: "ST", parts: [{ label: "north-out", slot: "SL" }, { label: "south-in", slot: "NL" }] },
-  { code: "WT", parts: [{ label: "east-out", slot: "WL" }, { label: "west-in", slot: "EL" }] },
-  { code: "ET", parts: [{ label: "west-out", slot: "ET" }, { label: "east-in", slot: "WT" }] },
-];
-
-function formatPinSlotValue(raw) {
-  if (raw == null || raw === "") return "—";
-  if (String(raw).toLowerCase() === "null") return "null";
-  return String(raw);
+/** Yellow-highlight only numeric tokens (not direction words). */
+function highlightNumericValues(text, valueClassName) {
+  const raw = String(text || "");
+  if (!raw) return null;
+  const parts = raw.split(/(-?\d+(?:\.\d+)?|null|—)/gi);
+  return parts.map((part, i) => {
+    if (!part) return null;
+    if (/^(?:-?\d+(?:\.\d+)?|null|—)$/i.test(part)) {
+      return (
+        <span key={`n-${i}`} className={`font-semibold ${valueClassName}`}>
+          {part}
+        </span>
+      );
+    }
+    return <span key={`t-${i}`}>{part}</span>;
+  });
 }
 
-/** Compact one-line list: NT (south-out 613, north-in 817) */
-function PinDirectionValueList({ values, visibleSlots, d }) {
-  const slotSet = new Set(visibleSlots || []);
-  const rows = PIN_DIRECTION_LIST_ROWS.filter((row) => (
-    row.parts.some((part) => slotSet.has(part.slot))
-  ));
+/** Compact list: NT / NL / NR / … from file movements (fallback: through slot pairs). */
+function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }) {
+  const rows = useMemo(() => {
+    if (file && fromMin != null && toMin != null) {
+      const fromFile = buildGridMapArrowRows(file, fromMin, toMin);
+      if (fromFile.length) {
+        return fromFile.map((row) => ({
+          key: row.id,
+          code: row.code,
+          label: formatGridMapArrowRowLabel(row),
+        }));
+      }
+    }
+    return pinDirectionRowsForSlots(visibleSlots).map((row) => ({
+      key: row.code,
+      code: row.code,
+      label: formatPinDirectionRowLabel(row, values),
+    }));
+  }, [file, fromMin, toMin, values, visibleSlots]);
 
   if (!rows.length) return null;
 
   const text = d ? "text-slate-200" : "text-slate-700";
   const code = d ? "text-slate-100" : "text-slate-900";
+  const valueColor = d ? "text-amber-300" : "text-amber-600";
 
   return (
-    <ul className={`space-y-1 font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
+    <ul className={`max-h-48 space-y-1 overflow-y-auto overscroll-contain font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
       {rows.map((row) => {
-        const body = row.parts
-          .map((part) => `${part.label} ${formatPinSlotValue(values?.[part.slot])}`)
-          .join(", ");
+        const paren = row.label.indexOf(" (");
+        const codeText = paren >= 0 ? row.label.slice(0, paren) : row.code;
+        const rest = paren >= 0 ? row.label.slice(paren) : "";
         return (
-          <li key={row.code} className="whitespace-nowrap">
-            <span className={`font-semibold ${code}`}>{row.code}</span>
-            {` (${body})`}
+          <li key={row.key} className="whitespace-nowrap">
+            <span className={`font-semibold ${code}`}>{codeText}</span>
+            {rest ? highlightNumericValues(rest, valueColor) : null}
           </li>
         );
       })}
@@ -257,6 +278,9 @@ function PinMarker({
   map,
   values,
   visibleSlots,
+  file = null,
+  fromMin = null,
+  toMin = null,
   displayName,
   pinCode,
   inScope = true,
@@ -270,7 +294,7 @@ function PinMarker({
   onRemove,
   isOpen,
   onToggleOpen,
-  onViewCloseMap,
+  onViewGridMap,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -588,6 +612,9 @@ function PinMarker({
               ) : visibleSlots.length > 0 ? (
                 <div className="space-y-2 px-3 py-3">
                   <PinDirectionValueList
+                    file={file}
+                    fromMin={fromMin}
+                    toMin={toMin}
                     values={values}
                     visibleSlots={visibleSlots}
                     d={d}
@@ -598,7 +625,7 @@ function PinMarker({
                     onPointerDown={stopMapClick}
                     onClick={(e) => {
                       stopMapClick(e);
-                      onViewCloseMap?.();
+                      onViewGridMap?.();
                     }}
                     disabled={!inScope}
                     className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -607,7 +634,7 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    Road Map View
+                    View Grid Map
                   </button>
                 </div>
               ) : (
@@ -623,7 +650,7 @@ function PinMarker({
                     onPointerDown={stopMapClick}
                     onClick={(e) => {
                       stopMapClick(e);
-                      onViewCloseMap?.();
+                      onViewGridMap?.();
                     }}
                     disabled={!inScope}
                     className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -632,7 +659,7 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    Road Map View
+                    View Grid Map
                   </button>
                 </div>
               )}
@@ -885,6 +912,30 @@ function MapLegend({ theme, d }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** Absolute-north compass for the main map (map stays north-up). */
+function MapCompass() {
+  return (
+    <div
+      className="flex h-14 w-14 flex-col items-center justify-center rounded-full border border-slate-300/80 shadow-md"
+      style={{ pointerEvents: "none", background: "rgba(248,250,252,0.94)" }}
+      title="Absolute north"
+      aria-label="Compass — north is up"
+    >
+      <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden>
+        <circle cx="24" cy="24" r="22" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.25" />
+        <circle cx="24" cy="24" r="15" fill="#eef2f7" stroke="#cbd5e1" strokeWidth="0.75" />
+        <polygon points="24,11 20.8,24 27.2,24" fill="#dc2626" />
+        <polygon points="24,37 20.8,24 27.2,24" fill="#64748b" />
+        <circle cx="24" cy="24" r="2" fill="#0f172a" />
+        <text x="24" y="9" textAnchor="middle" fill="#b91c1c" fontSize="7.5" fontWeight="800" fontFamily="system-ui,sans-serif">N</text>
+        <text x="39.5" y="26.5" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">E</text>
+        <text x="24" y="43" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">S</text>
+        <text x="8.5" y="26.5" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">W</text>
+      </svg>
     </div>
   );
 }
@@ -1831,10 +1882,14 @@ export default function BtFlowCompareMap({
   fileLocIndexes = [],
   fillViewport = false,
   sidebarFilters = null,
-  pinArrowsById = {},
-  setPinArrowsById,
-  pinCloseMapCameraById = {},
-  setPinCloseMapCameraById,
+  pinFileMap = {},
+  fromMin = null,
+  toMin = null,
+  pinGridArrowsById = {},
+  setPinGridArrowsById,
+  gridHeadingOffsetByPinId = {},
+  setGridHeadingOffsetByPinId,
+  gridMapToolsRef = null,
   skipAutoPinAll = false,
   theme,
   d,
@@ -1848,10 +1903,8 @@ export default function BtFlowCompareMap({
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
-  /** Pin whose Close Map modal is open (arrows on map + Straight Line Diagram). */
+  /** Pin whose View Grid Map panel is open (right side). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
-  /** Soft-close hides them without tearing down overlays (arrow jump). */
-  const [closeMapRetainedPinIds, setCloseMapRetainedPinIds] = useState(() => new Set());
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
@@ -2880,19 +2933,7 @@ export default function BtFlowCompareMap({
     setStreetViewPos(null);
   }, []);
 
-  // Drop retained close-map instances for pins that no longer exist.
   useEffect(() => {
-    setCloseMapRetainedPinIds((prev) => {
-      if (!prev.size) return prev;
-      const live = new Set(pins.map((p) => p.id));
-      let changed = false;
-      const next = new Set();
-      for (const id of prev) {
-        if (live.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
     setGridModalPinId((cur) => (cur && pins.some((p) => p.id === cur) ? cur : null));
   }, [pins]);
 
@@ -2904,12 +2945,6 @@ export default function BtFlowCompareMap({
       return next;
     });
     setGridModalPinId((cur) => (cur === pinId ? null : cur));
-    setCloseMapRetainedPinIds((prev) => {
-      if (!prev.has(pinId)) return prev;
-      const next = new Set(prev);
-      next.delete(pinId);
-      return next;
-    });
     onRemovePin?.(pinId);
   }, [onRemovePin]);
 
@@ -3066,6 +3101,9 @@ export default function BtFlowCompareMap({
                 zIndex={100 + index}
                 values={cells[pin.id]}
                 visibleSlots={nodeSlots[pin.id] || []}
+                file={pinFileMap?.[pin.id] || null}
+                fromMin={fromMin}
+                toMin={toMin}
                 displayName={pinDisplayNames?.[pin.id] ?? ""}
                 pinCode={labels[pin.id] ?? ""}
                 inScope={pin.inScope !== false}
@@ -3083,13 +3121,7 @@ export default function BtFlowCompareMap({
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
-                onViewCloseMap={() => {
-                  setCloseMapRetainedPinIds((prev) => {
-                    if (prev.has(pin.id)) return prev;
-                    const next = new Set(prev);
-                    next.add(pin.id);
-                    return next;
-                  });
+                onViewGridMap={() => {
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
@@ -3113,10 +3145,15 @@ export default function BtFlowCompareMap({
         )}
 
         {pins.length > 0 ? (
-          <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+            <MapCompass />
             <MapLegend theme={theme} d={d} />
           </div>
-        ) : null}
+        ) : (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+            <MapCompass />
+          </div>
+        )}
 
         <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
@@ -3145,70 +3182,48 @@ export default function BtFlowCompareMap({
             </button>
           </div>
         ) : null}
-      </div>
 
-      {[...closeMapRetainedPinIds].map((retainedId) => {
-        const modalPin = pins.find((p) => p.id === retainedId);
+      {(() => {
+        const modalPin = gridModalPinId
+          ? pins.find((p) => p.id === gridModalPinId)
+          : null;
         if (!modalPin) return null;
         const displayName = pinDisplayNames?.[modalPin.id] ?? "";
         const pinCode = labels[modalPin.id] ?? "";
-        const corridorPins = pins
-          .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-          .map((p) => ({
-            id: p.id,
-            lat: p.lat,
-            lng: p.lng,
-            label: labels[p.id] || resolvePinLocDisplay(pinDisplayNames?.[p.id] || "", labels[p.id] || "") || p.id,
-            name: pinDisplayNames?.[p.id] || labels[p.id] || "",
-          }));
         return (
-          <BtFlowPinGridModal
-            key={modalPin.id}
-            open={gridModalPinId === modalPin.id}
+          <BtFlowGridMapModal
+            open
             onClose={() => setGridModalPinId(null)}
             title={displayName || pinCode || "Location"}
             pinCode={pinCode}
+            pinId={modalPin.id}
             pinLat={modalPin.lat}
             pinLng={modalPin.lng}
-            corridorPins={corridorPins}
-            values={cells[modalPin.id] || {}}
-            onSlotValuesChange={(patch) => {
-              if (!patch || typeof patch !== "object") return;
-              setCells((prev) => ({
+            neighborPins={pins}
+            file={pinFileMap?.[modalPin.id] || null}
+            fromMin={fromMin}
+            toMin={toMin}
+            savedArrows={pinGridArrowsById?.[modalPin.id] || null}
+            savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            onArrowsChange={(list) => {
+              setPinGridArrowsById?.((prev) => ({
                 ...prev,
-                [modalPin.id]: { ...(prev[modalPin.id] || {}), ...patch },
+                [modalPin.id]: list || [],
               }));
             }}
-            arrows={pinArrowsById[modalPin.id] || []}
-            onArrowsChange={(next) => {
-              setPinArrowsById?.((prev) => {
-                const current = prev[modalPin.id] || [];
-                const list = typeof next === "function" ? next(current) : next;
-                return { ...prev, [modalPin.id]: list || [] };
-              });
+            onHeadingOffsetChange={(off) => {
+              setGridHeadingOffsetByPinId?.((prev) => ({
+                ...prev,
+                [modalPin.id]: Number(off) || 0,
+              }));
             }}
-            savedCamera={pinCloseMapCameraById[modalPin.id] || null}
-            onCameraChange={(cam) => {
-              if (!cam) return;
-              setPinCloseMapCameraById?.((prev) => {
-                const prevCam = prev[modalPin.id];
-                if (
-                  prevCam
-                  && Math.abs(prevCam.lat - cam.lat) < 1e-9
-                  && Math.abs(prevCam.lng - cam.lng) < 1e-9
-                  && prevCam.zoom === cam.zoom
-                  && prevCam.heading === cam.heading
-                ) {
-                  return prev;
-                }
-                return { ...prev, [modalPin.id]: cam };
-              });
-            }}
+            toolsApiRef={gridMapToolsRef}
             theme={theme}
             d={d}
           />
         );
-      })}
+      })()}
+      </div>
 
       {overlapAutoPinPrompt ? (
         <OverlapAutoPinModal

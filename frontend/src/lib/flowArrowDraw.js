@@ -68,17 +68,15 @@ export function arrowTemplateSvgBody(type, size = 40) {
     );
   }
   if (type === "uturn") {
-    // Letter-U / horseshoe: wide bowl, short stems so it still reads as "U"
-    // after map rotation (long stems + tiny arc looked like a hook/P).
-    // Opens toward tip direction (SVG −Y); exit = right stem + arrowhead.
-    // Arc sweep=1 (clockwise) puts the bowl at +Y — sweep=0 would loop upward into a P.
-    const w = Math.max(s * 0.58, 13);
-    const yTop = -(s * 0.52);
-    const yArc = s * 0.08;
-    const swU = Math.max(sw * 1.05, 2.2);
+    // Road-sign ∩: up, loop on top, down, tip ↓ — same stroke weight as other arrows.
+    const w = Math.max(s * 0.34, 8);
+    const yBot = s * 0.88;
+    const yJoin = -s * 0.05;
+    const apex = yJoin - w * 1.25;
+    const ah = Math.max(hs, 5);
     return (
-      `<path d="M${-w},${yTop} L${-w},${yArc} A${w},${w} 0 0,1 ${w},${yArc} L${w},${yTop}" fill="none" stroke="{c}" stroke-width="${swU}" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `<polygon points="${w},${yTop - hs * 0.15} ${w - hs * 0.95},${yTop + hs * 1.05} ${w + hs * 0.95},${yTop + hs * 1.05}" fill="{c}"/>`
+      `<path d="M${-w},${yBot} L${-w},${yJoin} C${-w},${apex} ${w},${apex} ${w},${yJoin} L${w},${yBot - ah * 0.2}" fill="none" stroke="{c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<polygon points="${w},${yBot} ${w - ah * 0.85},${yBot - ah * 1.35} ${w + ah * 0.85},${yBot - ah * 1.35}" fill="{c}"/>`
     );
   }
   return "";
@@ -104,10 +102,11 @@ export function arrowTemplateAnimPath(type, size = 40) {
     return `M0,${s} L0,${hs * 0.2} Q0,0 -${arm * 0.35},0 L-${arm},0`;
   }
   if (type === "uturn") {
-    const w = Math.max(s * 0.58, 13);
-    const yTop = -(s * 0.52);
-    const yArc = s * 0.08;
-    return `M${-w},${yTop} L${-w},${yArc} A${w},${w} 0 0,1 ${w},${yArc} L${w},${yTop}`;
+    const w = Math.max(s * 0.34, 8);
+    const yBot = s * 0.88;
+    const yJoin = -s * 0.05;
+    const apex = yJoin - w * 1.25;
+    return `M${-w},${yBot} L${-w},${yJoin} C${-w},${apex} ${w},${apex} ${w},${yJoin} L${w},${yBot}`;
   }
   return `M0,${s} L0,${-(s - hs)}`;
 }
@@ -137,11 +136,11 @@ export function arrowLabelAnchors(template, box) {
     };
   }
   if (template === "uturn") {
-    // Wide horseshoe: tail/tip near open end (top), mid at the bowl.
+    // Road-sign ∩: enter up left stem, arc on top, exit down right stem.
     return {
-      tail: { x: cx - b * 0.28, y: b * 0.22 },
-      mid: { x: cx, y: b * 0.72 },
-      tip: { x: cx + b * 0.28, y: b * 0.18 },
+      tail: { x: cx - b * 0.22, y: b * 0.78 },
+      mid: { x: cx, y: b * 0.28 },
+      tip: { x: cx + b * 0.22, y: b * 0.82 },
     };
   }
   // through
@@ -510,7 +509,7 @@ export function updateFlowArrow(arrow, patch = {}) {
   return next;
 }
 
-/** Mirror of the close map's arrow placement radius (see BtFlowPinGridModal). */
+/** Mirror of the former close-map arrow placement radius. */
 const SLD_ARROW_RADIUS_M = 80;
 
 /**

@@ -166,6 +166,16 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
   return token || null;
 }
 
+/**
+ * True when a pin title looks like an auto BT stem (e.g. "26-120066 Cars-001"),
+ * not a user-typed custom label. Used so Flow Type switches can refresh the title.
+ */
+export function isAutoFlowPinLabel(name) {
+  const stem = String(name || "").trim();
+  if (!stem) return false;
+  return /^\d{2}-\d{6}\s+.+\-\d{1,3}$/i.test(stem);
+}
+
 /** True when a detected Flow Type should stay out of the All Flow type picker. */
 export function isFlowCompareSkipType(typeName) {
   const raw = String(typeName || "").trim();
@@ -773,7 +783,8 @@ export function flowCompare(aRaw, bRaw) {
   return { text: `${pctA}% | ${signedDiff} | ${pctB}%`, tone, diff, pctA, pctB };
 }
 
-function movementTotals(file, fromMin, toMin) {
+/** Per-movement totals for one file in the selected time window. */
+export function fileMovementTotals(file, fromMin, toMin) {
   const totals = {};
   const intervals = file?.intervals || [];
   for (const mv of file?.movements || []) {
@@ -797,6 +808,10 @@ function movementTotals(file, fromMin, toMin) {
     totals[key] = hasNull ? null : sum;
   }
   return totals;
+}
+
+function movementTotals(file, fromMin, toMin) {
+  return fileMovementTotals(file, fromMin, toMin);
 }
 
 function sumMovements(totals, movements) {
@@ -940,6 +955,29 @@ export function bearingDeg(a, b) {
   const y = Math.sin(dLng) * Math.cos(lat2);
   const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
   return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+/**
+ * Best-guess road axis at a pin from nearby corridor pins (Google tiles alone
+ * don’t expose centerline bearing). Returns degrees clockwise from north,
+ * folded to [0, 180) so either travel direction of the same road matches.
+ */
+export function estimateCorridorHeadingDeg(pin, others = []) {
+  if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) return 0;
+  let best = null;
+  let bestDist = Infinity;
+  for (const other of others || []) {
+    if (!other || other.id === pin.id) continue;
+    if (!Number.isFinite(other.lat) || !Number.isFinite(other.lng)) continue;
+    const dist = haversineMeters(pin, other);
+    if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = other;
+    }
+  }
+  if (!best) return 0;
+  return bearingDeg(pin, best) % 180;
 }
 
 function findBestCardinalNeighbor(from, others, direction) {
