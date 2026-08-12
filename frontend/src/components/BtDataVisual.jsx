@@ -24,9 +24,15 @@ import {
   groupMovementsNsew,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
-import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
+import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED, BT_DB_CHECK_ENABLED, BT_DATA_VISUAL_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import { BtDataQualityContent } from "./BtDbValidation.jsx";
+import {
+  BT_ANALYTICS_VISUAL,
+  buildBtAnalyticsVisualTabs,
+  defaultBtAnalyticsVisualTab,
+} from "../lib/btAnalyticsTabs.js";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import {
   AnalyticsDateAndDayFilters,
@@ -984,13 +990,21 @@ export function BtDataVisualPanel({
   error,
   onClose,
   onRecheck,
+  dbValidationLoading = false,
+  dbValidationResult = null,
+  dbValidationError = null,
+  dbValidationIssueCount = 0,
+  onRecheckDbValidation,
+  onEnsureDbValidation,
   theme,
   d,
 }) {
+  const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
+  const dbCheckEnabled = BT_DB_CHECK_ENABLED;
   const files = result?.files || [];
   const [selectedFile, setSelectedFile] = useState(0);
   const [selectedMovement, setSelectedMovement] = useState(null);
-  const [visualType, setVisualType] = useState("heatmap");
+  const [visualType, setVisualType] = useState(() => defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
   const [fromIdx, setFromIdx] = useState(null);
   const [toIdx, setToIdx] = useState(null);
   const [dateFilter, setDateFilter] = useState("all");
@@ -1000,11 +1014,20 @@ export function BtDataVisualPanel({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
 
+  const visualTabs = useMemo(
+    () => buildBtAnalyticsVisualTabs({
+      dataVisualEnabled,
+      dbCheckEnabled,
+      issueCount: dbValidationIssueCount,
+    }),
+    [dataVisualEnabled, dbCheckEnabled, dbValidationIssueCount],
+  );
+
   // Reset all selections when result changes
   useEffect(() => {
     setSelectedFile(0);
     setSelectedMovement(null);
-    setVisualType("heatmap");
+    setVisualType(defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
     setFromIdx(null);
     setToIdx(null);
     setDateFilter("all");
@@ -1012,7 +1035,19 @@ export function BtDataVisualPanel({
     setFiltersOpen(false);
     setPeakPeriod("AM");
     setSidebarOpen(true);
-  }, [result]);
+  }, [result, dataVisualEnabled]);
+
+  useEffect(() => {
+    if (visualType === BT_ANALYTICS_VISUAL.QUALITY) {
+      onEnsureDbValidation?.();
+    }
+  }, [visualType, onEnsureDbValidation]);
+
+  useEffect(() => {
+    if (!visualTabs.some((tab) => tab.id === visualType) && visualTabs.length > 0) {
+      setVisualType(visualTabs[0].id);
+    }
+  }, [visualTabs, visualType]);
 
   const selectFile = useCallback((idx) => {
     setSelectedFile(idx);
@@ -1027,12 +1062,14 @@ export function BtDataVisualPanel({
     setSidebarOpen((v) => !v);
   }, []);
 
-  // Clear the app gutter when this panel unmounts (e.g. leave Data Visual).
+  // Clear the app gutter when this panel unmounts (e.g. leave Analytics).
   useEffect(() => () => clearFileSidebar(), [clearFileSidebar]);
+
+  const isQualityView = visualType === BT_ANALYTICS_VISUAL.QUALITY;
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = !loading && !error && files.length > 0;
+    const ready = !loading && !error && files.length > 0 && !isQualityView;
     if (!ready) {
       clearFileSidebar();
       return;
@@ -1057,6 +1094,7 @@ export function BtDataVisualPanel({
     result?.project_code,
     publishFileSidebar,
     clearFileSidebar,
+    isQualityView,
   ]);
 
   useEffect(() => {
@@ -1200,18 +1238,22 @@ export function BtDataVisualPanel({
   const activeFilterCount = analyticsFilterActiveCount(dateFilter, selectedDays, availableDates);
 
   const hasFiles = !loading && !error && files.length > 0;
+  const showChartWorkspace = !isQualityView && dataVisualEnabled;
+  const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className={`text-base font-bold ${theme.text}`}>Data Visual</h3>
+          <h3 className={`text-base font-bold ${theme.text}`}>Analytics</h3>
           <p className={`text-xs mt-0.5 ${theme.textSub}`}>
             Vehicle counts · {intervalLabel} intervals · per direction
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
+          {!isQualityView ? (
+            <>
           <AnalyticsFiltersMenu
             d={d}
             open={filtersOpen}
@@ -1254,6 +1296,22 @@ export function BtDataVisualPanel({
           >
             {loading ? "Loading…" : "Refresh"}
           </button>
+            </>
+          ) : (
+            <button
+              onClick={onRecheckDbValidation}
+              disabled={dbValidationLoading}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                dbValidationLoading
+                  ? theme.btnDisabled
+                  : d
+                  ? "border-[#1e3052] text-blue-400 hover:bg-[#1e3052]/60"
+                  : "border-slate-300 text-blue-700 hover:bg-slate-100"
+              }`}
+            >
+              {dbValidationLoading ? "Checking…" : "Recheck"}
+            </button>
+          )}
           <button
             onClick={onClose}
             className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
@@ -1317,28 +1375,48 @@ export function BtDataVisualPanel({
         </div>
       )}
 
-      {/* No data */}
-      {!loading && !error && files.length === 0 && (
+      {/* No chart data */}
+      {showChartWorkspace && !loading && !error && files.length === 0 && (
         <p className={`text-sm ${theme.textSub}`}>
           No chart data found in the database for the uploaded files yet.
         </p>
       )}
 
-      {/* Chart area — folder tree lives in the app-level left gutter, not here */}
-      {hasFiles && (
+      {dbValidationError && isQualityView ? (
+        <div
+          className={`text-sm px-3 py-2.5 rounded-lg border ${
+            d
+              ? "bg-red-950/30 border-red-800/40 text-red-300"
+              : "bg-red-50 border-red-300 text-red-700"
+          }`}
+        >
+          {formatPanelError(dbValidationError)}
+        </div>
+      ) : null}
+
+      {/* Analytics workspace */}
+      {(visualTabs.length > 0) && (
         <div className="flex w-full flex-col items-start gap-4">
-          {/* Visual type */}
           <SegmentedTabs
-            tabs={[
-              { id: "heatmap", label: "Heat Map" },
-              { id: "peak", label: "Peak Times by Stat" },
-              { id: "line", label: "Line Graph" },
-            ]}
+            tabs={visualTabs}
             activeId={visualType}
             onChange={(val) => setVisualType(val)}
             d={d}
           />
 
+          {showQualityWorkspace ? (
+            <div className="w-full">
+              <BtDataQualityContent
+                d={d}
+                theme={theme}
+                result={dbValidationResult}
+                loading={dbValidationLoading}
+              />
+            </div>
+          ) : null}
+
+          {showChartWorkspace && hasFiles ? (
+        <>
           <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}
             {visualType !== "heatmap" && visualType !== "peak" && orderedMovements.length > 0 ? (
@@ -1529,6 +1607,8 @@ export function BtDataVisualPanel({
 
           {visualType === "heatmap" ? (
             <HeatMapLegend theme={theme} d={d} />
+          ) : null}
+        </>
           ) : null}
         </div>
       )}

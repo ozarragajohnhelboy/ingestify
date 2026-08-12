@@ -415,6 +415,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   layout = "horizontal",
   // Stretch columns to fill the card width (Class FHWA grids); fixed widths otherwise.
   fillWidth = false,
+  verticalMaxHeightClass = "max-h-[min(640px,70vh)]",
 }) {
   // `rows`/`columns` carry only light metadata ({ key, label, missing? }); the
   // actual cell ({ value, display, color, primary, secondary, missing }) is built
@@ -574,7 +575,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const hCell = hover && hRow && hCol ? gridGetCell(hover.r, hover.c) : null;
 
   const scrollerOverflow = isVertical
-    ? "w-full overflow-x-auto overflow-y-auto max-h-[min(640px,70vh)]"
+    ? `w-full overflow-x-auto overflow-y-auto ${verticalMaxHeightClass}`
     : `overflow-x-auto ${scrollClass || ""}`;
 
   const stretchCols = Boolean(fillWidth);
@@ -1297,8 +1298,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // table lights up its slot range on that day's bar chart (and vice-versa).
   // { dayKey, start, end, source: "table" | "chart" }
   const [statHover, setStatHover] = useState(null);
-  // Selected day in the Statistics-per-Day section (one day shown at a time).
-  const [statDayKey, setStatDayKey] = useState(null);
   const [peakMode, setPeakMode] = useState("tmc");
   useEffect(() => {
     setStatHover(null);
@@ -3530,6 +3529,51 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     );
   }
 
+  function renderVolumeSuddenChangeReview({ bordered = true } = {}) {
+    return (
+      <div className={`${bordered ? `mt-3 pt-3 border-t ${d ? "border-slate-700/50" : "border-slate-200"}` : ""} space-y-2`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+          Sudden Change Review
+        </p>
+        {visibleVolumeAnomalies.length > 0 ? (
+          <div className={`space-y-1.5 max-h-28 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
+            {visibleVolumeAnomalies.map((anomaly, idx) => {
+              const eventColor = VOLUME_ANOMALY_COLOR;
+              return (
+                <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: eventColor }} />
+                  {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
+                  <span className="font-medium">{anomaly.label}</span>
+                  <span className="uppercase text-[9px] font-bold" style={{ color: eventColor }}>
+                    {anomaly.type}
+                  </span>
+                  {anomaly.type === "flatline" ? (
+                    <span className={d ? "text-slate-400" : "text-slate-500"}>
+                      flat at 0 from {anomaly.baseline.toLocaleString()} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                    </span>
+                  ) : (
+                    <>
+                      <span className={d ? "text-slate-400" : "text-slate-500"}>
+                        local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                      </span>
+                      <span className="ml-auto font-semibold" style={{ color: eventColor }}>
+                        {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                      </span>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No sudden changes detected using baseline, absolute change, percentage change, and robust score checks.
+          </p>
+        )}
+      </div>
+    );
+  }
+
   // Visibility pills for the Speed Distribution line chart. "All" (total volume
   // by speed) is on by default; each FHWA class line is off until toggled on.
   function renderSpeedClassVisibilityControls() {
@@ -4033,8 +4077,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {overviewTab === "volume" && (
                 <>
+                <div className={overviewLayout === "vertical"
+                  ? "grid grid-cols-1 xl:grid-cols-2 gap-4 items-start"
+                  : "flex flex-col gap-4"
+                }>
               {/* Time Series with Anomaly Detection */}
-              <div className={`${card} p-4`}>
+              <div className={`${card} p-4 min-w-0`}>
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                   <p className={secTitle}>Volume Over Time</p>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -4098,8 +4146,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   // Tighter vertical spacing between intervals; thin dense series with tick interval.
                   const volumeRowPx = volumePoints <= 40 ? 16 : volumePoints <= 96 ? 12 : 10;
                   const volumeHeight = volumeVertical
-                    ? Math.max(360, volumePoints * volumeRowPx)
+                    ? Math.min(Math.max(280, volumePoints * volumeRowPx), 440)
                     : 270;
+                  const volumeScrollMax = volumeVertical
+                    ? "max-h-[min(480px,58vh)]"
+                    : "max-h-[min(720px,70vh)]";
                   const volumeTickInterval = volumeVertical && volumePoints > 48
                     ? Math.max(0, Math.ceil(volumePoints / 48) - 1)
                     : 0;
@@ -4126,7 +4177,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   };
                   return (
                 <div className={volumeVertical
-                  ? `w-full max-h-[min(720px,70vh)] overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
+                  ? `w-full ${volumeScrollMax} overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
                   : "w-full overflow-hidden"
                 }>
                 <ResponsiveContainer width="100%" height={volumeHeight}>
@@ -4293,52 +4344,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
                   );
                 })()}
-                <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-                  <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-                    Sudden Change Review
-                  </p>
-                  {visibleVolumeAnomalies.length > 0 ? (
-                    <div className={`space-y-1.5 max-h-28 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                      {visibleVolumeAnomalies.map((anomaly, idx) => {
-                        const eventColor = VOLUME_ANOMALY_COLOR;
-                        return (
-                        <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: eventColor }} />
-                          {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
-                          <span className="font-medium">{anomaly.label}</span>
-                          <span className="uppercase text-[9px] font-bold" style={{ color: eventColor }}>
-                            {anomaly.type}
-                          </span>
-                          {anomaly.type === "flatline" ? (
-                            <span className={d ? "text-slate-400" : "text-slate-500"}>
-                              flat at 0 from {anomaly.baseline.toLocaleString()} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
-                            </span>
-                          ) : (
-                            <>
-                          <span className={d ? "text-slate-400" : "text-slate-500"}>
-                            local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
-                          </span>
-                              <span className="ml-auto font-semibold" style={{ color: eventColor }}>
-                            {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
-                          </span>
-                            </>
-                          )}
-                        </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                      No sudden changes detected using baseline, absolute change, percentage change, and robust score checks.
-                    </p>
-                  )}
-                </div>
+                {overviewLayout !== "vertical" && renderVolumeSuddenChangeReview()}
               </div>
 
               {/* Heatmap */}
+              <div className="min-w-0">
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 layout={overviewLayout}
+                verticalMaxHeightClass={overviewLayout === "vertical" ? "max-h-[min(480px,58vh)]" : undefined}
                 title="Traffic Pattern — Hour × Day of Week"
                 rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
                 cellWidthClass="w-8"
@@ -4357,6 +4371,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 legendHigh={`High (${heatmap.max.toLocaleString()})`}
                 hasMissing={heatmap.hasMissing}
               />
+              </div>
+                </div>
+                {overviewLayout === "vertical" && (
+                  <div className={`${card} p-4`}>
+                    {renderVolumeSuddenChangeReview({ bordered: false })}
+                  </div>
+                )}
                 </>
               )}
 
@@ -5044,43 +5065,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {/* ── Statistics per Day ──────────────────────────────── */}
               {dailyStatistics.length > 0 && (() => {
-                const activeDayKey = dateFilter !== "all"
-                  ? dateFilter
-                  : (dailyStatistics.some((dd) => dd.dayKey === statDayKey)
-                    ? statDayKey
-                    : dailyStatistics[0].dayKey);
                 const visibleDays = dateFilter !== "all"
                   ? dailyStatistics.filter((day) => day.dayKey === dateFilter)
-                  : dailyStatistics.filter((day) => day.dayKey === activeDayKey);
+                  : dailyStatistics;
                 return (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <p className={secTitle}>Statistics per Day</p>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
-                    {dateFilter === "all" && dailyStatistics.length > 1 && (
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {dailyStatistics.map((dd) => {
-                        const active = dd.dayKey === activeDayKey;
-                        return (
-                          <button
-                            key={dd.dayKey}
-                            type="button"
-                            onClick={() => setStatDayKey(dd.dayKey)}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
-                              active
-                                ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
-                                : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
-                            }`}
-                          >
-                            {dd.shortLabel}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    )}
-                    </div>
-                  </div>
+                  <p className={secTitle}>Statistics per Day</p>
                   {visibleDays.map((day) => {
                     const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
                     const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
@@ -5106,9 +5096,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
                         <div className={`${card} p-4 w-full lg:w-1/4`}>
-                          <div className="flex items-baseline justify-between mb-3">
-                            <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
-                            <span className={`text-[10px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
+                          <div className="flex items-baseline justify-between gap-2 mb-3 flex-wrap">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                              <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
+                              <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
+                            </div>
+                            <span className={`text-[10px] font-medium shrink-0 tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
                               {day.dailyTotal.toLocaleString()} veh
                             </span>
                           </div>

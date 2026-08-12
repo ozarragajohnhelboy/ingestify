@@ -143,6 +143,21 @@ describe("peakStatsTable", () => {
     expect(pmModel.chartIntervals.length).toBe(14);
   });
 
+  it("builds ATR peak hours model with fixed peak windows and no noon blocks", () => {
+    const atrModel = buildBtPeakHoursModel(sampleFile, "AM", "all", [0, 1, 2, 3, 4, 5, 6], "atr");
+    expect(atrModel.peakMode).toBe("atr");
+    expect(atrModel.blocks.map((b) => b.key)).toEqual([
+      "amPeriod",
+      "pmPeriod",
+      "amPeak",
+      "pmPeak",
+    ]);
+    const amPeak = atrModel.blocks.find((b) => b.key === "amPeak");
+    expect(amPeak?.note).toBe("7 – 9 AM");
+    expect(amPeak?.fixedWindow).toBe(true);
+    expect(atrModel.blocks.some((b) => String(b.key).includes("noon"))).toBe(false);
+  });
+
   it("computes peak insights only from hours with data", () => {
     const model = buildBtPeakHoursModel(sampleFile, "AM");
     expect(model.insights.activeHours).toBeGreaterThan(0);

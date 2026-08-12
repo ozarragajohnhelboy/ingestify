@@ -209,7 +209,7 @@ function IssueDetailTable({ d, card, count, rows, categoryKey }) {
   );
 }
 
-function BtDataQualityContent({ d, theme, result, loading }) {
+export function BtDataQualityContent({ d, theme, result, loading }) {
   const { card } = theme;
   const dataQuality = useMemo(() => buildBtDataQualityModel(result), [result]);
   const [expandedKey, setExpandedKey] = useState(null);

@@ -611,6 +611,7 @@ export function useBtUpload(shell = {}) {
     plottableUploadedCsvs.length > 0 &&
     Boolean(destinationPrefix) &&
     !hidePostPlotTabsForFailedFileUpload;
+  const showBtAnalyticsTab = showBtDbValidationTab || showBtDataVisualTab;
   const showDbValidationTab = showBtDbValidationTab;
 
   const hasActiveSession = useMemo(() => {
@@ -765,17 +766,18 @@ export function useBtUpload(shell = {}) {
     }
   };
 
+  const ensureDbValidation = () => {
+    if (!BT_DB_CHECK_ENABLED || dbValidationLoading) return;
+    if (!dbValidationResult || dbValidationError) {
+      void runDbValidation();
+    }
+  };
+
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
     if (next) {
-      // Close Data Visual when opening DB Check
-      setDataVisualOpen(false);
-      if (!dbValidationLoading) {
-        if (!dbValidationResult || dbValidationError) {
-          void runDbValidation();
-        }
-      }
+      ensureDbValidation();
     }
   };
 
@@ -846,13 +848,13 @@ export function useBtUpload(shell = {}) {
   };
 
   const onToggleDataVisual = () => {
-    if (!BT_DATA_VISUAL_ENABLED) return;
+    const canOpen = BT_DATA_VISUAL_ENABLED || BT_DB_CHECK_ENABLED;
+    if (!canOpen) return;
     const next = !dataVisualOpen;
     setDataVisualOpen(next);
     if (next) {
-      // Close DB Check when opening Data Visual
       setDbValidationOpen(false);
-      if (!dataVisualLoading && !dataVisualResult) {
+      if (BT_DATA_VISUAL_ENABLED && !dataVisualLoading && !dataVisualResult) {
         void runDataVisual();
       }
     }
@@ -2518,6 +2520,7 @@ export function useBtUpload(shell = {}) {
     showDbValidationTab,
     showBtDbValidationTab,
     showBtDataVisualTab,
+    showBtAnalyticsTab,
     dbValidationOpen,
     dbValidationLoading,
     dbValidationResult,
@@ -2527,6 +2530,7 @@ export function useBtUpload(shell = {}) {
     onToggleDbValidation,
     onCloseDbValidation,
     onRecheckDbValidation,
+    ensureDbValidation,
     // Data Visual tab
     dataVisualOpen,
     dataVisualLoading,
