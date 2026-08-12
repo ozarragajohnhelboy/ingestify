@@ -84,9 +84,11 @@ import {
   formatCsvValidationAlert,
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
+  formatMissingClassificationAlert,
   mergeUploadAlerts,
   formatMalformedProjectIdAlert,
   findDuplicateContentGroupsAmongPlottableCsvs,
+  findMissingClassificationsAcrossLocations,
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   validateBtFolderStructure,
@@ -1026,11 +1028,13 @@ export function useBtUpload(shell = {}) {
         filePickMode,
       });
       if (gen !== csvValidationGen.current) return;
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
       setCsvValidationOk(true);
       setBannerAlert(
         mergeUploadAlerts([
           formatCsvWarningsAlert(data),
           formatDuplicateContentAlert(duplicateGroups),
+          formatMissingClassificationAlert(classificationGaps),
         ]),
       );
     } catch (err) {

@@ -50,6 +50,9 @@ export default function McDistributionTab({
   hourOfDayDistribution,
   directionDistribution,
   classTypeHourHeatmap,
+  classHeatInterval,
+  setClassHeatInterval,
+  minIntervalMinutes = 15,
   renderSingleSeries,
 }) {
   const { card, secTitle, barColor } = theme;
@@ -129,13 +132,22 @@ export default function McDistributionTab({
         )}
       </div>
 
-      {kind === "class" && classTypeHourHeatmap?.activeClasses?.some(Boolean) && (
+      {kind === "class" && classTypeHourHeatmap?.grid?.length > 0 && (
         <div className={`${card} p-4`}>
           <McClassHourHeatmap
             d={d}
             heatmap={classTypeHourHeatmap}
-            title="Class Type × Hour"
+            title={
+              classTypeHourHeatmap.intervalMinutes >= 1440
+                ? "Class Type × Day"
+                : classTypeHourHeatmap.intervalMinutes >= 60
+                  ? "Class Type × Hour"
+                  : "Class Type × Interval"
+            }
             exportLabel="Class Type by Time Interval"
+            interval={classHeatInterval}
+            onIntervalChange={setClassHeatInterval}
+            minIntervalMinutes={minIntervalMinutes}
           />
         </div>
       )}

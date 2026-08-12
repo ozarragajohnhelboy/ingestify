@@ -1,10 +1,11 @@
 import {
-  DAILY_PEAK_BLOCKS,
+  dailyPeakBlocksForMode,
   dailyPeakWinsForMinute,
   focusPeakBlockKeyForPeriod,
   formatDailyBlockNote,
   peakWindowSlots,
 } from "./dailyPeakBlocks.js";
+import { btIntervalDateKey, isAllWeekdays, weekdayFromDateKey } from "./analyticsDateFilter.js";
 import { intervalMinutes, PERIOD_DEFAULTS } from "./flowCompareCore.js";
 
 /** Turning-movement layout matching ALG Locations List / Data-Totals sheets. */
@@ -222,11 +223,24 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
  * Build Data-Totals table model for one file and period (AM / NOON / PM).
  * @param {object} file — data-visual file payload
  * @param {"AM"|"NOON"|"PM"} periodId
+ * @param {string} [dateFilter] — "all" or YYYY-MM-DD
+ * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
-export function buildPeakStatsTable(file, periodId) {
+export function buildPeakStatsTable(file, periodId, dateFilter = "all", selectedDays = [0, 1, 2, 3, 4, 5, 6]) {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
-  const filtered = filterIntervalIndexesByPeriod(intervals, periodId);
+  let filtered = filterIntervalIndexesByPeriod(intervals, periodId);
+  const allDays = isAllWeekdays(selectedDays);
+  filtered = filtered.filter(({ label }) => {
+    const key = btIntervalDateKey(label);
+    if (!key) return false;
+    if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+    if (!allDays) {
+      const dow = weekdayFromDateKey(key);
+      if (dow == null || !selectedDays.includes(dow)) return false;
+    }
+    return true;
+  });
 
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
 
@@ -431,6 +445,56 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, interval
   }
 
   const hasPeakHour = bestStartRow != null && bestSum > 0;
+
+  // ATR fixed peaks: volume = full static window; note stays static.
+  // TMC peaks: volume = sliding peak-hour volume; note = that hour's range.
+  if (blockDef.fixedWindow) {
+    colIds.forEach((colId) => {
+      const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
+      const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
+      if (!hasPeakHour) {
+        cols[colId] = {
+          volume,
+          peakHour: null,
+          peakVolume: null,
+          peakStart: null,
+          peakStartMinutes: null,
+          phf: null,
+          ...peakFifteen,
+        };
+        return;
+      }
+      const { sum, peakSubHour } = sumPeakWindowAtMinute(
+        rowsByMinute,
+        colId,
+        groups,
+        bestStartMinute,
+        windowSlots,
+        intervalMinutes,
+      );
+      const phf = subHourFactor && peakSubHour > 0
+        ? Number((sum / (subHourFactor * peakSubHour)).toFixed(3))
+        : null;
+      cols[colId] = {
+        volume,
+        peakHour: colId === "TOTAL"
+          ? formatPeakHourWindowLabel(bestStartRow, null, windowSlots, intervalMinutes)
+          : null,
+        peakVolume: sum,
+        peakStart: bestStartRow.index,
+        peakStartMinutes: bestStartMinute,
+        phf,
+        ...peakFifteen,
+      };
+    });
+    return {
+      covered: true,
+      cols,
+      note: blockDef.note,
+      peakStartMinutes: hasPeakHour ? bestStartMinute : null,
+    };
+  }
+
   const note = hasPeakHour
     ? formatDailyBlockNote(bestStartMinute, bestStartMinute + windowMinutes)
     : "—";
@@ -534,13 +598,16 @@ export function buildBtPeakInsights(intervalRows) {
  * (AM/PM period + AM/PM peak), same peak-window math as before.
  * @param {object} file — data-visual file payload
  * @param {"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
+ * @param {string} [dateFilter] — "all" or YYYY-MM-DD
+ * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
-export function buildBtPeakHoursModel(file, periodId = "AM") {
+export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all", selectedDays = [0, 1, 2, 3, 4, 5, 6], peakMode = "tmc") {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
   const fileIntervalMinutes = Number(file?.interval_minutes) || 15;
   const windowSlots = peakWindowSlots(fileIntervalMinutes);
   const windowMinutes = windowSlots * fileIntervalMinutes;
+  const blockDefs = dailyPeakBlocksForMode(peakMode);
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
   const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
     ...group,
@@ -570,10 +637,20 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
         rowTotal: hasAny ? rowTotal : null,
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((row) => {
+      const key = btIntervalDateKey(row.label);
+      if (!key) return false;
+      if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+      if (!isAllWeekdays(selectedDays)) {
+        const dow = weekdayFromDateKey(key);
+        if (dow == null || !selectedDays.includes(dow)) return false;
+      }
+      return true;
+    });
 
   const colIds = [...groups.map((g) => g.id), "TOTAL"];
-  const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => {
+  const blocks = blockDefs.map((blockDef) => {
     const { covered, cols, note, peakStartMinutes } = computeBtPeakBlockCols(
       intervalRows,
       groups,
@@ -607,11 +684,11 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
 
   const peakOf = (blk) => {
     const t = blk?.cols?.TOTAL;
-    if (t?.peakStartMinutes == null || t?.volume == null) return null;
+    if (!blk?.covered || t?.volume == null) return null;
     return { hour: blk.note, vol: t.volume };
   };
   const peaks = Object.fromEntries(
-    DAILY_PEAK_BLOCKS.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
+    blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
   );
 
   // Period-scoped summaries stay available for the Peak Stats table context.
@@ -665,12 +742,13 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     .sort((a, b) => b.volume - a.volume);
 
   const insights = buildBtPeakInsights(intervalRows);
-  const focusBlockKey = focusPeakBlockKeyForPeriod(periodId);
+  const focusBlockKey = focusPeakBlockKeyForPeriod(periodId, peakMode);
 
   return {
     fileName: file?.file_name || "Survey",
     periodId,
     periodLabel,
+    peakMode,
     focusBlockKey,
     intervalMinutes: fileIntervalMinutes,
     intervalGranularityLabel: formatIntervalGranularityLabel(fileIntervalMinutes),

@@ -1,0 +1,222 @@
+/** Extract YYYY-MM-DD from BT manual-count interval label (MM/DD/YYYY HH:mm). */
+export function btIntervalDateKey(label) {
+  const text = String(label || "").trim();
+  if (!text.includes(" ")) return null;
+  const datePart = text.split(" ")[0];
+  const match = datePart.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return null;
+  const [, month, day, year] = match;
+  return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+}
+
+/** Sorted unique calendar days from BT interval labels. */
+export function availableDatesFromBtIntervals(intervals) {
+  const dates = new Set();
+  for (const label of intervals || []) {
+    const key = btIntervalDateKey(label);
+    if (key) dates.add(key);
+  }
+  return [...dates].sort();
+}
+
+/** Extract YYYY-MM-DD from an ISO interval_start or similar timestamp. */
+export function intervalDateKey(iso) {
+  if (!iso) return null;
+  const key = String(iso).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : null;
+}
+
+/** Sorted unique calendar days from row objects with interval_start. */
+export function availableDatesFromRows(rows) {
+  const dates = new Set();
+  for (const row of rows || []) {
+    const key = intervalDateKey(row.interval_start);
+    if (key) dates.add(key);
+  }
+  return [...dates].sort();
+}
+
+/** Filter BT interval index entries by global date filter. */
+export function filterBtIntervalsByDate(intervals, dateFilter) {
+  const entries = (intervals || []).map((label, index) => ({ label, index }));
+  if (!dateFilter || dateFilter === "all") return entries;
+  return entries.filter(({ label }) => btIntervalDateKey(label) === dateFilter);
+}
+
+/** Clamp From/To indices to a date-scoped interval list. */
+export function clampBtDateScopedRange(fromIdx, toIdx, dateEntries = []) {
+  if (!dateEntries.length) return { start: 0, end: 0 };
+  const first = dateEntries[0].index;
+  const last = dateEntries[dateEntries.length - 1].index;
+  if (fromIdx == null && toIdx == null) return { start: first, end: last };
+  const start = Math.max(fromIdx ?? first, first);
+  const end = Math.min(toIdx ?? last, last);
+  if (start >= end) return { start: first, end: last };
+  return { start, end };
+}
+
+export function filterRowsByDateFilter(rows, dateFilter) {
+  if (!dateFilter || dateFilter === "all") return rows || [];
+  return (rows || []).filter((row) => intervalDateKey(row.interval_start) === dateFilter);
+}
+
+/** Format YYYY-MM-DD for select labels. */
+export function formatAnalyticsDateLabel(dayKey) {
+  if (!dayKey || dayKey === "all") return "All dates";
+  const [y, m, d] = dayKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12));
+  return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+}
+
+/**
+ * Weighted speed percentiles from TRJ-style rows (speed_value × count_value).
+ * `valueAt(pct)` accepts an integer percentile rank from 0–100.
+ * @returns {{ avg: number|null, p15: number|null, p50: number|null, p85: number|null, p95: number|null, sampleSize: number, valueAt: (pct: number) => number|null }}
+ */
+export function computeSpeedPercentilesFromRows(rows) {
+  const buckets = new Map();
+  let total = 0;
+  let weightedSum = 0;
+
+  for (const row of rows || []) {
+    const speed = Number(row.speed_value);
+    const count = Number(row.count_value) || 0;
+    if (!Number.isFinite(speed) || count <= 0) continue;
+    buckets.set(speed, (buckets.get(speed) || 0) + count);
+    total += count;
+    weightedSum += speed * count;
+  }
+
+  const round2 = (v) => (v == null ? null : Number(Number(v).toFixed(2)));
+  const empty = {
+    avg: null,
+    p15: null,
+    p50: null,
+    p85: null,
+    p95: null,
+    sampleSize: 0,
+    valueAt: () => null,
+  };
+
+  if (total <= 0) return empty;
+
+  const sorted = [...buckets.entries()].sort((a, b) => a[0] - b[0]);
+  const percentile = (pct) => {
+    const target = total * pct;
+    let cum = 0;
+    for (const [speed, count] of sorted) {
+      cum += count;
+      if (cum >= target) return speed;
+    }
+    return sorted.at(-1)?.[0] ?? null;
+  };
+
+  const valueAt = (pct) => {
+    const n = Math.round(Number(pct));
+    if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+    return round2(percentile(n / 100));
+  };
+
+  return {
+    avg: round2(weightedSum / total),
+    p15: round2(percentile(0.15)),
+    p50: round2(percentile(0.5)),
+    p85: round2(percentile(0.85)),
+    p95: round2(percentile(0.95)),
+    sampleSize: total,
+    valueAt,
+  };
+}
+
+/** Format speed stats for display (max 2 decimal places). */
+export function formatSpeedStat(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  return Number(value).toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
+/** Monday → Sunday (JS getUTCDay: 0=Sun … 6=Sat). */
+export const ANALYTICS_DAYS_OF_WEEK = [
+  { label: "M", value: 1, full: "Monday" },
+  { label: "T", value: 2, full: "Tuesday" },
+  { label: "W", value: 3, full: "Wednesday" },
+  { label: "Th", value: 4, full: "Thursday" },
+  { label: "F", value: 5, full: "Friday" },
+  { label: "Sa", value: 6, full: "Saturday" },
+  { label: "Su", value: 0, full: "Sunday" },
+];
+
+export const ALL_WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+
+export function isAllWeekdays(selectedDays) {
+  if (!Array.isArray(selectedDays) || selectedDays.length !== 7) return false;
+  const set = new Set(selectedDays);
+  return ALL_WEEKDAYS.every((d) => set.has(d));
+}
+
+export function weekdayFromDateKey(dayKey) {
+  if (!dayKey || !/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return null;
+  const [y, m, d] = dayKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay();
+}
+
+export function weekdayFromIso(iso) {
+  return weekdayFromDateKey(intervalDateKey(iso));
+}
+
+export function weekdayFromBtLabel(label) {
+  return weekdayFromDateKey(btIntervalDateKey(label));
+}
+
+/** Weekday values (0=Sun … 6=Sat) that appear in the given ISO date keys. */
+export function availableWeekdaysFromDateKeys(dateKeys) {
+  const set = new Set();
+  for (const key of dateKeys || []) {
+    const dow = weekdayFromDateKey(key);
+    if (dow != null) set.add(dow);
+  }
+  return set;
+}
+
+/** Filter BT intervals by date + day-of-week multi-select. */
+export function filterBtIntervalsByAnalyticsFilters(intervals, dateFilter, selectedDays = ALL_WEEKDAYS) {
+  const allDays = isAllWeekdays(selectedDays);
+  return (intervals || [])
+    .map((label, index) => ({ label, index }))
+    .filter(({ label }) => {
+      const key = btIntervalDateKey(label);
+      if (!key) return false;
+      if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+      if (!allDays) {
+        const dow = weekdayFromDateKey(key);
+        if (dow == null || !selectedDays.includes(dow)) return false;
+      }
+      return true;
+    });
+}
+
+/** Filter TRJ/MC-style rows by date + day-of-week multi-select. */
+export function filterRowsByAnalyticsFilters(rows, dateFilter, selectedDays = ALL_WEEKDAYS) {
+  const allDays = isAllWeekdays(selectedDays);
+  return (rows || []).filter((row) => {
+    const key = intervalDateKey(row.interval_start);
+    if (!key) return false;
+    if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+    if (!allDays) {
+      const dow = weekdayFromDateKey(key);
+      if (dow == null || !selectedDays.includes(dow)) return false;
+    }
+    return true;
+  });
+}
+
+export function toggleAnalyticsWeekday(selectedDays, dayValue) {
+  const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
+  if (current.includes(dayValue)) {
+    const next = current.filter((v) => v !== dayValue);
+    return next.length ? next : current;
+  }
+  return [...current, dayValue];
+}

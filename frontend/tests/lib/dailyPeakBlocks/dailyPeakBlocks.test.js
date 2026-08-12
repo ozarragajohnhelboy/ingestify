@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  ATR_DAILY_PEAK_BLOCKS,
   computeDailyPeakBlockCol,
+  computeDailyPeakBlockCols,
   DAILY_PEAK_BLOCKS,
+  dailyPeakBlocksForMode,
   dailyPeakWinsForSlot,
 } from "@/lib/dailyPeakBlocks.js";
 
@@ -70,5 +73,35 @@ describe("dailyPeakBlocks", () => {
     const winsAtSeven = dailyPeakWinsForSlot(28, blocks, 4);
     expect(winsAtSeven).toContain("amPeriod");
     expect(winsAtSeven).toContain("amPeak");
+  });
+
+  it("defines ATR blocks without noon and with fixed peak windows", () => {
+    expect(ATR_DAILY_PEAK_BLOCKS.map((b) => b.key)).toEqual([
+      "amPeriod",
+      "pmPeriod",
+      "amPeak",
+      "pmPeak",
+    ]);
+    expect(ATR_DAILY_PEAK_BLOCKS.every((b) => !String(b.key).includes("noon"))).toBe(true);
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak")?.note).toBe("7 – 9 AM");
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeak")?.note).toBe("4 – 6 PM");
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak")?.fixedWindow).toBe(true);
+    expect(dailyPeakBlocksForMode("atr")).toBe(ATR_DAILY_PEAK_BLOCKS);
+    expect(dailyPeakBlocksForMode("tmc")).toBe(DAILY_PEAK_BLOCKS);
+  });
+
+  it("uses full static window volume for ATR fixed peaks", () => {
+    const arr = new Array(96).fill(0);
+    for (let s = 28; s < 36; s += 1) arr[s] = 10; // 7:00–9:00
+    const block = ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak");
+    const { cols, note } = computeDailyPeakBlockCols(
+      { TOTAL: arr },
+      ["TOTAL"],
+      block,
+      { slotMinutes: 15, labels: [] },
+    );
+    expect(note).toBe("7 – 9 AM");
+    expect(cols.TOTAL.volume).toBe(80);
+    expect(cols.TOTAL.phf).toBeGreaterThan(0);
   });
 });

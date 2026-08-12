@@ -1,7 +1,7 @@
 /** DB interval_start wall-clock is GMT+8; analytics charts/reports use UTC. */
 import {
   computeDailyPeakBlockCols,
-  DAILY_PEAK_BLOCKS,
+  dailyPeakBlocksForMode,
   dailyPeakWinsForSlot,
   formatPeakHourRangeFromSlots,
   peakWindowSlots,
@@ -908,7 +908,8 @@ export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
  * For hourly-or-coarser files (no sub-hour detail), PHF is null (not applicable).
  * Movement columns: NT, ST, ET, WT.
  */
-export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume" } = {}) {
+export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume", peakMode = "tmc" } = {}) {
+  const blockDefs = dailyPeakBlocksForMode(peakMode);
   const nativeSlotMinutes = intervalMinutes >= 60 ? 60 : 15;
   const slotMinutes = nativeSlotMinutes;
   const slotsPerDay = Math.round((24 * 60) / slotMinutes);
@@ -969,7 +970,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     .map(([dayKey, day]) => {
       const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
       const cols = [...dirs, "TOTAL"];
-      const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => {
+      const blocks = blockDefs.map((blockDef) => {
         const startSlot = startSlotOf(blockDef.start);
         const endSlot = endSlotOf(blockDef.end);
         let covered = false;
@@ -999,6 +1000,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
           endSlot,
           peakStart,
           peakStartMinutes,
+          fixedWindow: Boolean(blockDef.fixedWindow),
         };
       });
 
@@ -1016,10 +1018,11 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
       }
       const peakOf = (blk) => {
         const t = blk.cols.TOTAL;
-        return t?.peakStart != null ? { hour: blk.note, vol: t.volume } : null;
+        if (t?.volume == null || t.volume <= 0) return null;
+        return { hour: blk.note, vol: t.volume };
       };
       const peaks = Object.fromEntries(
-        DAILY_PEAK_BLOCKS.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
+        blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
       );
 
       const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);

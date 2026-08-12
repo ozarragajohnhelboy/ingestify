@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import {
+  availableDatesFromBtIntervals,
+  availableDatesFromRows,
+  availableWeekdaysFromDateKeys,
+  btIntervalDateKey,
+  clampBtDateScopedRange,
+  computeSpeedPercentilesFromRows,
+  filterBtIntervalsByAnalyticsFilters,
+  filterBtIntervalsByDate,
+  filterRowsByAnalyticsFilters,
+  filterRowsByDateFilter,
+  formatAnalyticsDateLabel,
+  intervalDateKey,
+  isAllWeekdays,
+  weekdayFromDateKey,
+} from "../../../src/lib/analyticsDateFilter.js";
+
+describe("analyticsDateFilter", () => {
+  it("parses BT interval labels into ISO date keys", () => {
+    expect(btIntervalDateKey("03/15/2024 07:00")).toBe("2024-03-15");
+    expect(btIntervalDateKey("invalid")).toBeNull();
+  });
+
+  it("collects sorted unique dates from BT intervals and TRJ rows", () => {
+    expect(
+      availableDatesFromBtIntervals([
+        "03/15/2024 07:00",
+        "03/16/2024 07:00",
+        "03/15/2024 08:00",
+      ]),
+    ).toEqual(["2024-03-15", "2024-03-16"]);
+
+    expect(
+      availableDatesFromRows([
+        { interval_start: "2024-03-16T08:00:00" },
+        { interval_start: "2024-03-15T07:00:00" },
+      ]),
+    ).toEqual(["2024-03-15", "2024-03-16"]);
+  });
+
+  it("filters TRJ rows and BT interval entries by date", () => {
+    const rows = [
+      { interval_start: "2024-03-15T07:00:00", count_value: 1 },
+      { interval_start: "2024-03-16T07:00:00", count_value: 2 },
+    ];
+    expect(filterRowsByDateFilter(rows, "2024-03-15")).toHaveLength(1);
+
+    const intervals = ["03/15/2024 07:00", "03/16/2024 07:00"];
+    expect(filterBtIntervalsByDate(intervals, "2024-03-16")).toEqual([
+      { label: "03/16/2024 07:00", index: 1 },
+    ]);
+  });
+
+  it("filters by day of week (Monday–Sunday multi-select)", () => {
+    // 2024-03-15 = Friday (5), 2024-03-16 = Saturday (6)
+    expect(weekdayFromDateKey("2024-03-15")).toBe(5);
+    expect(isAllWeekdays([0, 1, 2, 3, 4, 5, 6])).toBe(true);
+
+    const intervals = ["03/15/2024 07:00", "03/16/2024 07:00"];
+    expect(filterBtIntervalsByAnalyticsFilters(intervals, "all", [5])).toEqual([
+      { label: "03/15/2024 07:00", index: 0 },
+    ]);
+
+    const rows = [
+      { interval_start: "2024-03-15T07:00:00" },
+      { interval_start: "2024-03-16T07:00:00" },
+    ];
+    expect(filterRowsByAnalyticsFilters(rows, "all", [6])).toHaveLength(1);
+  });
+
+  it("clamps BT ranges to a date-scoped interval list", () => {
+    const entries = [
+      { label: "03/15/2024 07:00", index: 4 },
+      { label: "03/15/2024 08:00", index: 8 },
+    ];
+    expect(clampBtDateScopedRange(null, null, entries)).toEqual({ start: 4, end: 8 });
+    expect(clampBtDateScopedRange(5, 7, entries)).toEqual({ start: 5, end: 7 });
+  });
+
+  it("computes weighted speed percentiles", () => {
+    const rows = [
+      { speed_value: 10, count_value: 1 },
+      { speed_value: 20, count_value: 1 },
+      { speed_value: 30, count_value: 8 },
+    ];
+    const stats = computeSpeedPercentilesFromRows(rows);
+    expect(stats.sampleSize).toBe(10);
+    expect(stats.avg).toBe(27);
+    expect(stats.p50).toBe(30);
+    expect(stats.p15).toBe(20);
+    expect(stats.p85).toBe(30);
+    expect(stats.p95).toBe(30);
+    expect(stats.valueAt(85)).toBe(30);
+    expect(stats.valueAt(0)).toBe(10);
+    expect(stats.valueAt(1)).toBe(10);
+    expect(stats.valueAt(100)).toBe(30);
+    expect(stats.valueAt(-1)).toBeNull();
+    expect(stats.valueAt(101)).toBeNull();
+  });
+
+  it("derives available weekdays from date keys", () => {
+    // 2024-03-15 = Friday, 2024-03-16 = Saturday
+    const days = availableWeekdaysFromDateKeys(["2024-03-15", "2024-03-16", "2024-03-15"]);
+    expect(days.has(5)).toBe(true);
+    expect(days.has(6)).toBe(true);
+    expect(days.has(0)).toBe(false);
+  });
+
+  it("formats analytics date labels", () => {
+    expect(formatAnalyticsDateLabel("2024-03-15")).toMatch(/Mar/);
+    expect(intervalDateKey("2024-03-15T07:00:00")).toBe("2024-03-15");
+  });
+});
