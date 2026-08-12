@@ -69,7 +69,7 @@ describe("peakStatsTable", () => {
     expect(computePeakHourWindow(rows).volume).toBe(200);
   });
 
-  it("labels peak hour with last included interval start, not window end time", () => {
+  it("labels peak hour as a full 60-minute window for users", () => {
     const rows = [
       { label: "01/01/2024 07:15", rowTotal: 362 },
       { label: "01/01/2024 07:30", rowTotal: 324 },
@@ -80,9 +80,7 @@ describe("peakStatsTable", () => {
     const peak = computePeakHourWindow(rows, 15);
     expect(peak.volume).toBe(1149);
     expect(peak.label).toMatch(/7:15 am/i);
-    expect(peak.label).toMatch(/8:00 am/i);
-    expect(peak.label).not.toMatch(/8:15 am/i);
-    expect(peak.label).toMatch(/4 intervals/i);
+    expect(peak.label).toMatch(/8:15 am/i);
   });
 
   it("builds per-bound interval series for line graph", () => {
@@ -108,41 +106,59 @@ describe("peakStatsTable", () => {
     expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT"]);
   });
 
-  it("builds full-day peak hours model with AM/PM blocks and PHF", () => {
+  it("builds full-day peak hours model with AM/Noon/PM blocks and PHF on peaks only", () => {
     const amModel = buildBtPeakHoursModel(sampleFile, "AM");
     expect(amModel.hasIntervals).toBe(true);
     expect(amModel.blocks.map((b) => b.key)).toEqual([
       "amPeriod",
-      "pmPeriod",
       "amPeak",
+      "noonPeriod",
+      "noonPeak",
+      "pmPeriod",
       "pmPeak",
     ]);
-    // Chart uses every present interval (not only the AM filter).
     expect(amModel.chartIntervals.length).toBe(14);
     expect(amModel.focusBlockKey).toBe("amPeak");
 
+    const amPeriod = amModel.blocks.find((b) => b.key === "amPeriod");
+    expect(amPeriod?.cols?.TOTAL?.phf).toBeNull();
+    expect(amPeriod?.cols?.TOTAL?.peakHour).toBeNull();
+
     const amPeak = amModel.blocks.find((b) => b.key === "amPeak");
     expect(amPeak?.covered).toBe(true);
+    expect(amPeak?.note).toMatch(/7:30 AM/i);
+    expect(amPeak?.cols?.TOTAL?.volume).toBe(114);
     expect(amPeak?.cols?.TOTAL?.peakHour).toMatch(/7:30 am/i);
-    // Same peak-hour volume as the previous period-scoped model (unchanged math).
-    expect(amPeak?.cols?.TOTAL?.peakVolume).toBe(114);
-    expect(amPeak?.cols?.TOTAL?.phf).toBeTypeOf("number");
+    expect(amPeriod?.cols?.TOTAL?.volume).toBeGreaterThan(amPeak?.cols?.TOTAL?.volume);
     expect(amPeak?.cols?.TOTAL?.phf).toBeGreaterThan(0);
     expect(amPeak?.cols?.TOTAL?.phf).toBeLessThanOrEqual(1);
 
-    // Period-scoped summaries stay consistent with Peak Stats table.
-    expect(amModel.peakSummary?.hour).toMatch(/7:30 am/i);
-    expect(amModel.peakSummary?.vol).toBe(114);
-    expect(amModel.peakFifteenSummary?.vol).toBe(30);
-
     const amPeakBars = amModel.chartIntervals.filter((it) => it.wins.includes("amPeak"));
-    expect(amPeakBars.length).toBe(8); // 7:00–8:45 within 7–9 AM window window
+    expect(amPeakBars.length).toBe(4);
     expect(amModel.peaks.amPeak?.vol).toBe(114);
 
     const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
     expect(pmModel.focusBlockKey).toBe("pmPeak");
     expect(pmModel.blocks.find((b) => b.key === "pmPeak")?.cols?.SB?.peakHour).toBeNull();
     expect(pmModel.chartIntervals.length).toBe(14);
+  });
+
+  it("builds ATR peak hours model with fixed periods and sliding peaks", () => {
+    const atrModel = buildBtPeakHoursModel(sampleFile, "AM", "all", [0, 1, 2, 3, 4, 5, 6], "atr");
+    expect(atrModel.peakMode).toBe("atr");
+    expect(atrModel.blocks.map((b) => b.key)).toEqual([
+      "amPeriod",
+      "pmPeriod",
+      "amPeak",
+      "pmPeak",
+    ]);
+    const amPeriod = atrModel.blocks.find((b) => b.key === "amPeriod");
+    const amPeak = atrModel.blocks.find((b) => b.key === "amPeak");
+    expect(amPeriod?.note).toBe("7 – 9 AM");
+    expect(amPeak?.fixedWindow).toBeFalsy();
+    expect(amPeak?.note).toMatch(/7:/i);
+    expect(amPeak?.cols?.TOTAL?.volume).toBeLessThanOrEqual(amPeriod?.cols?.TOTAL?.volume ?? Infinity);
+    expect(atrModel.blocks.some((b) => String(b.key).includes("noon"))).toBe(false);
   });
 
   it("computes peak insights only from hours with data", () => {

@@ -11,6 +11,8 @@ import {
   isBtManualCountCsvInScope,
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
+import { extractLocIndexForTree } from "./btFileTree.js";
+import { parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 
@@ -379,6 +381,86 @@ export function formatDuplicateContentAlert(groups) {
   return {
     severity: "warning",
     summary: `${fileCount} manual-count CSV file(s) in ${groupLabel} share the same data under different filenames.`,
+    technical: `${lines.join("\n")}${more}`,
+  };
+}
+
+/**
+ * Build location → classification map from plottable manual-count CSVs.
+ * @returns {Map<string, Map<string, string>>} locIndex → (type → fileName)
+ */
+export function buildLocationClassificationMatrix(fileItems, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
+  const byLoc = new Map();
+
+  for (const row of rows) {
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const fileName = getBaseName(generatedPath);
+    const loc = extractLocIndexForTree({ object_name: generatedPath, file_name: fileName });
+    const type = parseVehicleTypeTokenFromFileName(fileName);
+    if (!loc || loc === "unknown" || !type) continue;
+
+    if (!byLoc.has(loc)) byLoc.set(loc, new Map());
+    byLoc.get(loc).set(type, fileName);
+  }
+
+  return byLoc;
+}
+
+/**
+ * Find classification types that appear in the upload but are missing at one or more locations.
+ * @returns {{ loc: string; type: string; exampleFileName: string }[]}
+ */
+export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
+  const byLoc = buildLocationClassificationMatrix(fileItems, options);
+  const locs = [...byLoc.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (locs.length < 2) return [];
+
+  const allTypes = new Set();
+  for (const typeMap of byLoc.values()) {
+    for (const type of typeMap.keys()) allTypes.add(type);
+  }
+  if (allTypes.size === 0) return [];
+
+  const projectPrefix = (() => {
+    for (const typeMap of byLoc.values()) {
+      for (const fileName of typeMap.values()) {
+        const match = String(fileName).match(/^(\d{2}-\d{6})\s+/i);
+        if (match) return match[1];
+      }
+    }
+    return null;
+  })();
+
+  const gaps = [];
+  for (const loc of locs) {
+    const present = byLoc.get(loc);
+    for (const type of [...allTypes].sort((a, b) => a.localeCompare(b))) {
+      if (present.has(type)) continue;
+      const exampleFileName = projectPrefix
+        ? `${projectPrefix} ${type}-${loc}.csv`
+        : `${type}-${loc}.csv`;
+      gaps.push({ loc, type, exampleFileName });
+    }
+  }
+
+  return gaps;
+}
+
+/**
+ * @param {{ loc: string; type: string; exampleFileName: string }[]} gaps
+ */
+export function formatMissingClassificationAlert(gaps) {
+  if (!gaps?.length) return null;
+  const lines = gaps.slice(0, 10).map(
+    (gap) => `Location ${gap.loc}: missing ${gap.type} (expected e.g. ${gap.exampleFileName})`,
+  );
+  const more = gaps.length > 10 ? `\n(+${gaps.length - 10} more)` : "";
+  const locCount = new Set(gaps.map((g) => g.loc)).size;
+  const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
+  return {
+    severity: "warning",
+    summary: `${gaps.length} classification file(s) appear to be missing across ${locLabel}. Each location should include the same vehicle/classification types found elsewhere in this upload.`,
     technical: `${lines.join("\n")}${more}`,
   };
 }

@@ -11,12 +11,15 @@ import {
 } from "recharts";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { buildBtPeakHoursModel } from "../lib/peakStatsTable.js";
+import { dailyPeakLegendItems } from "../lib/dailyPeakBlocks.js";
 import { ChartTip, instantTooltipProps } from "./mcAnalytics/McChartPrimitives.jsx";
+import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
 
-export function BtPeakHoursPanel({ file, periodId, theme, d }) {
+export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all", selectedDays = [0, 1, 2, 3, 4, 5, 6] }) {
+  const [peakMode, setPeakMode] = useState("tmc");
   const model = useMemo(
-    () => buildBtPeakHoursModel(file, periodId),
-    [file, periodId],
+    () => buildBtPeakHoursModel(file, periodId, dateFilter, selectedDays, peakMode),
+    [file, periodId, dateFilter, selectedDays, peakMode],
   );
   const [hoverRange, setHoverRange] = useState(null);
   const [pinnedRange, setPinnedRange] = useState(null);
@@ -36,10 +39,14 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
       key: blk.key,
       primaryStart: blk.start,
       primaryEnd: blk.end,
-      peakStart: blk.peakStartMinutes,
-      peakEnd: blk.peakStartMinutes != null
-        ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
-        : null,
+      peakStart: blk.fixedWindow
+        ? blk.start
+        : (blk.key.endsWith("Peak") ? blk.peakStartMinutes : null),
+      peakEnd: blk.fixedWindow
+        ? blk.end
+        : (blk.key.endsWith("Peak") && blk.peakStartMinutes != null
+          ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
+          : null),
     });
   }, [model]);
 
@@ -58,22 +65,26 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
   const mutedLabel = d ? "text-slate-500" : "text-slate-400";
   const strongText = d ? "text-slate-100" : "text-slate-900";
   const winColor = {
-    // Same hues in light + dark so AM/PM stay tellable across themes.
     amPeriod: "#eab308",
     amPeak: "#facc15",
-    pmPeriod: "#3b82f6",
-    pmPeak: "#2563eb",
+    noonPeriod: "#22c55e",
+    noonPeak: "#10b981",
+    pmPeriod: "#f97316",
+    pmPeak: "#a855f7",
   };
   const peakAccentColor = {
     amPeriod: winColor.amPeak,
+    noonPeriod: winColor.noonPeak,
     pmPeriod: winColor.pmPeak,
     amPeak: "#fde047",
-    pmPeak: "#60a5fa",
+    noonPeak: "#6ee7b7",
+    pmPeak: "#c084fc",
   };
-  /** Outline on the peak-hour bars — orange for AM, light blue for PM (both themes). */
   const peakHighlightStroke = {
     amPeriod: "#f97316",
     amPeak: "#f97316",
+    noonPeriod: "#059669",
+    noonPeak: "#059669",
     pmPeriod: "#93c5fd",
     pmPeak: "#93c5fd",
   };
@@ -108,12 +119,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
   });
 
   const insights = model.insights || {};
-  const peakLegendItems = [
-    ["amPeriod", "AM period"],
-    ["amPeak", "AM peak"],
-    ["pmPeriod", "PM period"],
-    ["pmPeak", "PM peak"],
-  ];
+  const peakLegendItems = dailyPeakLegendItems(peakMode);
   const showBothLegend = model.chartIntervals.some((it) => it.wins.length > 1);
   const riseDropCards = [
     {
@@ -142,6 +148,24 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
     },
   ];
 
+  const modeToggle = (
+    <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
+  );
+
+  const blockRangeFor = (blk) => ({
+    key: blk.key,
+    primaryStart: blk.start,
+    primaryEnd: blk.end,
+    peakStart: blk.fixedWindow
+      ? blk.start
+      : (blk.key.endsWith("Peak") ? blk.peakStartMinutes : null),
+    peakEnd: blk.fixedWindow
+      ? blk.end
+      : (blk.key.endsWith("Peak") && blk.peakStartMinutes != null
+        ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
+        : null),
+  });
+
   return (
     <div className={`border-t p-3 sm:p-4 space-y-3 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -150,9 +174,12 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
             d ? "border-[#1e3052]" : "border-slate-200"
           }`}
         >
-          <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${mutedLabel}`}>
-            Volume by {model.intervalGranularityLabel || "15-min"} & Peak Hours
-          </p>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <p className={`text-[10px] font-bold uppercase tracking-wider mb-0 ${mutedLabel}`}>
+              Volume by {model.intervalGranularityLabel || "15-min"} & Peak Hours
+            </p>
+            {modeToggle}
+          </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px]">
             {peakLegendItems.map(([k, lbl]) => (
               <span key={k} className="inline-flex items-center gap-1.5 min-w-0">
@@ -244,15 +271,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                     key={blk.key}
                     onMouseEnter={() => {
                       if (!blk.covered || pinnedRange) return;
-                      setHoverRange({
-                        key: blk.key,
-                        primaryStart: blk.start,
-                        primaryEnd: blk.end,
-                        peakStart: blk.peakStartMinutes,
-                        peakEnd: blk.peakStartMinutes != null
-                          ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
-                          : null,
-                      });
+                      setHoverRange(blockRangeFor(blk));
                     }}
                     onMouseLeave={() => {
                       if (!pinnedRange) setHoverRange(null);
@@ -261,15 +280,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                       if (!blk.covered) return;
                       setPinnedRange((prev) => {
                         if (prev?.key === blk.key) return null;
-                        return {
-                          key: blk.key,
-                          primaryStart: blk.start,
-                          primaryEnd: blk.end,
-                          peakStart: blk.peakStartMinutes,
-                          peakEnd: blk.peakStartMinutes != null
-                            ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
-                            : null,
-                        };
+                        return blockRangeFor(blk);
                       });
                       setHoverRange(null);
                     }}
@@ -303,9 +314,9 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                     </tr>
                     {[
                       ["Volume", (cd) => fmtV(cd?.volume)],
-                      ["Peak Hour", (cd) => cd?.peakHour ?? "—"],
-                      ["Peak Vol", (cd) => fmtV(cd?.peakVolume)],
-                      ["PHF", (cd) => fmtP(cd?.phf)],
+                      ...(blk.key.endsWith("Peak")
+                        ? [["PHF", (cd) => fmtP(cd?.phf)]]
+                        : []),
                     ].map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
                         <td className={`text-left py-1 pr-2 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -368,8 +379,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                   activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
                 >
                   {chartIntervals.map((it, i) => {
-                    const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
-                    const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                    const peakWin = it.wins.find((w) => w.endsWith("Peak"));
+                    const periodWin = it.wins.find((w) => w.endsWith("Period"));
                     const inRange = Boolean(range && it.inPrimaryRange);
                     const inSelectedPeakRange = Boolean(range && it.inSelectedPeakRange);
                     const fill = inRange

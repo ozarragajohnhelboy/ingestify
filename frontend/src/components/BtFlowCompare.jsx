@@ -1546,7 +1546,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           <div className="flex flex-1 items-center justify-center px-5 py-10">
             <div className={`max-w-sm rounded-xl border px-5 py-6 text-center shadow-sm ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-slate-50"}`}>
               <p className={`text-sm font-semibold ${theme.text}`}>No locations found for Flow Compare</p>
-              <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and run DB Check first.</p>
+              <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and open Data Quality in Analytics first.</p>
             </div>
           </div>
         ) : !layoutReady ? (

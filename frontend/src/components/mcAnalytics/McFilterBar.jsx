@@ -5,20 +5,18 @@ import { exportMcData } from "./exportUtils.js";
 import { exportMcRawFileBatch, resolveMcTransId } from "./rawFileExport.js";
 import { MC_ANALYTICS_EXPORT_FORMATS } from "../../lib/featureFlags.js";
 import { fetchUnifiedAnalytics, fetchMcRawFile } from "../../api/ops.js";
+import {
+  AnalyticsDateAndDayFilters,
+  AnalyticsFiltersMenu,
+  analyticsFilterActiveCount,
+} from "../analytics/AnalyticsFiltersButton.jsx";
+import { ALL_WEEKDAYS } from "../../lib/analyticsDateFilter.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
 const INTERVAL_PRESETS = [
-  { label: "Raw",   value: "raw",  hint: "Per vehicle event" },
-  { label: "1m",    value: "1m",   hint: "1 minute" },
-  { label: "5m",    value: "5m",   hint: "5 minutes" },
   { label: "15m",   value: "15m",  hint: "15 minutes" },
-  { label: "30m",   value: "30m",  hint: "30 minutes" },
   { label: "1h",    value: "1h",   hint: "1 hour" },
-  { label: "2h",    value: "2h",   hint: "2 hours" },
-  { label: "4h",    value: "4h",   hint: "4 hours" },
-  { label: "6h",    value: "6h",   hint: "6 hours" },
-  { label: "12h",   value: "12h",  hint: "12 hours" },
   { label: "Daily", value: "24h",  hint: "24 hours / 1 day" },
 ];
 
@@ -372,21 +370,12 @@ export default function McFilterBar({
     return reportLabel;
   })();
 
-  // ── Active filter count badge ───────────────────────────────────────────────
-  const activeFilterCount = [
-    movement !== "all",
-    !hideLaneFilter && lane !== "all",
-    classType !== "all",
-    dateFilter !== "all",
-    selectedDays.length < 7,
-    hourRange.start !== 0 || hourRange.end !== 23,
-    !!(dateRangeStart || dateRangeEnd),
-  ].filter(Boolean).length;
+  // ── Active filter count badge (Date + Day of Week only, matches BT/TRJ) ──
+  const activeFilterCount = analyticsFilterActiveCount(dateFilter, selectedDays, availableDates);
 
   // ── Interval helpers ────────────────────────────────────────────────────────
   const intervalPresetMinutes = {
-    raw: 0, "1m": 1, "5m": 5, "15m": 15, "30m": 30,
-    "1h": 60, "2h": 120, "4h": 240, "6h": 360, "12h": 720, "24h": 1440,
+    "15m": 15, "1h": 60, "24h": 1440,
   };
   // Min depends on native file interval; hour unit uses hours (e.g. 60min → min 1hr).
   const customIntervalMinMinutes = Math.max(1, minIntervalMinutes);
@@ -396,7 +385,7 @@ export default function McFilterBar({
   const customIntervalMaxValue = customIntervalUnit === "hr" ? 24 : 1440;
   const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
     const mins = intervalPresetMinutes[opt.value] ?? 0;
-    return mins === 0 || mins >= minIntervalMinutes;
+    return mins >= minIntervalMinutes;
   });
   const currentInterval = isCustomInterval ? "custom" : timeInterval;
 
@@ -933,29 +922,6 @@ export default function McFilterBar({
             </div>
           )}
 
-          {/* ── Date (volume mode) ── */}
-          {kind === "volume" && availableDates.length > 1 && (
-            <div className="flex flex-col">
-              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">Date</label>
-              <select
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value)}
-                className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-36 ${
-                  d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-                }`}
-              >
-                <option value="all">All Dates</option>
-                {availableDates.map((dt) => (
-                  <option key={dt} value={dt}>
-                    {new Date(dt + "T12:00:00Z").toLocaleDateString("en-US", {
-                      month: "short", day: "numeric", year: "numeric",
-                    })}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           {/* ── FHWA class (class mode) ── */}
           {kind === "class" && (
             <div className="flex flex-col">
@@ -987,28 +953,28 @@ export default function McFilterBar({
             {kind}
           </span>
 
-          {/* Active filter count badge */}
-          {activeFilterCount > 0 && (
-            <span className="text-[9px] min-w-[18px] h-[18px] flex items-center justify-center px-1.5 rounded-full bg-blue-600 text-white font-bold">
-              {activeFilterCount}
-            </span>
-          )}
-
-          {/* Filters button */}
-          <button
-            onClick={() => setAdvPanel(advPanel === "filters" ? null : "filters")}
-            className={`text-[11px] px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1.5 ${
-              advPanel === "filters"
-                ? "bg-blue-600 border-blue-500 text-white"
-                : d ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
-                    : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
-            }`}
+          <AnalyticsFiltersMenu
+            d={d}
+            open={advPanel === "filters"}
+            onToggle={(open) => setAdvPanel(open ? "filters" : null)}
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setDateFilter("all");
+              setSelectedDays?.(ALL_WEEKDAYS);
+              setHourRange({ start: 0, end: 23 });
+              setDateRangeStart?.("");
+              setDateRangeEnd?.("");
+            }}
           >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
-            </svg>
-            <span>Filters</span>
-          </button>
+            <AnalyticsDateAndDayFilters
+              d={d}
+              availableDates={availableDates}
+              dateFilter={dateFilter}
+              onDateChange={setDateFilter}
+              selectedDays={selectedDays}
+              onDaysChange={setSelectedDays}
+            />
+          </AnalyticsFiltersMenu>
 
           {/* Export button */}
           <button
@@ -1031,9 +997,9 @@ export default function McFilterBar({
       </div>
 
       {/* ════════════════════════════════════════════════════════════════
-          ADVANCED PANEL
+          EXPORT PANEL (filters use compact popover like BT/TRJ)
       ════════════════════════════════════════════════════════════════ */}
-      {advPanel && (
+      {advPanel === "export" && (
         <div className={`${card} border shadow-lg overflow-hidden ${
           d ? "border-slate-700/80 bg-slate-900/95" : "border-slate-200 bg-white"
         }`}>
@@ -1043,179 +1009,15 @@ export default function McFilterBar({
             d ? "border-slate-800 bg-slate-900/80" : "border-slate-200 bg-slate-50"
           }`}>
             <span className={`text-[10px] font-bold uppercase tracking-wider ${
-              advPanel === "export"
-                ? d ? "text-emerald-400" : "text-emerald-600"
-                : d ? "text-blue-400"   : "text-blue-600"
+              d ? "text-emerald-400" : "text-emerald-600"
             }`}>
-              {advPanel === "export" ? "Export Configuration" : "Data Filters"}
+              Export Configuration
             </span>
             <div className="flex-1" />
-            <div className="flex items-center gap-2">
-              <span className={`text-[10px] font-mono ${d ? "text-slate-500" : "text-slate-400"}`}>
-                {rows.length.toLocaleString()} rows
-              </span>
-              {advPanel === "filters" && (
-                <button
-                  onClick={onResetFilters}
-                  className={`text-[9px] px-2 py-0.5 rounded border font-semibold transition-colors ${
-                    d ? "border-slate-700 text-slate-400 hover:text-red-400"
-                      : "border-slate-300 text-slate-500 hover:text-red-600"
-                  }`}
-                >
-                  Reset
-                </button>
-              )}
-            </div>
+            <span className={`text-[10px] font-mono ${d ? "text-slate-500" : "text-slate-400"}`}>
+              {rows.length.toLocaleString()} rows
+            </span>
           </div>
-
-          {/* ── FILTERS PANEL ──────────────────────────────────────────── */}
-          {advPanel === "filters" && (
-            <div className="p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* Hour Range */}
-              <FilterPanel d={d} title="Hour Range" badge={`${fmtHour(hourRange.start)}–${fmtHour(hourRange.end)}`}>
-                <div className="flex flex-wrap gap-1">
-                  {PEAK_PRESETS.map((p) => {
-                    const active = !showCustomHourRange && hourRange.start === p.start && hourRange.end === p.end;
-                    return (
-                      <button
-                        key={p.value}
-                        onClick={() => applyPeak(p)}
-                        title={p.hint}
-                        className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-all ${
-                          active
-                            ? "bg-blue-600 border-blue-500 text-white"
-                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
-                                : "border-slate-300 text-slate-500 hover:text-slate-700"
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomHourRange((v) => !v)}
-                    className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-all ${
-                      showCustomHourRange || !isPresetHourRange
-                        ? "bg-blue-600 border-blue-500 text-white"
-                        : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
-                            : "border-slate-300 text-slate-500 hover:text-slate-700"
-                    }`}
-                  >
-                    Custom
-                  </button>
-                </div>
-                {(showCustomHourRange || !isPresetHourRange) && (
-                  <div className={`mt-2 pt-2 border-t space-y-1.5 ${d ? "border-slate-700/60" : "border-slate-200"}`}>
-                    {[{ label: "From", key: "start" }, { label: "To", key: "end" }].map(({ label, key }) => (
-                      <div key={key} className="flex items-center gap-2">
-                        <span className={`text-[10px] w-8 font-semibold shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
-                          {label}
-                        </span>
-                        <input
-                          type="range" min={0} max={23} value={hourRange[key]}
-                          onChange={(e) => {
-                            const v = parseInt(e.target.value, 10);
-                            if (key === "start" && v <= hourRange.end) setHourRange({ ...hourRange, start: v });
-                            if (key === "end"   && v >= hourRange.start) setHourRange({ ...hourRange, end: v });
-                          }}
-                          className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer accent-blue-500 bg-slate-200 dark:bg-slate-700"
-                        />
-                        <span className={`text-[10px] w-10 font-mono font-semibold shrink-0 text-right ${d ? "text-slate-300" : "text-slate-600"}`}>
-                          {fmtHour(hourRange[key])}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </FilterPanel>
-
-              <FilterPanel d={d} title="Day of Week" badge={`${selectedDays.length}/7`}>
-                <div className="flex gap-1.5 mb-2">
-                  {[
-                    { label: "Weekdays", days: [1, 2, 3, 4, 5]       },
-                    { label: "Weekend",  days: [0, 6]                 },
-                    { label: "All",      days: [0, 1, 2, 3, 4, 5, 6] },
-                  ].map(({ label, days }) => {
-                    const active =
-                      JSON.stringify([...days].sort()) ===
-                      JSON.stringify([...selectedDays].sort());
-                    return (
-                      <button
-                        key={label}
-                        onClick={() => setSelectedDays?.(days)}
-                        className={`text-[10px] flex-1 py-1 rounded-md border font-bold transition-all ${
-                          active
-                            ? "bg-blue-600 border-blue-500 text-white"
-                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
-                                : "border-slate-300 text-slate-500 hover:text-slate-700"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex gap-1">
-                  {DAYS_OF_WEEK.map((day) => {
-                    const active = selectedDays.includes(day.value);
-                    return (
-                      <button
-                        key={day.value}
-                        onClick={() => toggleDay(day.value)}
-                        title={day.full}
-                        className={`flex-1 h-8 rounded border text-[10px] font-bold transition-all ${
-                          active
-                            ? "bg-blue-600 border-blue-500 text-white"
-                            : d ? "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
-                                : "bg-white border-slate-200 text-slate-500 hover:bg-slate-100"
-                        }`}
-                      >
-                        {day.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </FilterPanel>
-
-              {/* Date Range */}
-              <FilterPanel d={d} title="Date Range" badge={dateRangeStart || dateRangeEnd ? "Active" : "All"}>
-                <div className="space-y-2">
-                  {[
-                    { label: "From", value: dateRangeStart, setter: setDateRangeStart },
-                    { label: "To",   value: dateRangeEnd,   setter: setDateRangeEnd   },
-                  ].map(({ label, value, setter }) => (
-                    <div key={label} className="flex items-center gap-2">
-                      <span className={`text-[10px] w-8 font-bold ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</span>
-                      <input
-                        type="date"
-                        value={value}
-                        onChange={(e) => setter?.(e.target.value)}
-                        className={`flex-1 text-[11px] rounded flex h-7 border px-2 font-mono outline-none transition-colors ${
-                          d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
-                            : "bg-white border-slate-300 text-slate-700 focus:border-blue-500"
-                        }`}
-                      />
-                    </div>
-                  ))}
-                </div>
-                {(dateRangeStart || dateRangeEnd) && (
-                  <button
-                    onClick={() => { setDateRangeStart?.(""); setDateRangeEnd?.(""); }}
-                    className={`mt-2 w-full text-[10px] py-1 rounded border font-semibold transition-colors ${
-                      d ? "border-slate-700 text-slate-400 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/30"
-                        : "border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600 hover:border-red-200"
-                    }`}
-                  >
-                    Clear Dates
-                  </button>
-                )}
-              </FilterPanel>
-            </div>
-          )}
-
-          {/* ── EXPORT PANEL (REDESIGNED) ───────────────────────────────── */}
-          {advPanel === "export" && (
             <div className={`p-5 ${d ? "bg-slate-900/40" : "bg-slate-50/60"}`}>
               <div className="grid grid-cols-1 md:grid-cols-[1fr_1.5fr] gap-8">
 
@@ -1525,7 +1327,6 @@ export default function McFilterBar({
                 </div>
               </div>
             </div>
-          )}
         </div>
       )}
     </div>

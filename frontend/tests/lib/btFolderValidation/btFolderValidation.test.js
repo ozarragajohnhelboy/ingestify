@@ -8,6 +8,8 @@ import {
   formatCsvValidationAlert,
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
+  formatMissingClassificationAlert,
+  findMissingClassificationsAcrossLocations,
   mergeUploadAlerts,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
@@ -620,5 +622,42 @@ describe("validateAllPlottableCsvs", () => {
       { relativePath: "readme.txt", file: new File(["x"], "readme.txt") },
     ]);
     expect(results).toEqual([]);
+  });
+});
+
+describe("findMissingClassificationsAcrossLocations", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  });
+
+  const locFiles = (loc, types, project = "26-340108") => types.map((type) => ({
+    relativePath: `${project}/${loc}/${project} ${type}-${loc}.csv`,
+    ...csvFile(`${project} ${type}-${loc}.csv`),
+  }));
+
+  it("returns no gaps for a single location", () => {
+    const gaps = findMissingClassificationsAcrossLocations(locFiles("001", ["Bikes", "Buses", "Cars"]));
+    expect(gaps).toEqual([]);
+  });
+
+  it("flags missing classification at one location", () => {
+    const items = [
+      ...locFiles("001", ["Bikes", "Buses", "Cars", "HT", "Peds_Peds"]),
+      ...locFiles("002", ["Bikes", "Cars", "HT", "Peds_Peds"]),
+      ...locFiles("003", ["Bikes", "Buses", "Cars", "HT", "Peds_Peds"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "002", type: "Buses" });
+    expect(gaps[0].exampleFileName).toBe("26-340108 Buses-002.csv");
+  });
+
+  it("formats a user-facing warning", () => {
+    const alert = formatMissingClassificationAlert([
+      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
+    ]);
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/missing across/i);
+    expect(alert?.technical).toMatch(/Buses-002\.csv/);
   });
 });

@@ -11,6 +11,7 @@ import {
   detectSuddenShifts,
   expandTimeSeriesToIntervalGrid,
   fmtHour,
+  fmtClock,
   fmtIntervalLabel,
   bucketTimeKey,
   computeMcDailyStatistics,
@@ -378,22 +379,27 @@ export function resetFilters(setters) {
 }
 
 const INTERVAL_PRESET_MINUTES = {
+  "15m": 15,
+  "1h": 60,
+  "24h": 24 * 60,
+};
+
+/** Parse legacy/disallowed preset keys still stored in session state. */
+const LEGACY_INTERVAL_PRESET_MINUTES = {
   raw: 0,
   "1m": 1,
   "5m": 5,
-  "15m": 15,
   "30m": 30,
-  "1h": 60,
   "2h": 120,
   "4h": 240,
   "6h": 360,
   "12h": 720,
-  "24h": 24 * 60,
+  ...INTERVAL_PRESET_MINUTES,
 };
 
 function parseIntervalMinutes(value) {
   const raw = String(value || "1h").trim().toLowerCase();
-  if (INTERVAL_PRESET_MINUTES[raw] != null) return INTERVAL_PRESET_MINUTES[raw];
+  if (LEGACY_INTERVAL_PRESET_MINUTES[raw] != null) return LEGACY_INTERVAL_PRESET_MINUTES[raw];
   const custom = raw.match(/^custom:(\d+)$/);
   if (custom) return Math.max(1, Number(custom[1]) || 60);
   return 60;
@@ -401,7 +407,6 @@ function parseIntervalMinutes(value) {
 
 function intervalMinutesToPreset(minutes) {
   const preset = Object.entries(INTERVAL_PRESET_MINUTES)
-    .filter(([key]) => key !== "raw")
     .find(([, value]) => value === minutes);
   return preset?.[0] ?? `custom:${minutes}`;
 }
@@ -425,21 +430,30 @@ function detectNativeIntervalMinutes(rawRows) {
 }
 
 function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
+  const min = Math.max(1, minIntervalMinutes || 1);
   const parsed = parseIntervalMinutes(value);
   const raw = String(value || "").trim().toLowerCase();
-  if (parsed === 0) return "raw";
+
   if (raw.startsWith("custom:")) {
-    return `custom:${Math.max(1, parsed || 1)}`;
+    return `custom:${Math.max(min, parsed || min)}`;
   }
-  if (parsed < minIntervalMinutes) {
-    const nextPreset = Object.entries(INTERVAL_PRESET_MINUTES)
-      .filter(([key, mins]) => key !== "raw" && mins >= minIntervalMinutes)
-      .sort((a, b) => a[1] - b[1])[0];
-    if (nextPreset) return nextPreset[0];
-    return `custom:${minIntervalMinutes}`;
+
+  const allowedPresets = Object.entries(INTERVAL_PRESET_MINUTES)
+    .filter(([, mins]) => mins >= min)
+    .sort((a, b) => a[1] - b[1]);
+
+  if (INTERVAL_PRESET_MINUTES[raw] != null && INTERVAL_PRESET_MINUTES[raw] >= min) {
+    return raw;
   }
-  const presetEntry = Object.entries(INTERVAL_PRESET_MINUTES).find(([, mins]) => mins === parsed);
-  return presetEntry?.[0] ?? `custom:${parsed}`;
+
+  const exactPreset = allowedPresets.find(([, mins]) => mins === parsed);
+  if (exactPreset) return exactPreset[0];
+
+  if (parsed >= min) {
+    return `custom:${parsed}`;
+  }
+
+  return allowedPresets[0]?.[0] ?? `custom:${min}`;
 }
 
 export function useMcAnalyticsData(analyticsRows, options = {}) {
@@ -454,6 +468,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   const [hourRange, setHourRange] = useState({ start: 0, end: 23 });
   const [advPanel, setAdvPanel] = useState(null);
   const [timeInterval, setTimeInterval] = useState("1h");
+  const [classHeatInterval, setClassHeatInterval] = useState("1h");
   const [selectedDays, setSelectedDays] = useState([0, 1, 2, 3, 4, 5, 6]);
   const [dateRangeStart, setDateRangeStart] = useState("");
   const [dateRangeEnd, setDateRangeEnd] = useState("");
@@ -568,6 +583,18 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     const allowed = nearestAllowedIntervalMinutes(timeInterval, minIntervalMinutes);
     if (allowed !== timeInterval) setTimeInterval(allowed);
   }, [timeInterval, minIntervalMinutes]);
+
+  useEffect(() => {
+    // Class Type heatmap: only 15m / 1h / Daily, floored to native resolution.
+    const floor = Math.max(1, Number(minIntervalMinutes) || 15);
+    const allowed = [
+      ...(floor <= 15 ? ["15m"] : []),
+      ...(floor <= 60 ? ["1h"] : []),
+      "1d",
+    ];
+    const preferred = floor <= 15 ? "15m" : floor <= 60 ? "1h" : "1d";
+    setClassHeatInterval((prev) => (allowed.includes(prev) ? prev : preferred));
+  }, [fileId, minIntervalMinutes]);
 
   useEffect(() => {
     if (!hideLaneFilter) return;
@@ -798,36 +825,141 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const classTypeHourHeatmap = useMemo(() => {
     if (kind !== "class") return null;
-    const cells = Array.from({ length: 13 }, () =>
-      Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false })),
+
+    const minutes =
+      classHeatInterval === "15m" ? 15
+        : classHeatInterval === "1d" ? 1440
+          : 60;
+
+    const CLASS_COUNT = 13;
+    const columns = Array.from({ length: CLASS_COUNT }, (_, i) => ({
+      key: `FHWA${i + 1}`,
+      label: `FHWA${i + 1}`,
+      title: `FHWA${i + 1} — ${FHWA_NAMES[i]}`,
+      isTotal: false,
+    }));
+    columns.push({ key: "__total", label: "Total", title: "Total per interval", isTotal: true });
+
+    /** @type {{ key: string, label: string, isTotal?: boolean }[]} */
+    let slotMeta = [];
+
+    if (minutes >= 1440) {
+      const dateSet = new Set();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        dateSet.add(String(r.interval_start).slice(0, 10));
+      }
+      slotMeta = [...dateSet].sort().map((day) => {
+        const [y, m, d] = day.split("-").map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d, 12));
+        const label = dt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+        return { key: day, label };
+      });
+    } else {
+      const slotsPerDay = Math.round(1440 / minutes);
+      slotMeta = Array.from({ length: slotsPerDay }, (_, slot) => {
+        const startMin = slot * minutes;
+        const label = minutes >= 60 ? fmtHour(Math.floor(startMin / 60) % 24) : fmtClock(startMin);
+        return { key: `slot-${slot}`, label, slot };
+      });
+    }
+
+    if (!slotMeta.length) return null;
+
+    // cells[slotIdx][classIdx]
+    const cells = slotMeta.map(() =>
+      Array.from({ length: CLASS_COUNT }, () => ({ sum: 0, hasData: false, hasNull: false })),
     );
+
     for (const r of rows) {
       const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
       if (!(n >= 1 && n <= 13) || !r.interval_start) continue;
-      const hour = new Date(r.interval_start).getUTCHours();
       const classIdx = n - 1;
-      if (r.count_value == null) {
-        cells[classIdx][hour].hasNull = true;
+      let slotIdx = -1;
+      if (minutes >= 1440) {
+        const day = String(r.interval_start).slice(0, 10);
+        slotIdx = slotMeta.findIndex((s) => s.key === day);
       } else {
-        cells[classIdx][hour].sum += Number(r.count_value) || 0;
-        cells[classIdx][hour].hasData = true;
+        const dt = new Date(r.interval_start);
+        const minuteOfDay = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+        slotIdx = Math.floor(minuteOfDay / minutes);
+      }
+      if (slotIdx < 0 || slotIdx >= cells.length) continue;
+      if (r.count_value == null) {
+        cells[slotIdx][classIdx].hasNull = true;
+      } else {
+        cells[slotIdx][classIdx].sum += Number(r.count_value) || 0;
+        cells[slotIdx][classIdx].hasData = true;
       }
     }
-    const grid = cells.map((classRow) =>
-      classRow.map((cell) => {
-        if (cell.hasData) return cell.sum;
-        if (cell.hasNull) return null;
-        return undefined;
-      }),
-    );
-    const numericValues = grid.flat().filter((v) => v != null && Number.isFinite(v));
-    const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
-    const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
-    const activeClasses = Array.from({ length: 13 }, (_, classIdx) =>
-      cells[classIdx].some((cell) => cell.hasData || cell.hasNull),
-    );
-    return { grid, cells, max, min, activeClasses };
-  }, [rows, kind]);
+
+    const valueOf = (cell) => {
+      if (cell.hasData) return cell.sum;
+      if (cell.hasNull) return null;
+      return 0; // always show zero for empty FHWA slots (completeness)
+    };
+
+    // Body grid: rows = slots, cols = FHWA + row total
+    const bodyGrid = cells.map((classCells) => {
+      const vals = classCells.map(valueOf);
+      let rowTotal = 0;
+      let rowHasData = false;
+      let rowHasNull = false;
+      for (let i = 0; i < CLASS_COUNT; i += 1) {
+        const v = vals[i];
+        if (v == null) rowHasNull = true;
+        else {
+          rowTotal += v;
+          if (classCells[i].hasData) rowHasData = true;
+        }
+      }
+      const totalCell = rowHasData ? rowTotal : (rowHasNull ? null : 0);
+      return [...vals, totalCell];
+    });
+
+    // Column totals (per class) + grand total
+    const classTotals = Array.from({ length: CLASS_COUNT }, (_, classIdx) => {
+      let sum = 0;
+      let hasData = false;
+      let hasNull = false;
+      for (let s = 0; s < cells.length; s += 1) {
+        const cell = cells[s][classIdx];
+        if (cell.hasData) {
+          sum += cell.sum;
+          hasData = true;
+        } else if (cell.hasNull) {
+          hasNull = true;
+        }
+      }
+      return hasData ? sum : (hasNull ? null : 0);
+    });
+    const grandTotal = classTotals.reduce((acc, v) => acc + (Number(v) || 0), 0);
+    const totalRow = [...classTotals, grandTotal];
+
+    const grid = [...bodyGrid, totalRow];
+    const rowsOut = [
+      ...slotMeta.map((s) => ({ key: s.key, label: s.label, isTotal: false })),
+      { key: "__total", label: "Total", isTotal: true },
+    ];
+
+    // Color scale from body cells only (exclude totals so they don't dominate).
+    const bodyNumeric = bodyGrid
+      .flatMap((row) => row.slice(0, CLASS_COUNT))
+      .filter((v) => v != null && Number.isFinite(v));
+    const max = Math.max(...bodyNumeric.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...bodyNumeric.map((v) => (v < 0 ? v : 0)), 0);
+    const activeClasses = Array.from({ length: CLASS_COUNT }, () => true);
+
+    return {
+      columns,
+      rows: rowsOut,
+      grid,
+      max,
+      min,
+      activeClasses,
+      intervalMinutes: minutes,
+    };
+  }, [rows, kind, classHeatInterval]);
 
   const heatmap = useMemo(() => {
     const cells = Array.from({ length: 24 }, () =>
@@ -1008,9 +1140,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return { total, dayCount, dailyAvg, amPeak, pmPeak, phf, peakHourVolume: peakHourBucket?.sum ?? 0 };
   }, [rows, kind, intervalMinutes]);
 
+  const [peakMode, setPeakMode] = useState("atr");
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rawRows, { intervalMinutes: minIntervalMinutes, kind }),
-    [rawRows, minIntervalMinutes, kind],
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind, peakMode }),
+    [rows, minIntervalMinutes, kind, peakMode],
   );
 
   const coverageTimeline = useMemo(() => {
@@ -1064,6 +1197,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     advPanel, setAdvPanel,
     chartTypes, setChartType,
     timeInterval, setTimeInterval,
+    classHeatInterval, setClassHeatInterval,
     minIntervalMinutes,
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
@@ -1076,6 +1210,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
     hourOfDayDistribution, directionDistribution,
     detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
+    peakMode, setPeakMode,
     noData,
   };
 }

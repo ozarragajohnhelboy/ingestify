@@ -1,3 +1,11 @@
+import {
+  dailyPeakBlocksForMode,
+  dailyPeakWinsForMinute,
+  focusPeakBlockKeyForPeriod,
+  formatDailyBlockNote,
+  peakWindowSlots,
+} from "./dailyPeakBlocks.js";
+import { btIntervalDateKey, isAllWeekdays, weekdayFromDateKey } from "./analyticsDateFilter.js";
 import { intervalMinutes, PERIOD_DEFAULTS } from "./flowCompareCore.js";
 
 /** Turning-movement layout matching ALG Locations List / Data-Totals sheets. */
@@ -112,11 +120,29 @@ export function formatIntervalClock12(label) {
   const timePart = text.includes(" ") ? text.split(" ").slice(1).join(" ") : text;
   const m = intervalMinutes(text);
   if (m == null) return timePart || text || "—";
-  const h24 = Math.floor(m / 60) % 24;
+  return formatMinutesClock12(m);
+}
+
+export function formatMinutesClock12(minutes) {
+  const m = ((Number(minutes) % (24 * 60)) + (24 * 60)) % (24 * 60);
+  const h24 = Math.floor(m / 60);
   const mm = m % 60;
   const ampm = h24 >= 12 ? "pm" : "am";
   const h12 = h24 % 12 || 12;
   return `${h12}:${String(mm).padStart(2, "0")} ${ampm}`;
+}
+
+/** Label for peak hour: interval start through +60 minutes (full hour for users). */
+export function formatPeakHourWindowLabel(startRow, _endRow, windowSlots, slotMinutes = 15) {
+  if (!startRow?.label) {
+    return "—";
+  }
+  const startMin = intervalMinutes(startRow.label);
+  if (startMin == null) {
+    return "—";
+  }
+  const endMin = startMin + windowSlots * slotMinutes;
+  return `${formatMinutesClock12(startMin)} – ${formatMinutesClock12(endMin)}`;
 }
 
 export function filterIntervalIndexesByPeriod(intervals, periodId) {
@@ -144,11 +170,7 @@ function sumNumbers(values) {
   return values.reduce((acc, v) => acc + (v ?? 0), 0);
 }
 
-/** Number of consecutive intervals that make up one peak hour (60 minutes). */
-export function peakWindowSlots(intervalMinutes = 15) {
-  const mins = Number(intervalMinutes) || 15;
-  return Math.max(1, Math.round(60 / mins));
-}
+export { peakWindowSlots } from "./dailyPeakBlocks.js";
 
 export function formatIntervalGranularityLabel(intervalMinutes = 15) {
   const mins = Number(intervalMinutes) || 15;
@@ -156,15 +178,6 @@ export function formatIntervalGranularityLabel(intervalMinutes = 15) {
   if (mins === 5) return "5-min";
   if (mins === 15) return "15-min";
   return `${mins}-min`;
-}
-
-/** Label for peak hour: first–last included interval start times (matches rows users sum). */
-export function formatPeakHourWindowLabel(startRow, endRow, windowSlots) {
-  if (!startRow?.label || !endRow?.label) {
-    return "—";
-  }
-  const slotNote = windowSlots > 1 ? ` (${windowSlots} intervals)` : "";
-  return `${formatIntervalClock12(startRow.label)} – ${formatIntervalClock12(endRow.label)}${slotNote}`;
 }
 
 /** Consecutive intervals with highest row total over a 60-minute window. */
@@ -175,8 +188,12 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
   }
   if (intervalRows.length < windowSlots) {
     const volume = sumNumbers(intervalRows.map((r) => r.rowTotal));
-    const endRow = intervalRows[intervalRows.length - 1];
-    const label = formatPeakHourWindowLabel(intervalRows[0], endRow, intervalRows.length);
+    const label = formatPeakHourWindowLabel(
+      intervalRows[0],
+      null,
+      intervalRows.length,
+      intervalMinutes,
+    );
     return { startIndex: 0, endIndex: intervalRows.length - 1, volume, label };
   }
   let bestStart = 0;
@@ -188,8 +205,12 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
       bestStart = i;
     }
   }
-  const endRow = intervalRows[bestStart + windowSlots - 1];
-  const label = formatPeakHourWindowLabel(intervalRows[bestStart], endRow, windowSlots);
+  const label = formatPeakHourWindowLabel(
+    intervalRows[bestStart],
+    null,
+    windowSlots,
+    intervalMinutes,
+  );
   return {
     startIndex: bestStart,
     endIndex: bestStart + windowSlots - 1,
@@ -202,11 +223,24 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
  * Build Data-Totals table model for one file and period (AM / NOON / PM).
  * @param {object} file — data-visual file payload
  * @param {"AM"|"NOON"|"PM"} periodId
+ * @param {string} [dateFilter] — "all" or YYYY-MM-DD
+ * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
-export function buildPeakStatsTable(file, periodId) {
+export function buildPeakStatsTable(file, periodId, dateFilter = "all", selectedDays = [0, 1, 2, 3, 4, 5, 6]) {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
-  const filtered = filterIntervalIndexesByPeriod(intervals, periodId);
+  let filtered = filterIntervalIndexesByPeriod(intervals, periodId);
+  const allDays = isAllWeekdays(selectedDays);
+  filtered = filtered.filter(({ label }) => {
+    const key = btIntervalDateKey(label);
+    if (!key) return false;
+    if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+    if (!allDays) {
+      const dow = weekdayFromDateKey(key);
+      if (dow == null || !selectedDays.includes(dow)) return false;
+    }
+    return true;
+  });
 
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
 
@@ -299,19 +333,6 @@ export function buildPeakBoundSeries(table) {
   return { intervals, bounds };
 }
 
-/** Full-day blocks matching MetroCount Peak Hours (Statistics per Day). */
-const BT_DAILY_PEAK_BLOCKS = [
-  { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 12 * 60 },
-  { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 12 * 60, end: 24 * 60 },
-  { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60 },
-  { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60 },
-];
-
-function focusBlockKeyForPeriod(periodId) {
-  if (periodId === "AM") return "amPeak";
-  if (periodId === "PM") return "pmPeak";
-  return null;
-}
 
 function filterRowsByPeriod(intervalRows, periodId) {
   const preset = PERIOD_DEFAULTS[periodId];
@@ -350,59 +371,179 @@ function bestPeakFifteenMin(inRange, colId, groups) {
   };
 }
 
-function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin, intervalMinutes = 15) {
+function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowSlots, intervalMinutes) {
+  let sum = 0;
+  let peakSubHour = 0;
+  for (let i = 0; i < windowSlots; i += 1) {
+    const minute = startMinute + i * intervalMinutes;
+    const row = rowsByMinute.get(minute);
+    const v = row ? columnValueAtRow(row, colId, groups) : 0;
+    sum += v ?? 0;
+    if (v != null && v > peakSubHour) peakSubHour = v;
+  }
+  return { sum, peakSubHour };
+}
+
+function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
+  const { start: startMin, end: endMin, kind } = blockDef;
   const windowSlots = peakWindowSlots(intervalMinutes);
+  const windowMinutes = windowSlots * intervalMinutes;
   const inRange = intervalRows.filter(
     (row) => row.minutes != null && row.minutes >= startMin && row.minutes < endMin,
   );
   const covered = inRange.length > 0;
   if (!covered) {
-    return { covered: false, cols: {} };
+    return { covered: false, cols: {}, note: blockDef.note, peakStartMinutes: null };
   }
 
+  const rowsByMinute = new Map(
+    inRange.filter((row) => row.minutes != null).map((row) => [row.minutes, row]),
+  );
   const subHourFactor = intervalMinutes < 60 && 60 % intervalMinutes === 0
     ? 60 / intervalMinutes
     : null;
 
   const cols = {};
-  colIds.forEach((colId) => {
-    const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
-    let bestSum = -1;
-    let bestStart = -1;
-    if (inRange.length >= windowSlots) {
-      for (let i = 0; i <= inRange.length - windowSlots; i += 1) {
-        const window = inRange.slice(i, i + windowSlots);
-        const sum = sumNumbers(window.map((row) => columnValueAtRow(row, colId, groups)));
-        if (sum > bestSum) {
-          bestSum = sum;
-          bestStart = i;
-        }
+  if (kind === "period") {
+    colIds.forEach((colId) => {
+      const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
+      const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
+      cols[colId] = {
+        volume,
+        peakHour: null,
+        peakVolume: null,
+        peakStart: null,
+        peakStartMinutes: null,
+        phf: null,
+        ...peakFifteen,
+      };
+    });
+    return { covered: true, cols, note: blockDef.note, peakStartMinutes: null };
+  }
+
+  let bestSum = -1;
+  let bestStartMinute = -1;
+  let bestStartRow = null;
+  for (
+    let startMinute = startMin;
+    startMinute + windowMinutes <= endMin;
+    startMinute += intervalMinutes
+  ) {
+    const { sum } = sumPeakWindowAtMinute(
+      rowsByMinute,
+      "TOTAL",
+      groups,
+      startMinute,
+      windowSlots,
+      intervalMinutes,
+    );
+    if (sum > bestSum) {
+      bestSum = sum;
+      bestStartMinute = startMinute;
+      bestStartRow = rowsByMinute.get(startMinute);
+    }
+  }
+
+  const hasPeakHour = bestStartRow != null && bestSum > 0;
+
+  // ATR fixed peaks: volume = full static window; note stays static.
+  // TMC peaks: volume = sliding peak-hour volume; note = that hour's range.
+  if (blockDef.fixedWindow) {
+    colIds.forEach((colId) => {
+      const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
+      const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
+      if (!hasPeakHour) {
+        cols[colId] = {
+          volume,
+          peakHour: null,
+          peakVolume: null,
+          peakStart: null,
+          peakStartMinutes: null,
+          phf: null,
+          ...peakFifteen,
+        };
+        return;
       }
-    }
+      const { sum, peakSubHour } = sumPeakWindowAtMinute(
+        rowsByMinute,
+        colId,
+        groups,
+        bestStartMinute,
+        windowSlots,
+        intervalMinutes,
+      );
+      const phf = subHourFactor && peakSubHour > 0
+        ? Number((sum / (subHourFactor * peakSubHour)).toFixed(3))
+        : null;
+      cols[colId] = {
+        volume,
+        peakHour: colId === "TOTAL"
+          ? formatPeakHourWindowLabel(bestStartRow, null, windowSlots, intervalMinutes)
+          : null,
+        peakVolume: sum,
+        peakStart: bestStartRow.index,
+        peakStartMinutes: bestStartMinute,
+        phf,
+        ...peakFifteen,
+      };
+    });
+    return {
+      covered: true,
+      cols,
+      note: blockDef.note,
+      peakStartMinutes: hasPeakHour ? bestStartMinute : null,
+    };
+  }
+
+  const note = hasPeakHour
+    ? formatDailyBlockNote(bestStartMinute, bestStartMinute + windowMinutes)
+    : "—";
+
+  colIds.forEach((colId) => {
     const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
-    const hasPeakHour = bestStart >= 0 && bestSum > 0;
-    let peakSubHour = 0;
-    if (hasPeakHour) {
-      inRange.slice(bestStart, bestStart + windowSlots).forEach((row) => {
-        const v = columnValueAtRow(row, colId, groups);
-        if (v != null && v > peakSubHour) peakSubHour = v;
-      });
+    if (!hasPeakHour) {
+      cols[colId] = {
+        volume: null,
+        peakHour: null,
+        peakVolume: null,
+        peakStart: null,
+        peakStartMinutes: null,
+        phf: null,
+        ...peakFifteen,
+      };
+      return;
     }
-    const phf = hasPeakHour && subHourFactor && peakSubHour > 0
-      ? Number((bestSum / (subHourFactor * peakSubHour)).toFixed(3))
+
+    const { sum, peakSubHour } = sumPeakWindowAtMinute(
+      rowsByMinute,
+      colId,
+      groups,
+      bestStartMinute,
+      windowSlots,
+      intervalMinutes,
+    );
+    const phf = subHourFactor && peakSubHour > 0
+      ? Number((sum / (subHourFactor * peakSubHour)).toFixed(3))
       : null;
     cols[colId] = {
-      volume,
-      peakHour: hasPeakHour ? formatIntervalClock12(inRange[bestStart].label) : null,
-      peakVolume: hasPeakHour ? bestSum : null,
-      peakStart: hasPeakHour ? inRange[bestStart].index : null,
-      peakStartMinutes: hasPeakHour ? inRange[bestStart].minutes : null,
+      volume: sum,
+      peakHour: colId === "TOTAL"
+        ? formatPeakHourWindowLabel(bestStartRow, null, windowSlots, intervalMinutes)
+        : null,
+      peakVolume: sum,
+      peakStart: bestStartRow.index,
+      peakStartMinutes: bestStartMinute,
       phf,
       ...peakFifteen,
     };
   });
 
-  return { covered: true, cols };
+  return {
+    covered: true,
+    cols,
+    note,
+    peakStartMinutes: hasPeakHour ? bestStartMinute : null,
+  };
 }
 
 function fmtHour12(hour24) {
@@ -457,13 +598,16 @@ export function buildBtPeakInsights(intervalRows) {
  * (AM/PM period + AM/PM peak), same peak-window math as before.
  * @param {object} file — data-visual file payload
  * @param {"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
+ * @param {string} [dateFilter] — "all" or YYYY-MM-DD
+ * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
-export function buildBtPeakHoursModel(file, periodId = "AM") {
+export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all", selectedDays = [0, 1, 2, 3, 4, 5, 6], peakMode = "tmc") {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
   const fileIntervalMinutes = Number(file?.interval_minutes) || 15;
   const windowSlots = peakWindowSlots(fileIntervalMinutes);
   const windowMinutes = windowSlots * fileIntervalMinutes;
+  const blockDefs = dailyPeakBlocksForMode(peakMode);
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
   const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
     ...group,
@@ -493,74 +637,59 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
         rowTotal: hasAny ? rowTotal : null,
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((row) => {
+      const key = btIntervalDateKey(row.label);
+      if (!key) return false;
+      if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+      if (!isAllWeekdays(selectedDays)) {
+        const dow = weekdayFromDateKey(key);
+        if (dow == null || !selectedDays.includes(dow)) return false;
+      }
+      return true;
+    });
 
   const colIds = [...groups.map((g) => g.id), "TOTAL"];
-  const blocks = BT_DAILY_PEAK_BLOCKS.map((blockDef) => {
-    const { covered, cols } = computeBtPeakBlockCols(
+  const blocks = blockDefs.map((blockDef) => {
+    const { covered, cols, note, peakStartMinutes } = computeBtPeakBlockCols(
       intervalRows,
       groups,
       colIds,
-      blockDef.start,
-      blockDef.end,
+      blockDef,
       fileIntervalMinutes,
     );
     const totalCol = cols.TOTAL;
     const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
     return {
       ...blockDef,
+      note,
       covered,
       cols,
       peakStart,
       peakEnd: peakStart != null ? peakStart + windowSlots : null,
-      peakStartMinutes: totalCol?.peakStartMinutes ?? null,
+      peakStartMinutes: peakStartMinutes ?? totalCol?.peakStartMinutes ?? null,
     };
   });
 
   const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-  const winStartMinutes = {
-    amPeriod: byKey.amPeriod?.peakStartMinutes ?? null,
-    pmPeriod: byKey.pmPeriod?.peakStartMinutes ?? null,
-    amPeak: byKey.amPeak?.start ?? null,
-    pmPeak: byKey.pmPeak?.start ?? null,
-  };
-  const winEndMinutes = {
-    amPeriod: winStartMinutes.amPeriod != null ? winStartMinutes.amPeriod + windowMinutes : null,
-    pmPeriod: winStartMinutes.pmPeriod != null ? winStartMinutes.pmPeriod + windowMinutes : null,
-    amPeak: byKey.amPeak?.end ?? null,
-    pmPeak: byKey.pmPeak?.end ?? null,
-  };
-
-  const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
-  const chartIntervals = intervalRows.map((row) => {
-    const wins = WIN_KEYS.filter((key) => {
-      const start = winStartMinutes[key];
-      const end = winEndMinutes[key];
-      if (start == null || end == null || row.minutes == null) return false;
-      return row.minutes >= start && row.minutes < end;
-    });
-    return {
-      label: formatIntervalClock12(row.label),
-      fullLabel: row.label,
-      total: row.rowTotal ?? 0,
-      missing: row.rowTotal == null,
-      minutes: row.minutes,
-      index: row.index,
-      wins,
-    };
-  });
+  const chartIntervals = intervalRows.map((row) => ({
+    label: formatIntervalClock12(row.label),
+    fullLabel: row.label,
+    total: row.rowTotal ?? 0,
+    missing: row.rowTotal == null,
+    minutes: row.minutes,
+    index: row.index,
+    wins: dailyPeakWinsForMinute(row.minutes, byKey, windowMinutes),
+  }));
 
   const peakOf = (blk) => {
     const t = blk?.cols?.TOTAL;
-    if (t?.peakStart == null || t.peakVolume == null) return null;
-    return { hour: t.peakHour, vol: t.peakVolume };
+    if (!blk?.covered || t?.volume == null) return null;
+    return { hour: blk.note, vol: t.volume };
   };
-  const peaks = {
-    amPeriod: peakOf(byKey.amPeriod),
-    pmPeriod: peakOf(byKey.pmPeriod),
-    amPeak: peakOf(byKey.amPeak),
-    pmPeak: peakOf(byKey.pmPeak),
-  };
+  const peaks = Object.fromEntries(
+    blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
+  );
 
   // Period-scoped summaries stay available for the Peak Stats table context.
   const periodRows = filterRowsByPeriod(intervalRows, periodId);
@@ -613,12 +742,13 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     .sort((a, b) => b.volume - a.volume);
 
   const insights = buildBtPeakInsights(intervalRows);
-  const focusBlockKey = focusBlockKeyForPeriod(periodId);
+  const focusBlockKey = focusPeakBlockKeyForPeriod(periodId, peakMode);
 
   return {
     fileName: file?.file_name || "Survey",
     periodId,
     periodLabel,
+    peakMode,
     focusBlockKey,
     intervalMinutes: fileIntervalMinutes,
     intervalGranularityLabel: formatIntervalGranularityLabel(fileIntervalMinutes),

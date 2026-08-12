@@ -1,5 +1,4 @@
 import { Fragment } from "react";
-import { BtDbValidationPanel } from "./BtDbValidation.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
@@ -31,7 +30,7 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
-import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
+import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 
 export default function RawUploadWorkspace({
   u,
@@ -49,14 +48,13 @@ export default function RawUploadWorkspace({
   showTrjAnalytics,
   uploadProgressPanel,
 }) {
-  const btResultTab = u.dataVisualOpen ? "datavis" : u.dbValidationOpen ? "dbcheck" : "results";
-  const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length || 0;
-  const trjSelectedFolderCount = u.trjSourcePrefixes?.length || 0;
-  const canConfirmTrjFolderSelection = trjPendingFolderCount > 0;
+  const btResultTab = u.dataVisualOpen ? "analytics" : "results";
+  const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length ?? 0;
+  const trjSelectedFolderCount = u.trjSourcePrefixes?.length ?? 0;
+  const canConfirmTrjFolderSelection = Boolean(u.canConfirmTrjFolderSelection);
   const onBtResultTabChange = (id) => {
     if (id === btResultTab) return;
-    if (id === "dbcheck") u.onToggleDbValidation?.();
-    else if (id === "datavis") u.onToggleDataVisual?.();
+    if (id === "analytics") u.onToggleDataVisual?.();
     else {
       u.onCloseDbValidation?.();
       u.onCloseDataVisual?.();
@@ -77,25 +75,17 @@ export default function RawUploadWorkspace({
           ) : null}
           {!isUnifiedAnalyticsTab ? (
             <>
-          {u.showBtDbValidationTab ? (
+          {u.showBtAnalyticsTab ? (
             <div className="mb-4">
               <SegmentedTabs
-                tabs={[
-                  { id: "results", label: "File Results" },
-                  {
-                    id: "dbcheck",
-                    label: "DB Check",
-                    badge: u.dbValidationIssueCount > 0 ? u.dbValidationIssueCount : null,
-                  },
-                  ...(u.showBtDataVisualTab ? [{ id: "datavis", label: "Data Visual" }] : []),
-                ]}
+                tabs={buildBtResultTabs({ showAnalytics: true })}
                 activeId={btResultTab}
                 onChange={onBtResultTabChange}
                 d={u.d}
               />
             </div>
           ) : null}
-          {u.showBtDataVisualTab && u.dataVisualOpen ? (
+          {u.showBtAnalyticsTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
               destinationPrefix={u.destinationPrefix}
@@ -104,16 +94,12 @@ export default function RawUploadWorkspace({
               error={u.dataVisualError}
               onClose={u.onCloseDataVisual}
               onRecheck={u.onRefreshDataVisual}
-              theme={u.theme}
-              d={u.d}
-            />
-          ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
-            <BtDbValidationPanel
-              projectId={u.projectId}
-              result={u.dbValidationResult}
-              loading={u.dbValidationLoading}
-              onClose={u.onCloseDbValidation}
-              onRecheck={u.onRecheckDbValidation}
+              dbValidationLoading={u.dbValidationLoading}
+              dbValidationResult={u.dbValidationResult}
+              dbValidationError={u.dbValidationError}
+              dbValidationIssueCount={u.dbValidationIssueCount}
+              onRecheckDbValidation={u.onRecheckDbValidation}
+              onEnsureDbValidation={u.ensureDbValidation}
               theme={u.theme}
               d={u.d}
             />
