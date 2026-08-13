@@ -10,6 +10,12 @@ export const BT_FILE_SIDEBAR_MAX_WIDTH_PX = 520;
 /** @deprecated use BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX */
 export const BT_FILE_SIDEBAR_WIDTH_PX = BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX;
 
+/** Closed-rail inset on each side of the burger (matches `left-3` / 0.75rem). */
+const BURGER_INSET_PX = 12;
+const BURGER_SIZE_PX = 32;
+/** Left inset + icon + matching right inset so the closed burger does not overlap the page. */
+export const BT_FILE_SIDEBAR_CLOSED_GUTTER_PX = BURGER_INSET_PX + BURGER_SIZE_PX + BURGER_INSET_PX;
+
 const WIDTH_STORAGE_KEY = "bt-file-sidebar-width";
 
 function clampSidebarWidth(px) {
@@ -63,8 +69,8 @@ function FileExplorerBurger({ open, onToggle, d }) {
  * App-level host for the Data Visual folder tree.
  * Lives in the far-left viewport gutter (outside APP_SHELL). While open it
  * takes horizontal space so the centered app column shifts right; when closed
- * width is 0 and the column recenters beside the tools nav. Drag the right
- * edge to resize.
+ * a slim gutter (icon + matching left/right inset) keeps the burger from
+ * overlapping the page. Drag the right edge to resize.
  */
 export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   const [session, setSession] = useState(null);
@@ -88,7 +94,7 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   const open = Boolean(session?.open);
   const active = Boolean(session?.files?.length);
   const shown = active && open;
-  const panelWidth = shown ? widthPx : 0;
+  const panelWidth = shown ? widthPx : active ? BT_FILE_SIDEBAR_CLOSED_GUTTER_PX : 0;
 
   useEffect(() => {
     if (!resizing) return undefined;

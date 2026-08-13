@@ -215,6 +215,19 @@ export default function App() {
 
   const handleReturnHome = requestReturnHome;
 
+  const handleReturnToTrjCloud = () => {
+    if (isTransferInProgress) {
+      setPendingNavAfterCancel("raw");
+      setShowReturnHomeConfirm(true);
+      return;
+    }
+    trjUpload.returnToTrjCloudUpload();
+    btUpload.onSwitchUploadTab("trj");
+    setFromHomeUpload(true);
+    setShowHomeUpload(false);
+    setTrjResultTab("results");
+  };
+
   const handleToolsNavSelect = (id) => {
     if (!isSidebarNavTabEnabled(id)) return;
     if (id === toolsNavActiveId) return;
@@ -498,6 +511,7 @@ export default function App() {
           u={u}
           fromHomeUpload={fromHomeUpload}
           onReturnHome={handleReturnHome}
+          onReturnToTrjCloud={handleReturnToTrjCloud}
           isUnifiedAnalyticsTab={isUnifiedAnalyticsTab}
           mcResultTab={mcResultTab}
           setMcResultTab={setMcResultTab}

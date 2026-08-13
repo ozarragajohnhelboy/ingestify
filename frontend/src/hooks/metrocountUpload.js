@@ -3,6 +3,11 @@
 // All MetroCount-specific code is isolated here for clarity and maintainability.
 
 import { getBaseName, getExtension, parseProjectInput } from "../lib/uploadClassification.js";
+import {
+  detectMetrocountKindFromLines,
+  isTwoTubeVolumeContent,
+  movementFromMcFilename,
+} from "../lib/metrocountKind.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
 import {
   METROCOUNT_NO_PROJECT_ID,
@@ -22,14 +27,6 @@ const VOLUME_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
 const INPUT_A_BOUND_RE = /north\s*bound|south\s*bound|east\s*bound|west\s*bound|northbound|southbound|eastbound|westbound/i;
 const INPUT_A_LINE_RE = /Input\s+A:\s*\d+\s*-\s*(.*?)\s*-\s*Lane=/i;
 const TWO_TUBE_SITE_BOUND_RE = /\.([nesw]{2})\./i;
-const TWO_TUBE_HEADER_LINE1_RE = /\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b/;
-const TWO_TUBE_HEADER_LINE1_ALT_RE = /\b\d{2}\s+0000\s+\d{6}\b/;
-const TWO_TUBE_HEADER_NUMERIC_SITE_RE = /^\d{8,9}\s+\d{8,9}\s+/;
-const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
-const TWO_TUBE_HEADER_LINE2_ALT_RE = /^(?:\d{4}\s+){4,}\d{8}\s*$/;
-const TWO_TUBE_ROW_RE = /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/;
-const TWO_TUBE_ROW_ZERO_RE = /^\d{2}\s+\d{2}\s+0\s+\d{4}\s+\d+\s*$/;
-const TWO_TUBE_DATA_ROW_RE = /^\d{2}\s+\d{2}\s+[02]\s+\d{4}\s+\d+(?:\s+\d+)?\s*$/;
 const MC_BULK_MAX_FILES_PER_REQUEST = 24;
 const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_BULK_GROUP_CONCURRENCY_FORCE_NEW = 1;
@@ -440,49 +437,6 @@ async function animateMetrocountProgressToFull(totalBytes, setUploadProgress) {
   await delay(MC_PROGRESS_FINAL_PAUSE_MS);
 }
 
-function isTwoTubeDataRow(line) {
-  const safe = String(line || "").trim();
-  return TWO_TUBE_DATA_ROW_RE.test(safe)
-    || TWO_TUBE_ROW_RE.test(safe)
-    || TWO_TUBE_ROW_ZERO_RE.test(safe);
-}
-
-function looksLikeTwoTubeHeader(lines) {
-  const sample = lines.slice(0, 6);
-  const hasFirst = sample.some(
-    (line) =>
-      TWO_TUBE_HEADER_LINE1_RE.test(line)
-      || TWO_TUBE_HEADER_LINE1_ALT_RE.test(line)
-      || TWO_TUBE_HEADER_NUMERIC_SITE_RE.test(line)
-  );
-  const hasSecond = sample.some(
-    (line) => TWO_TUBE_HEADER_LINE2_RE.test(line) || TWO_TUBE_HEADER_LINE2_ALT_RE.test(line)
-  );
-  return hasFirst && hasSecond;
-}
-
-function isTwoTubeVolumeContent(lines) {
-  const sample = lines.slice(0, 20);
-  return looksLikeTwoTubeHeader(sample) || sample.some((line) => isTwoTubeDataRow(line));
-}
-
-function movementFromFilename(fileName) {
-  const stem = getBaseName(fileName).replace(/\.[^/.]+$/, "").trim();
-  const parts = stem.split(/[\s_-]+/).filter(Boolean);
-  if (parts.length < 2) return null;
-  const token = parts[1].toUpperCase();
-  // Accept N/S/E/W with optional B (bound suffix like NB, EB) and optional digit (NB1, E2)
-  const match = token.match(/^([NSEW])B?\d*$/);
-  if (!match) return null;
-  const dir = match[1];
-  return {
-    N: "NT",
-    S: "ST",
-    E: "ET",
-    W: "WT",
-  }[dir] || null;
-}
-
 function normalizeMovementPair(value) {
   const next = (value || "")
     .toUpperCase()
@@ -505,7 +459,7 @@ function normalizeMovementSelection(value, kind) {
 }
 
 async function detectVolumeRequiresDirectionChoice(file, fileName) {
-  if (movementFromFilename(fileName)) return false;
+  if (movementFromMcFilename(fileName)) return false;
   try {
     const head = await file.slice(0, 65536).text();
     const lines = head
@@ -555,13 +509,7 @@ export async function detectMetrocountKind(file) {
       .map((l) => l.trim())
       .filter(Boolean)
       .slice(0, 20);
-    if (!lines.length) return "unknown";
-    if (lines.some((l) => l.startsWith("*BEGIN"))) return "class";
-    if (lines.some((l) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(l))) return "class";
-    if (isTwoTubeVolumeContent(lines)) return "volume";
-    const text = lines.join("\n").toLowerCase();
-    if (text.includes("event list report") || text.includes("column legend:")) return "volume";
-    return "unknown";
+    return detectMetrocountKindFromLines(lines);
   } catch {
     return "unknown";
   }
@@ -607,7 +555,7 @@ export function computeMetrocountPlan(fileItems, prevalidationFiles = []) {
     seen.add(key);
     const prevalidationRow = prevalidationByName.get(fileName.toLowerCase());
     const predictedKind = prevalidationRow?.kind || item.mcKind || "unknown";
-    const fileMovement = movementFromFilename(fileName);
+    const fileMovement = movementFromMcFilename(fileName);
     const requiresDirectionChoice =
       predictedKind === "volume" &&
       (Boolean(item.mcRequiresDirectionChoice) || Boolean(prevalidationRow?.requires_direction_choice));
@@ -735,7 +683,7 @@ export async function appendMetrocountItems(
     if (seenKeys.has(key) || seenInBatch.has(key)) continue;
     seenInBatch.add(key);
     const mcKind = await detectMetrocountKind(file);
-    const fileMovement = movementFromFilename(file.name);
+    const fileMovement = movementFromMcFilename(file.name);
     const mcRequiresDirectionChoice =
       mcKind === "volume" ? await detectVolumeRequiresDirectionChoice(file, file.name) : false;
     const isFilenameConflict = existingByName.has(nameLower);

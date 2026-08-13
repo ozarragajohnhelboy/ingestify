@@ -174,7 +174,7 @@ export default function McClassHourHeatmap({
       <div className="flex items-center gap-2 mt-3 flex-wrap">
         <span className={`text-[10px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low</span>
         <div className="w-24 h-2.5 rounded-full shrink-0" style={{ background: HEAT_GRADIENT_LEGEND }} />
-        <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High — {heatmap.max.toLocaleString()}</span>
+        <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High — {(heatmap.max ?? 0).toLocaleString()}</span>
         <span className="inline-block w-3 h-3 rounded-sm border-2 border-dashed shrink-0" style={{ background: missingStripeBackground(d), borderColor: missingStyle.border }} />
         <span className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>Missing</span>
         <span className="inline-block w-3 h-3 rounded-sm border-2 border-dashed shrink-0" style={{ background: negativeStripeBackground(d), borderColor: negativeStyle.border }} />

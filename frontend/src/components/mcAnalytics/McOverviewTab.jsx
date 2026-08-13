@@ -29,7 +29,13 @@ export default function McOverviewTab({
         <McHeatmapGrid
           d={d}
           heatmap={heatmap}
-          title="Traffic Pattern — Hour × Day of Week"
+          title={
+            heatmap?.intervalMinutes >= 1440
+              ? "Traffic Pattern — Day of Week"
+              : heatmap?.intervalMinutes >= 60
+                ? "Traffic Pattern — Hour × Day of Week"
+                : "Traffic Pattern — Interval × Day of Week"
+          }
           exportLabel="Hour x Day Heatmap"
         />
       </div>

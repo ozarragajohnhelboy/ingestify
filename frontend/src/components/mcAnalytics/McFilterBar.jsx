@@ -11,31 +11,9 @@ import {
   analyticsFilterActiveCount,
 } from "../analytics/AnalyticsFiltersButton.jsx";
 import { ALL_WEEKDAYS } from "../../lib/analyticsDateFilter.js";
+import { intervalMinutesToPreset } from "../../lib/analyticsIntervalFilter.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
-
-const INTERVAL_PRESETS = [
-  { label: "15m",   value: "15m",  hint: "15 minutes" },
-  { label: "1h",    value: "1h",   hint: "1 hour" },
-  { label: "Daily", value: "24h",  hint: "24 hours / 1 day" },
-];
-
-const DAYS_OF_WEEK = [
-  { label: "M",  value: 1, full: "Monday"    },
-  { label: "T",  value: 2, full: "Tuesday"   },
-  { label: "W",  value: 3, full: "Wednesday" },
-  { label: "Th", value: 4, full: "Thursday"  },
-  { label: "F",  value: 5, full: "Friday"    },
-  { label: "Sa", value: 6, full: "Saturday"  },
-  { label: "Su", value: 0, full: "Sunday"    },
-];
-
-const PEAK_PRESETS = [
-  { label: "AM Peak",  value: "am",   start: 0,  end: 11, hint: "12:00 AM – 11:00 AM" },
-  { label: "PM Peak",  value: "pm",   start: 12, end: 23, hint: "12:00 PM – 11:00 PM" },
-  { label: "Midday",   value: "mid",  start: 10, end: 14, hint: "10:00 AM – 2:00 PM"  },
-  { label: "Full Day", value: "full", start: 0,  end: 23, hint: "All hours"            },
-];
 
 const EXPORT_FORMATS = [
   { value: "csv",  label: "CSV"  },
@@ -279,16 +257,8 @@ export default function McFilterBar({
   const [intDateStart, setIntDateStart] = useState("");
   const [intDateEnd,   setIntDateEnd]   = useState("");
 
-  const dateRangeStart    = extDateStart    ?? intDateStart;
   const setDateRangeStart = extSetDateStart ?? setIntDateStart;
-  const dateRangeEnd      = extDateEnd      ?? intDateEnd;
   const setDateRangeEnd   = extSetDateEnd   ?? setIntDateEnd;
-
-  // ── Local UI state ──────────────────────────────────────────────────────────
-  const [isCustomInterval,   setIsCustomInterval]   = useState(false);
-  const [customIntervalVal,  setCustomIntervalVal]  = useState(10);
-  const [customIntervalUnit, setCustomIntervalUnit] = useState("min");
-  const [showCustomHourRange, setShowCustomHourRange] = useState(false);
 
   // ── Feature-flag: resolve allowed formats ───────────────────────────────────
   const exportFormats = MC_ANALYTICS_EXPORT_FORMATS === "csvonly"
@@ -371,66 +341,13 @@ export default function McFilterBar({
   })();
 
   // ── Active filter count badge (Date + Day of Week only, matches BT/TRJ) ──
-  const activeFilterCount = analyticsFilterActiveCount(dateFilter, selectedDays, availableDates);
-
-  // ── Interval helpers ────────────────────────────────────────────────────────
-  const intervalPresetMinutes = {
-    "15m": 15, "1h": 60, "24h": 1440,
-  };
-  // Min depends on native file interval; hour unit uses hours (e.g. 60min → min 1hr).
-  const customIntervalMinMinutes = Math.max(1, minIntervalMinutes);
-  const customIntervalMinValue = customIntervalUnit === "hr"
-    ? Math.max(1, Math.ceil(customIntervalMinMinutes / 60))
-    : customIntervalMinMinutes;
-  const customIntervalMaxValue = customIntervalUnit === "hr" ? 24 : 1440;
-  const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
-    const mins = intervalPresetMinutes[opt.value] ?? 0;
-    return mins >= minIntervalMinutes;
-  });
-  const currentInterval = isCustomInterval ? "custom" : timeInterval;
-
-  // ── Handlers ───────────────────────────────────────────────────────────────
-  const toggleDay = (dayValue) => {
-    if (!setSelectedDays) return;
-    setSelectedDays(
-      selectedDays.includes(dayValue)
-        ? selectedDays.filter((v) => v !== dayValue)
-        : [...selectedDays, dayValue],
-    );
-  };
-
-  const applyPeak = (preset) => {
-    setHourRange({ start: preset.start, end: preset.end });
-    setShowCustomHourRange(false);
-  };
-
-  const isPresetHourRange = PEAK_PRESETS.some(
-    (p) => p.start === hourRange.start && p.end === hourRange.end,
+  const activeFilterCount = analyticsFilterActiveCount(
+    dateFilter,
+    selectedDays,
+    availableDates,
+    timeInterval,
+    minIntervalMinutes,
   );
-
-  const handleSelectInterval = (val) => {
-    setIsCustomInterval(false);
-    setTimeInterval?.(val);
-  };
-
-  const handleCustomIntervalUnitChange = (nextUnit) => {
-    const currentMins = customIntervalUnit === "hr"
-      ? customIntervalVal * 60
-      : customIntervalVal;
-    if (nextUnit === "hr") {
-      const minHr = Math.max(1, Math.ceil(customIntervalMinMinutes / 60));
-      setCustomIntervalVal(Math.max(minHr, Math.round(currentMins / 60) || minHr));
-    } else {
-      setCustomIntervalVal(Math.max(customIntervalMinMinutes, currentMins || customIntervalMinMinutes));
-    }
-    setCustomIntervalUnit(nextUnit);
-  };
-
-  const applyCustomInterval = () => {
-    const rawMins = customIntervalUnit === "hr" ? customIntervalVal * 60 : customIntervalVal;
-    const mins = Math.max(customIntervalMinMinutes, rawMins);
-    setTimeInterval?.(`custom:${mins}`);
-  };
 
   const handleExport = async () => {
     setExportLoading(true);
@@ -734,13 +651,6 @@ export default function McFilterBar({
     }
   };
 
-  // ── Chip classes ────────────────────────────────────────────────────────────
-  const chipOn  = "text-[10px] font-mono font-semibold px-2 py-0.5 rounded border transition-all bg-blue-600 border-blue-500 text-white";
-  const chipOff = `text-[10px] font-mono font-semibold px-2 py-0.5 rounded border transition-all ${
-    d ? "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-100 hover:border-slate-500"
-      : "bg-white border-slate-300 text-slate-500 hover:text-slate-800 hover:border-slate-400"
-  }`;
-
   // ── Separator ───────────────────────────────────────────────────────────────
   const Sep = () => (
     <div className={`w-px h-7 self-center shrink-0 ${d ? "bg-slate-700" : "bg-slate-200"}`} />
@@ -811,68 +721,6 @@ export default function McFilterBar({
               </select>
             </div>
           ) : null}
-
-          <Sep />
-
-          {/* ── Interval presets ── */}
-          <div className="flex flex-col gap-0.5 min-w-0">
-            <span className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Interval</span>
-            <div className="flex items-center gap-0.5 flex-wrap">
-              {allowedIntervalPresets.map((opt) => (
-                <button
-                  key={opt.value}
-                  onClick={() => handleSelectInterval(opt.value)}
-                  title={opt.hint}
-                  className={currentInterval === opt.value ? chipOn : chipOff}
-                >
-                  {opt.label}
-                </button>
-              ))}
-              <button
-                onClick={() => setIsCustomInterval((v) => !v)}
-                title="Custom interval"
-                className={`${isCustomInterval ? chipOn : chipOff} !px-2.5`}
-              >
-                ✏ Custom
-              </button>
-            </div>
-          </div>
-
-          {/* ── Custom interval inline input ── */}
-          {isCustomInterval && (
-            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
-              d ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
-            }`}>
-              <input
-                type="number"
-                min={customIntervalMinValue}
-                max={customIntervalMaxValue}
-                value={Math.max(customIntervalVal, customIntervalMinValue)}
-                onChange={(e) => setCustomIntervalVal(
-                  Math.max(customIntervalMinValue, Number(e.target.value) || customIntervalMinValue),
-                )}
-                className={`w-10 text-[11px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
-                  d ? "text-slate-100" : "text-slate-800"
-                }`}
-              />
-              <select
-                value={customIntervalUnit}
-                onChange={(e) => handleCustomIntervalUnitChange(e.target.value)}
-                className={`text-[10px] bg-transparent border-0 outline-none font-semibold cursor-pointer ${
-                  d ? "text-slate-300" : "text-slate-600"
-                }`}
-              >
-                <option value="min">min</option>
-                <option value="hr">hr</option>
-              </select>
-              <button
-                onClick={applyCustomInterval}
-                className="text-[10px] px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold transition-colors"
-              >
-                Apply
-              </button>
-            </div>
-          )}
 
           <Sep />
 
@@ -964,6 +812,7 @@ export default function McFilterBar({
               setHourRange({ start: 0, end: 23 });
               setDateRangeStart?.("");
               setDateRangeEnd?.("");
+              setTimeInterval?.(intervalMinutesToPreset(minIntervalMinutes));
             }}
           >
             <AnalyticsDateAndDayFilters
@@ -973,6 +822,9 @@ export default function McFilterBar({
               onDateChange={setDateFilter}
               selectedDays={selectedDays}
               onDaysChange={setSelectedDays}
+              timeInterval={timeInterval}
+              onTimeIntervalChange={setTimeInterval}
+              minIntervalMinutes={minIntervalMinutes}
             />
           </AnalyticsFiltersMenu>
 

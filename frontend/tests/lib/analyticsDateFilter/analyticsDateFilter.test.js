@@ -11,9 +11,14 @@ import {
   filterRowsByAnalyticsFilters,
   filterRowsByDateFilter,
   formatAnalyticsDateLabel,
+  formatSpeedStat,
   intervalDateKey,
   isAllWeekdays,
+  pruneSelectedWeekdays,
+  toggleAnalyticsWeekday,
+  weekdayFromBtLabel,
   weekdayFromDateKey,
+  weekdayFromIso,
 } from "../../../src/lib/analyticsDateFilter.js";
 
 describe("analyticsDateFilter", () => {
@@ -76,6 +81,8 @@ describe("analyticsDateFilter", () => {
     ];
     expect(clampBtDateScopedRange(null, null, entries)).toEqual({ start: 4, end: 8 });
     expect(clampBtDateScopedRange(5, 7, entries)).toEqual({ start: 5, end: 7 });
+    expect(clampBtDateScopedRange(9, 9, entries)).toEqual({ start: 4, end: 8 });
+    expect(clampBtDateScopedRange(0, 1, [])).toEqual({ start: 0, end: 0 });
   });
 
   it("computes weighted speed percentiles", () => {
@@ -97,6 +104,10 @@ describe("analyticsDateFilter", () => {
     expect(stats.valueAt(100)).toBe(30);
     expect(stats.valueAt(-1)).toBeNull();
     expect(stats.valueAt(101)).toBeNull();
+    expect(computeSpeedPercentilesFromRows([]).sampleSize).toBe(0);
+    expect(computeSpeedPercentilesFromRows([]).valueAt(50)).toBeNull();
+    expect(formatSpeedStat(27.125)).toBe("27.13");
+    expect(formatSpeedStat(null)).toBe("—");
   });
 
   it("derives available weekdays from date keys", () => {
@@ -109,6 +120,64 @@ describe("analyticsDateFilter", () => {
 
   it("formats analytics date labels", () => {
     expect(formatAnalyticsDateLabel("2024-03-15")).toMatch(/Mar/);
+    expect(formatAnalyticsDateLabel("all")).toBe("All dates");
     expect(intervalDateKey("2024-03-15T07:00:00")).toBe("2024-03-15");
+    expect(intervalDateKey("")).toBeNull();
+    expect(filterRowsByDateFilter([{ interval_start: "2024-03-15T07:00:00" }], "all")).toHaveLength(1);
+  });
+
+  it("maps weekdays from ISO and BT labels and toggles day chips", () => {
+    expect(weekdayFromIso("2024-03-15T07:00:00")).toBe(5);
+    expect(weekdayFromBtLabel("03/16/2024 07:00")).toBe(6);
+    expect(weekdayFromDateKey("nope")).toBeNull();
+    expect(isAllWeekdays([1, 2, 3])).toBe(false);
+    expect(toggleAnalyticsWeekday([1, 2, 3], 4).sort()).toEqual([1, 2, 3, 4]);
+    expect(toggleAnalyticsWeekday([1, 2, 3], 2)).toEqual([1, 3]);
+    expect(toggleAnalyticsWeekday([5], 5)).toEqual([5]);
+    expect(toggleAnalyticsWeekday([], 1)).toEqual([1]);
+    expect(toggleAnalyticsWeekday(null, 1)).not.toContain(1);
+    expect(filterRowsByAnalyticsFilters([{ interval_start: "nope" }], "all", [5])).toHaveLength(0);
+    expect(filterRowsByAnalyticsFilters([{ interval_start: "2024-03-15T07:00:00" }], "2024-03-16", [5])).toHaveLength(0);
+    expect(filterBtIntervalsByAnalyticsFilters(["bad-label"], "all", [5])).toEqual([]);
+  });
+
+  it("skips invalid speed samples and empty row collections", () => {
+    expect(availableDatesFromBtIntervals(null)).toEqual([]);
+    expect(availableDatesFromRows(null)).toEqual([]);
+    expect(availableDatesFromRows([{ interval_start: "not-a-date" }])).toEqual([]);
+    expect(filterRowsByDateFilter(null, "all")).toEqual([]);
+    expect(filterBtIntervalsByDate(null, "all")).toEqual([]);
+    expect(btIntervalDateKey("03/15/2024")).toBeNull();
+    expect(btIntervalDateKey("03-15-2024 07:00")).toBeNull();
+    expect(weekdayFromIso(null)).toBeNull();
+    expect(weekdayFromBtLabel("bad")).toBeNull();
+    expect(availableWeekdaysFromDateKeys(null).size).toBe(0);
+    expect(formatAnalyticsDateLabel("")).toBe("All dates");
+    expect(formatSpeedStat(Number.NaN)).toBe("—");
+    expect(formatSpeedStat(10)).toBe("10");
+
+    const stats = computeSpeedPercentilesFromRows([
+      { speed_value: "fast", count_value: 4 },
+      { speed_value: 20, count_value: 0 },
+      { speed_value: 40, count_value: 2 },
+    ]);
+    expect(stats.sampleSize).toBe(2);
+    expect(stats.valueAt("50")).toBe(40);
+    expect(stats.valueAt(Number.NaN)).toBeNull();
+    expect(filterRowsByAnalyticsFilters(null, "all")).toEqual([]);
+    expect(filterBtIntervalsByAnalyticsFilters(null, "all")).toEqual([]);
+  });
+
+  it("does not clear day-of-week selection when no dates are known yet", () => {
+    const allDays = [0, 1, 2, 3, 4, 5, 6];
+    expect(pruneSelectedWeekdays(allDays, new Set())).toBe(allDays);
+    expect(pruneSelectedWeekdays(allDays, [])).toBe(allDays);
+    expect(pruneSelectedWeekdays(allDays, new Set([1]))).toEqual([1]);
+    expect(pruneSelectedWeekdays([], new Set([1]))).toEqual([]);
+    expect(pruneSelectedWeekdays(null, new Set([1]))).toEqual([1]);
+    expect(availableDatesFromRows([
+      { interval_start: "2025-11-17T06:00:00.000Z" },
+      { interval_start: "2025-11-17T07:00:00.000Z" },
+    ])).toEqual(["2025-11-17"]);
   });
 });

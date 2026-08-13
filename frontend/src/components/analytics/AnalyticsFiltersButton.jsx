@@ -1,12 +1,24 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_DAYS_OF_WEEK,
   ALL_WEEKDAYS,
   availableWeekdaysFromDateKeys,
   formatAnalyticsDateLabel,
   isAllWeekdays,
+  pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
 } from "../../lib/analyticsDateFilter.js";
+import {
+  allowedIntervalPresets,
+  clampCustomIntervalMinutes,
+  intervalFilterActive,
+  intervalFilterBadge,
+  intervalMinutesToPreset,
+  isCustomIntervalValue,
+  MAX_CUSTOM_INTERVAL_MINUTES,
+  parseIntervalMinutes,
+  sanitizeCustomIntervalInput,
+} from "../../lib/analyticsIntervalFilter.js";
 
 export function AnalyticsFilterSection({ d, title, badge, children, compact = false }) {
   if (compact) {
@@ -114,7 +126,7 @@ export function AnalyticsFiltersMenu({
       />
       {open ? (
         <div
-          className={`absolute right-0 top-full mt-1.5 z-30 w-72 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
+          className={`absolute right-0 top-full mt-1.5 z-30 w-80 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
             d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"
           }`}
         >
@@ -281,7 +293,152 @@ export function AnalyticsDayOfWeekFilterField({
   );
 }
 
-/** Shared Date + Day-of-week fields used by BT, TRJ, and MetroCount. */
+export function AnalyticsIntervalFilterField({
+  value = "15m",
+  onChange,
+  minIntervalMinutes = 15,
+  d = false,
+  compact = true,
+}) {
+  const minMinutes = Math.max(1, Number(minIntervalMinutes) || 15);
+  const presets = allowedIntervalPresets(minMinutes);
+  const customSelected = isCustomIntervalValue(value);
+  const [customOpen, setCustomOpen] = useState(customSelected);
+  const [customUnit, setCustomUnit] = useState("min");
+  const [customVal, setCustomVal] = useState(minMinutes);
+
+  useEffect(() => {
+    if (!customSelected) return;
+    const mins = Math.max(minMinutes, parseIntervalMinutes(value, minMinutes));
+    if (mins >= 60 && mins % 60 === 0) {
+      setCustomUnit("hr");
+      setCustomVal(mins / 60);
+    } else {
+      setCustomUnit("min");
+      setCustomVal(mins);
+    }
+    setCustomOpen(true);
+  }, [customSelected, value, minMinutes]);
+
+  const customMinValue = customUnit === "hr"
+    ? Math.max(1, Math.ceil(minMinutes / 60))
+    : minMinutes;
+  const customMaxValue = customUnit === "hr" ? 24 : MAX_CUSTOM_INTERVAL_MINUTES;
+  const customValEmpty = customVal === "" || customVal == null;
+  const customValNumber = customValEmpty ? NaN : Number(customVal);
+  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber);
+  const showCustom = customSelected || customOpen;
+  const badge = intervalFilterBadge(value, minMinutes);
+
+  const selectPreset = (preset) => {
+    setCustomOpen(false);
+    onChange?.(preset);
+  };
+
+  const handleCustomValChange = (raw) => {
+    const next = sanitizeCustomIntervalInput(raw, { max: customMaxValue });
+    if (next === null) return;
+    setCustomVal(next);
+  };
+
+  const handleUnitChange = (nextUnit) => {
+    if (customValEmpty) {
+      setCustomUnit(nextUnit);
+      return;
+    }
+    const currentMins = customUnit === "hr" ? customValNumber * 60 : customValNumber;
+    if (nextUnit === "hr") {
+      const hours = Math.round(currentMins / 60) || 1;
+      setCustomVal(Math.min(24, Math.max(1, hours)));
+    } else {
+      setCustomVal(clampCustomIntervalMinutes(currentMins || minMinutes, 1));
+    }
+    setCustomUnit(nextUnit);
+  };
+
+  const applyCustom = () => {
+    if (customApplyDisabled) return;
+    const rawMins = customUnit === "hr" ? customValNumber * 60 : customValNumber;
+    const mins = clampCustomIntervalMinutes(rawMins, minMinutes);
+    onChange?.(intervalMinutesToPreset(mins));
+  };
+
+  const chipOn = "text-[9px] flex-1 min-w-[2.5rem] py-1 rounded-md border font-bold transition-all bg-blue-600 border-blue-500 text-white";
+  const chipOff = `text-[9px] flex-1 min-w-[2.5rem] py-1 rounded-md border font-bold transition-all ${
+    d ? "border-slate-700 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"
+  }`;
+
+  return (
+    <AnalyticsFilterSection d={d} title="Interval" badge={badge} compact={compact}>
+      <div className="flex gap-1 flex-wrap">
+        {presets.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            title={opt.hint}
+            onClick={() => selectPreset(opt.value)}
+            className={!showCustom && value === opt.value ? chipOn : chipOff}
+          >
+            {opt.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          title="Custom interval"
+          onClick={() => setCustomOpen((open) => !open)}
+          className={customSelected || customOpen ? chipOn : chipOff}
+        >
+          Custom
+        </button>
+      </div>
+      {showCustom ? (
+        <div className={`mt-1.5 flex items-center gap-1.5 px-2 py-1 rounded-md border ${
+          d ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
+        }`}>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            min={customMinValue}
+            max={customMaxValue}
+            value={customValEmpty ? "" : String(customVal)}
+            onChange={(e) => handleCustomValChange(e.target.value)}
+            className={`w-12 text-[10px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
+              d ? "text-slate-100" : "text-slate-800"
+            }`}
+            aria-label="Custom interval"
+          />
+          <select
+            value={customUnit}
+            onChange={(e) => handleUnitChange(e.target.value)}
+            className={`text-[10px] bg-transparent border-0 outline-none font-semibold cursor-pointer ${
+              d ? "text-slate-300" : "text-slate-600"
+            }`}
+          >
+            <option value="min">min</option>
+            <option value="hr">hr</option>
+          </select>
+          <button
+            type="button"
+            disabled={customApplyDisabled}
+            onClick={applyCustom}
+            className={`text-[10px] px-2 py-0.5 rounded font-bold transition-colors ${
+              customApplyDisabled
+                ? d
+                  ? "bg-slate-700 text-slate-500 cursor-not-allowed"
+                  : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                : "bg-blue-600 hover:bg-blue-500 text-white"
+            }`}
+          >
+            Apply
+          </button>
+        </div>
+      ) : null}
+    </AnalyticsFilterSection>
+  );
+}
+
+/** Shared Date + Day-of-week + Interval fields used by BT, TRJ, and MetroCount. */
 export function AnalyticsDateAndDayFilters({
   d,
   availableDates = [],
@@ -289,6 +446,9 @@ export function AnalyticsDateAndDayFilters({
   onDateChange,
   selectedDays = ALL_WEEKDAYS,
   onDaysChange,
+  timeInterval = null,
+  onTimeIntervalChange,
+  minIntervalMinutes = 15,
 }) {
   const availableWeekdays = useMemo(
     () => availableWeekdaysFromDateKeys(availableDates),
@@ -297,12 +457,21 @@ export function AnalyticsDateAndDayFilters({
 
   useEffect(() => {
     if (!onDaysChange) return;
-    const next = (selectedDays || []).filter((day) => availableWeekdays.has(day));
-    if (next.length !== (selectedDays || []).length) onDaysChange(next);
+    const next = pruneSelectedWeekdays(selectedDays, availableWeekdays);
+    if (next !== selectedDays) onDaysChange(next);
   }, [availableWeekdays, selectedDays, onDaysChange]);
 
   return (
     <>
+      {onTimeIntervalChange ? (
+        <AnalyticsIntervalFilterField
+          value={timeInterval ?? intervalMinutesToPreset(minIntervalMinutes)}
+          onChange={onTimeIntervalChange}
+          minIntervalMinutes={minIntervalMinutes}
+          d={d}
+          compact
+        />
+      ) : null}
       <AnalyticsDateFilterField
         availableDates={availableDates}
         value={dateFilter}
@@ -321,7 +490,13 @@ export function AnalyticsDateAndDayFilters({
   );
 }
 
-export function analyticsFilterActiveCount(dateFilter, selectedDays, availableDates = null) {
+export function analyticsFilterActiveCount(
+  dateFilter,
+  selectedDays,
+  availableDates = null,
+  timeInterval = null,
+  minIntervalMinutes = 15,
+) {
   const available = availableDates == null
     ? null
     : availableWeekdaysFromDateKeys(availableDates);
@@ -337,5 +512,6 @@ export function analyticsFilterActiveCount(dateFilter, selectedDays, availableDa
   return [
     dateFilter !== "all",
     daysFiltered,
+    intervalFilterActive(timeInterval, minIntervalMinutes),
   ].filter(Boolean).length;
 }

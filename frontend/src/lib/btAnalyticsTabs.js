@@ -19,7 +19,7 @@ export function buildBtAnalyticsVisualTabs({
   if (dataVisualEnabled) {
     tabs.push(
       { id: BT_ANALYTICS_VISUAL.HEATMAP, label: "Heat Map" },
-      { id: BT_ANALYTICS_VISUAL.PEAK, label: "Peak Times by Stat" },
+      { id: BT_ANALYTICS_VISUAL.PEAK, label: "Peak Hours" },
       { id: BT_ANALYTICS_VISUAL.LINE, label: "Line Graph" },
     );
   }
@@ -40,7 +40,8 @@ export function defaultBtAnalyticsVisualTab({ dataVisualEnabled = true } = {}) {
 
 /** Top-level BT post-upload tabs (File Results + Analytics). */
 export function buildBtResultTabs({ showAnalytics = false } = {}) {
-  const tabs = [{ id: "results", label: "File Results" }];
-  if (showAnalytics) tabs.push({ id: "analytics", label: "Analytics" });
-  return tabs;
+  return [
+    { id: "results", label: "File Results" },
+    { id: "analytics", label: "Analytics", disabled: !showAnalytics },
+  ];
 }

@@ -8,6 +8,7 @@ source =
     app/services/vehicle_type_lookup
     app/services/interval_time
     app/bt/bt_movement_columns
+    app/bt/bt_upload_validate
     app/metrocount/mc_parse
     app/ingest/readers/excel_sheets
     app/ingest/extractors/adapters/cod_gap_study
@@ -15,6 +16,7 @@ source =
     app/deliverable/prn_movement
     app/count_data/transformers
     app/ingest/numeric
+    app/ingest/upload_safety
     app/ingest/loaders/star_schema
 
 [report]
@@ -30,6 +32,7 @@ include =
     app/services/vehicle_type_lookup.py
     app/services/interval_time.py
     app/bt/bt_movement_columns.py
+    app/bt/bt_upload_validate.py
     app/metrocount/mc_parse.py
     app/ingest/readers/excel_sheets.py
     app/ingest/extractors/adapters/cod_gap_study.py
@@ -37,4 +40,5 @@ include =
     app/deliverable/prn_movement.py
     app/count_data/transformers.py
     app/ingest/numeric.py
+    app/ingest/upload_safety.py
     app/ingest/loaders/star_schema.py

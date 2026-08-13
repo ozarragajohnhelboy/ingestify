@@ -26,28 +26,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
 
   useEffect(() => {
     setHoverRange(null);
-    if (!model?.focusBlockKey) {
-      setPinnedRange(null);
-      return;
-    }
-    const blk = model.blocks.find((b) => b.key === model.focusBlockKey && b.covered);
-    if (!blk) {
-      setPinnedRange(null);
-      return;
-    }
-    setPinnedRange({
-      key: blk.key,
-      primaryStart: blk.start,
-      primaryEnd: blk.end,
-      peakStart: blk.fixedWindow
-        ? blk.start
-        : (blk.key.endsWith("Peak") ? blk.peakStartMinutes : null),
-      peakEnd: blk.fixedWindow
-        ? blk.end
-        : (blk.key.endsWith("Peak") && blk.peakStartMinutes != null
-          ? blk.peakStartMinutes + (model.windowSlots * model.intervalMinutes)
-          : null),
-    });
+    setPinnedRange(null);
   }, [model]);
 
   if (!model?.hasIntervals) {

@@ -47,6 +47,11 @@ import {
   clampBtDateScopedRange,
   filterBtIntervalsByAnalyticsFilters,
 } from "../lib/analyticsDateFilter.js";
+import {
+  aggregateBtVisualFile,
+  intervalMinutesToPreset,
+  parseIntervalMinutes,
+} from "../lib/analyticsIntervalFilter.js";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -1010,6 +1015,7 @@ export function BtDataVisualPanel({
   const [dateFilter, setDateFilter] = useState("all");
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [timeInterval, setTimeInterval] = useState("15m");
   const [peakPeriod, setPeakPeriod] = useState("AM");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
@@ -1032,6 +1038,7 @@ export function BtDataVisualPanel({
     setToIdx(null);
     setDateFilter("all");
     setSelectedDays(ALL_WEEKDAYS);
+    setTimeInterval("15m");
     setFiltersOpen(false);
     setPeakPeriod("AM");
     setSidebarOpen(true);
@@ -1056,6 +1063,7 @@ export function BtDataVisualPanel({
     setToIdx(null);
     setDateFilter("all");
     setSelectedDays(ALL_WEEKDAYS);
+    setTimeInterval("15m");
   }, []);
 
   const toggleSidebar = useCallback(() => {
@@ -1100,9 +1108,18 @@ export function BtDataVisualPanel({
   useEffect(() => {
     setFromIdx(null);
     setToIdx(null);
-  }, [selectedFile, selectedMovement, dateFilter, selectedDays]);
+  }, [selectedFile, selectedMovement, dateFilter, selectedDays, timeInterval]);
 
   const file = files[selectedFile] ?? null;
+  const nativeIntervalMinutes = Math.max(1, Number(file?.interval_minutes) || 15);
+  const intervalMinutes = Math.max(
+    parseIntervalMinutes(timeInterval, nativeIntervalMinutes),
+    nativeIntervalMinutes,
+  );
+  const displayFile = useMemo(
+    () => aggregateBtVisualFile(file, intervalMinutes),
+    [file, intervalMinutes],
+  );
   const movements = file?.movements || [];
   const movementGroups = useMemo(() => groupMovementsNsew(movements), [movements]);
   const orderedMovements = movementGroups.ordered;
@@ -1128,8 +1145,8 @@ export function BtDataVisualPanel({
       : orderedMovements[0] ?? null;
   const showAllDirections = activeMovement === ALL_DIRECTIONS;
 
-  const series = !showAllDirections && activeMovement ? file?.series?.[activeMovement] : null;
-  const allIntervals = file?.intervals || [];
+  const series = !showAllDirections && activeMovement ? displayFile?.series?.[activeMovement] : null;
+  const allIntervals = displayFile?.intervals || [];
   const availableDates = useMemo(
     () => availableDatesFromBtIntervals(allIntervals),
     [allIntervals],
@@ -1147,13 +1164,13 @@ export function BtDataVisualPanel({
 
   const allValues = series?.values || [];
   const multiSeries = useMemo(() => {
-    if (!showAllDirections || !file?.series) return [];
+    if (!showAllDirections || !displayFile?.series) return [];
     return orderedMovements.map((code) => ({
       key: code,
       label: code,
-      values: file.series?.[code]?.values || [],
+      values: displayFile.series?.[code]?.values || [],
     }));
-  }, [showAllDirections, file, orderedMovements]);
+  }, [showAllDirections, displayFile, orderedMovements]);
 
   // Apply date + time-range filter (heatmap + title); line chart uses full series + brush range.
   const { start: fStart, end: fEnd } = clampBtDateScopedRange(fromIdx, toIdx, dateEntries);
@@ -1195,9 +1212,11 @@ export function BtDataVisualPanel({
       dateEntries.map(({ label, index: i }) => ({
         value: i,
         label: formatIntervalTime(label),
-        nonstandard: Boolean(file?.nonstandard_time?.[i]),
+        nonstandard: intervalMinutes <= nativeIntervalMinutes
+          ? Boolean(file?.nonstandard_time?.[i])
+          : false,
       })),
-    [dateEntries, file?.nonstandard_time]
+    [dateEntries, file?.nonstandard_time, intervalMinutes, nativeIntervalMinutes]
   );
 
   // From can never be the last interval; To only lists times after From, so the
@@ -1229,13 +1248,19 @@ export function BtDataVisualPanel({
 
   const peakStatsTable = useMemo(() => {
     if (!file || visualType !== "peak") return null;
-    return buildPeakStatsTable(file, peakPeriod, dateFilter, selectedDays);
-  }, [file, visualType, peakPeriod, dateFilter, selectedDays]);
+    return buildPeakStatsTable(displayFile, peakPeriod, dateFilter, selectedDays);
+  }, [displayFile, visualType, peakPeriod, dateFilter, selectedDays]);
 
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
-  const intervalLabel = formatIntervalGranularityLabel(file?.interval_minutes || 15);
-  const activeFilterCount = analyticsFilterActiveCount(dateFilter, selectedDays, availableDates);
+  const intervalLabel = formatIntervalGranularityLabel(intervalMinutes);
+  const activeFilterCount = analyticsFilterActiveCount(
+    dateFilter,
+    selectedDays,
+    availableDates,
+    timeInterval,
+    nativeIntervalMinutes,
+  );
 
   const hasFiles = !loading && !error && files.length > 0;
   const showChartWorkspace = !isQualityView && dataVisualEnabled;
@@ -1262,6 +1287,7 @@ export function BtDataVisualPanel({
             onReset={() => {
               setDateFilter("all");
               setSelectedDays(ALL_WEEKDAYS);
+              setTimeInterval(intervalMinutesToPreset(nativeIntervalMinutes));
             }}
           >
             <AnalyticsDateAndDayFilters
@@ -1271,6 +1297,9 @@ export function BtDataVisualPanel({
               onDateChange={setDateFilter}
               selectedDays={selectedDays}
               onDaysChange={setSelectedDays}
+              timeInterval={timeInterval}
+              onTimeIntervalChange={setTimeInterval}
+              minIntervalMinutes={nativeIntervalMinutes}
             />
           </AnalyticsFiltersMenu>
           <BtCsvExportControl
@@ -1312,16 +1341,18 @@ export function BtDataVisualPanel({
               {dbValidationLoading ? "Checking…" : "Recheck"}
             </button>
           )}
-          <button
-            onClick={onClose}
-            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-              d
-                ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
-                : "border-slate-300 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            Close
-          </button>
+          {typeof onClose === "function" ? (
+            <button
+              onClick={onClose}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                d
+                  ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
+                  : "border-slate-300 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Close
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -1573,7 +1604,7 @@ export function BtDataVisualPanel({
               <HeatMapGrid
                 intervals={intervals}
                 movements={orderedMovements}
-                series={file?.series}
+                series={displayFile?.series}
                 intervalStartIndex={fStart}
                 theme={theme}
                 d={d}
@@ -1595,7 +1626,7 @@ export function BtDataVisualPanel({
                 d={d}
               />
               <BtPeakHoursPanel
-                file={file}
+                file={displayFile}
                 periodId={peakPeriod}
                 theme={theme}
                 d={d}

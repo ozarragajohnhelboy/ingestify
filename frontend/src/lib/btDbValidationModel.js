@@ -2,8 +2,8 @@
 export const BT_ISSUE_SECTIONS = [
   {
     key: "empty_cells",
-    label: "Empty count cells",
-    detail: (item) => `${linePrefix(item)}${item.time} · ${item.column}`,
+    label: "Empty or missing count values",
+    detail: (item) => `${linePrefix(item)}${item.time || item.interval} · ${item.column}`,
   },
   {
     key: "decimal_count_cells",
@@ -75,11 +75,6 @@ export const BT_ISSUE_SECTIONS = [
         : `${linePrefix(item)}Blank column header (counts not plotted)`,
   },
   {
-    key: "null_count_values",
-    label: "Null count values in database",
-    detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,
-  },
-  {
     key: "validation_incomplete",
     label: "Validation could not run",
     detail: (item) => item.detail || "Could not read source cell metadata from the database.",
@@ -104,7 +99,6 @@ export const BT_CATEGORY_COLORS = {
   nonstandard_time_format: { light: "#ca8a04", dark: "#facc15" },
   duplicate_column_headers: { light: "#7c3aed", dark: "#a78bfa" },
   blank_column_headers: { light: "#9333ea", dark: "#c084fc" },
-  null_count_values: { light: "#64748b", dark: "#94a3b8" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
   not_plotted_to_db: { light: "#dc2626", dark: "#f87171" },
 };
@@ -115,12 +109,46 @@ function linePrefix(item) {
   return `Line ${line} · `;
 }
 
+function issueCellKey(item) {
+  const time = String(item?.time || item?.interval || "").trim();
+  const column = String(item?.column || "").trim().toUpperCase();
+  return `${time}::${column}`;
+}
+
+/** Empty CSV cells are stored as NULL — fold the DB-null duplicate into empty_cells. */
+export function foldNullCountsIntoEmptyCells(issues = {}) {
+  const empty = [...(issues.empty_cells || [])];
+  const covered = new Set();
+  for (const item of [
+    ...empty,
+    ...(issues.decimal_count_cells || []),
+    ...(issues.invalid_numeric_cells || []),
+  ]) {
+    covered.add(issueCellKey(item));
+  }
+  for (const item of issues.null_count_values || []) {
+    const key = issueCellKey(item);
+    if (covered.has(key)) continue;
+    covered.add(key);
+    empty.push({
+      ...item,
+      time: item.time || item.interval || "",
+      value: item.value ?? "",
+    });
+  }
+  return {
+    ...issues,
+    empty_cells: empty,
+    null_count_values: [],
+  };
+}
+
 function issueToTableRow(fileName, sectionKey, item) {
   const line = item?.line != null && item.line !== "" ? String(item.line) : "—";
   const badgeTone =
     sectionKey === "negative_count_cells"
       ? "warning"
-      : sectionKey === "empty_cells" || sectionKey === "null_count_values"
+      : sectionKey === "empty_cells"
         ? "missing"
         : "default";
 
@@ -177,16 +205,10 @@ function issueToTableRow(fileName, sectionKey, item) {
       detail = item.detail || "File was uploaded but not saved to the database.";
       badge = { label: "Not in DB", tone: "default" };
       break;
-    case "null_count_values":
+    default:
       time = item.time || item.interval || "—";
       column = item.column || "—";
-      detail = item.detail || "Null in DB";
-      badge = { label: "Null", tone: "missing" };
-      break;
-    default:
-      time = item.time || "—";
-      column = item.column || "—";
-      detail = item.value != null ? String(item.value) : sectionKey === "empty_cells" ? "Empty" : "—";
+      detail = item.value != null && item.value !== "" ? String(item.value) : sectionKey === "empty_cells" ? "Empty" : "—";
       if (sectionKey === "negative_count_cells") {
         badge = { label: item.value != null ? String(item.value) : "Negative", tone: "warning" };
       } else if (sectionKey === "decimal_count_cells") {
@@ -203,9 +225,10 @@ function issueToTableRow(fileName, sectionKey, item) {
 }
 
 export function countBtDisplayedIssues(file) {
+  const issues = foldNullCountsIntoEmptyCells(file.issues || {});
   let total = 0;
   for (const section of BT_ISSUE_SECTIONS) {
-    total += (file.issues?.[section.key] || []).length;
+    total += (issues[section.key] || []).length;
   }
   return total;
 }
@@ -300,7 +323,10 @@ export function enrichBtValidationWithPlotFailures(results, plotFailures = []) {
  * Aggregate validate-job-trans API result into MetroCount-style data quality model.
  */
 export function buildBtDataQualityModel(result) {
-  const files = result?.results || [];
+  const files = (result?.results || []).map((file) => ({
+    ...file,
+    issues: foldNullCountsIntoEmptyCells(file.issues || {}),
+  }));
   const filesChecked = result?.files_checked ?? files.length;
   const filesWithIssues = files.filter((f) => countBtDisplayedIssues(f) > 0).length;
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from app.bt.bt_parse import (
     find_blank_column_header_issues,
     find_duplicate_time_rows,
+    find_empty_count_cells,
     find_non_numeric_count_cells,
     find_unknown_count_column_issues,
     find_unparseable_time_rows,
@@ -76,6 +77,47 @@ def invalid_time_format_warnings(file_bytes: bytes) -> list[str]:
     return [
         f"{len(rows)} row(s) have an invalid or missing TIME value and will not be stored "
         f"in the database — {', '.join(samples)}{suffix}."
+    ]
+
+
+def _empty_count_column_summary(cells: list[dict]) -> str:
+    """Compact per-column summary (counts + line span) — no per-cell enumeration."""
+    by_column: dict[str, list[int]] = {}
+    for cell in cells:
+        column = str(cell.get("column") or "").strip() or "(blank)"
+        by_column.setdefault(column, [])
+        line = cell.get("line")
+        if isinstance(line, int):
+            by_column[column].append(line)
+    parts: list[str] = []
+    for column in sorted(by_column):
+        lines = sorted(by_column[column])
+        count = len(lines) if lines else len(by_column[column])
+        if len(lines) >= 2:
+            span = f"lines {lines[0]}-{lines[-1]}"
+        elif len(lines) == 1:
+            span = f"line {lines[0]}"
+        else:
+            span = ""
+        label = f"{column} ({count}" + (f", {span}" if span else "") + ")"
+        parts.append(label)
+    return "; ".join(parts)
+
+
+def empty_count_cell_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about blank/null count cells that will be stored as missing data."""
+    try:
+        cells = find_empty_count_cells(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not cells:
+        return []
+
+    summary = _empty_count_column_summary(cells)
+    detail = f" — {summary}" if summary else ""
+    return [
+        f"{len(cells)} count cell(s) are empty or missing and will be stored as null "
+        f"in the database{detail}."
     ]
 
 
@@ -182,9 +224,10 @@ def unknown_column_warnings(file_bytes: bytes) -> list[str]:
 
 
 def upload_content_warnings(file_bytes: bytes) -> list[str]:
-    """Non-blocking findings for data the plot silently drops."""
+    """Non-blocking findings for data the plot silently drops or stores as null."""
     return [
         *invalid_time_format_warnings(file_bytes),
+        *empty_count_cell_warnings(file_bytes),
         *non_numeric_count_warnings(file_bytes),
         *blank_column_header_warnings(file_bytes),
         *duplicate_time_row_warnings(file_bytes),
@@ -201,8 +244,9 @@ def validate_manual_count_csv_bytes(
     Returns (ok, errors, row_count).
 
     Pre-upload check: corruption (binary, UTF-8, malformed CSV) and required TIME header.
-    Unplottable data (invalid TIME cells, special characters, non-numeric counts) does not
-    block the upload; it is reported separately by upload_content_warnings().
+    Unplottable or missing data (invalid TIME cells, empty counts, special characters,
+    non-numeric counts) does not block the upload; it is reported separately by
+    upload_content_warnings().
     """
     name = Path(object_name).name
     if not name.lower().endswith(".csv"):
