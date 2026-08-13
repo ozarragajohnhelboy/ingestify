@@ -129,12 +129,18 @@ export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
   const active = activePeriodsForRange(fromMin, toMin, availableTimes);
   if (active.includes("WHOLE_DAY")) return "WHOLE_DAY";
   if (active.length === 1) return active[0];
+  const start = Math.min(fromMin, toMin);
+  const end = Math.max(fromMin, toMin);
   let best = active[0];
+  let bestOverlap = -1;
   let bestScore = Infinity;
   for (const key of active) {
     const range = PERIOD_DEFAULTS[key];
+    const overlap = Math.max(0, Math.min(end, range.to) - Math.max(start, range.from));
+    // Prefer the preset the range covers most; break ties by endpoint distance.
     const score = Math.abs(fromMin - range.from) + Math.abs(toMin - range.to);
-    if (score < bestScore) {
+    if (overlap > bestOverlap || (overlap === bestOverlap && score < bestScore)) {
+      bestOverlap = overlap;
       bestScore = score;
       best = key;
     }
