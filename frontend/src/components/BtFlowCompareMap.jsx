@@ -71,20 +71,26 @@ import {
 /** Stable empty list for pins with no user-confirmed zero-volume legs. */
 const EMPTY_CONFIRMED_SIDES = [];
 
-const FLOW_COMPARE_HELP_LINES = [
-  "Select a Location to zoom and auto-place a pin once.",
-  "Click the map to add numbered pins.",
-  "Drag a pin to reposition it on the map.",
-  "Use the yellow person (Street View) for the full street view.",
-  "The blue circle is the data radius — pins outside it won't load data.",
-  "Choose a Period and Flow Type(s) to load traffic data.",
-  "Click a pin to view its TMC details.",
-  "Overlapping pins alternate bounce on hover so you can tell more than one marker is stacked.",
-  "Select two or more pins to use Iterate.",
+const FLOW_COMPARE_MAP_HELP = [
+  "Click the map to add pins; drag a pin to move it.",
+  "Pins outside the blue data radius have no data.",
+  "Set Period and Flow Type in Filters to load traffic.",
+  "Click a pin for details; select pins to use Iterate.",
+  "Switch to Grid view for legged schematics.",
 ];
 
-export function FlowCompareHelp({ theme, d, className = "" }) {
+const FLOW_COMPARE_GRID_HELP = [
+  "Drag to pan; use scroll or +/− to zoom.",
+  "Hover a pin for close view, exact map, and data summary.",
+  "Shaded legs have zero volume — check them if the leg is real.",
+  "Use Arrows / Rotate on the active pin to edit movements.",
+  "Close view focuses one pin; press Esc to exit.",
+];
+
+export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) {
   const [open, setOpen] = useState(false);
+  const lines = viewMode === "map" ? FLOW_COMPARE_MAP_HELP : FLOW_COMPARE_GRID_HELP;
+  const title = viewMode === "map" ? "How to use — Map" : "How to use — Grid view";
 
   return (
     <div
@@ -99,7 +105,7 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
             ? "border-slate-500 text-slate-300 hover:border-slate-400 hover:bg-[#1e3052]"
             : "border-slate-400 text-slate-600 hover:border-slate-500 hover:bg-slate-100"
         }`}
-        aria-label="How to use flow comparison"
+        aria-label={title}
       >
         <span
           className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
@@ -117,9 +123,9 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
             d ? "border-[#1e3052] bg-[#0a1525] text-slate-200" : "border-slate-200 bg-white text-slate-700"
           }`}
         >
-          <p className={`mb-2 text-xs font-bold ${theme.text}`}>How to use</p>
+          <p className={`mb-2 text-xs font-bold ${theme.text}`}>{title}</p>
           <ol className="list-decimal space-y-1.5 pl-4 text-[11px] leading-snug">
-            {FLOW_COMPARE_HELP_LINES.map((line) => (
+            {lines.map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ol>

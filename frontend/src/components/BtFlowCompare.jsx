@@ -1676,7 +1676,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
                     : ""}
             </span>
           ) : null}
-          <FlowCompareHelp theme={theme} d={d} />
+          <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
           <button type="button" onClick={onClose}
             className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
             {isPage ? "Close tab" : "Close"}
