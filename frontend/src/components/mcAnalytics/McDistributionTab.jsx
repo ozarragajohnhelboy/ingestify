@@ -155,6 +155,14 @@ export default function McDistributionTab({
           />
         </div>
       )}
+      {kind === "class" && !(classTypeHourHeatmap?.grid?.length > 0) && (
+        <div className={`${card} p-4`}>
+          <p className={secTitle}>Class Type × Interval</p>
+          <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No class-by-interval counts were found for this file.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

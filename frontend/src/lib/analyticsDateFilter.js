@@ -220,3 +220,17 @@ export function toggleAnalyticsWeekday(selectedDays, dayValue) {
   }
   return [...current, dayValue];
 }
+
+/**
+ * Drop selected weekdays that are not in the file. If no dates are known yet,
+ * keep the current selection so opening Filters cannot wipe class/volume data.
+ */
+export function pruneSelectedWeekdays(selectedDays, availableWeekdays) {
+  const available = availableWeekdays instanceof Set
+    ? availableWeekdays
+    : new Set(availableWeekdays || []);
+  if (available.size === 0) return selectedDays;
+  const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
+  const next = current.filter((day) => available.has(day));
+  return next.length === current.length ? current : next;
+}

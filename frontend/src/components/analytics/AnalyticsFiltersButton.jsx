@@ -5,6 +5,7 @@ import {
   availableWeekdaysFromDateKeys,
   formatAnalyticsDateLabel,
   isAllWeekdays,
+  pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
 } from "../../lib/analyticsDateFilter.js";
 import {
@@ -431,8 +432,8 @@ export function AnalyticsDateAndDayFilters({
 
   useEffect(() => {
     if (!onDaysChange) return;
-    const next = (selectedDays || []).filter((day) => availableWeekdays.has(day));
-    if (next.length !== (selectedDays || []).length) onDaysChange(next);
+    const next = pruneSelectedWeekdays(selectedDays, availableWeekdays);
+    if (next !== selectedDays) onDaysChange(next);
   }, [availableWeekdays, selectedDays, onDaysChange]);
 
   return (

@@ -586,11 +586,12 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const headerBoxClass = stretchCols
     ? `min-w-0 flex-1 ${headerWrapClass.replace(/\bw-\d+\b/g, "").replace(/\bmin-w-\S+/g, "").trim()}`
     : headerWrapClass;
-  // Vertical mode puts time/date on the row axis — give labels room and never ellipsis them.
-  const verticalRowLabelWidth = "w-[7.5rem]";
+  // Vertical mode puts time/date on the row axis. Size to the label, not a
+  // leftover gutter — 6rem fits "8/13 12:15 PM" / "12:00 AM" without clipping.
+  const verticalRowLabelWidth = "w-24";
   const rowLabelClass = isVertical
-    ? `${verticalRowLabelWidth} shrink-0 text-[10px] font-semibold text-right pr-1.5 leading-tight whitespace-nowrap`
-    : `${rowLabelWidthClass} text-[11px] font-semibold text-right pr-1.5`;
+    ? `${verticalRowLabelWidth} shrink-0 text-[10px] font-semibold text-right pr-1 leading-tight whitespace-nowrap`
+    : `${rowLabelWidthClass} text-[11px] font-semibold text-right pr-1`;
 
   return (
     <div className={`${card} p-3 sm:p-4`}>
@@ -601,7 +602,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
           <div className="h-5 flex items-center min-w-0">
           {hCell && !hCell.missing ? (
             <div className="flex items-center gap-2 text-[11px] leading-none min-w-0">
-              <span className="font-bold truncate" style={{ color: accentColor }}>{hRow.label}</span>
+              <span className="font-bold truncate" style={{ color: accentColor }}>{hRow.rowLabel || hRow.label}</span>
               <span className={muted}>·</span>
               <span className={`truncate ${d ? "text-slate-300" : "text-slate-700"}`}>{hCol.label}</span>
               <span
@@ -697,9 +698,9 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                 <div
                   className={`${rowLabelClass} ${rowOn ? "font-bold" : muted}`}
                   style={rowOn ? { color: accentColor } : undefined}
-                  title={row.title || row.label}
+                  title={row.title || row.rowLabel || row.label}
                 >
-                  {row.label}
+                  {row.rowLabel || row.label}
                 </div>
                 {leadColPx > 0 && virtualizeCols && <div style={{ width: leadColPx }} aria-hidden />}
                 {cells}
@@ -1351,7 +1352,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [volumeEndTs, setVolumeEndTs] = useState("");
   // Volume Over Time animation gate. The left-to-right reveal should play once
   // when the data loads or the interval filter changes, but NOT replay on every
-  // brush tick. Sudden rise/drop overlays wait until that reveal finishes.
+  // brush tick or orientation switch. Sudden rise/drop overlays wait until that
+  // reveal finishes.
   const [volumeAnimate, setVolumeAnimate] = useState(true);
   const [showVolumeAnomalyOverlays, setShowVolumeAnomalyOverlays] = useState(false);
   // Speed Distribution (volume-by-speed) visibility: the "All" aggregate line is
@@ -3145,11 +3147,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [volumeChart.data]);
 
   // Re-arm the one-shot reveal animation only when the underlying dataset
-  // changes (new upload / interval filter). Brushing and Start/End filtering
-  // leave volumeChart.data untouched, so those stay snappy and aligned.
+  // changes (new upload / interval filter). Brushing, Start/End filtering, and
+  // orientation switches leave volumeChart.data untouched, so those stay snappy.
   useEffect(() => {
     setVolumeAnimate(true);
   }, [volumeChart.data]);
+
+  const handleOverviewLayoutChange = useCallback((nextLayout) => {
+    if (nextLayout === overviewLayout) return;
+    // Skip the left-to-right reveal and overlay fade so axes/lines snap to the
+    // new orientation instead of interpolating for VOLUME_ANIM_MS.
+    setVolumeAnimate(false);
+    setShowVolumeAnomalyOverlays(true);
+    setOverviewLayout(nextLayout);
+  }, [overviewLayout]);
 
   useEffect(() => {
     setShowVolumeAnomalyOverlays(false);
@@ -3420,8 +3431,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   // Volume Hour×Day grid metadata + lazy cell builder (same pattern as Class).
   const volumeColMeta = useMemo(
-    () => heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label })),
-    [heatmap],
+    () => heatmap.columns.map((col) => ({
+      key: col.slot,
+      slot: col.slot,
+      label: col.label,
+      // Shorter start-time when this column is transposed into a vertical row.
+      rowLabel: timeMode === "raw" ? fmtTimeSlotLabel(col.slot, intervalMinutes) : col.label,
+    })),
+    [heatmap, timeMode, intervalMinutes],
   );
   const volumeRowMeta = useMemo(
     () => heatmap.rows.map((row) => ({
@@ -3860,7 +3877,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      onClick={() => setOverviewLayout(opt.id)}
+                      onClick={() => handleOverviewLayoutChange(opt.id)}
                       className={`flex-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-all duration-150 ${
                         active
                           ? d
@@ -4204,12 +4221,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   ? `w-full ${volumeScrollMax} overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
                   : "w-full overflow-hidden"
                 }>
-                <ResponsiveContainer width="100%" height={volumeHeight}>
+                <ResponsiveContainer key={volumeVertical ? "vol-vertical" : "vol-horizontal"} width="100%" height={volumeHeight}>
                   <ComposedChart
                     layout={volumeVertical ? "vertical" : "horizontal"}
                     data={volumeChart.data}
                     margin={volumeVertical
-                      ? { top: 8, right: 16, bottom: 8, left: 8 }
+                      ? { top: 8, right: 12, bottom: 8, left: 0 }
                       : { top: 4, right: 12, bottom: 72, left: -10 }}
                   >
                     <defs>
@@ -4235,6 +4252,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <>
                         <XAxis
                           type="number"
+                          domain={[0, "auto"]}
+                          padding={{ left: 0, right: 0 }}
                           tick={{ fill: axisColor, fontSize: 10, fontWeight: 600 }}
                           tickLine={false}
                           axisLine={false}
@@ -4242,7 +4261,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <YAxis
                           type="category"
                           dataKey="label"
-                          width={120}
+                          width={96}
+                          tickMargin={4}
+                          padding={{ top: 0, bottom: 0 }}
                           tick={{ fill: axisColor, fontSize: 10, fontWeight: 600 }}
                           tickLine={false}
                           axisLine={false}
@@ -4254,6 +4275,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <>
                         <XAxis
                           dataKey="label"
+                          padding={{ left: 0, right: 0 }}
                           tick={{ fill: axisColor, fontSize: 11, fontWeight: 600 }}
                           tickLine={false}
                           axisLine={false}
@@ -4376,6 +4398,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 layout={overviewLayout}
+                fillWidth={overviewLayout === "vertical"}
                 verticalMaxHeightClass={overviewLayout === "vertical" ? "max-h-[min(720px,70vh)]" : undefined}
                 title="Traffic Pattern — Hour × Day of Week"
                 rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}

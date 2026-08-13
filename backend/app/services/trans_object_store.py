@@ -271,9 +271,7 @@ def analytics_rows_from_normalized(normalized_rows: list[Any]) -> list[dict[str,
         interval_start = row.get("interval_start")
         if isinstance(interval_start, datetime):
             interval_start = interval_start.isoformat()
-        types = row.get("types") or []
-        if isinstance(types, str):
-            types = [types]
+        types = type_tokens(row.get("types"))
         payload = row.get("payload")
         if not isinstance(payload, dict):
             payload = {}

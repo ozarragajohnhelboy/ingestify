@@ -141,6 +141,16 @@ describe("routeHomeUpload", () => {
     }
   });
 
+  it("routes compact Peek class PRN names like 32333W2.PRN to metrocount", async () => {
+    const file = new File(["class prn"], "32333W2.PRN");
+    const result = await routeHomeUpload([{ file, relativePath: file.name }]);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.target).toBe(HOME_UPLOAD_TARGET.METROCOUNT);
+      expect(result.files).toHaveLength(1);
+    }
+  });
+
   it("routes tube-named corrupted fixtures to metrocount without content sniff", async () => {
     const { detectMetrocountKind } = await import("../../../src/hooks/metrocountUpload.js");
     const sniff = vi.mocked(detectMetrocountKind);

@@ -10,10 +10,37 @@ import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
-import { useEffect } from "react";
+import { Component, useEffect } from "react";
 
-export default function McAnalytics({ analyticsRows, d }) {
-  const data = useMcAnalyticsData(analyticsRows, {
+class McAnalyticsErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const d = this.props.d;
+    return (
+      <div className={`rounded-xl border px-4 py-8 text-center ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+        <p className={`text-sm font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+          Analytics could not be displayed for this file.
+        </p>
+        <p className={`mt-1 text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+          File results are still available. Try another file or re-upload if this continues.
+        </p>
+      </div>
+    );
+  }
+}
+
+function McAnalyticsBody({ analyticsRows, d }) {
+  const files = Array.isArray(analyticsRows) ? analyticsRows : [];
+  const data = useMcAnalyticsData(files, {
     chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
   });
   const {
@@ -72,7 +99,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
   }, [chartTab, kind, setChartTab]);
 
-  if (!analyticsRows.length) {
+  if (!files.length) {
     return (
       <div className={`${card} px-4 py-10 text-center`}>
         <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -87,7 +114,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     { id: "breakdown", label: "Breakdown" },
     ...(kind === "class" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
     { id: "peakhours", label: "Peak Hours" },
-    { id: "quality", label: "Data Quality", badge: dataQuality.totalIssues > 0 ? dataQuality.totalIssues : null },
+    { id: "quality", label: "Data Quality", badge: dataQuality?.totalIssues > 0 ? dataQuality.totalIssues : null },
   ];
 
   return (
@@ -95,7 +122,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       <McFilterBar
         d={d}
         theme={theme}
-        analyticsRows={analyticsRows}
+        analyticsRows={files}
         activeFile={activeFile}
         activeFileProjectId={activeFileProjectId}
         activeFileLocationId={activeFileLocationId}
@@ -233,5 +260,13 @@ export default function McAnalytics({ analyticsRows, d }) {
         </>
       )}
     </div>
+  );
+}
+
+export default function McAnalytics({ analyticsRows, d }) {
+  return (
+    <McAnalyticsErrorBoundary d={d}>
+      <McAnalyticsBody analyticsRows={analyticsRows} d={d} />
+    </McAnalyticsErrorBoundary>
   );
 }

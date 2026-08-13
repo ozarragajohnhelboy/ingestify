@@ -19,6 +19,7 @@ import {
   buildMissingIntervalKeys,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
+  mcFhwaClassFromRow,
   normalizeMcAnalyticsRows,
   parseMcSourceQualityIssues,
   resolveActiveFileScopeIds,
@@ -28,6 +29,7 @@ import {
   timeOfDaySlots,
 } from "./utils.js";
 
+import { availableDatesFromRows } from "../../lib/analyticsDateFilter.js";
 import {
   intervalMinutesToPreset,
   nearestAllowedIntervalMinutes,
@@ -406,8 +408,9 @@ function detectNativeIntervalMinutes(rawRows) {
 }
 
 export function useMcAnalyticsData(analyticsRows, options = {}) {
+  const files = Array.isArray(analyticsRows) ? analyticsRows : [];
   const chartTypeOptionsEnabled = options?.chartTypeOptionsEnabled !== false;
-  const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
+  const [fileId, setFileId] = useState(() => files[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
   const [classType, setClassType] = useState("all");
@@ -438,8 +441,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [chartTypeOptionsEnabled]);
 
   const activeFile = useMemo(
-    () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
-    [analyticsRows, fileId],
+    () => files.find((f) => f.id === fileId) ?? files[0],
+    [files, fileId],
   );
   const { projectId: activeFileProjectId, locationId: activeFileLocationId } = useMemo(
     () => resolveActiveFileScopeIds(activeFile),
@@ -451,11 +454,16 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     || activeFile?.run_trans_id
     || "",
   ).trim();
-  const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
   const normalizedRows = useMemo(
     () => normalizeMcAnalyticsRows(activeFile?.rows ?? []),
     [activeFile],
   );
+  const declaredKind = (activeFile?.kind ?? "VOLUME").toLowerCase();
+  const hasClassTypes = useMemo(
+    () => normalizedRows.some((row) => mcFhwaClassFromRow(row) != null),
+    [normalizedRows],
+  );
+  const kind = declaredKind === "class" || hasClassTypes ? "class" : "volume";
   const rawRows = useMemo(() => {
     if (!activeTransId) return normalizedRows;
     return normalizedRows.filter((row) => {
@@ -507,15 +515,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       : [],
     [rawRows, kind],
   );
-  const availableDates = useMemo(() => {
-    if (kind !== "volume") return [];
-    const dates = new Set();
-    for (const r of rawRows) {
-      if (!r.interval_start) continue;
-      dates.add(r.interval_start.slice(0, 10));
-    }
-    return [...dates].sort();
-  }, [rawRows, kind]);
+  const availableDates = useMemo(() => availableDatesFromRows(rawRows), [rawRows]);
 
   const minIntervalMinutes = useMemo(
     () => detectNativeIntervalMinutes(rawRows),
@@ -718,10 +718,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     if (kind !== "class") return [];
     const totals = new Array(13).fill(0);
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
+      const n = mcFhwaClassFromRow(r);
+      if (n != null) totals[n - 1] += r.count_value ?? 0;
     }
-    const mapped = totals.map((count, i) => ({ label: `C${i + 1}`, name: FHWA_NAMES[i], count }));
+    const mapped = totals.map((count, i) => ({ label: `FHWA${i + 1}`, name: FHWA_NAMES[i], count }));
     return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, kind, showAnomaliesOnly]);
 
@@ -804,8 +804,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     );
 
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (!(n >= 1 && n <= 13) || !r.interval_start) continue;
+      const n = mcFhwaClassFromRow(r);
+      if (n == null || !r.interval_start) continue;
       const classIdx = n - 1;
       let slotIdx = -1;
       if (minutes >= 1440) {
@@ -813,9 +813,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
         slotIdx = slotMeta.findIndex((s) => s.key === day);
       } else {
         const dt = new Date(r.interval_start);
+        if (Number.isNaN(dt.getTime())) continue;
         slotIdx = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
       }
-      if (slotIdx < 0 || slotIdx >= cells.length) continue;
+      if (slotIdx < 0 || slotIdx >= cells.length || !cells[slotIdx]) continue;
       if (r.count_value == null) {
         cells[slotIdx][classIdx].hasNull = true;
       } else {
@@ -904,8 +905,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
+      if (Number.isNaN(dt.getTime())) continue;
       const slot = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
       const dow = dt.getUTCDay();
+      if (!cells[slot] || dow < 0 || dow > 6) continue;
       if (r.count_value == null) {
         cells[slot][dow].hasNull = true;
       } else {
@@ -984,7 +987,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
+      if (Number.isNaN(dt.getTime())) continue;
       const slot = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
+      if (!bySlot[slot]) continue;
       if (r.count_value == null) { bySlot[slot].hasNull = true; }
       else { bySlot[slot].sum += r.count_value; bySlot[slot].hasData = true; }
     }

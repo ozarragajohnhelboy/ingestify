@@ -1,6 +1,6 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
-import { chartSlotWidth, missingStripeBackground } from "./utils.js";
+import { chartSlotWidth, mcFhwaClassFromToken, missingStripeBackground } from "./utils.js";
 
 export function GapBadge({ count, d }) {
   if (!count) return null;
@@ -106,7 +106,7 @@ export function ChartTip({ active, payload, label, d }) {
 
 export function ClassTip({ active, payload, label, d, totalCount = 0 }) {
   if (!active || !payload?.length) return null;
-  const num = parseInt((label ?? "").replace("C", ""), 10);
+  const num = mcFhwaClassFromToken(label);
   const value = Number(payload[0].value);
   const displayValue = Number.isFinite(value) ? value : 0;
   const isNegative = displayValue < 0;

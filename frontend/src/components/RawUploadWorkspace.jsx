@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Component, Fragment } from "react";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
@@ -30,8 +30,35 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
+import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
+
+class McFileResultsErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const d = this.props.d;
+    return (
+      <div className={`rounded-xl border px-4 py-8 text-center ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+        <p className={`text-sm font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+          File results could not be displayed.
+        </p>
+        <p className={`mt-1 text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+          The upload finished, but this results panel hit a display error. Use Back to Upload and try again.
+        </p>
+      </div>
+    );
+  }
+}
 
 export default function RawUploadWorkspace({
   u,
@@ -2014,7 +2041,9 @@ export default function RawUploadWorkspace({
               </div>
             ) : null}
 
-            {u.isMetrocountUpload && metrocountResultRows.length > 0 && (() => {
+            {u.isMetrocountUpload && metrocountResultRows.length > 0 && (
+              <McFileResultsErrorBoundary d={u.d}>
+                {(() => {
               const analyticsRows = metrocountResultRows.filter(
                 (r) => !r.isFailed && Array.isArray(r.rows) && r.rows.length > 0
               );
@@ -2236,7 +2265,7 @@ export default function RawUploadWorkspace({
                                 {row.validation.displaySections?.length > 0 ? (
                                   <>
                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                      {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
+                                      {(row.validation.checks || []).filter((check) => check.status !== "pass").map((check) => (
                                         <div
                                           key={`${row.id}-${check.key}`}
                                           className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
@@ -2263,9 +2292,9 @@ export default function RawUploadWorkspace({
                                               {section.count > 1 ? ` (${section.count})` : ""}
                                             </span>
                                           </div>
-                                          {section.items.length > 0 ? (
+                                          {(section.items || []).length > 0 ? (
                                             <ul className="space-y-0.5 pl-5">
-                                              {section.items.map((item, idx) => (
+                                              {(section.items || []).map((item, idx) => (
                                                 <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
                                                   {item}
                                                 </li>
@@ -2304,7 +2333,9 @@ export default function RawUploadWorkspace({
                       )}
                 </div>
               );
-            })()}
+                })()}
+              </McFileResultsErrorBoundary>
+            )}
 
             {!u.isTrjUpload && !u.isMetrocountUpload && u.result?.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>

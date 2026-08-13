@@ -14,6 +14,7 @@ import {
   formatSpeedStat,
   intervalDateKey,
   isAllWeekdays,
+  pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
   weekdayFromBtLabel,
   weekdayFromDateKey,
@@ -138,5 +139,18 @@ describe("analyticsDateFilter", () => {
     expect(filterRowsByAnalyticsFilters([{ interval_start: "nope" }], "all", [5])).toHaveLength(0);
     expect(filterRowsByAnalyticsFilters([{ interval_start: "2024-03-15T07:00:00" }], "2024-03-16", [5])).toHaveLength(0);
     expect(filterBtIntervalsByAnalyticsFilters(["bad-label"], "all", [5])).toEqual([]);
+  });
+
+  it("does not clear day-of-week selection when no dates are known yet", () => {
+    const allDays = [0, 1, 2, 3, 4, 5, 6];
+    expect(pruneSelectedWeekdays(allDays, new Set())).toBe(allDays);
+    expect(pruneSelectedWeekdays(allDays, [])).toBe(allDays);
+    expect(pruneSelectedWeekdays(allDays, new Set([1]))).toEqual([1]);
+    expect(pruneSelectedWeekdays([], new Set([1]))).toEqual([]);
+    expect(pruneSelectedWeekdays(null, new Set([1]))).toEqual([1]);
+    expect(availableDatesFromRows([
+      { interval_start: "2025-11-17T06:00:00.000Z" },
+      { interval_start: "2025-11-17T07:00:00.000Z" },
+    ])).toEqual(["2025-11-17"]);
   });
 });

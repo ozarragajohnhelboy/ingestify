@@ -24,6 +24,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/uploadProgress.js",
   "src/lib/deliverableUploadHelpers.js",
   "src/lib/deliverableExtensions.js",
+  "src/lib/metrocountKind.js",
   "src/components/mcAnalytics/constants.js",
 ];
 

@@ -31,7 +31,7 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
             ))}
           </div>
           {DAYS.map((day, dow) => {
-            if (!heatmap.activeDays[dow]) return null;
+            if (!heatmap.activeDays?.[dow]) return null;
             return (
               <div key={day} className="flex gap-1 items-center">
                 <div className={`w-14 text-[12px] font-medium text-right pr-2 ${d ? "text-slate-300" : "text-slate-700"}`}>{day}</div>
@@ -87,7 +87,7 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
           <div className="flex items-center gap-2 mt-3 pl-12 flex-wrap">
             <span className={`text-[10px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
             <div className="w-24 h-2.5 rounded-full" style={{ background: HEAT_GRADIENT_LEGEND }} />
-            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {heatmap.max.toLocaleString()}</span>
+            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {(heatmap.max ?? 0).toLocaleString()}</span>
             <span
               className="ml-2 inline-block w-3 h-3 rounded-sm border-2 border-dashed"
               style={{ background: missingStripeBackground(d), borderColor: missingStyle.border }}

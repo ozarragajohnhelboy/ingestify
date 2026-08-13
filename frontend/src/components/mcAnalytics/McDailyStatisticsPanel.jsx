@@ -230,10 +230,10 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics, peak
               </div>
               <div
                 className="flex-1 min-h-0 select-none"
-                style={{ minHeight: 240, userSelect: "none", WebkitUserSelect: "none" }}
+                style={{ height: 240, userSelect: "none", WebkitUserSelect: "none" }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={chartIntervals} margin={{ top: 18, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     {dayMissingSpans.map((span, i) => (

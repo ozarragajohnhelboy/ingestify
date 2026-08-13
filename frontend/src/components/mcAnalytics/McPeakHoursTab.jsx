@@ -2,7 +2,8 @@ import React, { useMemo, useState } from "react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
-import { fmtHour, timeOfDaySlotIndex, timeOfDaySlotLabel, timeOfDaySlots, utcClockPartsFromInterval } from "./utils.js";
+import { ALL_FHWA_CLASSES } from "./constants.js";
+import { fmtHour, mcFhwaClassFromRow, timeOfDaySlotIndex, timeOfDaySlotLabel, timeOfDaySlots, utcClockPartsFromInterval } from "./utils.js";
 import { instantTooltipProps } from "./McChartPrimitives.jsx";
 import { Clock3, Moon, TrendingUp, TrendingDown } from "lucide-react";
 import McDailyStatisticsPanel from "./McDailyStatisticsPanel.jsx";
@@ -28,7 +29,7 @@ export default function McPeakHoursTab({
     if (kind !== "class") return { slotMinutes: 60, rowsBySlot: [], series: [] };
     const slotMinutes = Math.max(Number(intervalMinutes) || 15, Number(minIntervalMinutes) || 1);
     const { slotsPerDay } = timeOfDaySlots(slotMinutes);
-    const classKeys = Array.from({ length: 13 }, (_, idx) => `C${idx + 1}`);
+    const classKeys = ALL_FHWA_CLASSES;
     const rowsBySlot = Array.from({ length: slotsPerDay }, (_, slot) => {
       const label = timeOfDaySlotLabel(slot, slotMinutes);
       const row = { slot, label };
@@ -38,13 +39,13 @@ export default function McPeakHoursTab({
 
     for (const row of rows || []) {
       if (!row?.interval_start) continue;
-      const raw = String(row.types?.[0] ?? row.class_type ?? "").toUpperCase();
-      const classNum = Number.parseInt(raw.replace(/^FHWA/, "").replace(/^C/, ""), 10);
-      if (!Number.isFinite(classNum) || classNum < 1 || classNum > 13) continue;
+      const classNum = mcFhwaClassFromRow(row);
+      if (classNum == null) continue;
       const clock = utcClockPartsFromInterval(row.interval_start, { kind: "class" });
       if (!clock) continue;
       const slot = timeOfDaySlotIndex(clock.hour, clock.minute, slotMinutes);
-      rowsBySlot[slot][`C${classNum}`] += Number(row.count_value) || 0;
+      if (!rowsBySlot[slot]) continue;
+      rowsBySlot[slot][`FHWA${classNum}`] += Number(row.count_value) || 0;
     }
 
     const series = classKeys.map((key, idx) => {
@@ -190,10 +191,15 @@ export default function McPeakHoursTab({
               </div>
               <div
                 className="flex-1 min-h-0 select-none"
-                style={{ minHeight: 280, userSelect: "none", WebkitUserSelect: "none" }}
+                style={{ height: 280, userSelect: "none", WebkitUserSelect: "none" }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                <ResponsiveContainer width="100%" height="100%">
+                {classChartModel.series.length === 0 ? (
+                  <div className={`h-full flex items-center justify-center text-xs ${mutedLabel}`}>
+                    No FHWA class counts to plot for the current filters.
+                  </div>
+                ) : (
+                <ResponsiveContainer width="100%" height={280}>
                   <LineChart
                     data={classChartModel.rowsBySlot}
                     margin={{ top: 8, right: 8, bottom: 0, left: -8 }}
@@ -280,6 +286,7 @@ export default function McPeakHoursTab({
                     })}
                   </LineChart>
                 </ResponsiveContainer>
+                )}
               </div>
             </div>
         </div>

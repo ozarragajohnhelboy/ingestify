@@ -85,13 +85,63 @@ export function resolveActiveFileScopeIds(activeFile) {
   return { projectId, locationId };
 }
 
+/** FHWA class number 1–13 from a type token such as FHWA2, C2, or 02. */
+export function mcFhwaClassFromToken(token) {
+  const raw = String(token || "").trim().toUpperCase();
+  if (!raw) return null;
+  const match = raw.match(/^(?:FHWA|CLASS|C)?\s*0*([1-9]|1[0-3])$/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return n >= 1 && n <= 13 ? n : null;
+}
+
+/**
+ * Coerce MetroCount `types` from DB/API into a flat token list.
+ * Handles arrays, JSON strings (`["FHWA1"]`), and comma-separated values.
+ */
+export function normalizeMcTypeTokens(types) {
+  if (types == null || types === "") return [];
+  if (Array.isArray(types)) {
+    return types.flatMap((item) => normalizeMcTypeTokens(item)).filter(Boolean);
+  }
+  const raw = String(types).trim();
+  if (!raw) return [];
+  if (
+    (raw.startsWith("[") && raw.endsWith("]"))
+    || (raw.startsWith("{") && raw.endsWith("}"))
+  ) {
+    try {
+      return normalizeMcTypeTokens(JSON.parse(raw));
+    } catch {
+      // fall through to token / comma parsing
+    }
+  }
+  if (raw.includes(",")) {
+    return raw.split(",").flatMap((part) => normalizeMcTypeTokens(part.trim())).filter(Boolean);
+  }
+  const fhwa = mcFhwaClassFromToken(raw);
+  return [fhwa != null ? `FHWA${fhwa}` : raw];
+}
+
+/** FHWA class number 1–13 from an analytics row (`types`, `class_type`). */
+export function mcFhwaClassFromRow(row) {
+  const tokens = normalizeMcTypeTokens(row?.types ?? row?.class_type);
+  for (const token of tokens) {
+    const n = mcFhwaClassFromToken(token);
+    if (n != null) return n;
+  }
+  return null;
+}
+
 /** Normalize MetroCount analytics rows: interval_start from DB (GMT+8) → UTC. */
 export function normalizeMcAnalyticsRows(rows) {
   if (!Array.isArray(rows)) return [];
   return rows.map((row) => {
-    if (!row?.interval_start) return row;
+    const types = normalizeMcTypeTokens(row?.types ?? row?.class_type);
+    const next = types.length ? { ...row, types } : { ...row };
+    if (!row?.interval_start) return next;
     return {
-      ...row,
+      ...next,
       interval_start: intervalStartDbGmt8ToUtcIso(row.interval_start),
     };
   });
