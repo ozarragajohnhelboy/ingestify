@@ -31,6 +31,7 @@ import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
+import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
 
 export default function RawUploadWorkspace({
   u,
@@ -1512,7 +1513,19 @@ export default function RawUploadWorkspace({
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">!</span>
                   <div className="min-w-0 flex-1 space-y-2">
-                    <p className="leading-relaxed">{u.bannerAlert.summary}</p>
+                    {(() => {
+                      const findings = uploadAlertFindingLines(u.bannerAlert);
+                      if (findings.length <= 1) {
+                        return <p className="leading-relaxed">{findings[0] || u.bannerAlert.summary}</p>;
+                      }
+                      return (
+                        <ul className="space-y-1.5 leading-relaxed list-disc pl-4">
+                          {findings.map((line, idx) => (
+                            <li key={idx}>{line}</li>
+                          ))}
+                        </ul>
+                      );
+                    })()}
                     {u.bannerAlert.technical ? (
                       <details className={`text-xs ${u.theme.textMuted}`}>
                         <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">

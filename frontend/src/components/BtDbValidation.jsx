@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { BT_CATEGORY_COLORS, buildBtDataQualityModel } from "../lib/btDbValidationModel.js";
 
-/** Max issue rows shown per category in the per-file preview (not expandable). */
-const ISSUE_PREVIEW_ROWS = 4;
+/** Visible rows before the issue-detail list scrolls. */
+const ISSUE_DETAIL_MAX_VISIBLE_ROWS = 5;
+const ISSUE_DETAIL_ROW_HEIGHT_REM = 2.25;
 
 const DB_CHECK_ISSUE_MESSAGE =
   "to changed the data fixed the files that had a problem ang re-upload again the folder";
@@ -165,8 +166,7 @@ const BT_DETAIL_COLUMNS = {
 function IssueDetailTable({ d, card, count, rows, categoryKey }) {
   if (count === 0) return null;
   const accent = categoryColor(categoryKey, d);
-  const previewRows = rows.slice(0, ISSUE_PREVIEW_ROWS);
-  const hiddenCount = Math.max(0, rows.length - ISSUE_PREVIEW_ROWS);
+  const needsScroll = rows.length > ISSUE_DETAIL_MAX_VISIBLE_ROWS;
 
   return (
     <div
@@ -183,28 +183,34 @@ function IssueDetailTable({ d, card, count, rows, categoryKey }) {
           </span>
         ))}
       </div>
-      <div>
-        {previewRows.length === 0 ? (
+      <div
+        className={
+          needsScroll
+            ? `overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
+            : ""
+        }
+        style={
+          needsScroll
+            ? { maxHeight: `calc(${ISSUE_DETAIL_MAX_VISIBLE_ROWS} * ${ISSUE_DETAIL_ROW_HEIGHT_REM}rem)` }
+            : undefined
+        }
+      >
+        {rows.length === 0 ? (
           <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
             Count reported by validation — no row-level detail available.
           </div>
         ) : (
-          previewRows.map((row, idx) => (
+          rows.map((row, idx) => (
             <div
               key={idx}
               className={`grid items-center px-4 text-xs border-b last:border-b-0 ${d ? "border-slate-700/30" : "border-slate-100"}`}
-              style={{ gridTemplateColumns: BT_DETAIL_COLUMNS.template, minHeight: "2.25rem" }}
+              style={{ gridTemplateColumns: BT_DETAIL_COLUMNS.template, minHeight: `${ISSUE_DETAIL_ROW_HEIGHT_REM}rem` }}
             >
               {BT_DETAIL_COLUMNS.cells(row, d)}
             </div>
           ))
         )}
       </div>
-      {hiddenCount > 0 ? (
-        <p className={`px-4 py-2 text-[11px] border-t ${d ? "border-slate-700/40 text-slate-500" : "border-slate-100 text-slate-400"}`}>
-          +{hiddenCount} more issue{hiddenCount === 1 ? "" : "s"} in this category
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -297,7 +303,7 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
               Issue Breakdown
             </p>
             <p className={`text-[11px] mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-              Click a category to preview up to {ISSUE_PREVIEW_ROWS} sample rows.
+              Click a category to list every matching row. Lists longer than {ISSUE_DETAIL_MAX_VISIBLE_ROWS} scroll.
             </p>
           </div>
           {totalIssues > 0 ? (
@@ -316,7 +322,7 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
               const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
               const color = categoryColor(issue.key, d);
               const chipTone =
-                issue.key === "empty_cells" || issue.key === "null_count_values" || issue.key === "validation_incomplete"
+                issue.key === "empty_cells" || issue.key === "validation_incomplete"
                   ? "missing"
                   : issue.key === "negative_count_cells"
                     ? "warning"

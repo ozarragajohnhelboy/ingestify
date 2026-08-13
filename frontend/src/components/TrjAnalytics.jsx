@@ -36,6 +36,7 @@ import {
   isAllWeekdays,
   weekdayFromIso,
 } from "../lib/analyticsDateFilter.js";
+import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
 import {
   computeDailyPeakBlockCols,
   dailyPeakBlocksForMode,
@@ -112,13 +113,13 @@ const overviewVolumeDirectionColor = (dir) => {
   return OVERVIEW_VOLUME_DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % OVERVIEW_VOLUME_DIRECTION_COLORS.length] || "#64748b";
 };
 const VOLUME_ANOMALY_COLOR = "#FFA600";
-// Total left-to-right reveal time (ms) for the Volume Over Time line. The blue
-// `count` Area reveals via an expanding clip-rect that is linear in x across the
-// visible (brushed) width, so with `linear` easing the line reaches x-fraction
-// `p` at time `p * VOLUME_ANIM_MS`. The amber sudden-change / flatline overlays
-// reuse this to delay their own draw until the line passes over them, keeping
-// the markers locked to the line throughout the animation.
+// Total left-to-right reveal time (ms) for the Volume Over Time line. Sudden
+// rise/drop overlays are 2-point paths, so Recharts would finish them instantly
+// and they would flash on before the main series. Hold them until the line
+// finishes, then fade them in — including after interval-filter changes.
 const VOLUME_ANIM_MS = 1500;
+const VOLUME_OVERLAY_DELAY_MS = 250;
+const VOLUME_OVERLAY_FADE_MS = 400;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const TRJ_EXPORT_LABELS = { volume: "Volume", class: "Class", speed: "Speed" };
@@ -889,6 +890,16 @@ function fmtQuarterRange(slot) {
   return `${fmtClock(start)} - ${fmtClock(start + 15)}`;
 }
 
+function fmtSlotRange(slot, slotMinutes) {
+  if (slotMinutes >= 1440) return "All day";
+  const start = slot * slotMinutes;
+  const end = Math.min(start + slotMinutes, 1440);
+  if (slotMinutes >= 60 && start % 60 === 0 && end - start === 60) {
+    return fmtHour(Math.floor(start / 60) % 24);
+  }
+  return `${fmtClock(start)} - ${fmtClock(end)}`;
+}
+
 function fmtTimeSlotLabel(slot, slotMinutes) {
   const start = slot * slotMinutes;
   if (slotMinutes >= 60) return fmtHour(Math.floor(start / 60) % 24);
@@ -949,15 +960,27 @@ function validationIntervalIso(label) {
 }
 
 /**
- * Fill missing 15-minute slots between the first and last interval.
+ * Fill missing interval slots between the first and last bucket.
  *
  * A slot whose timestamp is in `missingFileKeys` (no source TRJ file uploaded
  * for that window) is filled with `null` so the chart renders a true gap. Every
  * other empty slot — a file exists but that interval had no rows — is filled
  * with `0`, a genuine zero count.
  */
-function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
+function bucketMissingFileKeys(missingFileKeys, minutes) {
+  if (!missingFileKeys || missingFileKeys.size === 0) return missingFileKeys || new Set();
+  const out = new Set();
+  for (const key of missingFileKeys) {
+    const bucket = bucketTsToInterval(key, minutes);
+    if (bucket) out.add(bucket);
+  }
+  return out;
+}
+
+function fillMissingIntervals(sortedEntries, missingFileKeys, minutes = 15) {
   if (sortedEntries.length < 2) return sortedEntries;
+  const step = Math.max(1, Number(minutes) || 15) * 60 * 1000;
+  const missingBuckets = bucketMissingFileKeys(missingFileKeys, minutes);
   const normalizedEntries = sortedEntries
     .map(([ts, count]) => {
       const ms = parseIntervalMs(ts);
@@ -970,11 +993,11 @@ function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
 
   const byTs = new Map(normalizedEntries);
   const filled = [];
-  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+  for (let ms = startMs; ms <= endMs; ms += step) {
     const ts = intervalIsoFromMs(ms);
     const count = byTs.has(ts)
       ? byTs.get(ts)
-      : (missingFileKeys?.has(ts) ? null : 0);
+      : (missingBuckets?.has(ts) ? null : 0);
     filled.push([ts, count]);
   }
   return filled;
@@ -1286,10 +1309,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [overviewLayout, setOverviewLayout] = useState("vertical");
-  // Class Traffic Pattern Percentage aggregation (hourly by default).
-  const [classShareInterval, setClassShareInterval] = useState("1h");
-  // Speed distribution heatmaps aggregation (15 min by default).
-  const [speedDistInterval, setSpeedDistInterval] = useState("15m");
+  const [timeInterval, setTimeInterval] = useState("15m");
   // Adjustable speed percentile card (0–100); empty clears the value display.
   const [speedPercentileRank, setSpeedPercentileRank] = useState("85");
   // Issue Breakdown rows with details expand into a File-Results-style drop-down.
@@ -1329,12 +1349,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // the chart spans the full series by default.
   const [volumeStartTs, setVolumeStartTs] = useState("");
   const [volumeEndTs, setVolumeEndTs] = useState("");
-  // Volume Over Time animation gate. The left-to-right reveal (with overlays
-  // synced to it) should play once when the data loads, but NOT replay on every
-  // brush/filter tick — replaying mid-drag detaches the amber overlays from the
-  // line and leaves their strokeDasharray draw frozen as a broken/dotted line.
-  // So we animate on data load, then snap instantly for any window change.
+  // Volume Over Time animation gate. The left-to-right reveal should play once
+  // when the data loads or the interval filter changes, but NOT replay on every
+  // brush tick. Sudden rise/drop overlays wait until that reveal finishes.
   const [volumeAnimate, setVolumeAnimate] = useState(true);
+  const [showVolumeAnomalyOverlays, setShowVolumeAnomalyOverlays] = useState(false);
   // Speed Distribution (volume-by-speed) visibility: the "All" aggregate line is
   // on by default; each FHWA class line is off until toggled on.
   const [showAllSpeedVolume, setShowAllSpeedVolume] = useState(true);
@@ -1604,16 +1623,32 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   useEffect(() => {
     setDateFilter("all");
     setSelectedDays(ALL_WEEKDAYS);
+    setTimeInterval("15m");
     setVolumeStartTs("");
     setVolumeEndTs("");
   }, [fileId, zoneFilter]);
+
+  useEffect(() => {
+    setVolumeStartTs("");
+    setVolumeEndTs("");
+  }, [timeInterval]);
 
   const speedPercentiles = useMemo(
     () => computeSpeedPercentilesFromRows(rows.filter((r) => Number.isFinite(Number(r.speed_value)))),
     [rows],
   );
 
-  const activeFilterCount = analyticsFilterActiveCount(dateFilter, selectedDays, availableDates);
+  const activeFilterCount = analyticsFilterActiveCount(
+    dateFilter,
+    selectedDays,
+    availableDates,
+    timeInterval,
+    15,
+  );
+  const intervalMinutes = useMemo(
+    () => Math.max(15, parseIntervalMinutes(timeInterval, 15)),
+    [timeInterval],
+  );
 
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
   // Sourced from the DB validation, NOT from absent rows — a present file with
@@ -1709,20 +1744,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
+      byTs.set(ts, (byTs.get(ts) ?? 0) + (r.count_value ?? 0));
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
     if (timeMode === "raw") {
-      const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+      const filled = fillMissingIntervals(sorted, missingFileKeys, intervalMinutes);
       const firstDay = String(filled[0][0] || "").slice(0, 10);
       const lastDay = String(filled.at(-1)[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
       return filled.map(([ts, count]) => ({
-        label: fmtIntervalLabel(ts, includeDate),
+        label: intervalMinutes >= 1440 ? fmtIntervalDate(ts, includeDate) : fmtIntervalLabel(ts, includeDate),
         ts,
         count,
-        missingFile: count === null && missingFileKeys.has(ts),
+        missingFile: count === null,
       }));
     }
      
@@ -1758,7 +1794,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       hourNum: h,
       count,
     }));
-  }, [rows, kind, timeMode, missingFileKeys]);
+  }, [rows, kind, timeMode, missingFileKeys, intervalMinutes]);
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
@@ -1851,9 +1887,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // ── Heatmap: grid[hour][dayOfWeek] ────────────────────────────────
   const heatmap = useMemo(() => {
     if (timeMode === "raw") {
-      const columns = Array.from({ length: 96 }, (_, slot) => ({
+      const slotMinutes = intervalMinutes;
+      const slotsPerDay = Math.max(1, Math.ceil(1440 / slotMinutes));
+      const columns = Array.from({ length: slotsPerDay }, (_, slot) => ({
         slot,
-        label: fmtQuarterRange(slot),
+        label: fmtSlotRange(slot, slotMinutes),
       }));
       const byDate = new Map();
       const ensureDate = (key) => {
@@ -1864,8 +1902,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             key,
             label: date ? DAYS[date.getUTCDay()] : key,
             dateLabel: m ? `${Number(m[2])}/${Number(m[3])}` : key,
-            values: new Array(96).fill(0),
-            missing: new Array(96).fill(false),
+            values: new Array(slotsPerDay).fill(0),
+            missing: new Array(slotsPerDay).fill(false),
           });
         }
         return byDate.get(key);
@@ -1873,7 +1911,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const slotFor = (hourRaw, minuteRaw) => {
         let hour = Number(hourRaw);
         if (kind === "class") hour = (hour + 1) % 24;
-        return Math.max(0, Math.min(95, (hour * 4) + Math.floor(Number(minuteRaw) / 15)));
+        const mins = (hour * 60) + Number(minuteRaw);
+        return Math.max(0, Math.min(slotsPerDay - 1, Math.floor(mins / slotMinutes)));
       };
       // Track the first/last slot that actually carries data (or a missing-file
       // marker) as a sortable "YYYY-MM-DD:SS" key. Slots outside this span are
@@ -1937,7 +1976,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       minKey: null,
       maxKey: null,
     };
-  }, [rows, kind, timeMode, missingFileKeys]);
+  }, [rows, kind, timeMode, missingFileKeys, intervalMinutes]);
 
   // ── Direction Comparison (for class files) ─────────────────────────
   // Always surface FHWA 1–13 for class completeness (zeros included). BIKE is
@@ -1962,12 +2001,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [rows, includeBikes, kind]);
 
   const peakClassIntervalModel = useMemo(() => {
-    const slotMinutes = timeMode === "raw" ? 15 : 60;
+    const slotMinutes = intervalMinutes;
     if (classTypeKeys.length === 0) {
       return { slotMinutes, rowsBySlot: [], series: [] };
     }
 
-    const slotsPerDay = 1440 / slotMinutes;
+    const slotsPerDay = Math.max(1, Math.ceil(1440 / slotMinutes));
     const rowsBySlot = Array.from({ length: slotsPerDay }, (_, slot) => {
       const row = { slot, label: fmtTimeSlotLabel(slot, slotMinutes) };
       classTypeKeys.forEach((key) => {
@@ -2024,7 +2063,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       .filter((item) => item.totalCount > 0);
 
     return { slotMinutes, rowsBySlot, series };
-  }, [timeMode, classTypeKeys, rows, includeBikes, d]);
+  }, [intervalMinutes, classTypeKeys, rows, includeBikes, d]);
 
   const focusedPeakClassKey = pinnedPeakClassKey || hoverPeakClassKey;
   const focusedPeakClass = peakClassIntervalModel.series.find((series) => series.key === focusedPeakClassKey) || null;
@@ -2078,8 +2117,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
-      const item = byTs.get(r.interval_start);
+      const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
+      if (!byTs.has(ts)) byTs.set(ts, { ts });
+      const item = byTs.get(ts);
       for (const type of new Set(r.types || [])) {
         const key = trjClassKey(type, includeBikes);
         if (!key) continue;
@@ -2089,10 +2129,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
     const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
-    const includeDate = firstDay !== lastDay;
-    const labeled = sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
-    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
-  }, [rows, missingFileKeys, includeBikes]);
+    const includeDate = firstDay !== lastDay || intervalMinutes >= 1440;
+    const labeled = sorted.map((item) => ({
+      ...item,
+      label: intervalMinutes >= 1440 ? fmtIntervalDate(item.ts, includeDate) : fmtIntervalLabel(item.ts, includeDate),
+    }));
+    return insertMissingFileMarkers(labeled, bucketMissingFileKeys(missingFileKeys, intervalMinutes), includeDate);
+  }, [rows, missingFileKeys, includeBikes, intervalMinutes]);
 
   // Volume series for the Volume Over Time chart: a `count` total (the whole
   // volume, like before) plus one key per movement (NT/NU/ST/SU…) so each
@@ -2101,21 +2144,25 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
-      const item = byTs.get(r.interval_start);
+      const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
+      if (!byTs.has(ts)) byTs.set(ts, { ts });
+      const item = byTs.get(ts);
       item.count = (item.count ?? 0) + (r.count_value ?? 0);
       if (r.movement) item[r.movement] = (item[r.movement] ?? 0) + (r.count_value ?? 0);
     }
     const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
     const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
-    const includeDate = firstDay !== lastDay;
-    const labeled = sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
-    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
-  }, [rows, missingFileKeys]);
+    const includeDate = firstDay !== lastDay || intervalMinutes >= 1440;
+    const labeled = sorted.map((item) => ({
+      ...item,
+      label: intervalMinutes >= 1440 ? fmtIntervalDate(item.ts, includeDate) : fmtIntervalLabel(item.ts, includeDate),
+    }));
+    return insertMissingFileMarkers(labeled, bucketMissingFileKeys(missingFileKeys, intervalMinutes), includeDate);
+  }, [rows, missingFileKeys, intervalMinutes]);
 
   const classHeatmap = useMemo(() => {
-    const minutes = CLASS_SHARE_INTERVAL_OPTIONS.find((o) => o.id === classShareInterval)?.minutes ?? 60;
+    const minutes = intervalMinutes;
     const byBucket = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -2164,12 +2211,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }));
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys, includeBikes, classShareInterval]);
+  }, [rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
 
   // Column-normalized class share (%): each cell is the class's share of that
-  // interval bucket. Aggregation defaults to hourly; user can pick 5m/15m/1h/daily.
+  // interval bucket.
   const classShareHeatmap = useMemo(() => {
-    const minutes = CLASS_SHARE_INTERVAL_OPTIONS.find((o) => o.id === classShareInterval)?.minutes ?? 60;
+    const minutes = intervalMinutes;
     const byBucket = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -2224,13 +2271,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       }),
     }));
     return { columns, rows: heatRows, colTotals, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys, includeBikes, classShareInterval]);
+  }, [rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
 
   // Speed-distribution grid (ALG report style): rows are time intervals, columns
   // are speed bins (5-15 … 95+) plus a Total, and each cell is the vehicle count
   // whose recorded speed falls in that bin during that interval.
   const speedDistHeatmap = useMemo(() => {
-    const minutes = CLASS_SHARE_INTERVAL_OPTIONS.find((o) => o.id === speedDistInterval)?.minutes ?? 15;
+    const minutes = intervalMinutes;
     const byBucket = new Map(); // bucket ts -> counts[] per bin
     for (const r of rows) {
       const speed = Number(r.speed_value);
@@ -2279,7 +2326,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const max = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.counts)), 1);
     const maxPct = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.pcts)), 1);
     return { rows: heatRows, max, maxPct, hasMissing: timeRows.some((c) => c.missing) };
-  }, [rows, missingFileKeys, speedDistInterval]);
+  }, [rows, missingFileKeys, intervalMinutes]);
 
   // Speed Distribution line chart (x = speed bin, y = volume): one "All" series
   // summing every vehicle into its speed bin, plus one series per FHWA class so
@@ -2445,11 +2492,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const byTs = new Map();
       for (const r of rows) {
         if (!r.interval_start) continue;
-        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+        const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
+        byTs.set(ts, (byTs.get(ts) ?? 0) + (r.count_value ?? 0));
       }
       return [...byTs.entries()]
         .map(([ts, count]) => ({
-          hour: fmtIntervalLabel(ts, true),
+          hour: intervalMinutes >= 1440 ? fmtIntervalDate(ts, true) : fmtIntervalLabel(ts, true),
           hourNum: ts,
           count,
         }))
@@ -2467,7 +2515,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows, kind, timeMode]);
+  }, [rows, kind, timeMode, intervalMinutes]);
 
   // ── Hourly Volume Data (all 24 hours, 12am-11pm) ───────────────────
   const hourlyVolumeData = useMemo(() => {
@@ -2475,21 +2523,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const byTs = new Map();
       for (const r of rows) {
         if (!r.interval_start) continue;
-        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+        const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
+        byTs.set(ts, (byTs.get(ts) ?? 0) + (r.count_value ?? 0));
       }
       const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
       if (!sorted.length) return [];
       // Fill the gaps so missing-file windows (null) stay distinct from real
       // zeros, mirroring the Volume Over Time chart.
-      const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+      const filled = fillMissingIntervals(sorted, missingFileKeys, intervalMinutes);
       const firstDay = String(filled[0]?.[0] || "").slice(0, 10);
       const lastDay = String(filled.at(-1)?.[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
       return filled.map(([ts, count]) => ({
-        hour: fmtIntervalLabel(ts, includeDate),
+        hour: intervalMinutes >= 1440 ? fmtIntervalDate(ts, includeDate) : fmtIntervalLabel(ts, includeDate),
         hourNum: ts,
         count,
-        missingFile: count === null && missingFileKeys.has(ts),
+        missingFile: count === null,
       }));
     }
 
@@ -2504,7 +2553,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows, kind, timeMode, missingFileKeys]);
+  }, [rows, kind, timeMode, missingFileKeys, intervalMinutes]);
 
   // ── Per-Day Peak-Hour Statistics (ALG "STATISTICS" block) ──────────
   // Three periods (AM / Noon / PM) plus one clock-aligned peak hour in each.
@@ -2702,7 +2751,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (sorted.length < 2) return null;
-    const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+    const filled = fillMissingIntervals(sorted, missingFileKeys, 15);
     const byDay = new Map();
     let present = 0;
     let empty = 0;
@@ -3058,16 +3107,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return { anomalies, changeSegments, flatSegments, data: chartData };
   }, [directionTimeData, movements]);
 
-  // Dropdown options for the Volume Over Time date filter: every 15-min interval
-  // present in the series (including missing-file marker slots), labelled with
-  // date + time so a window can be picked across multi-day data.
-  const volumeRangeOptions = useMemo(
-    () => directionAnomalies.data
-      .filter((p) => p.ts)
-      .map((p) => ({ ts: p.ts, label: fmtIntervalLabel(p.ts, true) })),
-    [directionAnomalies],
-  );
-
   // The Volume Over Time chart always uses the combined series (aggregate
   // "count" + per-direction lines); pills control which are visible. The full
   // series is always rendered — the Start/End date filter drives the Brush
@@ -3091,25 +3130,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return { startIndex, endIndex };
   }, [volumeChart.data, volumeStartTs, volumeEndTs]);
 
-  // Map an anomaly overlay's index span to animation timing that tracks the blue
-  // line's left-to-right reveal: delay the overlay until the line reaches its
-  // left edge (`begin`), then draw it over the time the line takes to cross it
-  // (`duration`). Positions are relative to the visible brush window, so the
-  // overlay stays glued to the line whether the user filters by Start/End or
-  // drags the Brush. With <2 visible points the window has no width → snap.
-  const volumeSegmentAnim = useCallback((spanStart, spanEnd) => {
-    const { startIndex, endIndex } = volumeBrushRange;
-    const width = endIndex - startIndex;
-    if (width <= 0) return { begin: 0, duration: 0 };
-    const clamp = (p) => Math.min(Math.max(p, 0), 1);
-    const pStart = clamp((spanStart - startIndex) / width);
-    const pEnd = clamp((spanEnd - startIndex) / width);
-    return {
-      begin: pStart * VOLUME_ANIM_MS,
-      duration: Math.max((pEnd - pStart) * VOLUME_ANIM_MS, 1),
-    };
-  }, [volumeBrushRange]);
-
   // Keep the Start/End dropdowns in sync when the user drags the Brush handles.
   // Snapping to "" at the extremes restores the "Earliest"/"Latest" labels.
   const handleVolumeBrushChange = useCallback((range) => {
@@ -3125,11 +3145,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [volumeChart.data]);
 
   // Re-arm the one-shot reveal animation only when the underlying dataset
-  // changes (new upload / dataset switch) — brushing and Start/End filtering
+  // changes (new upload / interval filter). Brushing and Start/End filtering
   // leave volumeChart.data untouched, so those stay snappy and aligned.
   useEffect(() => {
     setVolumeAnimate(true);
   }, [volumeChart.data]);
+
+  useEffect(() => {
+    setShowVolumeAnomalyOverlays(false);
+    if (chartTab !== "overview" || overviewTab !== "volume") return undefined;
+    const timer = window.setTimeout(
+      () => setShowVolumeAnomalyOverlays(true),
+      VOLUME_ANIM_MS + VOLUME_OVERLAY_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [volumeChart.data, timeInterval, chartTab, overviewTab]);
 
   // Missing-file window count for the header badge: markers inside the selected
   // window when a filter is active, else the full set of missing-file slots.
@@ -3805,28 +3835,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           </label>
         )}
 
-        {/* Right side: Filters + Overview badge + Export */}
+        {/* Right side: Orientation + Filters + Export */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
-          <AnalyticsFiltersMenu
-            d={d}
-            open={filtersOpen}
-            onToggle={setFiltersOpen}
-            activeCount={activeFilterCount}
-            onReset={() => {
-              setDateFilter("all");
-              setSelectedDays(ALL_WEEKDAYS);
-            }}
-          >
-            <AnalyticsDateAndDayFilters
-              d={d}
-              availableDates={availableDates}
-              dateFilter={dateFilter}
-              onDateChange={setDateFilter}
-              selectedDays={selectedDays}
-              onDaysChange={setSelectedDays}
-            />
-          </AnalyticsFiltersMenu>
-
           {chartTab === "overview" && (overviewTab === "volume" || overviewTab === "class") && (
             <div className="flex items-center gap-2 shrink-0">
               <span className={`text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${d ? "text-slate-500" : "text-slate-400"}`}>
@@ -3868,6 +3878,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
             </div>
           )}
+
+          <AnalyticsFiltersMenu
+            d={d}
+            open={filtersOpen}
+            onToggle={setFiltersOpen}
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setDateFilter("all");
+              setSelectedDays(ALL_WEEKDAYS);
+              setTimeInterval("15m");
+            }}
+          >
+            <AnalyticsDateAndDayFilters
+              d={d}
+              availableDates={availableDates}
+              dateFilter={dateFilter}
+              onDateChange={setDateFilter}
+              selectedDays={selectedDays}
+              onDaysChange={setSelectedDays}
+              timeInterval={timeInterval}
+              onTimeIntervalChange={setTimeInterval}
+              minIntervalMinutes={15}
+            />
+          </AnalyticsFiltersMenu>
 
           {/* Export button + checkbox dropdown */}
           <div className="relative">
@@ -4115,43 +4149,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                   <p className={secTitle}>Volume Over Time</p>
                   <div className="flex items-center gap-2 flex-wrap">
-                    {/* Date filtering: pick a Start/End 15-min interval to narrow the window. */}
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Start</span>
-                      <select
-                        value={volumeStartTs}
-                        onChange={(e) => { setVolumeAnimate(false); setVolumeStartTs(e.target.value); }}
-                        className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
-                      >
-                        <option value="">Earliest</option>
-                        {volumeRangeOptions.map((o) => (
-                          <option key={o.ts} value={o.ts} disabled={volumeEndTs && parseIntervalMs(o.ts) > parseIntervalMs(volumeEndTs)}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>End</span>
-                      <select
-                        value={volumeEndTs}
-                        onChange={(e) => { setVolumeAnimate(false); setVolumeEndTs(e.target.value); }}
-                        className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
-                      >
-                        <option value="">Latest</option>
-                        {volumeRangeOptions.map((o) => (
-                          <option key={o.ts} value={o.ts} disabled={volumeStartTs && parseIntervalMs(o.ts) < parseIntervalMs(volumeStartTs)}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                      {volumeRangeActive && (
-                        <button
-                          onClick={() => { setVolumeAnimate(false); setVolumeStartTs(""); setVolumeEndTs(""); }}
-                          className={`text-[10px] font-semibold px-2 py-1 rounded-lg border ${d ? "border-slate-600 text-slate-300 hover:bg-slate-700" : "border-slate-300 text-slate-600 hover:bg-slate-100"}`}
-                        >
-                          Reset
-                        </button>
-                      )}
-                    </div>
                     {volumeMissingCount > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
                         d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
@@ -4173,7 +4170,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   const volumeVertical = overviewLayout === "vertical";
                   const volumePoints = volumeChart.data?.length || 0;
                   // Space rows so category ticks stay readable; thin dense series with tick interval.
-                  const volumeRowPx = volumePoints <= 40 ? 28 : volumePoints <= 96 ? 22 : 18;
+                  const volumeRowPx = volumePoints <= 40 ? 24 : volumePoints <= 96 ? 18 : 15;
                   const volumeHeight = volumeVertical
                     ? Math.max(420, volumePoints * volumeRowPx)
                     : 270;
@@ -4250,7 +4247,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           tickLine={false}
                           axisLine={false}
                           interval={volumeTickInterval}
-                          minTickGap={14}
+                          minTickGap={12}
                         />
                       </>
                     ) : (
@@ -4307,32 +4304,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     )}
                     {volumeChart.changeSegments
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
-                      .map((segment) => {
-                      const anim = volumeSegmentAnim(segment.index - 1, segment.index);
-                      return (
+                      .map((segment) => (
                       <Line
                         key={segment.key}
                         type="linear"
                         dataKey={segment.key}
-                          stroke={VOLUME_ANOMALY_COLOR}
+                        stroke={VOLUME_ANOMALY_COLOR}
                         strokeWidth={4}
                         fill="none"
                         dot={false}
                         activeDot={false}
                         connectNulls={false}
-                        isAnimationActive={volumeAnimate}
-                        animationBegin={anim.begin}
-                        animationDuration={anim.duration}
-                        animationEasing="linear"
+                        isAnimationActive={false}
+                        style={{
+                          opacity: showVolumeAnomalyOverlays ? 1 : 0,
+                          transition: showVolumeAnomalyOverlays
+                            ? `opacity ${VOLUME_OVERLAY_FADE_MS}ms ease-in-out`
+                            : "none",
+                        }}
                         legendType="none"
                       />
-                    );
-                    })}
+                    ))}
                     {(volumeChart.flatSegments || [])
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
-                      .map((segment) => {
-                        const anim = volumeSegmentAnim(segment.startIndex, segment.endIndex);
-                        return (
+                      .map((segment) => (
                         <Line
                           key={segment.key}
                           type="linear"
@@ -4343,14 +4338,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           dot={false}
                           activeDot={false}
                           connectNulls
-                          isAnimationActive={volumeAnimate}
-                          animationBegin={anim.begin}
-                          animationDuration={anim.duration}
-                          animationEasing="linear"
+                          isAnimationActive={false}
+                          style={{
+                            opacity: showVolumeAnomalyOverlays ? 1 : 0,
+                            transition: showVolumeAnomalyOverlays
+                              ? `opacity ${VOLUME_OVERLAY_FADE_MS}ms ease-in-out`
+                              : "none",
+                          }}
                           legendType="none"
                         />
-                      );
-                      })}
+                      ))}
                     {!volumeVertical && (
                     <Brush
                       className="trj-volume-brush"
@@ -4416,22 +4413,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     layout={overviewLayout}
                     fillWidth={overviewLayout === "vertical"}
                     title="Class Traffic Pattern"
-                    titleAside={(
-                      <label className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
-                        Interval
-                        <select
-                          value={classShareInterval}
-                          onChange={(e) => setClassShareInterval(e.target.value)}
-                          className={`text-[11px] rounded-md border px-2 py-1 font-semibold outline-none ${
-                            d ? "bg-slate-800 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-                          }`}
-                        >
-                          {CLASS_SHARE_INTERVAL_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>{opt.label}</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
                     rowLabelWidthClass="w-10"
                     cellWidthClass="w-5"
                     cellHeightClass="h-7"
@@ -4487,8 +4468,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   accentColor={accentColor}
                   speedDist={speedDistHeatmap}
                   layout="horizontal"
-                  interval={speedDistInterval}
-                  onIntervalChange={setSpeedDistInterval}
                 />
 
                 {/* Speed Distribution — volume by speed, one line per FHWA class */}
@@ -4946,7 +4925,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <p className={`${secTitle} !mb-0`}>Class Type by Time Interval</p>
                       </div>
                       <p className={`text-[10px] ${mutedLabel}`}>
-                        Default view shows all class counts per {peakClassIntervalModel.slotMinutes >= 60 ? "hour" : "15-min interval"}.
+                        Default view shows all class counts per {peakClassIntervalModel.slotMinutes >= 1440 ? "day" : peakClassIntervalModel.slotMinutes >= 60 ? "hour" : `${peakClassIntervalModel.slotMinutes}-min interval`}.
                       </p>
                       <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
                         {peakClassIntervalModel.series.map((series) => {

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  BT_ISSUE_SECTIONS,
   buildBtDataQualityModel,
+  countBtDisplayedIssues,
   enrichBtValidationWithPlotFailures,
+  foldNullCountsIntoEmptyCells,
 } from "@/lib/btDbValidationModel.js";
 
 describe("buildBtDataQualityModel", () => {
@@ -101,6 +104,57 @@ describe("buildBtDataQualityModel", () => {
     expect(model.validationStatus).toBe("WARNING");
   });
 
+  it("merges empty count cells and matching DB-null rows into one category", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 1,
+      results: [
+        {
+          ok: false,
+          file_name: "cars.csv",
+          issues: {
+            empty_cells: [
+              { line: 10, time: "12/4/2025 08:00", column: "NL" },
+              { line: 11, time: "12/4/2025 08:15", column: "NT" },
+            ],
+            null_count_values: [
+              { interval: "12/4/2025 08:00", time: "12/4/2025 08:00", column: "NL" },
+              { interval: "12/4/2025 08:15", time: "12/4/2025 08:15", column: "NT" },
+            ],
+          },
+        },
+      ],
+    });
+
+    expect(model.totalIssues).toBe(2);
+    expect(model.categoriesAffected).toBe(1);
+    expect(model.issueBreakdown.find((item) => item.key === "empty_cells")?.count).toBe(2);
+    expect(model.issueBreakdown.find((item) => item.key === "null_count_values")).toBeUndefined();
+  });
+
+  it("keeps uncovered DB-null rows under empty or missing count values", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 1,
+      results: [
+        {
+          ok: false,
+          file_name: "cars.csv",
+          issues: {
+            decimal_count_cells: [{ time: "08:00", column: "NL", value: "2.5" }],
+            null_count_values: [
+              { interval: "08:00", time: "08:00", column: "NL" },
+              { interval: "08:15", time: "08:15", column: "ST" },
+            ],
+          },
+        },
+      ],
+    });
+
+    expect(model.issueBreakdown.find((item) => item.key === "decimal_count_cells")?.count).toBe(1);
+    expect(model.issueBreakdown.find((item) => item.key === "empty_cells")?.count).toBe(1);
+    expect(model.detailRowsByKey.empty_cells[0].column).toBe("ST");
+    expect(model.totalIssues).toBe(2);
+  });
+
   it("surfaces plot settlement failures as not_plotted_to_db issues", () => {
     const enriched = enrichBtValidationWithPlotFailures(
       [
@@ -126,5 +180,78 @@ describe("buildBtDataQualityModel", () => {
     expect(enriched[0].ok).toBe(false);
     expect(enriched[0].issues.not_plotted_to_db[0].detail).toContain("Duplicate TIME");
     expect(buildBtDataQualityModel({ results: enriched }).totalIssues).toBe(1);
+  });
+
+  it("synthesizes unmatched plot failures and skips empty object names", () => {
+    const enriched = enrichBtValidationWithPlotFailures(
+      [{ ok: true, file_name: "clean.csv", issues: {}, issue_counts: {} }],
+      [
+        { object_name: "", reason: "ignored" },
+        { object_name: "orphan.csv", reason: "Duplicate TIME rows" },
+        { object_name: "proj/orphan.csv", reason: "Duplicate TIME rows" },
+      ],
+    );
+    expect(enriched.some((file) => file.file_name === "orphan.csv")).toBe(true);
+    expect(enriched.filter((file) => file.file_name === "orphan.csv")).toHaveLength(1);
+  });
+
+  it("formats every displayed issue category into table rows", () => {
+    const issues = {
+      empty_cells: [{ line: 10, time: "08:00", column: "NL" }],
+      decimal_count_cells: [{ time: "08:15", column: "NT", value: "1.5" }],
+      negative_count_cells: [{ time: "08:30", column: "NR", value: "-2" }],
+      invalid_numeric_cells: [{ time: "08:45", column: "SL", value: "abc" }],
+      invalid_time_rows: [{ line: 4, time: "7:00AM" }],
+      unknown_columns: [{ column: "A+B" }],
+      duplicate_time_rows: [{ line: 6, time: "09:00" }],
+      out_of_order_time_rows: [{ line: 8, time: "09:15" }],
+      nonstandard_time_format: [{ line: 9, time: "13/4/2025 7:00" }],
+      duplicate_column_headers: [{ column: "NL" }],
+      blank_column_headers: [{ column: "" }],
+      validation_incomplete: [{ detail: "Could not read CSV" }],
+      not_plotted_to_db: [{ detail: "Duplicate TIME" }],
+    };
+    const model = buildBtDataQualityModel({
+      results: [{ ok: false, file_name: "all.csv", issues }],
+    });
+    expect(model.categoriesAffected).toBe(BT_ISSUE_SECTIONS.length);
+    expect(model.detailRowsByKey.empty_cells[0].badge.label).toBe("Empty");
+    expect(model.detailRowsByKey.decimal_count_cells[0].badge.label).toBe("Decimal");
+    expect(model.detailRowsByKey.negative_count_cells[0].badge.label).toBe("-2");
+    expect(model.detailRowsByKey.invalid_numeric_cells[0].badge.label).toBe("Non-numeric");
+    expect(model.detailRowsByKey.invalid_time_rows[0].badge.label).toBe("Invalid TIME");
+    expect(model.detailRowsByKey.unknown_columns[0].badge.label).toBe("Extra column");
+    expect(model.detailRowsByKey.duplicate_time_rows[0].badge.label).toBe("Duplicate");
+    expect(model.detailRowsByKey.nonstandard_time_format[0].badge.label).toBe("Format");
+    expect(model.detailRowsByKey.duplicate_column_headers[0].badge.label).toBe("Dup column");
+    expect(model.detailRowsByKey.blank_column_headers[0].badge.label).toBe("Blank header");
+    expect(model.detailRowsByKey.validation_incomplete[0].badge.label).toBe("Incomplete");
+    expect(model.detailRowsByKey.not_plotted_to_db[0].badge.label).toBe("Not in DB");
+    expect(BT_ISSUE_SECTIONS.find((s) => s.key === "invalid_time_rows").detail({ time: "7:00AM" })).toContain("7:00AM");
+    expect(BT_ISSUE_SECTIONS.find((s) => s.key === "unknown_columns").detail({})).toContain("Unknown column");
+    expect(BT_ISSUE_SECTIONS.find((s) => s.key === "unknown_columns").detail({ column: "A+B" })).toContain("A+B");
+    expect(BT_ISSUE_SECTIONS.find((s) => s.key === "blank_column_headers").detail({})).toContain("Blank column header");
+    for (const section of BT_ISSUE_SECTIONS) {
+      expect(section.detail({
+        line: 2,
+        time: "08:00",
+        interval: "08:00",
+        column: "NL",
+        value: "1",
+        detail: "note",
+      })).toEqual(expect.any(String));
+    }
+  });
+});
+
+describe("foldNullCountsIntoEmptyCells", () => {
+  it("uses interval when TIME is missing and counts displayed issues", () => {
+    const folded = foldNullCountsIntoEmptyCells({
+      null_count_values: [{ interval: "08:45", column: "wt" }],
+    });
+    expect(folded.empty_cells[0].time).toBe("08:45");
+    expect(folded.empty_cells[0].column).toBe("wt");
+    expect(countBtDisplayedIssues({ issues: folded })).toBe(1);
+    expect(countBtDisplayedIssues({})).toBe(0);
   });
 });

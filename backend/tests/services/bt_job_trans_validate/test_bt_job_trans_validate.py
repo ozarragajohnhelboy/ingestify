@@ -23,6 +23,7 @@ from app.bt.bt_validate import (
     _find_missing_intervals,
     _invalid_time_rows_from_bytes,
     _merge_cell_issue_lists,
+    _merge_source_issues,
     _out_of_order_time_rows_from_bytes,
     _out_of_order_time_rows_from_plot_rows,
     _parse_tbl_payload,
@@ -665,6 +666,50 @@ def test_bt_db_check_issue_counts_ignore_interval_gap_buckets() -> None:
     counts = _bt_db_check_issue_counts(issues)
     assert sum(counts.values()) == 1
     assert counts["empty_cells"] == 1
+    assert "null_count_values" not in counts
+
+
+def test_merge_source_issues_folds_matching_null_counts_into_empty_cells() -> None:
+    merged = _merge_source_issues(
+        {
+            "empty_cells": [{"time": "08:00", "column": "NL", "line": 10}],
+            "decimal_count_cells": [{"time": "08:15", "column": "NT", "value": "1.5"}],
+            "null_count_values": [
+                {"interval": "08:00", "time": "08:00", "column": "NL"},
+                {"interval": "08:15", "time": "08:15", "column": "NT"},
+                {"interval": "08:30", "time": "08:30", "column": "ST"},
+            ],
+        },
+        None,
+    )
+    assert merged["null_count_values"] == []
+    empty_keys = {(item["time"], item["column"]) for item in merged["empty_cells"]}
+    assert empty_keys == {("08:00", "NL"), ("08:30", "ST")}
+    assert len(merged["decimal_count_cells"]) == 1
+
+
+def test_merge_source_issues_folds_null_with_line_and_detail() -> None:
+    merged = _merge_source_issues(
+        {
+            "null_count_values": [
+                {"interval": "09:00", "column": "NL", "line": 12, "detail": "null in DB"},
+            ],
+        },
+        {"empty_cells": []},
+    )
+    assert merged["null_count_values"] == []
+    assert merged["empty_cells"][0]["time"] == "09:00"
+    assert merged["empty_cells"][0]["line"] == 12
+    assert merged["empty_cells"][0]["detail"] == "null in DB"
+
+
+def test_merge_source_issues_keeps_source_csv_findings() -> None:
+    merged = _merge_source_issues(
+        {"empty_cells": [{"time": "08:00", "column": "NL"}]},
+        {"empty_cells": [{"time": "08:15", "column": "NT", "line": 7}]},
+    )
+    keys = {(item["time"], item["column"]) for item in merged["empty_cells"]}
+    assert keys == {("08:00", "NL"), ("08:15", "NT")}
 
 
 def test_find_out_of_order_time_rows_detects_tsn28_pattern() -> None:

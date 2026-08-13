@@ -5,6 +5,13 @@ import { formatChartValue } from "./McChartPrimitives.jsx";
 export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
   const missingStyle = HEAT_MISSING_STYLE[d ? "dark" : "light"];
   const negativeStyle = HEAT_NEGATIVE_STYLE[d ? "dark" : "light"];
+  const columns = heatmap.columns?.length
+    ? heatmap.columns
+    : Array.from({ length: 24 }, (_, h) => ({ slot: h, label: fmtHour(h) }));
+  const colCount = columns.length;
+  const cellW = colCount > 48 ? "w-8" : colCount > 24 ? "w-9" : "w-12";
+  const headSize = colCount > 24 ? "text-[9px]" : "text-[11px]";
+  const labelEvery = colCount > 48 ? 4 : colCount > 24 ? 2 : colCount > 8 ? 3 : 1;
 
   return (
     <div data-mc-chart-export={exportLabel || title}>
@@ -17,9 +24,9 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
         <div className="inline-flex flex-col gap-1 min-w-max">
           <div className="flex gap-1">
             <div className="w-14" />
-            {Array.from({ length: 24 }, (_, h) => (
-              <div key={h} className={`w-12 text-center text-[11px] leading-none ${d ? "text-slate-400" : "text-slate-600"}`}>
-                {h % 3 === 0 ? fmtHour(h) : ""}
+            {columns.map((col, h) => (
+              <div key={col.slot ?? h} className={`${cellW} text-center leading-none ${headSize} ${d ? "text-slate-400" : "text-slate-600"}`}>
+                {h % labelEvery === 0 ? col.label : ""}
               </div>
             ))}
           </div>
@@ -28,8 +35,8 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
             return (
               <div key={day} className="flex gap-1 items-center">
                 <div className={`w-14 text-[12px] font-medium text-right pr-2 ${d ? "text-slate-300" : "text-slate-700"}`}>{day}</div>
-                {Array.from({ length: 24 }, (_, h) => {
-                  const val = heatmap.grid[h][dow];
+                {columns.map((col, h) => {
+                  const val = heatmap.grid[h]?.[dow];
                   const isMissing = val == null;
                   const isInactive = val === undefined;
                   const isZero = val === 0;
@@ -45,15 +52,16 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
                   if (!isMissing && !isInactive && !isNegative) {
                     cellColor = heatCellColor(val, heatmap.max, heatmap.min ?? 0) ?? cellColor;
                   }
+                  const slotLabel = col.label || fmtHour(h);
                   return (
                     <div
-                      key={h}
+                      key={col.slot ?? h}
                       title={isMissing
-                        ? `${day} ${fmtHour(h)} → Missing data (gap)`
+                        ? `${day} ${slotLabel} → Missing data (gap)`
                         : isInactive
-                          ? `${day} ${fmtHour(h)} → No records`
-                          : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
-                      className={`w-12 h-9 rounded hover:ring-2 ${
+                          ? `${day} ${slotLabel} → No records`
+                          : `${day} ${slotLabel} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
+                      className={`${cellW} h-9 rounded hover:ring-2 ${
                         isMissing ? "hover:ring-slate-400" : isNegative ? "hover:ring-red-400" : "hover:ring-blue-400"
                       } cursor-pointer border-2 flex items-center justify-center`}
                       style={{

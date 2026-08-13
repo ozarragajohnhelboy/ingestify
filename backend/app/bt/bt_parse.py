@@ -901,6 +901,42 @@ def iter_manual_count_csv_cells(
     return cells
 
 
+def find_empty_count_cells(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Plottable count cells that are blank in the CSV (stored as NULL on plot).
+
+    Rows without a parseable TIME never reach this helper. Zero is valid data and
+    is not flagged; only empty / whitespace cells are.
+    """
+    issues: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for (
+        line_no,
+        time_str,
+        _interval_start,
+        movement_key,
+        source_cell,
+        _merged_row,
+        _headers,
+    ) in iter_manual_count_csv_cells(file_bytes):
+        if not is_plottable_manual_count_column(movement_key):
+            continue
+        if classify_count_cell(source_cell) != "empty":
+            continue
+        key = (line_no, movement_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        issues.append(
+            {
+                "line": line_no,
+                "time": time_str,
+                "column": movement_key,
+                "value": "",
+            }
+        )
+    return issues
+
+
 def find_non_numeric_count_cells(file_bytes: bytes) -> list[dict[str, Any]]:
     """Count cells that are not numbers, split into special-character and text values.
 

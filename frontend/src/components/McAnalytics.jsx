@@ -27,7 +27,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     hourRange, setHourRange,
     advPanel, setAdvPanel,
     timeInterval, setTimeInterval,
-    classHeatInterval, setClassHeatInterval,
+    intervalMinutes,
     minIntervalMinutes,
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
@@ -40,7 +40,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     rows, stats,
     classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
-    peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
+    hourlyVolumeData, hourOfDayDistribution, directionDistribution,
     detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     peakMode, setPeakMode,
     noData,
@@ -63,6 +63,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     setVolumeRange,
     setShowAnomaliesOnly,
     setTimeInterval,
+    minIntervalMinutes,
   });
 
   useEffect(() => {
@@ -142,8 +143,17 @@ export default function McAnalytics({ analyticsRows, d }) {
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" data-mc-chart-export="Summary Statistics">
             <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
-            <StatCard label="Avg Count/Hour" value={stats.avg.toLocaleString()} d={d} />
-            <StatCard label="Peak Hour" value={stats.peakLabel} sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined} d={d} />
+            <StatCard
+              label={intervalMinutes >= 1440 ? "Avg Count/Day" : intervalMinutes === 60 ? "Avg Count/Hour" : "Avg Count/Interval"}
+              value={stats.avg.toLocaleString()}
+              d={d}
+            />
+            <StatCard
+              label={intervalMinutes >= 1440 ? "Peak Day" : intervalMinutes === 60 ? "Peak Hour" : "Peak Interval"}
+              value={stats.peakLabel}
+              sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined}
+              d={d}
+            />
             <StatCard label="Date Range" value={stats.dateRange} d={d} />
           </div>
 
@@ -178,9 +188,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               hourOfDayDistribution={hourOfDayDistribution}
               directionDistribution={directionDistribution}
               classTypeHourHeatmap={classTypeHourHeatmap}
-              classHeatInterval={classHeatInterval}
-              setClassHeatInterval={setClassHeatInterval}
-              minIntervalMinutes={minIntervalMinutes}
+              intervalMinutes={intervalMinutes}
               renderSingleSeries={renderSingleSeries}
             />
           )}
@@ -205,7 +213,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               rows={rows}
               minIntervalMinutes={minIntervalMinutes}
-              peakHoursData={peakHoursData}
+              intervalMinutes={intervalMinutes}
               detailInsights={detailInsights}
               dailyStatistics={dailyStatistics}
               peakMode={peakMode}

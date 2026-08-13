@@ -23,6 +23,16 @@ describe("btAnalyticsTabs", () => {
     expect(quality?.badge).toBe(4);
   });
 
+  it("omits Data Quality when disabled and defaults with no options", () => {
+    expect(buildBtAnalyticsVisualTabs({ dataVisualEnabled: true, dbCheckEnabled: false }).map((t) => t.id)).toEqual([
+      BT_ANALYTICS_VISUAL.HEATMAP,
+      BT_ANALYTICS_VISUAL.PEAK,
+      BT_ANALYTICS_VISUAL.LINE,
+    ]);
+    expect(buildBtAnalyticsVisualTabs().some((t) => t.id === BT_ANALYTICS_VISUAL.QUALITY)).toBe(true);
+    expect(defaultBtAnalyticsVisualTab()).toBe(BT_ANALYTICS_VISUAL.HEATMAP);
+  });
+
   it("omits chart tabs when data visual is disabled", () => {
     const tabs = buildBtAnalyticsVisualTabs({ dataVisualEnabled: false, dbCheckEnabled: true });
     expect(tabs).toEqual([{ id: BT_ANALYTICS_VISUAL.QUALITY, label: "Data Quality", badge: null }]);

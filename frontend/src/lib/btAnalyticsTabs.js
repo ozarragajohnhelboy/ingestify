@@ -19,7 +19,7 @@ export function buildBtAnalyticsVisualTabs({
   if (dataVisualEnabled) {
     tabs.push(
       { id: BT_ANALYTICS_VISUAL.HEATMAP, label: "Heat Map" },
-      { id: BT_ANALYTICS_VISUAL.PEAK, label: "Peak Times by Stat" },
+      { id: BT_ANALYTICS_VISUAL.PEAK, label: "Peak Hours" },
       { id: BT_ANALYTICS_VISUAL.LINE, label: "Line Graph" },
     );
   }

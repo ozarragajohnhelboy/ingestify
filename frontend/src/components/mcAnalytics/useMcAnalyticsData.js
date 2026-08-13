@@ -11,7 +11,6 @@ import {
   detectSuddenShifts,
   expandTimeSeriesToIntervalGrid,
   fmtHour,
-  fmtClock,
   fmtIntervalLabel,
   bucketTimeKey,
   computeMcDailyStatistics,
@@ -24,7 +23,16 @@ import {
   parseMcSourceQualityIssues,
   resolveActiveFileScopeIds,
   stripIntervalTimezone,
+  timeOfDaySlotIndex,
+  timeOfDaySlotLabel,
+  timeOfDaySlots,
 } from "./utils.js";
+
+import {
+  intervalMinutesToPreset,
+  nearestAllowedIntervalMinutes,
+  parseIntervalMinutes,
+} from "../../lib/analyticsIntervalFilter.js";
 
 const QUALITY_CATEGORIES = [
   { key: "missing_data", label: "Missing Data" },
@@ -363,6 +371,7 @@ export function resetFilters(setters) {
     setVolumeRange,
     setShowAnomaliesOnly,
     setTimeInterval,
+    minIntervalMinutes,
   } = setters;
   setHourRange({ start: 0, end: 23 });
   setMovement("all");
@@ -375,40 +384,7 @@ export function resetFilters(setters) {
   setDateRangeEnd?.("");
   setVolumeRange?.({ min: "", max: "" });
   setShowAnomaliesOnly?.(false);
-  setTimeInterval?.("1h");
-}
-
-const INTERVAL_PRESET_MINUTES = {
-  "15m": 15,
-  "1h": 60,
-  "24h": 24 * 60,
-};
-
-/** Parse legacy/disallowed preset keys still stored in session state. */
-const LEGACY_INTERVAL_PRESET_MINUTES = {
-  raw: 0,
-  "1m": 1,
-  "5m": 5,
-  "30m": 30,
-  "2h": 120,
-  "4h": 240,
-  "6h": 360,
-  "12h": 720,
-  ...INTERVAL_PRESET_MINUTES,
-};
-
-function parseIntervalMinutes(value) {
-  const raw = String(value || "1h").trim().toLowerCase();
-  if (LEGACY_INTERVAL_PRESET_MINUTES[raw] != null) return LEGACY_INTERVAL_PRESET_MINUTES[raw];
-  const custom = raw.match(/^custom:(\d+)$/);
-  if (custom) return Math.max(1, Number(custom[1]) || 60);
-  return 60;
-}
-
-function intervalMinutesToPreset(minutes) {
-  const preset = Object.entries(INTERVAL_PRESET_MINUTES)
-    .find(([, value]) => value === minutes);
-  return preset?.[0] ?? `custom:${minutes}`;
+  setTimeInterval?.(intervalMinutesToPreset(minIntervalMinutes || 15));
 }
 
 function detectNativeIntervalMinutes(rawRows) {
@@ -429,33 +405,6 @@ function detectNativeIntervalMinutes(rawRows) {
   return minDiff === Infinity ? 60 : Math.max(1, Math.round(minDiff));
 }
 
-function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
-  const min = Math.max(1, minIntervalMinutes || 1);
-  const parsed = parseIntervalMinutes(value);
-  const raw = String(value || "").trim().toLowerCase();
-
-  if (raw.startsWith("custom:")) {
-    return `custom:${Math.max(min, parsed || min)}`;
-  }
-
-  const allowedPresets = Object.entries(INTERVAL_PRESET_MINUTES)
-    .filter(([, mins]) => mins >= min)
-    .sort((a, b) => a[1] - b[1]);
-
-  if (INTERVAL_PRESET_MINUTES[raw] != null && INTERVAL_PRESET_MINUTES[raw] >= min) {
-    return raw;
-  }
-
-  const exactPreset = allowedPresets.find(([, mins]) => mins === parsed);
-  if (exactPreset) return exactPreset[0];
-
-  if (parsed >= min) {
-    return `custom:${parsed}`;
-  }
-
-  return allowedPresets[0]?.[0] ?? `custom:${min}`;
-}
-
 export function useMcAnalyticsData(analyticsRows, options = {}) {
   const chartTypeOptionsEnabled = options?.chartTypeOptionsEnabled !== false;
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
@@ -468,7 +417,6 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   const [hourRange, setHourRange] = useState({ start: 0, end: 23 });
   const [advPanel, setAdvPanel] = useState(null);
   const [timeInterval, setTimeInterval] = useState("1h");
-  const [classHeatInterval, setClassHeatInterval] = useState("1h");
   const [selectedDays, setSelectedDays] = useState([0, 1, 2, 3, 4, 5, 6]);
   const [dateRangeStart, setDateRangeStart] = useState("");
   const [dateRangeEnd, setDateRangeEnd] = useState("");
@@ -585,23 +533,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [timeInterval, minIntervalMinutes]);
 
   useEffect(() => {
-    // Class Type heatmap: only 15m / 1h / Daily, floored to native resolution.
-    const floor = Math.max(1, Number(minIntervalMinutes) || 15);
-    const allowed = [
-      ...(floor <= 15 ? ["15m"] : []),
-      ...(floor <= 60 ? ["1h"] : []),
-      "1d",
-    ];
-    const preferred = floor <= 15 ? "15m" : floor <= 60 ? "1h" : "1d";
-    setClassHeatInterval((prev) => (allowed.includes(prev) ? prev : preferred));
-  }, [fileId, minIntervalMinutes]);
-
-  useEffect(() => {
     if (!hideLaneFilter) return;
     if (lane !== "all") setLane("all");
   }, [hideLaneFilter, lane]);
 
-  const intervalMinutes = useMemo(() => parseIntervalMinutes(timeInterval), [timeInterval]);
+  const intervalMinutes = useMemo(() => parseIntervalMinutes(timeInterval, 60), [timeInterval]);
 
   const baseRows = useMemo(
     () =>
@@ -730,12 +666,12 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
           ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
           : `${fmt(first, { month: "short", day: "numeric" })} - ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
-    const peakEntries = computePeakHourEntries(rows, minIntervalMinutes, kind);
+    const peakEntries = computePeakHourEntries(rows, intervalMinutes, kind);
     const topPeak = peakEntries[0];
     const peakCount = topPeak?.count ?? 0;
     const peakLabel = peakCount > 0 ? topPeak.hour : "—";
     return { total, avg, peakLabel, peakCount, dateRange };
-  }, [rows, intervalMinutes, minIntervalMinutes, kind]);
+  }, [rows, intervalMinutes, kind]);
 
   const timeData = useMemo(() => {
     const byTs = new Map();
@@ -826,10 +762,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   const classTypeHourHeatmap = useMemo(() => {
     if (kind !== "class") return null;
 
-    const minutes =
-      classHeatInterval === "15m" ? 15
-        : classHeatInterval === "1d" ? 1440
-          : 60;
+    const minutes = Math.max(intervalMinutes, minIntervalMinutes || 1);
 
     const CLASS_COUNT = 13;
     const columns = Array.from({ length: CLASS_COUNT }, (_, i) => ({
@@ -856,10 +789,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
         return { key: day, label };
       });
     } else {
-      const slotsPerDay = Math.round(1440 / minutes);
+      const slotsPerDay = timeOfDaySlots(minutes).slotsPerDay;
       slotMeta = Array.from({ length: slotsPerDay }, (_, slot) => {
-        const startMin = slot * minutes;
-        const label = minutes >= 60 ? fmtHour(Math.floor(startMin / 60) % 24) : fmtClock(startMin);
+        const label = timeOfDaySlotLabel(slot, minutes);
         return { key: `slot-${slot}`, label, slot };
       });
     }
@@ -881,8 +813,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
         slotIdx = slotMeta.findIndex((s) => s.key === day);
       } else {
         const dt = new Date(r.interval_start);
-        const minuteOfDay = dt.getUTCHours() * 60 + dt.getUTCMinutes();
-        slotIdx = Math.floor(minuteOfDay / minutes);
+        slotIdx = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
       }
       if (slotIdx < 0 || slotIdx >= cells.length) continue;
       if (r.count_value == null) {
@@ -959,26 +890,31 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       activeClasses,
       intervalMinutes: minutes,
     };
-  }, [rows, kind, classHeatInterval]);
+  }, [rows, kind, intervalMinutes, minIntervalMinutes]);
 
   const heatmap = useMemo(() => {
-    const cells = Array.from({ length: 24 }, () =>
+    const { minutes, slotsPerDay } = timeOfDaySlots(intervalMinutes);
+    const columns = Array.from({ length: slotsPerDay }, (_, slot) => ({
+      slot,
+      label: timeOfDaySlotLabel(slot, minutes),
+    }));
+    const cells = Array.from({ length: slotsPerDay }, () =>
       Array.from({ length: 7 }, () => ({ sum: 0, hasData: false, hasNull: false })),
     );
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      const h = dt.getUTCHours();
+      const slot = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
       const dow = dt.getUTCDay();
       if (r.count_value == null) {
-        cells[h][dow].hasNull = true;
+        cells[slot][dow].hasNull = true;
       } else {
-        cells[h][dow].sum += Number(r.count_value) || 0;
-        cells[h][dow].hasData = true;
+        cells[slot][dow].sum += Number(r.count_value) || 0;
+        cells[slot][dow].hasData = true;
       }
     }
-    const grid = cells.map((hourRow) =>
-      hourRow.map((cell) => {
+    const grid = cells.map((slotRow) =>
+      slotRow.map((cell) => {
         if (cell.hasData) return cell.sum;
         if (cell.hasNull) return null;
         return undefined;
@@ -988,10 +924,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
     const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
     const activeDays = Array.from({ length: 7 }, (_, dow) =>
-      cells.some((hourRow) => hourRow[dow].hasData || hourRow[dow].hasNull),
+      cells.some((slotRow) => slotRow[dow].hasData || slotRow[dow].hasNull),
     );
-    return { grid, cells, max, min, activeDays };
-  }, [rows]);
+    return { columns, grid, cells, max, min, activeDays, intervalMinutes: minutes };
+  }, [rows, intervalMinutes]);
 
   const directionComparisonData = useMemo(() => {
     if (kind !== "class") return [];
@@ -1042,51 +978,51 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, showAnomaliesOnly]);
 
-  const peakHoursData = useMemo(
-    () => computePeakHourEntries(rows, minIntervalMinutes, kind),
-    [rows, minIntervalMinutes, kind],
-  );
-
   const hourlyVolumeData = useMemo(() => {
-    const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
+    const { minutes, slotsPerDay } = timeOfDaySlots(intervalMinutes);
+    const bySlot = Array.from({ length: slotsPerDay }, () => ({ sum: 0, hasData: false, hasNull: false }));
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getUTCHours();
-      if (r.count_value == null) { byHour[hour].hasNull = true; }
-      else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
+      const dt = new Date(r.interval_start);
+      const slot = timeOfDaySlotIndex(dt.getUTCHours(), dt.getUTCMinutes(), minutes);
+      if (r.count_value == null) { bySlot[slot].hasNull = true; }
+      else { bySlot[slot].sum += r.count_value; bySlot[slot].hasData = true; }
     }
-    const mapped = byHour.map((v, h) => ({
-      hour: fmtHour(h),
-      label: fmtHour(h),
-      hourNum: h,
-      count: v.hasNull ? null : (v.hasData ? v.sum : 0),
-    }));
+    const mapped = bySlot.map((v, slot) => {
+      const label = timeOfDaySlotLabel(slot, minutes);
+      return {
+        hour: label,
+        label,
+        hourNum: slot,
+        count: v.hasNull ? null : (v.hasData ? v.sum : 0),
+      };
+    });
     if (showAnomaliesOnly) {
       return mapped.filter((item) => item.count != null && item.count !== 0);
     }
     return mapped;
-  }, [rows, showAnomaliesOnly]);
+  }, [rows, intervalMinutes, showAnomaliesOnly]);
 
   const detailInsights = useMemo(() => {
-    if (!hourlyVolumeData.length) return { busiest3h: null, quietest3h: null, largestRise: null, largestDrop: null, activeHours: 0 };
+    if (!hourOfDayDistribution.length) return { busiest3h: null, quietest3h: null, largestRise: null, largestDrop: null, activeHours: 0 };
     let busiest3h = { start: 0, end: 2, count: -1 };
     let quietest3h = { start: 0, end: 2, count: Number.POSITIVE_INFINITY };
     for (let i = 0; i <= 21; i++) {
-      const sum3 = (hourlyVolumeData[i].count || 0) + (hourlyVolumeData[i + 1].count || 0) + (hourlyVolumeData[i + 2].count || 0);
+      const sum3 = (hourOfDayDistribution[i].count || 0) + (hourOfDayDistribution[i + 1].count || 0) + (hourOfDayDistribution[i + 2].count || 0);
       if (sum3 > busiest3h.count) busiest3h = { start: i, end: i + 2, count: sum3 };
       if (sum3 < quietest3h.count) quietest3h = { start: i, end: i + 2, count: sum3 };
     }
     let largestRise = null, largestDrop = null;
-    for (let i = 1; i < hourlyVolumeData.length; i++) {
-      const prev = hourlyVolumeData[i - 1].count || 0;
-      const curr = hourlyVolumeData[i].count || 0;
+    for (let i = 1; i < hourOfDayDistribution.length; i++) {
+      const prev = hourOfDayDistribution[i - 1].count || 0;
+      const curr = hourOfDayDistribution[i].count || 0;
       const delta = curr - prev;
-      if (!largestRise || delta > largestRise.delta) largestRise = { from: hourlyVolumeData[i - 1].hour, to: hourlyVolumeData[i].hour, delta };
-      if (!largestDrop || delta < largestDrop.delta) largestDrop = { from: hourlyVolumeData[i - 1].hour, to: hourlyVolumeData[i].hour, delta };
+      if (!largestRise || delta > largestRise.delta) largestRise = { from: hourOfDayDistribution[i - 1].hour, to: hourOfDayDistribution[i].hour, delta };
+      if (!largestDrop || delta < largestDrop.delta) largestDrop = { from: hourOfDayDistribution[i - 1].hour, to: hourOfDayDistribution[i].hour, delta };
     }
-    const activeHours = hourlyVolumeData.filter((h) => (h.count || 0) > 0).length;
+    const activeHours = hourOfDayDistribution.filter((h) => (h.count || 0) > 0).length;
     return { busiest3h, quietest3h, largestRise, largestDrop, activeHours };
-  }, [hourlyVolumeData]);
+  }, [hourOfDayDistribution]);
 
   const summaryMetrics = useMemo(() => {
     const byTs = new Map();
@@ -1197,7 +1133,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     advPanel, setAdvPanel,
     chartTypes, setChartType,
     timeInterval, setTimeInterval,
-    classHeatInterval, setClassHeatInterval,
+    intervalMinutes,
     minIntervalMinutes,
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
@@ -1207,7 +1143,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     activeFile, activeFileProjectId, activeFileLocationId, kind, rawRows, fileHasDirectionToken,
     movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
     rows, stats, timeData, classData, classTotalCount,
-    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
+    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, hourlyVolumeData,
     hourOfDayDistribution, directionDistribution,
     detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     peakMode, setPeakMode,

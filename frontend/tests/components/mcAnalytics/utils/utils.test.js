@@ -19,6 +19,9 @@ import {
   parseMcRawTextQualityIssues,
   parseMcSourceQualityIssues,
   surveyDayGridBounds,
+  timeOfDaySlotIndex,
+  timeOfDaySlotLabel,
+  timeOfDaySlots,
   validationIntervalIso,
   stripIntervalTimezone,
 } from "@/components/mcAnalytics/utils.js";
@@ -340,6 +343,17 @@ describe("computeMcDailyStatistics", () => {
   });
 });
 
+describe("timeOfDaySlots", () => {
+  it("splits a day into 15-minute clock slots", () => {
+    expect(timeOfDaySlots(15).slotsPerDay).toBe(96);
+    expect(timeOfDaySlotIndex(8, 15, 15)).toBe(33);
+    expect(timeOfDaySlotLabel(33, 15)).toBe("8:15am");
+    expect(timeOfDaySlots(1440).slotsPerDay).toBe(1);
+    expect(timeOfDaySlotLabel(0, 1440)).toBe("All day");
+    expect(timeOfDaySlotLabel(0, 120)).toMatch(/am|pm/);
+  });
+});
+
 describe("computePeakHourEntries", () => {
   it("uses interval start clock when ranking class peak hour", () => {
     const rows = [
@@ -350,6 +364,17 @@ describe("computePeakHourEntries", () => {
     const peak = computePeakHourEntries(rows, 60, "class")[0];
     expect(peak.hour).toBe("8am");
     expect(peak.count).toBe(125);
+  });
+
+  it("ranks native 15-minute slots instead of rolling 60-minute windows", () => {
+    const rows = [
+      { interval_start: "2026-05-04T08:00:00.000Z", count_value: 10 },
+      { interval_start: "2026-05-04T08:15:00.000Z", count_value: 40 },
+      { interval_start: "2026-05-04T08:30:00.000Z", count_value: 5 },
+    ];
+    const peak = computePeakHourEntries(rows, 15, "volume")[0];
+    expect(peak.hour).toBe("8:15am");
+    expect(peak.count).toBe(40);
   });
 });
 

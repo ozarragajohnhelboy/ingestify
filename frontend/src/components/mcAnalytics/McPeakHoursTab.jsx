@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
-import { fmtHour, fmtIntervalLabel, utcClockPartsFromInterval } from "./utils.js";
+import { fmtHour, timeOfDaySlotIndex, timeOfDaySlotLabel, timeOfDaySlots, utcClockPartsFromInterval } from "./utils.js";
 import { instantTooltipProps } from "./McChartPrimitives.jsx";
 import { Clock3, Moon, TrendingUp, TrendingDown } from "lucide-react";
 import McDailyStatisticsPanel from "./McDailyStatisticsPanel.jsx";
@@ -13,7 +13,7 @@ export default function McPeakHoursTab({
   kind,
   rows,
   minIntervalMinutes,
-  peakHoursData,
+  intervalMinutes,
   detailInsights,
   dailyStatistics,
   peakMode,
@@ -24,19 +24,13 @@ export default function McPeakHoursTab({
   const [pinnedClassKey, setPinnedClassKey] = useState(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState(null);
 
-  const top10 = peakHoursData.slice(0, 10);
-  const top10Total = top10.reduce((s, r) => s + (Number(r.count) || 0), 0);
-
   const classChartModel = useMemo(() => {
     if (kind !== "class") return { slotMinutes: 60, rowsBySlot: [], series: [] };
-    const slotMinutes = minIntervalMinutes >= 60 ? 60 : 15;
-    const slotsPerDay = 1440 / slotMinutes;
+    const slotMinutes = Math.max(Number(intervalMinutes) || 15, Number(minIntervalMinutes) || 1);
+    const { slotsPerDay } = timeOfDaySlots(slotMinutes);
     const classKeys = Array.from({ length: 13 }, (_, idx) => `C${idx + 1}`);
     const rowsBySlot = Array.from({ length: slotsPerDay }, (_, slot) => {
-      const hour = Math.floor((slot * slotMinutes) / 60) % 24;
-      const minute = (slot * slotMinutes) % 60;
-      const iso = new Date(Date.UTC(2000, 0, 1, hour, minute)).toISOString();
-      const label = slotMinutes >= 60 ? fmtHour(hour) : fmtIntervalLabel(iso, { intervalMinutes: slotMinutes });
+      const label = timeOfDaySlotLabel(slot, slotMinutes);
       const row = { slot, label };
       classKeys.forEach((key) => { row[key] = 0; });
       return row;
@@ -49,9 +43,7 @@ export default function McPeakHoursTab({
       if (!Number.isFinite(classNum) || classNum < 1 || classNum > 13) continue;
       const clock = utcClockPartsFromInterval(row.interval_start, { kind: "class" });
       if (!clock) continue;
-      const slotRaw = Math.floor(((clock.hour * 60) + clock.minute) / slotMinutes);
-      const slot = slotRaw >= slotsPerDay ? slotsPerDay - 1 : slotRaw;
-      if (slot < 0 || slot >= slotsPerDay) continue;
+      const slot = timeOfDaySlotIndex(clock.hour, clock.minute, slotMinutes);
       rowsBySlot[slot][`C${classNum}`] += Number(row.count_value) || 0;
     }
 
@@ -81,7 +73,7 @@ export default function McPeakHoursTab({
     }).filter((item) => item.totalCount > 0);
 
     return { slotMinutes, rowsBySlot, series };
-  }, [kind, minIntervalMinutes, rows, palette, d]);
+  }, [kind, intervalMinutes, minIntervalMinutes, rows, palette, d]);
 
   const classTooltip = ({ active, payload, label }) => {
     if (!active || !payload?.length) return null;
@@ -131,16 +123,8 @@ export default function McPeakHoursTab({
     return Math.max(5, Math.ceil(maxAll * 1.15));
   }, [classChartModel.rowsBySlot, classChartModel.series, focusedClassKey]);
 
-  const rankColor = (i) => {
-    if (i === 0) return { bg: "#EEEDFE", color: "#3C3489" };
-    if (i === 1) return { bg: "#E6F1FB", color: "#0C447C" };
-    if (i === 2) return { bg: "#E1F5EE", color: "#085041" };
-    return { bg: d ? "rgba(71,85,105,0.25)" : "rgba(226,232,240,0.7)", color: d ? "#94a3b8" : "#64748b" };
-  };
   const mutedLabel = d ? "text-slate-500" : "text-slate-400";
   const strongText = d ? "text-slate-100" : "text-slate-900";
-  const rowBorder = d ? "border-slate-700/40" : "border-slate-100";
-  const thClass = `pb-2 text-[10px] font-bold uppercase tracking-wider ${mutedLabel}`;
 
   const statCards = [
     { icon: Clock3, iconClass: d ? "text-indigo-400" : "text-indigo-500", iconBg: d ? "bg-indigo-500/10" : "bg-indigo-50", label: "Busiest 3h Window", value: detailInsights.busiest3h ? `${fmtHour(detailInsights.busiest3h.start)}–${fmtHour(detailInsights.busiest3h.end)}` : "—", sub: detailInsights.busiest3h ? `${detailInsights.busiest3h.count.toLocaleString()} vehicles` : "No data" },
@@ -168,39 +152,11 @@ export default function McPeakHoursTab({
       </div>
 
       {kind === "class" ? (
-        <div className="flex flex-col lg:flex-row items-stretch gap-3">
-          <div
-            className={`${card} flex flex-col p-4 border rounded-xl w-full lg:w-[20%] shrink-0`}
-            data-mc-chart-export="Top 10 Peak Hours"
-          >
-            <p className={`${secTitle} mb-3 flex items-center gap-1.5`}>Top 10 Peak Hours</p>
-            <div className="overflow-x-auto flex-1">
-              <table className="w-full border-collapse text-xs">
-                <thead><tr><th className={`${thClass} w-8 text-center`}>#</th><th className={`${thClass} text-left`}>Hour</th><th className={`${thClass} text-right`}>Vehicles</th><th className={`${thClass} text-right`}>Share</th></tr></thead>
-                <tbody>
-                  {top10.map((item, idx) => {
-                    const count = Number(item.count) || 0;
-                    const share = top10Total > 0 ? Math.round((count / top10Total) * 100) : 0;
-                    const { bg, color } = rankColor(idx);
-                    return (
-                      <tr key={`${item.hour}-${idx}`} className={`border-t ${rowBorder}`}>
-                        <td className={`py-2 text-center tabular-nums ${mutedLabel}`}>{idx + 1}</td>
-                        <td className="py-2"><span className="inline-block rounded-md px-2 py-0.5 text-[10px] font-bold tracking-wide" style={{ background: bg, color }}>{item.hour}</span></td>
-                        <td className={`py-2 text-right tabular-nums font-semibold ${strongText}`}>{count.toLocaleString()}</td>
-                        <td className={`py-2 text-right tabular-nums ${mutedLabel}`}>{share}%</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className={`${card} flex flex-col p-4 border rounded-xl w-full lg:w-[80%]`} data-mc-chart-export="Class Counts per Time Interval">
+        <div className={`${card} flex flex-col p-4 border rounded-xl`} data-mc-chart-export="Class Counts per Time Interval">
             <div className="flex flex-col gap-3">
               <p className={secTitle}>Class Type by Time Interval</p>
               <p className={`text-[10px] ${mutedLabel}`}>
-                Default view shows all class counts per {classChartModel.slotMinutes >= 60 ? "hour" : "15-min interval"}.
+                Default view shows all class counts per {classChartModel.slotMinutes >= 1440 ? "day" : classChartModel.slotMinutes >= 60 ? "hour" : `${classChartModel.slotMinutes}-min interval`}.
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
                 {classChartModel.series.map((series) => {
@@ -247,7 +203,7 @@ export default function McPeakHoursTab({
                     onMouseLeave={() => setActiveSlotIndex(null)}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={classChartModel.slotMinutes >= 60 ? 1 : 7} />
+                    <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={classChartModel.slotMinutes >= 1440 ? 0 : classChartModel.slotMinutes >= 60 ? 1 : 7} />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
@@ -326,7 +282,6 @@ export default function McPeakHoursTab({
                 </ResponsiveContainer>
               </div>
             </div>
-          </div>
         </div>
       ) : null}
 

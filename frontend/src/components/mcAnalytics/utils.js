@@ -116,6 +116,32 @@ export function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
+/** Slot count and size for a selected analytics interval across a 24-hour clock. */
+export function timeOfDaySlots(intervalMinutes = 60) {
+  const minutes = Math.max(1, Number(intervalMinutes) || 60);
+  const slotsPerDay = Math.max(1, Math.ceil(1440 / minutes));
+  return { minutes, slotsPerDay };
+}
+
+export function timeOfDaySlotIndex(hour, minute, intervalMinutes = 60) {
+  const { minutes, slotsPerDay } = timeOfDaySlots(intervalMinutes);
+  const mins = (Number(hour) || 0) * 60 + (Number(minute) || 0);
+  return Math.max(0, Math.min(slotsPerDay - 1, Math.floor(mins / minutes)));
+}
+
+export function timeOfDaySlotLabel(slot, intervalMinutes = 60) {
+  const { minutes } = timeOfDaySlots(intervalMinutes);
+  if (minutes >= 1440) return "All day";
+  const start = slot * minutes;
+  if (minutes >= 60 && minutes % 60 === 0 && start % 60 === 0 && minutes === 60) {
+    return fmtHour(Math.floor(start / 60) % 24);
+  }
+  if (minutes >= 60 && minutes % 60 === 0 && start % 60 === 0) {
+    return `${fmtHour(Math.floor(start / 60) % 24)}–${fmtHour(Math.floor(Math.min(start + minutes, 1440) / 60) % 24 || 0)}`;
+  }
+  return fmtMinuteOfDay(start);
+}
+
 /** Format minutes-from-midnight (UTC) as compact clock label, e.g. 7:15am. */
 export function fmtMinuteOfDay(minutes) {
   const total = ((minutes % (24 * 60)) + (24 * 60)) % (24 * 60);
@@ -133,69 +159,30 @@ export function fmtWindowRange(startMin, endMin) {
 }
 
 /**
- * Peak-hour entries sorted by count descending.
- * Hourly native data uses clock-hour totals; sub-hour raw data uses sliding 1-hour windows.
- * Class files use the same +1h interval_start clock normalization as other peak charts.
+ * Peak-slot entries sorted by count descending.
+ * Ranks the selected interval's clock slots (15-min, hourly, daily, or custom).
  */
-export function computePeakHourEntries(rows, nativeIntervalMinutes = 60, kind = "volume") {
-  if (nativeIntervalMinutes >= 60) {
-    const byHour = new Array(24).fill(0);
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      const clock = utcClockPartsFromInterval(r.interval_start, { kind });
-      if (!clock) continue;
-      const hourIndex = Math.min(23, Math.max(0, Number(clock.hour) || 0));
-      byHour[hourIndex] += r.count_value ?? 0;
-    }
-    return byHour
-      .map((count, hourNum) => ({
-        hour: fmtHour(hourNum),
-        hourNum,
-        count,
-        windowStartMin: hourNum * 60,
-        windowEndMin: (hourNum + 1) * 60,
-        chartHourNum: hourNum,
-      }))
-      .sort((a, b) => b.count - a.count);
-  }
-
-  const bucketMinutes = nativeIntervalMinutes;
-  const bucketsPerHour = 60 / bucketMinutes;
-  if (!Number.isInteger(bucketsPerHour) || bucketsPerHour <= 0) {
-    return computePeakHourEntries(rows, 60);
-  }
-
-  const totalBuckets = 24 * bucketsPerHour;
-  const byBucket = new Array(totalBuckets).fill(0);
+export function computePeakHourEntries(rows, intervalMinutes = 60, kind = "volume") {
+  const minutes = Math.max(1, Number(intervalMinutes) || 60);
+  const { slotsPerDay } = timeOfDaySlots(minutes);
+  const bySlot = new Array(slotsPerDay).fill(0);
   for (const r of rows) {
     if (!r.interval_start) continue;
     const clock = utcClockPartsFromInterval(r.interval_start, { kind });
     if (!clock) continue;
-    const mins = (Number(clock.hour) || 0) * 60 + (Number(clock.minute) || 0);
-    const idx = Math.min(totalBuckets - 1, Math.max(0, Math.floor(mins / bucketMinutes)));
-    if (idx >= 0 && idx < totalBuckets) {
-      byBucket[idx] += r.count_value ?? 0;
-    }
+    const idx = timeOfDaySlotIndex(clock.hour, clock.minute, minutes);
+    bySlot[idx] += r.count_value ?? 0;
   }
-
-  const windows = [];
-  for (let i = 0; i <= totalBuckets - bucketsPerHour; i += 1) {
-    let count = 0;
-    for (let j = 0; j < bucketsPerHour; j += 1) {
-      count += byBucket[i + j];
-    }
-    const windowStartMin = i * bucketMinutes;
-    const windowEndMin = windowStartMin + 60;
-    windows.push({
-      hour: fmtWindowRange(windowStartMin, windowEndMin),
-      hourNum: Math.floor(windowStartMin / 60),
+  return bySlot
+    .map((count, slot) => ({
+      hour: timeOfDaySlotLabel(slot, minutes),
+      hourNum: slot,
       count,
-      windowStartMin,
-      windowEndMin,
-      chartHourNum: Math.floor(windowStartMin / 60),
-    });
-  }
-  return windows.sort((a, b) => b.count - a.count);
+      windowStartMin: slot * minutes,
+      windowEndMin: Math.min((slot + 1) * minutes, 1440),
+      chartHourNum: Math.floor((slot * minutes) / 60) % 24,
+    }))
+    .sort((a, b) => b.count - a.count);
 }
 
 /** Format interval_start for chart axes — always UTC, never local timezone. */
