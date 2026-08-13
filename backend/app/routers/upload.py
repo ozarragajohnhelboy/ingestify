@@ -39,6 +39,7 @@ from app.bt.bt_export import (
 from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
+from app.services.ad_identity import resolve_request_created_by
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -846,7 +847,7 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
         items=_plot_bulk_payload(body)["items"],
         destination_prefix=body.destination_prefix,
         plot_project_code=body.plot_project_code,
-        created_by=getattr(request.state, "created_by", None),
+        created_by=resolve_request_created_by(request),
         runtime=runtime,
     )
     _log_event(

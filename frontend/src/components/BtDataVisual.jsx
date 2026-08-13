@@ -7,7 +7,6 @@ import {
   btRangeAfterFromChange,
   btRangeAfterToChange,
   btToTimeOptions,
-  clampBtTimeRange,
 } from "../lib/btTimeRange.js";
 import {
   heatTrafficColor,
@@ -25,12 +24,34 @@ import {
   groupMovementsNsew,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
-import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
+import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED, BT_DB_CHECK_ENABLED, BT_DATA_VISUAL_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import { BtDataQualityContent } from "./BtDbValidation.jsx";
+import {
+  BT_ANALYTICS_VISUAL,
+  buildBtAnalyticsVisualTabs,
+  defaultBtAnalyticsVisualTab,
+} from "../lib/btAnalyticsTabs.js";
 import SegmentedTabs from "./SegmentedTabs.jsx";
+import {
+  AnalyticsDateAndDayFilters,
+  AnalyticsFiltersMenu,
+  analyticsFilterActiveCount,
+} from "./analytics/AnalyticsFiltersButton.jsx";
 import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
 import { displayUploadFileName } from "../lib/uploadHistory.js";
+import {
+  availableDatesFromBtIntervals,
+  ALL_WEEKDAYS,
+  clampBtDateScopedRange,
+  filterBtIntervalsByAnalyticsFilters,
+} from "../lib/analyticsDateFilter.js";
+import {
+  aggregateBtVisualFile,
+  intervalMinutesToPreset,
+  parseIntervalMinutes,
+} from "../lib/analyticsIntervalFilter.js";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -974,47 +995,89 @@ export function BtDataVisualPanel({
   error,
   onClose,
   onRecheck,
+  dbValidationLoading = false,
+  dbValidationResult = null,
+  dbValidationError = null,
+  dbValidationIssueCount = 0,
+  onRecheckDbValidation,
+  onEnsureDbValidation,
   theme,
   d,
 }) {
+  const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
+  const dbCheckEnabled = BT_DB_CHECK_ENABLED;
   const files = result?.files || [];
   const [selectedFile, setSelectedFile] = useState(0);
   const [selectedMovement, setSelectedMovement] = useState(null);
-  const [visualType, setVisualType] = useState("line");
+  const [visualType, setVisualType] = useState(() => defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
   const [fromIdx, setFromIdx] = useState(null);
   const [toIdx, setToIdx] = useState(null);
+  const [dateFilter, setDateFilter] = useState("all");
+  const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [timeInterval, setTimeInterval] = useState("15m");
   const [peakPeriod, setPeakPeriod] = useState("AM");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
+
+  const visualTabs = useMemo(
+    () => buildBtAnalyticsVisualTabs({
+      dataVisualEnabled,
+      dbCheckEnabled,
+      issueCount: dbValidationIssueCount,
+    }),
+    [dataVisualEnabled, dbCheckEnabled, dbValidationIssueCount],
+  );
 
   // Reset all selections when result changes
   useEffect(() => {
     setSelectedFile(0);
     setSelectedMovement(null);
-    setVisualType("line");
+    setVisualType(defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
     setFromIdx(null);
     setToIdx(null);
+    setDateFilter("all");
+    setSelectedDays(ALL_WEEKDAYS);
+    setTimeInterval("15m");
+    setFiltersOpen(false);
     setPeakPeriod("AM");
     setSidebarOpen(true);
-  }, [result]);
+  }, [result, dataVisualEnabled]);
+
+  useEffect(() => {
+    if (visualType === BT_ANALYTICS_VISUAL.QUALITY) {
+      onEnsureDbValidation?.();
+    }
+  }, [visualType, onEnsureDbValidation]);
+
+  useEffect(() => {
+    if (!visualTabs.some((tab) => tab.id === visualType) && visualTabs.length > 0) {
+      setVisualType(visualTabs[0].id);
+    }
+  }, [visualTabs, visualType]);
 
   const selectFile = useCallback((idx) => {
     setSelectedFile(idx);
     setSelectedMovement(null);
     setFromIdx(null);
     setToIdx(null);
+    setDateFilter("all");
+    setSelectedDays(ALL_WEEKDAYS);
+    setTimeInterval("15m");
   }, []);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((v) => !v);
   }, []);
 
-  // Clear the app gutter when this panel unmounts (e.g. leave Data Visual).
+  // Clear the app gutter when this panel unmounts (e.g. leave Analytics).
   useEffect(() => () => clearFileSidebar(), [clearFileSidebar]);
+
+  const isQualityView = visualType === BT_ANALYTICS_VISUAL.QUALITY;
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = !loading && !error && files.length > 0;
+    const ready = !loading && !error && files.length > 0 && !isQualityView;
     if (!ready) {
       clearFileSidebar();
       return;
@@ -1039,14 +1102,24 @@ export function BtDataVisualPanel({
     result?.project_code,
     publishFileSidebar,
     clearFileSidebar,
+    isQualityView,
   ]);
 
   useEffect(() => {
     setFromIdx(null);
     setToIdx(null);
-  }, [selectedFile, selectedMovement]);
+  }, [selectedFile, selectedMovement, dateFilter, selectedDays, timeInterval]);
 
   const file = files[selectedFile] ?? null;
+  const nativeIntervalMinutes = Math.max(1, Number(file?.interval_minutes) || 15);
+  const intervalMinutes = Math.max(
+    parseIntervalMinutes(timeInterval, nativeIntervalMinutes),
+    nativeIntervalMinutes,
+  );
+  const displayFile = useMemo(
+    () => aggregateBtVisualFile(file, intervalMinutes),
+    [file, intervalMinutes],
+  );
   const movements = file?.movements || [];
   const movementGroups = useMemo(() => groupMovementsNsew(movements), [movements]);
   const orderedMovements = movementGroups.ordered;
@@ -1072,24 +1145,35 @@ export function BtDataVisualPanel({
       : orderedMovements[0] ?? null;
   const showAllDirections = activeMovement === ALL_DIRECTIONS;
 
-  const series = !showAllDirections && activeMovement ? file?.series?.[activeMovement] : null;
-  const allIntervals = file?.intervals || [];
+  const series = !showAllDirections && activeMovement ? displayFile?.series?.[activeMovement] : null;
+  const allIntervals = displayFile?.intervals || [];
+  const availableDates = useMemo(
+    () => availableDatesFromBtIntervals(allIntervals),
+    [allIntervals],
+  );
+  const dateEntries = useMemo(
+    () => filterBtIntervalsByAnalyticsFilters(allIntervals, dateFilter, selectedDays),
+    [allIntervals, dateFilter, selectedDays],
+  );
+
+  useEffect(() => {
+    if (dateFilter !== "all" && !availableDates.includes(dateFilter)) {
+      setDateFilter("all");
+    }
+  }, [availableDates, dateFilter]);
+
   const allValues = series?.values || [];
   const multiSeries = useMemo(() => {
-    if (!showAllDirections || !file?.series) return [];
+    if (!showAllDirections || !displayFile?.series) return [];
     return orderedMovements.map((code) => ({
       key: code,
       label: code,
-      values: file.series?.[code]?.values || [],
+      values: displayFile.series?.[code]?.values || [],
     }));
-  }, [showAllDirections, file, orderedMovements]);
+  }, [showAllDirections, displayFile, orderedMovements]);
 
-  // Apply time-range filter (heatmap + title); line chart uses full series + brush range.
-  const { start: fStart, end: fEnd } = clampBtTimeRange(
-    fromIdx,
-    toIdx,
-    allIntervals.length,
-  );
+  // Apply date + time-range filter (heatmap + title); line chart uses full series + brush range.
+  const { start: fStart, end: fEnd } = clampBtDateScopedRange(fromIdx, toIdx, dateEntries);
   const intervals = allIntervals.slice(fStart, fEnd + 1);
   const values    = allValues.slice(fStart, fEnd + 1);
 
@@ -1107,29 +1191,32 @@ export function BtDataVisualPanel({
 
   const handleChartRangeChange = useCallback(
     (start, end) => {
-      const max = Math.max(allIntervals.length - 1, 0);
-      if (start <= 0 && end >= max) {
+      const scopedFirst = dateEntries[0]?.index ?? 0;
+      const scopedLast = dateEntries[dateEntries.length - 1]?.index ?? scopedFirst;
+      if (start <= scopedFirst && end >= scopedLast) {
         setFromIdx(null);
         setToIdx(null);
         return;
       }
-      const nextStart = Math.max(0, Math.min(start, max - 1));
-      const nextEnd = Math.max(nextStart + 1, Math.min(end, max));
+      const nextStart = Math.max(scopedFirst, Math.min(start, scopedLast - 1));
+      const nextEnd = Math.max(nextStart + 1, Math.min(end, scopedLast));
       setFromIdx(nextStart);
       setToIdx(nextEnd);
     },
-    [allIntervals.length],
+    [dateEntries],
   );
 
   // Time options for the From/To dropdowns (nonstandard CSV TIME → red).
   const timeOptions = useMemo(
     () =>
-      allIntervals.map((label, i) => ({
+      dateEntries.map(({ label, index: i }) => ({
         value: i,
         label: formatIntervalTime(label),
-        nonstandard: Boolean(file?.nonstandard_time?.[i]),
+        nonstandard: intervalMinutes <= nativeIntervalMinutes
+          ? Boolean(file?.nonstandard_time?.[i])
+          : false,
       })),
-    [allIntervals, file?.nonstandard_time]
+    [dateEntries, file?.nonstandard_time, intervalMinutes, nativeIntervalMinutes]
   );
 
   // From can never be the last interval; To only lists times after From, so the
@@ -1140,46 +1227,81 @@ export function BtDataVisualPanel({
     [timeOptions, fStart],
   );
 
-  const intervalCount = allIntervals.length;
 
   const handleFromChange = useCallback(
     (val) => {
-      setToIdx((prevTo) => btRangeAfterFromChange(val, prevTo, intervalCount).end);
-      setFromIdx(btRangeAfterFromChange(val, null, intervalCount).start);
+      const scopedLast = dateEntries[dateEntries.length - 1]?.index ?? 0;
+      setToIdx((prevTo) => btRangeAfterFromChange(val, prevTo, scopedLast + 1).end);
+      setFromIdx(btRangeAfterFromChange(val, null, scopedLast + 1).start);
     },
-    [intervalCount],
+    [dateEntries],
   );
 
   const handleToChange = useCallback(
     (val) => {
-      setFromIdx((prevFrom) => btRangeAfterToChange(val, prevFrom, intervalCount).start);
-      setToIdx(btRangeAfterToChange(val, null, intervalCount).end);
+      const scopedLast = dateEntries[dateEntries.length - 1]?.index ?? 0;
+      setFromIdx((prevFrom) => btRangeAfterToChange(val, prevFrom, scopedLast + 1).start);
+      setToIdx(btRangeAfterToChange(val, null, scopedLast + 1).end);
     },
-    [intervalCount],
+    [dateEntries],
   );
 
   const peakStatsTable = useMemo(() => {
     if (!file || visualType !== "peak") return null;
-    return buildPeakStatsTable(file, peakPeriod);
-  }, [file, visualType, peakPeriod]);
+    return buildPeakStatsTable(displayFile, peakPeriod, dateFilter, selectedDays);
+  }, [displayFile, visualType, peakPeriod, dateFilter, selectedDays]);
 
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
-  const intervalLabel = formatIntervalGranularityLabel(file?.interval_minutes || 15);
+  const intervalLabel = formatIntervalGranularityLabel(intervalMinutes);
+  const activeFilterCount = analyticsFilterActiveCount(
+    dateFilter,
+    selectedDays,
+    availableDates,
+    timeInterval,
+    nativeIntervalMinutes,
+  );
 
   const hasFiles = !loading && !error && files.length > 0;
+  const showChartWorkspace = !isQualityView && dataVisualEnabled;
+  const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className={`text-base font-bold ${theme.text}`}>Data Visual</h3>
+          <h3 className={`text-base font-bold ${theme.text}`}>Analytics</h3>
           <p className={`text-xs mt-0.5 ${theme.textSub}`}>
             Vehicle counts · {intervalLabel} intervals · per direction
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
+          {!isQualityView ? (
+            <>
+          <AnalyticsFiltersMenu
+            d={d}
+            open={filtersOpen}
+            onToggle={setFiltersOpen}
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setDateFilter("all");
+              setSelectedDays(ALL_WEEKDAYS);
+              setTimeInterval(intervalMinutesToPreset(nativeIntervalMinutes));
+            }}
+          >
+            <AnalyticsDateAndDayFilters
+              d={d}
+              availableDates={availableDates}
+              dateFilter={dateFilter}
+              onDateChange={setDateFilter}
+              selectedDays={selectedDays}
+              onDaysChange={setSelectedDays}
+              timeInterval={timeInterval}
+              onTimeIntervalChange={setTimeInterval}
+              minIntervalMinutes={nativeIntervalMinutes}
+            />
+          </AnalyticsFiltersMenu>
           <BtCsvExportControl
             files={files}
             destinationPrefix={destinationPrefix}
@@ -1203,16 +1325,34 @@ export function BtDataVisualPanel({
           >
             {loading ? "Loading…" : "Refresh"}
           </button>
-          <button
-            onClick={onClose}
-            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-              d
-                ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
-                : "border-slate-300 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            Close
-          </button>
+            </>
+          ) : (
+            <button
+              onClick={onRecheckDbValidation}
+              disabled={dbValidationLoading}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                dbValidationLoading
+                  ? theme.btnDisabled
+                  : d
+                  ? "border-[#1e3052] text-blue-400 hover:bg-[#1e3052]/60"
+                  : "border-slate-300 text-blue-700 hover:bg-slate-100"
+              }`}
+            >
+              {dbValidationLoading ? "Checking…" : "Recheck"}
+            </button>
+          )}
+          {typeof onClose === "function" ? (
+            <button
+              onClick={onClose}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                d
+                  ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
+                  : "border-slate-300 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Close
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -1266,28 +1406,48 @@ export function BtDataVisualPanel({
         </div>
       )}
 
-      {/* No data */}
-      {!loading && !error && files.length === 0 && (
+      {/* No chart data */}
+      {showChartWorkspace && !loading && !error && files.length === 0 && (
         <p className={`text-sm ${theme.textSub}`}>
           No chart data found in the database for the uploaded files yet.
         </p>
       )}
 
-      {/* Chart area — folder tree lives in the app-level left gutter, not here */}
-      {hasFiles && (
+      {dbValidationError && isQualityView ? (
+        <div
+          className={`text-sm px-3 py-2.5 rounded-lg border ${
+            d
+              ? "bg-red-950/30 border-red-800/40 text-red-300"
+              : "bg-red-50 border-red-300 text-red-700"
+          }`}
+        >
+          {formatPanelError(dbValidationError)}
+        </div>
+      ) : null}
+
+      {/* Analytics workspace */}
+      {(visualTabs.length > 0) && (
         <div className="flex w-full flex-col items-start gap-4">
-          {/* Visual type */}
           <SegmentedTabs
-            tabs={[
-              { id: "line", label: "Line Graph" },
-              { id: "heatmap", label: "Heat Map" },
-              { id: "peak", label: "Peak Times by Stat" },
-            ]}
+            tabs={visualTabs}
             activeId={visualType}
             onChange={(val) => setVisualType(val)}
             d={d}
           />
 
+          {showQualityWorkspace ? (
+            <div className="w-full">
+              <BtDataQualityContent
+                d={d}
+                theme={theme}
+                result={dbValidationResult}
+                loading={dbValidationLoading}
+              />
+            </div>
+          ) : null}
+
+          {showChartWorkspace && hasFiles ? (
+        <>
           <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}
             {visualType !== "heatmap" && visualType !== "peak" && orderedMovements.length > 0 ? (
@@ -1444,7 +1604,7 @@ export function BtDataVisualPanel({
               <HeatMapGrid
                 intervals={intervals}
                 movements={orderedMovements}
-                series={file?.series}
+                series={displayFile?.series}
                 intervalStartIndex={fStart}
                 theme={theme}
                 d={d}
@@ -1465,12 +1625,21 @@ export function BtDataVisualPanel({
                 theme={theme}
                 d={d}
               />
-              <BtPeakHoursPanel file={file} periodId={peakPeriod} theme={theme} d={d} />
+              <BtPeakHoursPanel
+                file={displayFile}
+                periodId={peakPeriod}
+                theme={theme}
+                d={d}
+                dateFilter={dateFilter}
+                selectedDays={selectedDays}
+              />
             </div>
           )}
 
           {visualType === "heatmap" ? (
             <HeatMapLegend theme={theme} d={d} />
+          ) : null}
+        </>
           ) : null}
         </div>
       )}

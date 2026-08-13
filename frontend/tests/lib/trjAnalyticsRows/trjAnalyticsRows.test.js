@@ -39,5 +39,26 @@ describe("buildTrjAnalyticsRows", () => {
 
   it("omits files without analytics rows", () => {
     expect(buildTrjAnalyticsRows({ results: [{ file_name: "empty.trj", rows: [] }] })).toEqual([]);
+    expect(buildTrjAnalyticsRows(null)).toEqual([]);
+    expect(buildTrjAnalyticsRows({})).toEqual([]);
+  });
+
+  it("falls back to latest-run ids and keeps rows that have no calendar day", () => {
+    const rows = buildTrjAnalyticsRows({
+      results: [
+        {
+          rows: [
+            { interval_start: "2026-02-03T09:00:00", count_value: 1 },
+            { interval_start: "not-a-timestamp", count_value: 2 },
+          ],
+        },
+      ],
+    });
+    expect(rows[0].id).toBe("trj-all-latest");
+    expect(rows[0].fileName).toBe("All TRJ files");
+    expect(rows[0].rows).toHaveLength(2);
+    expect(rows[1].id).toBe("trj-day-2026-02-03");
+    expect(rows[1].fileName).toBe("2/3 files");
+    expect(rows[1].rows).toHaveLength(1);
   });
 });

@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from app.models.upload.records import UploadJobTrans
 from app.metrocount.mc_records import mc_row_to_upload
+from app.text_chars import decode_text_bytes
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
@@ -96,6 +97,13 @@ _TWO_TUBE_ROW_ONE_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+1\s+(\d{4})\s+(-?\d+)\s
 _TWO_TUBE_DATA_ROW_RE = re.compile(
     r"^(\d{2})\s+(\d{2})\s+([012])\s+(\d{4})\s+(-?\d+)(?:\s+(-?\d+))?\s*$"
 )
+# Peek/PennDOT class PRN: 01 01 3 HHMM + 13 FHWA bins (lane code may be 0/1/3).
+_CLASS_PRN_DATA_ROW_RE = re.compile(
+    r"^(\d{2})\s+(\d{2})\s+(\d+)\s+(\d{4})\s+((?:-?\d+\s+){12}-?\d+)\s*$"
+)
+_CLASS_PRN_BIN_HEADER_RE = re.compile(
+    r"^\d{2}\s+13\s+((?:0*\d{1,4}\s+){12}0*\d{1,4})\s*$"
+)
 
 
 def _is_integer_count_token(token: str | None) -> bool:
@@ -159,6 +167,36 @@ def _try_class_header_labels(tokens: list[str]) -> list[int] | None:
             return None
         labels.append(value)
     return labels
+
+
+def _extract_class_prn_header_tokens(non_empty_lines: list[str]) -> list[str] | None:
+    """Return 13 FHWA labels from a Peek class PRN bin line (`02 13 0001 … 0013`)."""
+    for line in non_empty_lines[:12]:
+        match = _CLASS_PRN_BIN_HEADER_RE.match(line.strip())
+        if not match:
+            continue
+        tokens = match.group(1).split()
+        if len(tokens) == 13:
+            return tokens
+    return None
+
+
+def _parse_class_prn_row_line(line: str) -> tuple[str, str, list[str]] | None:
+    """Return (hhmm, lane_code, 13 count tokens) for a class PRN hourly row."""
+    match = _CLASS_PRN_DATA_ROW_RE.match(line.strip())
+    if not match:
+        return None
+    count_tokens = match.group(5).split()
+    if len(count_tokens) != 13:
+        return None
+    return match.group(4), match.group(3), count_tokens
+
+
+def _looks_like_class_prn(lines: list[str]) -> bool:
+    sample = [line.strip() for line in lines[:30] if str(line or "").strip()]
+    if _extract_class_prn_header_tokens(sample):
+        return True
+    return any(_parse_class_prn_row_line(line) for line in sample)
 
 
 def _validate_class_row_datetime_tokens(date_token: str, time_token: str) -> str | None:
@@ -315,6 +353,13 @@ def _collect_mc_preupload_class_header_errors(non_empty_lines: list[str]) -> lis
     return _validate_class_header_tokens(tokens)
 
 
+def _collect_mc_preupload_class_prn_header_errors(non_empty_lines: list[str]) -> list[str]:
+    tokens = _extract_class_prn_header_tokens(non_empty_lines)
+    if tokens is None:
+        return ["Class PRN file missing 13-bin classification header"]
+    return _validate_class_header_tokens(tokens)
+
+
 def _collect_mc_preupload_class_format_errors(non_empty_lines: list[str]) -> list[str]:
     """Structural MetroCount class format markers (*BEGIN / *END)."""
     errors: list[str] = []
@@ -449,6 +494,27 @@ def _collect_mc_preupload_two_tube_time_token_errors(non_empty_lines: list[str])
         if hour > 23 or minute > 59:
             errors.append(f"Invalid time token in two-tube row: {hhmm}")
     return errors
+
+
+def _collect_mc_preupload_class_prn_time_token_errors(non_empty_lines: list[str]) -> list[str]:
+    errors: list[str] = []
+    for line in non_empty_lines:
+        stripped = line.strip()
+        parsed_row = _parse_class_prn_row_line(stripped)
+        if not parsed_row:
+            continue
+        hhmm, _lane_code, count_tokens = parsed_row
+        if hhmm.startswith("-"):
+            errors.append(f"Negative time token in class PRN row: {hhmm}")
+            continue
+        datetime_error = _validate_class_row_datetime_tokens("250101", hhmm)
+        if datetime_error:
+            errors.append(datetime_error.replace("class row", "class PRN row"))
+        for token in count_tokens:
+            if not _is_integer_count_token(token):
+                errors.append(f"Non-numeric class count in class PRN row: {stripped}")
+                break
+    return errors
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+[12]\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
@@ -504,12 +570,18 @@ def _first_two_tube_data_line_index(lines: list[str]) -> int | None:
 
 def _is_two_tube_volume_file(path: str | Path, *, parsed: dict[str, Any] | None = None) -> bool:
     """True when content matches MetroCount two-tube PRN/TXT volume layout."""
+    if parsed and str(parsed.get("kind") or "").lower() == _KIND_CLASS:
+        return False
+    if parsed and str(parsed.get("format") or "").lower() == "class_prn":
+        return False
     if parsed and str(parsed.get("format") or "").lower() == "two_tube":
         return True
     lines = [line.strip() for line in _read_lines(path) if line.strip()]
     if not lines:
         return False
     window = lines[:20]
+    if _looks_like_class_prn(window) or _looks_like_class_prn(lines):
+        return False
     if _looks_like_two_tube_header(window):
         return True
     return any(_is_two_tube_data_row(line) for line in window)
@@ -568,7 +640,7 @@ def _read_lines(path: str | Path) -> list[str]:
 
 def _read_text(path: str | Path) -> str | None:
     try:
-        return Path(path).read_text(encoding="utf-8", errors="replace")
+        return decode_text_bytes(Path(path).read_bytes())
     except OSError:
         return None
 
@@ -916,6 +988,8 @@ def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:
         return _KIND_CLASS
     if any(_CLASS_DATA_ROW_RE.match(line) for line in window):
         return _KIND_CLASS
+    if _looks_like_class_prn(window) or _looks_like_class_prn(lines[:40]):
+        return _KIND_CLASS
     if _looks_like_two_tube_header(window):
         return _KIND_VOLUME
     text = "\n".join(window).lower()
@@ -1162,6 +1236,108 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
     return meta
 
 
+def parse_mc_class_prn_file(path: str | Path) -> dict[str, Any] | None:
+    """Parse Peek/PennDOT 13-bin class PRN into the same row shape as class TXT."""
+    raw_text = _read_text(path)
+    if raw_text is None:
+        return None
+    lines = raw_text.splitlines()
+    if not lines:
+        return None
+
+    non_empty = [line.strip() for line in lines if line.strip()]
+    if not _looks_like_class_prn(non_empty):
+        return None
+
+    first_data_idx = None
+    parsed_data_rows: list[tuple[int, str, str, list[str]]] = []
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parsed_row = _parse_class_prn_row_line(stripped)
+        if not parsed_row:
+            continue
+        if first_data_idx is None:
+            first_data_idx = idx
+        hhmm, _lane_code, count_tokens = parsed_row
+        parsed_data_rows.append((idx, hhmm, _lane_code, count_tokens))
+
+    if not parsed_data_rows:
+        return None
+
+    header_lines_raw = lines[: first_data_idx or 0]
+    header_line = non_empty[0] if non_empty else ""
+    header_tokens = header_line.split()
+    site_label = header_tokens[0] if header_tokens else None
+    header_range = _parse_two_tube_header_range(header_line)
+    date_token = (
+        str(header_range.get("start_mmddyy") or "")
+        if header_range
+        else (_two_tube_date_token_from_header(header_line) or "")
+    )
+    site_name = _two_tube_site_name_from_header_lines(header_lines_raw) or Path(path).stem
+    class_header_tokens = _extract_class_prn_header_tokens(non_empty)
+    class_column_labels = (
+        _try_class_header_labels(class_header_tokens) if class_header_tokens else None
+    )
+
+    interval_minutes = int(header_range.get("interval_minutes") or 60) if header_range else 60
+    detected_time_semantics = _detect_prn_time_semantics(
+        header_range,
+        parsed_data_rows[0][1],
+        parsed_data_rows[-1][1],
+        interval_minutes=interval_minutes,
+    )
+    time_semantics = detected_time_semantics
+    current_date = date_token
+    prev_hhmm: str | None = None
+    rows: list[dict[str, Any]] = []
+    last_data_idx = parsed_data_rows[-1][0]
+    for _idx, hhmm, _lane_code, count_tokens in parsed_data_rows:
+        interval_start, current_date = _parse_prn_row_interval_start(
+            hhmm=hhmm,
+            current_mmddyy=current_date,
+            semantics=time_semantics,
+            interval_minutes=interval_minutes,
+            prev_hhmm=prev_hhmm,
+            rollover_semantics=detected_time_semantics,
+        )
+        prev_hhmm = hhmm
+        if interval_start is None:
+            continue
+        class_counts = [int(token) for token in count_tokens]
+        rows.append(
+            {
+                "interval_start": interval_start,
+                "direction": 1,
+                "class_counts": class_counts,
+                "time_str": hhmm,
+            }
+        )
+
+    if not rows:
+        return None
+
+    return {
+        "kind": _KIND_CLASS,
+        "format": "class_prn",
+        "source_file": Path(path).name,
+        "site_name": site_name,
+        "site_label": site_label,
+        "class_header_tokens": class_header_tokens,
+        "class_column_labels": class_column_labels,
+        "header_range": header_range,
+        "time_semantics": time_semantics,
+        "detected_time_semantics": detected_time_semantics,
+        "interval_minutes": interval_minutes,
+        "header_lines_raw": header_lines_raw,
+        "footer_lines_raw": lines[last_data_idx + 1 :],
+        "raw_text": raw_text,
+        "rows": rows,
+    }
+
+
 def parse_mc_class_txt_file(path: str | Path) -> dict[str, Any] | None:
     raw_text = _read_text(path)
     if raw_text is None:
@@ -1223,6 +1399,9 @@ def parse_mc_class_txt_file(path: str | Path) -> dict[str, Any] | None:
 def parse_mc_txt_file(path: str | Path) -> dict[str, Any] | None:
     kind = detect_mc_txt_kind(path)
     if kind == _KIND_CLASS:
+        parsed_class_prn = parse_mc_class_prn_file(path)
+        if parsed_class_prn is not None:
+            return parsed_class_prn
         return parse_mc_class_txt_file(path)
     if kind == _KIND_VOLUME:
         parsed_two_tube = parse_mc_volume_two_tube_file(path)
@@ -1245,8 +1424,12 @@ def _collect_mc_postupload_data_errors(
     warnings: list[str] = []
 
     if kind == _KIND_CLASS:
-        for message in _collect_mc_preupload_class_datetime_token_errors(non_empty_lines):
-            errors.append(message)
+        if _looks_like_class_prn(non_empty_lines):
+            for message in _collect_mc_preupload_class_prn_time_token_errors(non_empty_lines):
+                errors.append(message)
+        else:
+            for message in _collect_mc_preupload_class_datetime_token_errors(non_empty_lines):
+                errors.append(message)
     elif kind == _KIND_VOLUME:
         if _is_two_tube_volume_file(path, parsed=parsed) or _is_volume_prn_source(original_filename):
             for message in _collect_mc_preupload_two_tube_time_token_errors(non_empty_lines):
@@ -1351,12 +1534,18 @@ def validate_mc_preupload_file(
         add_error("Unknown MetroCount TXT format")
         return deduped_errors, kind
 
-    is_two_tube_volume = _is_two_tube_volume_file(path) or _is_volume_prn_source(original_filename)
+    is_two_tube_volume = _is_two_tube_volume_file(path) or (
+        _is_volume_prn_source(original_filename) and not _looks_like_class_prn(non_empty)
+    )
     if kind == _KIND_CLASS:
-        for message in _collect_mc_preupload_class_format_errors(non_empty):
-            add_error(message)
-        for message in _collect_mc_preupload_class_header_errors(non_empty):
-            add_error(message)
+        if _looks_like_class_prn(non_empty):
+            for message in _collect_mc_preupload_class_prn_header_errors(non_empty):
+                add_error(message)
+        else:
+            for message in _collect_mc_preupload_class_format_errors(non_empty):
+                add_error(message)
+            for message in _collect_mc_preupload_class_header_errors(non_empty):
+                add_error(message)
     elif kind == _KIND_VOLUME:
         for message in _collect_mc_preupload_volume_format_errors(
             non_empty,
@@ -1367,7 +1556,10 @@ def validate_mc_preupload_file(
     parsed = parse_mc_txt_file(path)
     if kind == _KIND_VOLUME and (
         _is_two_tube_volume_file(path, parsed=parsed)
-        or _is_volume_prn_source(original_filename)
+        or (
+            _is_volume_prn_source(original_filename)
+            and not _looks_like_class_prn(non_empty)
+        )
     ):
         if not parsed:
             header_window = [line.strip() for line in non_empty[:20]]
@@ -1401,7 +1593,7 @@ def validate_mc_preupload_file(
             has_begin = any(line.startswith("*BEGIN") for line in non_empty)
             has_class = any(line.startswith("*CLASS") for line in non_empty)
             has_end = any(line.startswith("*END") for line in non_empty)
-            if has_begin and has_class and has_end:
+            if _looks_like_class_prn(non_empty) or (has_begin and has_class and has_end):
                 add_error("File has no data rows for upload")
             else:
                 add_error("File could not be parsed for pre-upload validation")
@@ -1568,6 +1760,10 @@ def _validate_class_file(
     errors: list[str],
     warnings: list[str],
 ) -> None:
+    if _looks_like_class_prn(non_empty_lines):
+        _validate_class_prn_file(path, non_empty_lines, source_name, errors, warnings)
+        return
+
     first_line = non_empty_lines[0]
     if not first_line.startswith("*BEGIN"):
         errors.append("Class file must begin with *BEGIN")
@@ -1671,6 +1867,97 @@ def _validate_class_file(
     for hour_key, dirs in hour_dirs.items():
         if not {"1", "2"}.issubset(dirs):
             warnings.append(f"Missing direction at {hour_key[0]} {hour_key[1]}")
+
+    for total in totals_by_hour.values():
+        if total > 5000:
+            warnings.append(f"High hourly total: {total}")
+            break
+
+
+def _validate_class_prn_file(
+    path: str | Path,
+    non_empty_lines: list[str],
+    source_name: str,
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    header_tokens = _extract_class_prn_header_tokens(non_empty_lines)
+    if header_tokens is None:
+        errors.append("Class PRN file missing 13-bin classification header")
+    else:
+        for message in _validate_class_header_tokens(header_tokens):
+            errors.append(message)
+
+    first_line_tokens = non_empty_lines[0].split() if non_empty_lines else []
+    header_site = first_line_tokens[0] if first_line_tokens else ""
+    file_site = extract_mc_site_id_from_filename(source_name)
+    if file_site is not None and header_site.isdigit() and int(file_site) != int(header_site):
+        errors.append("Class header site ID does not match filename site ID")
+
+    malformed_samples: list[str] = []
+    row_keys: set[str] = set()
+    totals_by_hour: dict[str, int] = {}
+    candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+\d+\s+(\d{4})\s+(.+)$")
+    for line in non_empty_lines:
+        candidate = candidate_re.match(line)
+        parsed_row = _parse_class_prn_row_line(line)
+        if candidate and not parsed_row:
+            count_tokens = candidate.group(4).split()
+            if len(count_tokens) == 13:
+                if len(malformed_samples) < 3:
+                    malformed_samples.append(line)
+            continue
+        if not parsed_row:
+            continue
+        hhmm, _lane_code, count_tokens = parsed_row
+        if any(not _is_integer_count_token(token) for token in count_tokens):
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+            continue
+        datetime_error = _validate_class_row_datetime_tokens("250101", hhmm)
+        if datetime_error:
+            errors.append(datetime_error.replace("class row", "class PRN row"))
+            continue
+        if hhmm in row_keys:
+            errors.append(f"Duplicate class PRN row: {hhmm}")
+        row_keys.add(hhmm)
+        totals_by_hour[hhmm] = sum(int(token) for token in count_tokens)
+
+    if malformed_samples:
+        errors.append(
+            "Non-numeric class counts detected: "
+            + " | ".join(malformed_samples)
+        )
+
+    parsed = parse_mc_class_prn_file(path)
+    if not parsed:
+        warnings.append("Unable to parse class PRN rows")
+        return
+
+    prev_ts: datetime | None = None
+    seen_times: set[datetime] = set()
+    for row in parsed.get("rows", []):
+        ts = row.get("interval_start")
+        if not isinstance(ts, datetime):
+            warnings.append("Class PRN row has invalid timestamp")
+            continue
+        if ts in seen_times:
+            warnings.append(f"Duplicate timestamp: {ts.isoformat()}")
+        seen_times.add(ts)
+        if prev_ts is not None:
+            delta = ts - prev_ts
+            if delta.total_seconds() < 0:
+                warnings.append(
+                    "Non-chronological: "
+                    f"{_format_gap_clock_label(prev_ts, kind=_KIND_CLASS)} -> "
+                    f"{_format_gap_clock_label(ts, kind=_KIND_CLASS)}"
+                )
+            elif delta.total_seconds() not in {0, 3600}:
+                warnings.append(
+                    f"Gap {int(delta.total_seconds() // 60)}min: "
+                    f"{_format_gap_range_label(prev_ts, ts, kind=_KIND_CLASS)}"
+                )
+        prev_ts = ts
 
     for total in totals_by_hour.values():
         if total > 5000:

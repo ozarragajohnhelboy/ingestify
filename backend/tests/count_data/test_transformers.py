@@ -204,6 +204,55 @@ def test_class_counts_and_channel_maps_set_dimensions() -> None:
     assert any(o.movement_code == "OTHER" for o in channel_obs)
 
 
+def test_expand_counts_skips_blank_and_invalid_numeric_fields() -> None:
+    parsed = _parsed(
+        fmt="xlsx_totals",
+        rows=[
+            {"interval": "   ", "counts": {"NT": 1}},
+            {"interval": "2026-05-06T08:00:00", "counts": {"NT": None, "ST": ""}},
+            {
+                "interval": "2026-05-06T08:00:00",
+                "values": {"VOLUME": None, "CLASS_2": 2},
+                "channel": "2",
+            },
+            {"interval": "2026-05-06T09:00:00", "value": 7, "movement_code": "et"},
+            {"period": "XX", "counts": {"NT": 1}},
+        ],
+    )
+    observations = transform_parsed_deliverable(parsed)
+    assert {(o.movement_code, float(o.value)) for o in observations} == {
+        ("CH_2", 2.0),
+        ("ET", 7.0),
+    }
+
+
+def test_manual_and_speed_rows_skip_invalid_entries() -> None:
+    manual = _parsed(
+        fmt="manual_template_csv",
+        summary_extra={
+            "rows": [
+                "skip-me",
+                {
+                    "obs_timestamp": "2026-05-06T08:00:00",
+                    "value": 3,
+                    "fhwa_class_number": "x",
+                    "movement_code": "NB",
+                },
+            ]
+        },
+        rows=[],
+    )
+    manual_obs = transform_parsed_deliverable(manual)
+    assert len(manual_obs) == 1
+    assert manual_obs[0].fhwa_class_number is None
+
+    speed = _parsed(
+        fmt="xlsx_speed",
+        rows=["skip-me", {"interval": "2026-05-06T08:00:00"}, {"speed": 12}],
+    )
+    assert transform_parsed_deliverable(speed) == []
+
+
 def test_summary_defaults_apply_worksheet_and_source_file() -> None:
     observations = transform_parsed_deliverable(
         _parsed(

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.db import json_dumps_db
 from app.models.upload.records import UploadJobTrans, UploadTransObject
 
 
@@ -73,5 +74,5 @@ def _types_storage(types: str | list[str] | None) -> str | None:
     if types is None:
         return None
     if isinstance(types, list):
-        return json.dumps(types)
+        return json_dumps_db(types)
     return str(types)

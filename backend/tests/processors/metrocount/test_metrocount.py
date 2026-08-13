@@ -929,3 +929,168 @@ def test_build_mc_process_result_returns_none_for_unknown_file(tmp_path) -> None
     path.write_text("not a metrocount file", encoding="utf-8")
 
     assert build_mc_process_result(path) is None
+
+
+def _class_prn_counts(*values: int) -> str:
+    padded = list(values) + [0] * (13 - len(values))
+    return " ".join(f"{value:04d}" for value in padded[:13])
+
+
+def _class_prn_lines(*, site: str = "000000032333", lane_code: str = "3", date: str = "111725") -> list[str]:
+    header = [
+        f"{site} {site} 01 0100 {date} 2400 {date} 0060 02 1 100    24   200",
+        "0000 0000 0000 0000 0000 0000 0000 0000 0000 30000000",
+        "'                    '                    '",
+        "02 13        0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0013",
+        "01 01        0001",
+        "00 00",
+    ]
+    counts_0100 = _class_prn_counts(0, 5)
+    counts_0700 = _class_prn_counts(1, 256, 44, 2, 7, 0, 0, 1)
+    rows = []
+    for hour in range(1, 25):
+        hhmm = f"{hour:02d}00"
+        if hhmm == "0100":
+            counts = counts_0100
+        elif hhmm == "0700":
+            counts = counts_0700
+        else:
+            counts = _class_prn_counts()
+        rows.append(f"01 01 {lane_code} {hhmm} {counts}")
+    return header + rows
+
+
+def test_class_prn_type3_detects_as_class_not_volume(tmp_path) -> None:
+    path = tmp_path / "32333W2.PRN"
+    path.write_text("\n".join(_class_prn_lines(lane_code="3")), encoding="utf-8")
+
+    assert detect_mc_txt_kind(path) == "class"
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "class"
+    assert parsed.get("format") == "class_prn"
+    assert parsed.get("class_column_labels") == list(range(1, 14))
+    assert len(parsed.get("rows") or []) == 24
+
+    seven_am = next(row for row in parsed["rows"] if row.get("time_str") == "0700")
+    assert seven_am["class_counts"] == [1, 256, 44, 2, 7, 0, 0, 1, 0, 0, 0, 0, 0]
+    assert sum(seven_am["class_counts"]) == 311
+    # End-of-interval clocks (last row 2400) match class TXT: 0700 -> 06:00.
+    assert seven_am["interval_start"].strftime("%Y-%m-%d %H:%M") == "2025-11-17 06:00"
+    first = parsed["rows"][0]
+    assert first["time_str"] == "0100"
+    assert first["interval_start"].strftime("%Y-%m-%d %H:%M") == "2025-11-17 00:00"
+
+
+def test_class_prn_normalizes_like_class_txt_with_filename_movement(tmp_path) -> None:
+    path = tmp_path / "32333W2.PRN"
+    path.write_text("\n".join(_class_prn_lines(lane_code="3")), encoding="utf-8")
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = normalize_mc_txt_rows({**parsed, "source_file": "32333W2.PRN"})
+    assert len(rows) == 24 * 13
+    assert extract_mc_movement_from_filename("32333W2.PRN") == "WT"
+    assert extract_mc_lane_from_filename("32333W2.PRN") == 2
+    assert all(row["movement"] == "WT" for row in rows)
+    assert all(row["lane"] == 2 for row in rows)
+    assert {row["types"][0] for row in rows} == {f"FHWA{n}" for n in range(1, 14)}
+
+    seven_am = [
+        row
+        for row in rows
+        if row["interval_start"].strftime("%H:%M") == "06:00"
+    ]
+    assert len(seven_am) == 13
+    by_class = {row["types"][0]: row["count_value"] for row in seven_am}
+    assert by_class["FHWA1"] == 1
+    assert by_class["FHWA2"] == 256
+    assert by_class["FHWA3"] == 44
+    assert by_class["FHWA8"] == 1
+    assert sum(by_class.values()) == 311
+
+
+def test_class_prn_lane_code_1_and_0_still_class(tmp_path) -> None:
+    for lane_code, filename in (("1", "11394E1.PRN"), ("0", "19284N.PRN")):
+        path = tmp_path / filename
+        path.write_text("\n".join(_class_prn_lines(lane_code=lane_code)), encoding="utf-8")
+        assert detect_mc_txt_kind(path) == "class"
+        parsed = parse_mc_txt_file(path)
+        assert parsed is not None
+        assert parsed["kind"] == "class"
+        assert parsed.get("format") == "class_prn"
+
+
+def test_class_prn_preupload_and_process_succeed(tmp_path) -> None:
+    path = tmp_path / "32333W2.PRN"
+    path.write_text("\n".join(_class_prn_lines(lane_code="3")), encoding="utf-8")
+
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="32333W2.PRN")
+    assert pre_kind == "class"
+    assert pre_errors == []
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="32333W2.PRN")
+    assert kind == "class"
+    assert errors == []
+    assert not any("must begin with *BEGIN" in warning for warning in warnings)
+    assert not any("missing *CLASS" in warning.lower() for warning in warnings)
+    assert not any("Missing direction" in warning for warning in warnings)
+
+    result = build_mc_process_result(path)
+    assert result is not None
+    assert result["kind"] == "class"
+    assert result["row_count"] == 24 * 13
+    assert result["rows"][0]["types"] == ["FHWA1"]
+    assert result["rows"][0]["movement"] == "WT"
+    assert result["rows"][0]["lane"] == 2
+
+
+def test_real_penndot_class_prn_sample_parses_when_present() -> None:
+    from pathlib import Path
+
+    sample = Path(
+        r"C:\Users\nds-25217\Downloads\Sample Files_PennDOT\Sample Files_PennDOT"
+        r"\CLASS Study\32333 (Criss - Cross)\Final Deliverable\32333W2.PRN"
+    )
+    if not sample.exists():
+        return
+
+    assert detect_mc_txt_kind(sample) == "class"
+    pre_errors, pre_kind = validate_mc_preupload_file(sample, original_filename="32333W2.PRN")
+    assert pre_kind == "class"
+    assert pre_errors == []
+    parsed = parse_mc_txt_file(sample)
+    assert parsed is not None
+    assert parsed["kind"] == "class"
+    assert len(parsed["rows"]) == 24
+    seven_am = next(row for row in parsed["rows"] if row.get("time_str") == "0700")
+    assert seven_am["class_counts"][1] == 256
+    assert seven_am["class_counts"][2] == 44
+    assert sum(seven_am["class_counts"]) == 311
+    rows = normalize_mc_txt_rows({**parsed, "source_file": "32333W2.PRN"})
+    assert len(rows) == 24 * 13
+    assert rows[0]["movement"] == "WT"
+
+
+def test_volume_prn_with_two_bins_is_not_class(tmp_path) -> None:
+    path = tmp_path / "00018040.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "040.ew.sa.pd va39xmfx0000 01 0000 102725 2400 102725 0060 02 2 100    54   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 24000000",
+                "'                    '                    'sells station road",
+                "01 02        0001 0002",
+                "00 00",
+                "01 01 2 0100 0001 0001",
+                "01 01 2 0200 0002 0001",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert detect_mc_txt_kind(path) == "volume"
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "volume"
+    assert parsed.get("format") == "two_tube"

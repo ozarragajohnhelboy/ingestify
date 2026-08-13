@@ -17,10 +17,16 @@ const COVERAGE_INCLUDE = [
   "src/lib/btVolumeAnomalies.js",
   "src/lib/btTimeRange.js",
   "src/lib/plotBulkChunks.js",
+  "src/lib/btAnalyticsTabs.js",
+  "src/lib/analyticsIntervalFilter.js",
+  "src/lib/analyticsDateFilter.js",
+  "src/lib/trjAnalyticsRows.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
+  "src/lib/uploadProgress.js",
   "src/lib/deliverableUploadHelpers.js",
   "src/lib/deliverableExtensions.js",
+  "src/lib/metrocountKind.js",
   "src/components/mcAnalytics/constants.js",
 ];
 

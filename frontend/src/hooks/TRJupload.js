@@ -11,7 +11,13 @@ import {
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { startUploadConnectivityWatch, probeInternetConnectivity } from "../lib/connectivityProbe.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, inferTrjProjectIdFromLocalFolder, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import {
+  buildDestinationPrefix,
+  extractProjectCodeFromTrjFolder,
+  inferTrjProjectIdFromLocalFolder,
+  isTrjIdInput,
+  sanitizeTrjIdInput,
+} from "../lib/uploadClassification.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
@@ -47,11 +53,6 @@ function trjFolderLabel(prefix) {
 function isHiddenTrjRootFolder(prefix) {
   const parts = String(prefix || "").replace(/\\/g, "/").split("/").filter(Boolean);
   return parts.length === 1 && HIDDEN_TRJ_ROOT_FOLDERS.has(parts[0]);
-}
-
-function extractProjectCodeFromTrjFolder(prefix) {
-  const match = String(prefix || "").match(/(?:^|[^A-Za-z0-9])([A-Za-z0-9]{2}-[A-Za-z0-9]{6})(?=$|[^A-Za-z0-9])/);
-  return match?.[1] || "";
 }
 
 function trjDbFileOnlyMissingIntervals(file) {
@@ -150,6 +151,7 @@ export function useTrjUpload({
   const [trjExistingChecking, setTrjExistingChecking] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
+  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
   const [trjProgress, setTrjProgress] = useState(0);
   const [trjStatusLabel, setTrjStatusLabel] = useState("");
   const [trjDetection, setTrjDetection] = useState(EMPTY_TRJ_DETECTION);
@@ -314,6 +316,7 @@ export function useTrjUpload({
     abortTrjWait();
     setBannerAlert(null);
     setResult(null);
+    setPostUploadMinimalUi(false);
     setTrjRetryContext(null);
     clearNetworkRetry();
     clearNetworkInterruption();
@@ -687,7 +690,7 @@ export function useTrjUpload({
     setTrjPendingFolderPrefixes((prev) => [...prev, normalized]);
   };
 
-  const onConfirmTrjFolderSelection = () => {
+  const onConfirmTrjFolderSelection = (prefixes = trjPendingFolderPrefixes) => {
     if (trjSourcePrefixes.length) {
       setTrjSourcePrefixes([]);
       setTrjPendingFolderPrefixes([]);
@@ -699,8 +702,9 @@ export function useTrjUpload({
       return;
     }
 
-    if (!canConfirmTrjFolderSelection) return;
-    onSelectTrjFolders(trjPendingFolderPrefixes);
+    const nextPrefixes = Array.isArray(prefixes) ? prefixes : [];
+    if (!nextPrefixes.length) return;
+    onSelectTrjFolders(nextPrefixes);
   };
 
   const onSelectTrjFolders = async (prefixes) => {
@@ -715,24 +719,6 @@ export function useTrjUpload({
     setTrjSourcePrefixes(selected);
     setTrjPendingFolderPrefixes([]);
     resetUploadSession();
-
-    if (!selected.length) return;
-    try {
-      const payload = {
-        project_id: projectCode || projectId.trim(),
-        location_id: locationId.trim(),
-        source_prefixes: selected,
-      };
-      const data = await checkTrjExisting(payload, newRequestId());
-      storeTrjExistingCache(payload, data);
-      if (data?.exists) {
-        trjExistingIntentRef.current = "folders";
-        setTrjExistingMatches(Array.isArray(data.matches) ? data.matches : []);
-        setShowTrjExistingModal(true);
-      }
-    } catch {
-      // Non-blocking: folder selection still stands if the existence check fails.
-    }
   };
 
   const onSelectTrjFolder = (prefix) => onSelectTrjFolders([prefix]);
@@ -849,6 +835,21 @@ export function useTrjUpload({
     setProjectId("");
     setLocationId("");
     setAdditionalLocationIds([]);
+  };
+
+  const returnToTrjCloudUpload = () => {
+    const wasLocal = trjLocalMode;
+    resetUploadSession();
+    setTrjLocalMode(false);
+    setTrjLocalItems([]);
+    if (wasLocal) {
+      setFolderLabel("");
+      setTrjSourcePrefixes([]);
+      setTrjPendingFolderPrefixes([]);
+      setTrjBrowsePrefix(ROOT_PREFIX);
+      setTrjSearchTerm("");
+      setTrjDetection(EMPTY_TRJ_DETECTION);
+    }
   };
 
   const runTrjDbValidation = async (runTransId = result?.ingest_summary?.run_trans_id || null) => {
@@ -1008,6 +1009,7 @@ export function useTrjUpload({
       bucket: data.bucket,
       ingest_summary: data,
     });
+    setPostUploadMinimalUi(true);
     setTrjProgress(100);
     void runTrjDbValidation(data.run_trans_id || null);
   };
@@ -1020,6 +1022,7 @@ export function useTrjUpload({
     setTrjRetryContext(null);
     setTrjStatusLabel("Network interruption detected. TRJ upload incomplete.");
     setResult(null);
+    setPostUploadMinimalUi(false);
     setBannerAlert({
       summary: "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).",
       technical: `Request id: ${requestId}`,
@@ -1092,6 +1095,7 @@ export function useTrjUpload({
     setCanceling(false);
     setBannerAlert(null);
     setResult(null);
+    setPostUploadMinimalUi(false);
     setTrjRetryContext(null);
     if (!forceRetry) {
       clearNetworkRetry();
@@ -1345,6 +1349,7 @@ export function useTrjUpload({
     onFolderDrop: () => {},
     onFilesDrop: () => {},
     onClearSelection,
+    returnToTrjCloudUpload,
     ingestLocalFromHome,
     folderSummary: trjLocalMode && trjLocalItems.length
       ? { totalFiles: trjLocalItems.length, rootName: folderLabel, byExtension: [[".trj", trjLocalItems.length]] }
@@ -1354,7 +1359,7 @@ export function useTrjUpload({
     btFolderValid: true,
     btFolderValidation: { ok: true, summary: null },
     projectIdMajorityMismatch: null,
-    postUploadMinimalUi: false,
+    postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,
     csvValidationOk: true,

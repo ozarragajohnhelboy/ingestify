@@ -32,6 +32,8 @@ from app.trj.trj_jobs import (
     trj_blobs_exist,
 )
 from app.trj.trj_identity import validate_optional_trj_identifier, validate_trj_identifier
+from app.services.ad_identity import resolve_request_created_by
+from app.text_chars import normalize_created_by
 from app.trj.ingestify.jobs import ingest_trj_files_async
 from app.trj.trj_stream import iter_trj_ingest_ndjson, put_ingest_failure
 
@@ -605,7 +607,7 @@ async def ingest_trj_endpoint(
             location_ids=body.location_ids,
             source_prefix=body.source_prefix,
             source_prefixes=body.source_prefixes,
-            created_by=getattr(request.state, "created_by", None),
+            created_by=resolve_request_created_by(request),
             runtime=runtime,
             engine=body.engine,
         )
@@ -661,7 +663,7 @@ async def ingest_trj_stream_endpoint(
                 location_ids=body.location_ids,
                 source_prefix=body.source_prefix,
                 source_prefixes=body.source_prefixes,
-                created_by=getattr(request.state, "created_by", None),
+                created_by=resolve_request_created_by(request),
                 runtime=runtime,
                 progress_callback=progress_callback,
                 cancel_check=lambda: disconnected["flag"],
@@ -766,7 +768,7 @@ async def ingest_trj_local_stream_endpoint(
                 location_ids=resolved_location_ids,
                 source_prefix=label,
                 local_files=local_files,
-                created_by=getattr(request.state, "created_by", None) or "trj_local_api",
+                created_by=resolve_request_created_by(request) or "trj_local_api",
                 runtime=runtime,
                 progress_callback=progress_callback,
                 cancel_check=lambda: disconnected["flag"],
@@ -877,7 +879,7 @@ class TrjFileUploadResponse(BaseModel):
 async def upload_trj_file_endpoint(
     request: Request,
     file: UploadFile = File(...),
-    created_by: str = Form(default="trj_api"),
+    created_by: str | None = Form(default=None),
     trans_id: str | None = Form(default=None),
     include_raw_segment_b64: bool = Form(default=False),
     project_id: str = Form(default=""),
@@ -902,6 +904,8 @@ async def upload_trj_file_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    actor = resolve_request_created_by(request) or normalize_created_by(created_by) or "trj_api"
+
     from app.trj.ingestify.runtime import build_trj_form_from_bytes_worker, get_ingestify_runtime
     from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
     from app.trj.ingestify.trj_publish import publish_trj_upload_form
@@ -914,7 +918,7 @@ async def upload_trj_file_endpoint(
         build_trj_form_from_bytes_worker,
         filename,
         file_bytes,
-        created_by,
+        actor,
         include_raw_segment_b64,
     )
     if not upload_form.validation_status:
@@ -925,7 +929,7 @@ async def upload_trj_file_endpoint(
         dim_context = prepare_trj_dimension_context(
             session,
             form=upload_form,
-            created_by=created_by,
+            created_by=actor,
             project_id=project_id,
             location_id=location_id,
         )
@@ -949,7 +953,7 @@ async def upload_trj_file_endpoint(
             location_id=location_id,
             source_prefix=filename,
             total_files=1,
-            created_by=created_by,
+            created_by=actor,
         )
 
     write_result = publish_trj_upload_form(
@@ -957,7 +961,7 @@ async def upload_trj_file_endpoint(
         pubsub=runtime.pubsub,
         trans_id=resolved_trans_id,
         parent_trans_id=parent_run_id,
-        created_by=created_by,
+        created_by=actor,
         wait_for_ack=True,
         loc_id=dim_context["loc_id"],
         proj_id=dim_context["proj_id"],

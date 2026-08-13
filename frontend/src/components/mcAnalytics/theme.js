@@ -19,7 +19,7 @@ export function getMcTheme(d, heatmap) {
     palette: d ? CLASS_PALETTE_DARK : CLASS_PALETTE_LIGHT,
     heatBg(val) {
       if (val == null || val === 0) return heatLow;
-      return heatCellColor(val, heatmap.max, heatmap.min ?? 0) ?? heatLow;
+      return heatCellColor(val, heatmap?.max, heatmap?.min ?? 0) ?? heatLow;
     },
   };
 }

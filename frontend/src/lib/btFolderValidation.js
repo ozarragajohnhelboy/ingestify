@@ -11,6 +11,8 @@ import {
   isBtManualCountCsvInScope,
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
+import { extractLocIndexForTree } from "./btFileTree.js";
+import { parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 
@@ -384,6 +386,86 @@ export function formatDuplicateContentAlert(groups) {
 }
 
 /**
+ * Build location → classification map from plottable manual-count CSVs.
+ * @returns {Map<string, Map<string, string>>} locIndex → (type → fileName)
+ */
+export function buildLocationClassificationMatrix(fileItems, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
+  const byLoc = new Map();
+
+  for (const row of rows) {
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const fileName = getBaseName(generatedPath);
+    const loc = extractLocIndexForTree({ object_name: generatedPath, file_name: fileName });
+    const type = parseVehicleTypeTokenFromFileName(fileName);
+    if (!loc || loc === "unknown" || !type) continue;
+
+    if (!byLoc.has(loc)) byLoc.set(loc, new Map());
+    byLoc.get(loc).set(type, fileName);
+  }
+
+  return byLoc;
+}
+
+/**
+ * Find classification types that appear in the upload but are missing at one or more locations.
+ * @returns {{ loc: string; type: string; exampleFileName: string }[]}
+ */
+export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
+  const byLoc = buildLocationClassificationMatrix(fileItems, options);
+  const locs = [...byLoc.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (locs.length < 2) return [];
+
+  const allTypes = new Set();
+  for (const typeMap of byLoc.values()) {
+    for (const type of typeMap.keys()) allTypes.add(type);
+  }
+  if (allTypes.size === 0) return [];
+
+  const projectPrefix = (() => {
+    for (const typeMap of byLoc.values()) {
+      for (const fileName of typeMap.values()) {
+        const match = String(fileName).match(/^(\d{2}-\d{6})\s+/i);
+        if (match) return match[1];
+      }
+    }
+    return null;
+  })();
+
+  const gaps = [];
+  for (const loc of locs) {
+    const present = byLoc.get(loc);
+    for (const type of [...allTypes].sort((a, b) => a.localeCompare(b))) {
+      if (present.has(type)) continue;
+      const exampleFileName = projectPrefix
+        ? `${projectPrefix} ${type}-${loc}.csv`
+        : `${type}-${loc}.csv`;
+      gaps.push({ loc, type, exampleFileName });
+    }
+  }
+
+  return gaps;
+}
+
+/**
+ * @param {{ loc: string; type: string; exampleFileName: string }[]} gaps
+ */
+export function formatMissingClassificationAlert(gaps) {
+  if (!gaps?.length) return null;
+  const lines = gaps.slice(0, 10).map(
+    (gap) => `Location ${gap.loc}: missing ${gap.type} (expected e.g. ${gap.exampleFileName})`,
+  );
+  const more = gaps.length > 10 ? `\n(+${gaps.length - 10} more)` : "";
+  const locCount = new Set(gaps.map((g) => g.loc)).size;
+  const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
+  return {
+    severity: "warning",
+    summary: `${gaps.length} classification file(s) appear to be missing across ${locLabel}. Each location should include the same vehicle/classification types found elsewhere in this upload.`,
+    technical: `${lines.join("\n")}${more}`,
+  };
+}
+
+/**
  * @param {File} file
  * @param {number} maxBytes
  */
@@ -447,8 +529,9 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
 }
 
 /**
- * Non-blocking findings (invalid TIME rows). Those rows are skipped on plot, so the
- * upload screen is the only place they can be reported.
+ * Non-blocking findings (invalid TIME rows, empty counts, unplottable cells).
+ * Invalid TIME rows are skipped on plot; empty counts are stored as null.
+ * The upload screen is the first place they can be reported.
  * @param {{ results?: { object_name: string; warnings?: string[] }[] }} data
  */
 export function formatCsvWarningsAlert(data) {
@@ -461,20 +544,40 @@ export function formatCsvWarningsAlert(data) {
   const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
   return {
     severity: "warning",
-    summary: `${flagged.length} manual-count CSV file(s) contain values that cannot be plotted (invalid TIME format, special characters, or non-numeric counts). Those rows and cells are skipped and will not be stored in the database.`,
+    summary: `${flagged.length} manual-count CSV file(s) contain missing or unplottable values (empty counts, invalid TIME format, special characters, or non-numeric counts). Empty counts are stored as null; invalid rows and cells are skipped.`,
     technical: `${lines.join("\n")}${more}`,
   };
 }
 
 /**
- * @param {({ severity?: string; summary: string; technical?: string } | null)[]} alerts
+ * @param {{ summary?: string; findings?: string[] } | null | undefined} alert
+ * @returns {string[]}
+ */
+export function uploadAlertFindingLines(alert) {
+  if (!alert) return [];
+  if (Array.isArray(alert.findings) && alert.findings.length) {
+    return alert.findings.map((line) => String(line || "").trim()).filter(Boolean);
+  }
+  return String(alert.summary || "")
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/**
+ * @param {({ severity?: string; summary: string; technical?: string; findings?: string[] } | null)[]} alerts
  */
 export function mergeUploadAlerts(alerts) {
   const present = alerts.filter(Boolean);
-  if (present.length <= 1) return present[0] || null;
+  if (!present.length) return null;
+  const findings = present.flatMap((alert) => uploadAlertFindingLines(alert));
+  if (present.length === 1) {
+    return { ...present[0], findings };
+  }
   return {
     severity: present.some((a) => a.severity !== "warning") ? undefined : "warning",
-    summary: present.map((a) => a.summary).join(" "),
+    summary: findings.join("\n"),
+    findings,
     technical: present
       .map((a) => a.technical)
       .filter(Boolean)

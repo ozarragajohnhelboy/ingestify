@@ -456,6 +456,38 @@ export function formatDeliverableDetectSummary(row) {
 }
 
 /**
+ * Short user-facing reason when a deliverable file cannot be identified or uploaded.
+ * @param {string | null | undefined} error
+ */
+export function friendlyDeliverableFailure(error) {
+  const text = String(error || "").trim();
+  if (!text) return "This file type is not recognized.";
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("unknown")
+    || lower.includes("cannot be parsed")
+    || lower.includes("no parser")
+    || lower.includes("not recognized")
+    || lower.includes("no matching deliverable")
+  ) {
+    return "This file type is not recognized.";
+  }
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return "Checking this file took too long. Try again.";
+  }
+  if (lower.includes("not allowed") || lower.includes("not a supported") || lower.includes("not supported")) {
+    return "This file type is not supported.";
+  }
+  if (lower.includes("database") || lower.includes("storage is unavailable")) {
+    return "Database or storage is unavailable. Try again shortly.";
+  }
+  if (lower.includes("could not read") || lower.includes("could not parse")) {
+    return "Could not read this file.";
+  }
+  return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+}
+
+/**
  * Whether a deliverable queue row can upload (valid project or N/A + location + PRN movement).
  * @param {{
  *   projectId?: string,

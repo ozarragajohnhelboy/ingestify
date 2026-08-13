@@ -10,10 +10,37 @@ import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
-import { useEffect } from "react";
+import { Component, useEffect } from "react";
 
-export default function McAnalytics({ analyticsRows, d }) {
-  const data = useMcAnalyticsData(analyticsRows, {
+class McAnalyticsErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const d = this.props.d;
+    return (
+      <div className={`rounded-xl border px-4 py-8 text-center ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+        <p className={`text-sm font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+          Analytics could not be displayed for this file.
+        </p>
+        <p className={`mt-1 text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+          File results are still available. Try another file or re-upload if this continues.
+        </p>
+      </div>
+    );
+  }
+}
+
+function McAnalyticsBody({ analyticsRows, d }) {
+  const files = Array.isArray(analyticsRows) ? analyticsRows : [];
+  const data = useMcAnalyticsData(files, {
     chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
   });
   const {
@@ -27,6 +54,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     hourRange, setHourRange,
     advPanel, setAdvPanel,
     timeInterval, setTimeInterval,
+    intervalMinutes,
     minIntervalMinutes,
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
@@ -39,8 +67,9 @@ export default function McAnalytics({ analyticsRows, d }) {
     rows, stats,
     classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
-    peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
+    hourlyVolumeData, hourOfDayDistribution, directionDistribution,
     detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
+    peakMode, setPeakMode,
     noData,
   } = data;
 
@@ -61,6 +90,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     setVolumeRange,
     setShowAnomaliesOnly,
     setTimeInterval,
+    minIntervalMinutes,
   });
 
   useEffect(() => {
@@ -69,7 +99,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
   }, [chartTab, kind, setChartTab]);
 
-  if (!analyticsRows.length) {
+  if (!files.length) {
     return (
       <div className={`${card} px-4 py-10 text-center`}>
         <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -84,7 +114,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     { id: "breakdown", label: "Breakdown" },
     ...(kind === "class" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
     { id: "peakhours", label: "Peak Hours" },
-    { id: "quality", label: "Data Quality", badge: dataQuality.totalIssues > 0 ? dataQuality.totalIssues : null },
+    { id: "quality", label: "Data Quality", badge: dataQuality?.totalIssues > 0 ? dataQuality.totalIssues : null },
   ];
 
   return (
@@ -92,7 +122,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       <McFilterBar
         d={d}
         theme={theme}
-        analyticsRows={analyticsRows}
+        analyticsRows={files}
         activeFile={activeFile}
         activeFileProjectId={activeFileProjectId}
         activeFileLocationId={activeFileLocationId}
@@ -140,8 +170,17 @@ export default function McAnalytics({ analyticsRows, d }) {
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" data-mc-chart-export="Summary Statistics">
             <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
-            <StatCard label="Avg Count/Hour" value={stats.avg.toLocaleString()} d={d} />
-            <StatCard label="Peak Hour" value={stats.peakLabel} sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined} d={d} />
+            <StatCard
+              label={intervalMinutes >= 1440 ? "Avg Count/Day" : intervalMinutes === 60 ? "Avg Count/Hour" : "Avg Count/Interval"}
+              value={stats.avg.toLocaleString()}
+              d={d}
+            />
+            <StatCard
+              label={intervalMinutes >= 1440 ? "Peak Day" : intervalMinutes === 60 ? "Peak Hour" : "Peak Interval"}
+              value={stats.peakLabel}
+              sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined}
+              d={d}
+            />
             <StatCard label="Date Range" value={stats.dateRange} d={d} />
           </div>
 
@@ -176,6 +215,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               hourOfDayDistribution={hourOfDayDistribution}
               directionDistribution={directionDistribution}
               classTypeHourHeatmap={classTypeHourHeatmap}
+              intervalMinutes={intervalMinutes}
               renderSingleSeries={renderSingleSeries}
             />
           )}
@@ -200,9 +240,11 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               rows={rows}
               minIntervalMinutes={minIntervalMinutes}
-              peakHoursData={peakHoursData}
+              intervalMinutes={intervalMinutes}
               detailInsights={detailInsights}
               dailyStatistics={dailyStatistics}
+              peakMode={peakMode}
+              setPeakMode={setPeakMode}
             />
           )}
 
@@ -218,5 +260,13 @@ export default function McAnalytics({ analyticsRows, d }) {
         </>
       )}
     </div>
+  );
+}
+
+export default function McAnalytics({ analyticsRows, d }) {
+  return (
+    <McAnalyticsErrorBoundary d={d}>
+      <McAnalyticsBody analyticsRows={analyticsRows} d={d} />
+    </McAnalyticsErrorBoundary>
   );
 }

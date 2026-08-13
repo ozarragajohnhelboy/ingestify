@@ -11,6 +11,7 @@ from typing import Any, Literal
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.text_chars import decode_text_bytes, validate_text_upload_bytes
 from app.metrocount.mc_parse import (
     MC_DIM_JOB_TRANS_SOURCES,
     build_mc_validation_report,
@@ -323,10 +324,7 @@ def process_metrocount_payload(
     if b"\x00" in payload:
         raise ValueError("Binary/corrupt TXT is not supported")
 
-    try:
-        payload.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError("TXT must be UTF-8/ASCII readable") from exc
+    validate_text_upload_bytes(payload)
 
     content_hash = hashlib.sha256(payload).hexdigest()
     with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
@@ -543,7 +541,7 @@ def process_metrocount_payload(
             raw_text=(
                 result.get("raw_text")
                 or (result.get("meta") or {}).get("raw_text")
-                or payload.decode("utf-8")
+                or decode_text_bytes(payload)
             ),
             validation_report=result.get("validation_report"),
         )

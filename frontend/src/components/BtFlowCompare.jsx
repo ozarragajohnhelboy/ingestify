@@ -3,6 +3,7 @@ import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
+import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
   activePeriodsForRange,
   bearingDeg,
@@ -451,8 +452,7 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, l
   }`;
 
   const setLoc = (rowKey, side, raw) => {
-    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
-    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: digits }));
+    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: sanitizeSignedDigitsInput(raw) }));
   };
   const locVal = (rowKey, side) => {
     const raw = adj[`${rowKey}:${side}`];
@@ -1446,7 +1446,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   ]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
-    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    const digits = sanitizeSignedDigitsInput(raw);
     setIterateAdjByPairKey((prev) => {
       const prevPair = prev[pairKey] || {};
       const prevSec = prevPair[section] || {};
@@ -1689,7 +1689,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           <div className="flex flex-1 items-center justify-center px-5 py-10">
             <div className={`max-w-sm rounded-xl border px-5 py-6 text-center shadow-sm ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-slate-50"}`}>
               <p className={`text-sm font-semibold ${theme.text}`}>No locations found for Flow Compare</p>
-              <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and run DB Check first.</p>
+              <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and open Data Quality in Analytics first.</p>
             </div>
           </div>
         ) : !layoutReady ? (

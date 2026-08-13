@@ -11,15 +11,22 @@ from app.services import job_trans_store
 from app.metrocount.mc_trans_object import metrocount_trans_object_mappings
 
 
+def _copy_buffer_text(buffer: io.BytesIO | io.StringIO) -> str:
+    data = buffer.getvalue()
+    if isinstance(data, bytes):
+        return data.decode("utf-8")
+    return data
+
+
 class _Cursor:
     def __init__(self) -> None:
         self.sql = ""
         self.data = ""
         self.closed = False
 
-    def copy_expert(self, sql: str, buffer: io.StringIO) -> None:
+    def copy_expert(self, sql: str, buffer: io.BytesIO | io.StringIO) -> None:
         self.sql = sql
-        self.data = buffer.getvalue()
+        self.data = _copy_buffer_text(buffer)
 
     def close(self) -> None:
         self.closed = True
@@ -72,12 +79,12 @@ def test_insert_mc_with_copy_streams_postgres_csv_without_trans_object_columns()
         "id": uuid.uuid4(),
         "trans_id": dim_trans_id,
         "loc_id": loc_id,
-        "created_by": "tester",
+        "created_by": "José Niño",
         "sequence_index": 0,
         "interval_start": datetime(2026, 1, 2, 3, 4, 5),
         "movement": "NT",
-        "entry_name": "S",
-        "exit_name": "N",
+        "entry_name": "Cañada",
+        "exit_name": "Cañada",
         "types": ["FHWA1"],
         "lane": 1,
         "count_value": 5,
@@ -97,6 +104,7 @@ def test_insert_mc_with_copy_streams_postgres_csv_without_trans_object_columns()
     assert len(row) == 8
     assert row[1] == str(dim_trans_id)
     assert row[2] == str(loc_id)
+    assert row[3] == "José Niño"
     assert row[4] == "0"
 
 

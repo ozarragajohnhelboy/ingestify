@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from app.text_chars import to_searchable_token
+
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_FOLDER_RE = re.compile(r"(^|/)flowed/csv/", re.IGNORECASE)
@@ -18,7 +20,7 @@ def normalize_object_path(object_name: str) -> str:
 def is_locations_list_excel(file_name: str, ext: str) -> bool:
     if ext not in _EXCEL_EXTS:
         return False
-    searchable = re.sub(r"[^a-z0-9]+", " ", file_name.lower())
+    searchable = to_searchable_token(file_name)
     return bool(_LOCATIONS_LIST_RE.search(searchable))
 
 

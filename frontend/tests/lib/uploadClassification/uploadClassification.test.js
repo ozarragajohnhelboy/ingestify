@@ -10,6 +10,7 @@ import {
   createBtDbPlotTypeFn,
   dbPlotType,
   extractMalformedProjectIdToken,
+  extractProjectCodeFromTrjFolder,
   extractProjectCodeFromPath,
   filterBtPlottableCsvUploads,
   findCsvFilesWithMalformedProjectId,
@@ -58,6 +59,10 @@ describe("parseDeliverableIdsFromFileName", () => {
         "26-120066-001 Country Hallow Dr West & W Waters Ave_CR 584_FDOT.xlsx",
       ),
     ).toEqual({ projectId: "26-120066", locationId: "001" });
+    expect(parseDeliverableIdsFromFileName("25-360169 - 162042 Weekend.xlsx")).toEqual({
+      projectId: "25-360169",
+      locationId: "162042",
+    });
   });
 
   it("returns project only when location suffix is absent", () => {
@@ -94,6 +99,22 @@ describe("parseDeliverableIdsFromFileName", () => {
     expect(parseDeliverableIdsFromFileName("Coles Manor Pl_NO N Carroll Ave-005.xls")).toEqual({
       projectId: "",
       locationId: "005",
+    });
+    expect(parseDeliverableIdsFromFileName("32333E1.PRN")).toEqual({
+      projectId: "",
+      locationId: "32333",
+    });
+    expect(parseDeliverableIdsFromFileName("19284N.prn")).toEqual({
+      projectId: "",
+      locationId: "19284",
+    });
+    expect(parseDeliverableIdsFromFileName("19284.prn")).toEqual({
+      projectId: "",
+      locationId: "19284",
+    });
+    expect(parseDeliverableIdsFromFileName("311000284.prn")).toEqual({
+      projectId: "",
+      locationId: "311000284",
     });
   });
 
@@ -243,6 +264,17 @@ describe("extractProjectCodeFromPath", () => {
     expect(extractProjectCodeFromPath("26-120066ALT Synchro.kmz")).toBe("26-120066");
     expect(extractProjectCodeFromPath("26-120066SYNCHRO/file.xlsx")).toBe("26-120066");
     expect(extractProjectCodeFromPath("26-120066TRAFFIX/report.xls")).toBe("26-120066");
+  });
+});
+
+describe("extractProjectCodeFromTrjFolder", () => {
+  it("extracts a project code from a selected GCS folder path", () => {
+    expect(extractProjectCodeFromTrjFolder("moved-from-storage/26-430064")).toBe("26-430064");
+    expect(extractProjectCodeFromTrjFolder("archive/26-NYS720/TRJ")).toBe("26-NYS720");
+  });
+
+  it("returns empty when the selected folder has no project code", () => {
+    expect(extractProjectCodeFromTrjFolder("moved-from-storage/Test100")).toBe("");
   });
 });
 
@@ -460,6 +492,12 @@ describe("classify and generated upload plans", () => {
     expect(classifyFileItem({ relativePath: "root/unknown-token.csv" }).folder).toBe(
       "Supporting-files"
     );
+    expect(classifyFileItem({ relativePath: "root/site e-scooter.csv" }).folder).toBe(
+      "Manual-counts/E-scooter"
+    );
+    expect(classifyFileItem({ relativePath: "root/golf cart counts.csv" }).folder).toBe(
+      "Manual-counts/Golf-cart"
+    );
   });
 
   it("builds generated and BT upload plans", () => {
@@ -491,6 +529,10 @@ describe("classify and generated upload plans", () => {
     expect(groups[0].ext).toBe(".csv");
     expect(groups[0].count).toBe(2);
     expect(groups.some((g) => g.ext === "(no extension)")).toBe(true);
+    const nested = groupUploadedByExtension([
+      { filename: "folder/one.csv", relativePath: "pick/root/folder/one.csv" },
+    ]);
+    expect(nested[0].files[0].sourceFolder).toBe("pick/root/folder");
   });
 });
 

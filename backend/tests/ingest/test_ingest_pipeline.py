@@ -46,6 +46,92 @@ def test_pipeline_run_short_circuits_loaded_duplicate(monkeypatch) -> None:
     assert result.fact_count == 42
 
 
+def test_pipeline_run_can_reingest_when_duplicate_override_enabled(monkeypatch) -> None:
+    existing = MagicMock()
+    existing.trans_id = uuid.uuid4()
+
+    monkeypatch.setattr(
+        "app.ingest.pipeline._find_by_file_hash",
+        lambda _db, _file_hash: existing,
+    )
+    monkeypatch.setattr("app.ingest.pipeline._payload_status", lambda _row: "LOADED")
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+
+    def fail_read(*_args, **_kwargs):
+        raise ValueError("forced read path")
+
+    pipeline.read = fail_read
+
+    db = MagicMock()
+    result = pipeline.run(
+        db,
+        filename="manual.csv",
+        payload=b"date,time,direction,class,count\n6/10/2025,7:00,NBL,2,8\n",
+        project_code="PRJ-9",
+        created_by="tester",
+        allow_duplicate_reingest=True,
+    )
+
+    assert result.ok is False
+    assert "forced read path" in str(result.error)
+    assert result.etl_status is None
+
+
+def test_load_canonical_dataset_can_reingest_duplicate_hash(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.ingest.loaders import star_schema as star_mod
+
+    existing = MagicMock()
+    existing.trans_id = uuid.uuid4()
+
+    monkeypatch.setattr(star_mod, "_find_by_file_hash", lambda _db, _hash: existing)
+    monkeypatch.setattr(star_mod, "_payload_status", lambda _row: "LOADED")
+    monkeypatch.setattr(star_mod, "ensure_deliv_proj_id", lambda *_args, **_kwargs: uuid.uuid4())
+    monkeypatch.setattr(star_mod, "ensure_deliv_loc_id", lambda *_args, **_kwargs: uuid.uuid4())
+    monkeypatch.setattr(star_mod, "resolve_deliv_location_index", lambda **_kwargs: "001")
+    monkeypatch.setattr(star_mod, "VehicleTypeResolver", lambda *_args, **_kwargs: MagicMock())
+
+    db = MagicMock()
+    dataset = MagicMock()
+    dataset.metadata = MagicMock(
+        project_id="26-360169",
+        station_id=None,
+        intersection_int_id=None,
+        node_id=None,
+        segment_id=None,
+        location_on=None,
+        city=None,
+        location_from=None,
+        location_to=None,
+        borough_code=None,
+        latitude=None,
+        longitude=None,
+        deliverable_type="Bikes and Peds",
+        worksheet=None,
+        extras={},
+        interval_min=15,
+    )
+    dataset.extractor_id = "nycdot_bikes_ebikes_grid"
+    dataset.source_format = "excel"
+    dataset.observations = []
+
+    result = star_mod.load_canonical_dataset(
+        db,
+        dataset=dataset,
+        filename="sample.xlsx",
+        file_hash="abc123",
+        file_size=10,
+        created_by="tester",
+        allow_duplicate_reingest=True,
+    )
+
+    assert result["status"] == "loaded"
+    assert result["status"] != "duplicate"
+    db.add.assert_called()
+
+
 def test_manual_template_config_extractor() -> None:
     csv = (
         "Project ID:,PRJ-9,,,,,\n"
@@ -576,6 +662,7 @@ def test_nycdot_bikes_ebikes_grid_detects_and_extracts() -> None:
     assert dataset.metadata.deliverable_type == "Bikes and Peds"
     assert dataset.metadata.segment_id == "72566"
     assert dataset.row_count > 0
+    assert {o.movement for o in dataset.observations} == {"1", "2", "3", "4"}
     classes = {o.vehicle_class for o in dataset.observations}
     assert any("Bicycles" in c for c in classes)
     assert any("E-Bikes" in c for c in classes)
@@ -626,6 +713,38 @@ def test_nycdot_bikes_ebikes_grid_two_dir_legs_with_segment_headers() -> None:
     dataset = adapter.extract(full_wb, project_hint="25-360169")
     assert dataset.row_count > 0
     assert {o.movement for o in dataset.observations} == {"123", "133"}
+
+
+def test_nycdot_bikes_ebikes_grid_ignores_column_total_header_row() -> None:
+    from datetime import time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotBikesEbikesGridAdapter
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "162042 Weekend"
+    ws.append(["Start Date:", "9/13/2025"])
+    ws.append(["Start Time:", time(7, 0)])
+    for _ in range(22):
+        ws.append([])
+    ws.append([None, None, "DIR", None, 1, 2, 3, 4, 5, 6])
+    ws.append(["From", "To", "Class", "Sub-Class", 10, 12, 3, 25, 20, 7])
+    ws.append([time(7, 0), time(7, 15), "Bicycles", "Spandex", 1, 0, 0, 0, 0, 0])
+    ws.append([None, None, None, "Streetwear", 1, 0, 0, 0, 0, 0])
+    ws.append([None, None, "E-Bikes", "E- Spandex", 0, 1, 0, 0, 0, 0])
+    ws.append([None, None, "PEDS", "Walker", 0, 0, 1, 0, 0, 0])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    payload = buf.getvalue()
+
+    full_wb = ExcelReader().read("25-360169 - 162042 Weekend.xlsx", payload)
+    dataset = NycdotBikesEbikesGridAdapter().extract(full_wb, project_hint="25-360169")
+    assert {o.movement for o in dataset.observations} == {"1", "2", "3", "4", "5", "6"}
+    assert sum(int(o.value) for o in dataset.observations if o.movement == "1") == 2
 
 
 def test_detect_hint_miss_suggests_nearest_usable_parser(monkeypatch) -> None:

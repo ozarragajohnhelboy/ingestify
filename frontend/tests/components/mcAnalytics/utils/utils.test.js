@@ -15,10 +15,16 @@ import {
   expandTimeSeriesToIntervalGrid,
   formatCoverageSlotTooltip,
   formatMcQualityRowLabel,
+  mcFhwaClassFromRow,
+  mcFhwaClassFromToken,
   normalizeMcAnalyticsRows,
+  normalizeMcTypeTokens,
   parseMcRawTextQualityIssues,
   parseMcSourceQualityIssues,
   surveyDayGridBounds,
+  timeOfDaySlotIndex,
+  timeOfDaySlotLabel,
+  timeOfDaySlots,
   validationIntervalIso,
   stripIntervalTimezone,
 } from "@/components/mcAnalytics/utils.js";
@@ -29,6 +35,33 @@ const ROWS = [
   { interval_start: "2026-05-04T00:15:00", count_value: 2 },
   { interval_start: "2026-05-04T00:45:00", count_value: null },
 ];
+
+describe("normalizeMcTypeTokens", () => {
+  it("parses FHWA arrays, JSON strings, and comma-separated tokens", () => {
+    expect(normalizeMcTypeTokens(["FHWA2"])).toEqual(["FHWA2"]);
+    expect(normalizeMcTypeTokens('["FHWA1","FHWA3"]')).toEqual(["FHWA1", "FHWA3"]);
+    expect(normalizeMcTypeTokens("FHWA4, C5")).toEqual(["FHWA4", "FHWA5"]);
+    expect(normalizeMcTypeTokens("02")).toEqual(["FHWA2"]);
+    expect(normalizeMcTypeTokens(null)).toEqual([]);
+  });
+});
+
+describe("mcFhwaClassFromRow", () => {
+  it("reads class number from types or class_type", () => {
+    expect(mcFhwaClassFromToken("C7")).toBe(7);
+    expect(mcFhwaClassFromRow({ types: '["FHWA2"]' })).toBe(2);
+    expect(mcFhwaClassFromRow({ class_type: "FHWA13" })).toBe(13);
+    expect(mcFhwaClassFromRow({ types: [] })).toBeNull();
+  });
+
+  it("normalizes class PRN-style types onto analytics rows", () => {
+    const rows = normalizeMcAnalyticsRows([
+      { interval_start: "2025-11-17T07:00:00", types: '["FHWA2"]', count_value: 256 },
+    ]);
+    expect(rows[0].types).toEqual(["FHWA2"]);
+    expect(mcFhwaClassFromRow(rows[0])).toBe(2);
+  });
+});
 
 describe("coverageSlotMinutesFromRows", () => {
   it("detects 15-minute native interval", () => {
@@ -285,9 +318,9 @@ describe("computeMcDailyStatistics", () => {
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
     expect(amPeak?.covered).toBe(true);
-    expect(amPeak?.cols?.TOTAL?.peakHour).toBe("7am");
-    expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
+    expect(amPeak?.note).toMatch(/7 AM/i);
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
+    expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
   });
 
   it("keeps class 2400 rows on the survey day, not the next calendar day", () => {
@@ -318,8 +351,10 @@ describe("computeMcDailyStatistics", () => {
       }
     }
     const stats = computeMcDailyStatistics(rows, { intervalMinutes: 15, kind: "volume" });
+    const amPeriod = stats[0]?.blocks?.find((block) => block.key === "amPeriod");
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
+    expect(amPeriod?.cols?.TOTAL?.phf).toBeNull();
     expect(amPeak?.covered).toBe(true);
     expect(amPeak?.cols?.TOTAL?.phf).toBeGreaterThan(0);
     expect(amPeak?.cols?.TOTAL?.phf).toBeLessThan(1);
@@ -338,6 +373,17 @@ describe("computeMcDailyStatistics", () => {
   });
 });
 
+describe("timeOfDaySlots", () => {
+  it("splits a day into 15-minute clock slots", () => {
+    expect(timeOfDaySlots(15).slotsPerDay).toBe(96);
+    expect(timeOfDaySlotIndex(8, 15, 15)).toBe(33);
+    expect(timeOfDaySlotLabel(33, 15)).toBe("8:15am");
+    expect(timeOfDaySlots(1440).slotsPerDay).toBe(1);
+    expect(timeOfDaySlotLabel(0, 1440)).toBe("All day");
+    expect(timeOfDaySlotLabel(0, 120)).toMatch(/am|pm/);
+  });
+});
+
 describe("computePeakHourEntries", () => {
   it("uses interval start clock when ranking class peak hour", () => {
     const rows = [
@@ -348,6 +394,17 @@ describe("computePeakHourEntries", () => {
     const peak = computePeakHourEntries(rows, 60, "class")[0];
     expect(peak.hour).toBe("8am");
     expect(peak.count).toBe(125);
+  });
+
+  it("ranks native 15-minute slots instead of rolling 60-minute windows", () => {
+    const rows = [
+      { interval_start: "2026-05-04T08:00:00.000Z", count_value: 10 },
+      { interval_start: "2026-05-04T08:15:00.000Z", count_value: 40 },
+      { interval_start: "2026-05-04T08:30:00.000Z", count_value: 5 },
+    ];
+    const peak = computePeakHourEntries(rows, 15, "volume")[0];
+    expect(peak.hour).toBe("8:15am");
+    expect(peak.count).toBe(40);
   });
 });
 

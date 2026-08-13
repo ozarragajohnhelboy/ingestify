@@ -13,6 +13,8 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from typing import Any
 
+from app.text_chars import normalize_created_by
+
 from app.services import rust_row_copy
 from app.trj.ingestify.copy_models import DimJobTransCopy
 from app.trj.ingestify.trj_parser import TrjUploadForm
@@ -120,7 +122,11 @@ def publish_trj_upload_form(
         raise ValueError("TrjUploadForm is invalid and cannot be published")
 
     resolved_trans_id = trans_id or uuid.uuid4()
-    resolved_created_by = created_by or form.created_by or "trj_converter"
+    resolved_created_by = (
+        normalize_created_by(created_by)
+        or normalize_created_by(form.created_by)
+        or "trj_converter"
+    )
 
     payload: dict[str, Any] = {
         "status": "downloaded",

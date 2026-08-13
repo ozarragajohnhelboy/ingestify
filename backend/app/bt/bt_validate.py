@@ -43,7 +43,7 @@ from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
 
 
-_MAX_ISSUES_PER_FILE = 40
+_MAX_ISSUES_PER_FILE = 500
 _MAX_PLOT_ROWS_FOR_VALIDATION = 5000
 
 # Keys surfaced in BT DB Check UI (btDbValidationModel.js BT_ISSUE_SECTIONS).
@@ -59,7 +59,6 @@ _BT_DB_CHECK_ISSUE_KEYS = (
     "nonstandard_time_format",
     "duplicate_column_headers",
     "blank_column_headers",
-    "null_count_values",
     "validation_incomplete",
     "not_plotted_to_db",
 )
@@ -1113,6 +1112,49 @@ _SOURCE_MERGE_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _count_cell_identity(item: dict[str, Any]) -> tuple[str, str]:
+    time_label = str(item.get("time") or item.get("interval") or "").strip()
+    column = str(item.get("column") or "").strip().upper()
+    return time_label, column
+
+
+def _fold_null_counts_into_empty_cells(merged: dict[str, list]) -> dict[str, list]:
+    """Empty CSV cells are stored as NULL, so DB-null is the same finding.
+
+    Decimals are also stored as NULL but already have their own category, so those
+    rows stay out of empty_cells. Uncovered DB-only nulls still fold in.
+    """
+    covered = {
+        _count_cell_identity(item)
+        for key in ("empty_cells", "decimal_count_cells", "invalid_numeric_cells")
+        for item in (merged.get(key) or [])
+    }
+    extra_empty: list[dict[str, Any]] = []
+    for item in merged.get("null_count_values") or []:
+        ident = _count_cell_identity(item)
+        if ident in covered:
+            continue
+        covered.add(ident)
+        folded: dict[str, Any] = {
+            "time": item.get("time") or item.get("interval") or "",
+            "column": str(item.get("column") or "").strip().upper(),
+            "value": item.get("value") or "",
+        }
+        if item.get("line") is not None:
+            folded["line"] = item["line"]
+        if item.get("detail"):
+            folded["detail"] = item["detail"]
+        extra_empty.append(folded)
+    if extra_empty:
+        merged["empty_cells"] = _merge_cell_issue_lists(
+            list(merged.get("empty_cells") or []),
+            extra_empty,
+            key_fields=("time", "column"),
+        )
+    merged["null_count_values"] = []
+    return merged
+
+
 def _merge_source_issues(
     db_issues: dict[str, list[dict[str, str]]],
     source_issues: dict[str, list[dict[str, str]]] | None,
@@ -1130,7 +1172,7 @@ def _merge_source_issues(
             list(source.get(key) or []),
             key_fields=key_fields,
         )
-    return merged
+    return _fold_null_counts_into_empty_cells(merged)
 
 
 def validate_job_trans_file(

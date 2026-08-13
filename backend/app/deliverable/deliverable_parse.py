@@ -365,6 +365,9 @@ def _parse_metrocount(filename: str, payload: bytes, project_hint: str | None) -
         tmp_path = Path(tmp.name)
     try:
         parsed = parse_mc_txt_file(tmp_path)
+        if parsed and str(parsed.get("format") or "").lower() == "class_prn":
+            # Peek 13-bin class PRN stays on the deliverable fixed-width parser.
+            raise ValueError("Class PRN uses fixed-width deliverable parser.")
     finally:
         tmp_path.unlink(missing_ok=True)
 

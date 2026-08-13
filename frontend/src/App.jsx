@@ -215,6 +215,19 @@ export default function App() {
 
   const handleReturnHome = requestReturnHome;
 
+  const handleReturnToTrjCloud = () => {
+    if (isTransferInProgress) {
+      setPendingNavAfterCancel("raw");
+      setShowReturnHomeConfirm(true);
+      return;
+    }
+    trjUpload.returnToTrjCloudUpload();
+    btUpload.onSwitchUploadTab("trj");
+    setFromHomeUpload(true);
+    setShowHomeUpload(false);
+    setTrjResultTab("results");
+  };
+
   const handleToolsNavSelect = (id) => {
     if (!isSidebarNavTabEnabled(id)) return;
     if (id === toolsNavActiveId) return;
@@ -329,7 +342,7 @@ export default function App() {
   const showUploadProgressPanel =
     Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive)
     || (
-      u.loading
+      (u.loading || (useSegmentedUploadProgress && Boolean(u.uploadProgress?.total > 0)))
       && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
     );
   const uploadProgressPanel = showUploadProgressPanel ? (
@@ -424,7 +437,9 @@ export default function App() {
       {u.isDeliverableUpload && u.showDuplicateConfirm && (
         <DeliverableDuplicateConfirmModal
           files={u.duplicateFiles}
+          newFileCount={u.duplicateNewFileCount}
           onConfirm={u.onConfirmDuplicateUpload}
+          onSkipDuplicates={u.onSkipDuplicateUpload}
           onCancel={u.onCancelDuplicateUpload}
           d={u.d}
           theme={u.theme}
@@ -496,6 +511,7 @@ export default function App() {
           u={u}
           fromHomeUpload={fromHomeUpload}
           onReturnHome={handleReturnHome}
+          onReturnToTrjCloud={handleReturnToTrjCloud}
           isUnifiedAnalyticsTab={isUnifiedAnalyticsTab}
           mcResultTab={mcResultTab}
           setMcResultTab={setMcResultTab}

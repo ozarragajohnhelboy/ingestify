@@ -313,6 +313,7 @@ class IngestPipeline:
         location_index: str | None = None,
         movement_override: str | None = None,
         extractor_hints: list[str] | None = None,
+        allow_duplicate_reingest: bool = False,
     ) -> IngestResult:
         name = str(filename or "").strip()
         file_hash = hashlib.sha256(payload).hexdigest().lower()
@@ -320,7 +321,7 @@ class IngestPipeline:
         if not name:
             return IngestResult(ok=False, filename="", size_bytes=size, file_hash=file_hash, error="Missing filename.")
 
-        existing = _find_by_file_hash(db, file_hash)
+        existing = None if allow_duplicate_reingest else _find_by_file_hash(db, file_hash)
         if existing and _payload_status(existing) == "LOADED":
             study = db.scalars(
                 select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
@@ -386,6 +387,7 @@ class IngestPipeline:
                 created_by=created_by,
                 project_code=code,
                 location_index=location_index,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             from app.count_data.lookups import resolve_deliv_location_index
 
@@ -420,10 +422,7 @@ class IngestPipeline:
             )
         except Exception as exc:
             logger.warning("Ingest failed for %s: %s", name, exc, exc_info=True)
-            try:
-                db.rollback()
-            except Exception:
-                pass
+            # Caller owns transaction boundaries (batch uploads use per-file savepoints).
             return IngestResult(
                 ok=False,
                 filename=name,

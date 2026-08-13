@@ -133,6 +133,27 @@ def test_get_deliverable_asset_missing_raises_404() -> None:
     assert exc_info.value.status_code == 404
 
 
+def test_register_supplemental_file_allows_duplicate_reingest(monkeypatch) -> None:
+    proj_id = uuid.uuid4()
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_proj_id", lambda *_a, **_k: proj_id)
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = MagicMock(asset_id=uuid.uuid4())
+
+    result = deliverable_store.register_supplemental_file(
+        db,
+        parent_trans_id=None,
+        project_code="26-123123",
+        filename="site_photo.jpg",
+        payload=b"fake-image-bytes",
+        created_by="tester",
+        allow_duplicate_reingest=True,
+    )
+
+    assert result["ok"] is True
+    db.add.assert_called_once()
+
+
 def test_register_workbook_embedded_images_links_assets_to_parent(monkeypatch) -> None:
     from app.ingest.workbook_images import EmbeddedWorkbookImage
 
@@ -301,4 +322,4 @@ def test_plot_deliverable_rejects_store_as_asset_primary_when_fallback_disabled(
             file_overrides=[{"store_as_asset": True, "file_role": "asset"}],
         )
 
-    assert "unknown" in str(exc_info.value.detail).lower()
+    assert "not recognized" in str(exc_info.value.detail).lower()

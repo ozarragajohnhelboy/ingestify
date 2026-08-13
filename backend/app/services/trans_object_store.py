@@ -10,7 +10,9 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.db import json_dumps_db
 from app.bt.bt_trans_object import BT_JOB_TRANS_OBJECT_JOIN
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 
 _COPY_CHUNK_SIZE = 5000
 
@@ -94,14 +96,14 @@ def _types_storage_value(value: Any) -> str | None:
             return None
         if len(tokens) == 1:
             return tokens[0]
-        return json.dumps(tokens)
+        return json_dumps_db(tokens)
     if isinstance(value, str):
         tokens = type_tokens(value)
         if not tokens:
             return None
         if len(tokens) == 1:
             return tokens[0]
-        return json.dumps(tokens)
+        return json_dumps_db(tokens)
     return str(value)
 
 
@@ -230,10 +232,8 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
     inserted = 0
     for start in range(0, len(mappings), _COPY_CHUNK_SIZE):
         chunk = mappings[start : start + _COPY_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     row["id"],
                     row["job_txn_id"],
@@ -246,8 +246,9 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("count_value") if row.get("count_value") is not None else "",
                     row.get("speed") if row.get("speed") is not None else "",
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+            ]
+        )
 
         cursor = raw_conn.cursor()
         try:
@@ -270,9 +271,7 @@ def analytics_rows_from_normalized(normalized_rows: list[Any]) -> list[dict[str,
         interval_start = row.get("interval_start")
         if isinstance(interval_start, datetime):
             interval_start = interval_start.isoformat()
-        types = row.get("types") or []
-        if isinstance(types, str):
-            types = [types]
+        types = type_tokens(row.get("types"))
         payload = row.get("payload")
         if not isinstance(payload, dict):
             payload = {}

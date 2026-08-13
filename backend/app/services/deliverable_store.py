@@ -17,7 +17,7 @@ from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
-from app.ingest.upload_safety import safe_upload_error
+from app.ingest.upload_safety import is_infrastructure_error_message, safe_upload_error
 from app.ingest.workbook_images import (
     embedded_image_hash,
     extract_workbook_embedded_images,
@@ -33,11 +33,19 @@ _EMBEDDED_IMAGE_BUDGET_SEC = 45
 
 # Hard caps for queue validation — wrong study types must fail fast, not thrash the host.
 _DETECT_MAX_FILE_BYTES = 50 * 1024 * 1024
-_DETECT_FILE_TIMEOUT_SEC = 45
+_DETECT_FILE_TIMEOUT_SEC = 120
+_DETECT_FILE_TIMEOUT_MAX_SEC = 300
 # Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
 _USABLE_COUNT_CONFIDENCE = 0.5
 
-UNKNOWN_DELIVERABLE_PARSE_ERROR = "This deliverable type is unknown or cannot be parsed."
+UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+
+
+def _detect_timeout_for_payload(payload: bytes) -> float:
+    """Scale detect timeout for padded NYCDOT Bikes/Peds workbooks and large files."""
+    size_mb = len(payload) / (1024 * 1024)
+    extra = max(0.0, size_mb - 5.0) * 12.0
+    return min(_DETECT_FILE_TIMEOUT_MAX_SEC, _DETECT_FILE_TIMEOUT_SEC + extra)
 
 # When the UI study type maps to one parser, try related parsers too (same file family).
 # legacy_parse_adapter is never used as an automatic fallback.
@@ -542,9 +550,10 @@ def detect_deliverable_files(
     # when users picked the wrong study type and validation fell through.
     with ThreadPoolExecutor(max_workers=1) as pool:
         for index, (filename, payload) in enumerate(files):
+            detect_timeout = _detect_timeout_for_payload(payload)
             future = pool.submit(_detect_one, index, filename, payload)
             try:
-                results.append(future.result(timeout=_DETECT_FILE_TIMEOUT_SEC))
+                results.append(future.result(timeout=detect_timeout))
             except FuturesTimeout:
                 future.cancel()
                 results.append(
@@ -556,8 +565,9 @@ def detect_deliverable_files(
                         "deliv_type_name": None,
                         "extractor_id": None,
                         "error": (
-                            f"Study-type validation timed out after {_DETECT_FILE_TIMEOUT_SEC}s. "
-                            "Choose a different study configuration and try again."
+                            f"Study-type validation timed out after {int(detect_timeout)}s. "
+                            "Large NYCDOT templates can take several minutes — try again or "
+                            "choose the study type manually and upload directly."
                         ),
                     }
                 )
@@ -610,6 +620,7 @@ def register_supplemental_file(
     created_by: str | None,
     asset_payload: dict[str, Any] | None = None,
     file_hash: str | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> dict[str, Any]:
     """Attach a pdf/jpg/png/kmz/… asset to a project (and, when known, a dim_job_trans row).
 
@@ -660,7 +671,7 @@ def register_supplemental_file(
         dup_query = dup_query.where(DelivAsset.trans_id == parent_id)
     else:
         dup_query = dup_query.where(DelivAsset.proj_id == proj_id)
-    existing = db.scalars(dup_query.limit(1)).first()
+    existing = None if allow_duplicate_reingest else db.scalars(dup_query.limit(1)).first()
     if existing:
         return {
             "ok": True,
@@ -794,6 +805,7 @@ def persist_workbook_embedded_images_before_parse(
     workbook_payload: bytes,
     created_by: str | None,
     worksheet_names: list[str] | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Save worksheet-embedded images to tbl_deliv_assets before count parsing."""
     if not _should_persist_workbook_embedded_images(source_filename, workbook_payload):
@@ -823,6 +835,7 @@ def persist_workbook_embedded_images_before_parse(
                 "source_sheet": image.sheet_name,
                 "image_index": image.index,
             },
+            allow_duplicate_reingest=allow_duplicate_reingest,
         )
         if row.get("ok"):
             row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
@@ -894,6 +907,7 @@ def register_workbook_embedded_images(
     workbook_payload: bytes,
     created_by: str | None,
     worksheet_names: list[str] | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> list[dict[str, Any]]:
     """Persist worksheet-embedded images from a deliverable workbook as tbl_deliv_assets rows."""
     results, errors = persist_workbook_embedded_images_before_parse(
@@ -904,6 +918,7 @@ def register_workbook_embedded_images(
         workbook_payload=workbook_payload,
         created_by=created_by,
         worksheet_names=worksheet_names,
+        allow_duplicate_reingest=allow_duplicate_reingest,
     )
     if errors and not results:
         return [{"ok": False, "error": errors[0]}]
@@ -935,6 +950,7 @@ def plot_deliverable_files(
     file_overrides: list[dict[str, Any]] | None = None,
     parent_trans_id: str | None = None,
     fallback_as_supporting_file: bool | None = None,
+    allow_duplicate_reingest: bool = False,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
     if not files:
@@ -998,6 +1014,7 @@ def plot_deliverable_files(
 
     primary_results: list[dict[str, Any]] = []
     for index, filename, payload, override, file_project, file_location, file_movement, hints in primary_jobs:
+        savepoint = db.begin_nested()
         try:
             scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
                 db,
@@ -1020,6 +1037,7 @@ def plot_deliverable_files(
                     source_filename=filename,
                     workbook_payload=payload,
                     created_by=created_by,
+                    allow_duplicate_reingest=allow_duplicate_reingest,
                 )
 
             result = pipeline.run(
@@ -1032,6 +1050,7 @@ def plot_deliverable_files(
                 location_index=resolved_location,
                 movement_override=file_movement,
                 extractor_hints=hints,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             row = result.as_dict()
             if result.ok:
@@ -1048,6 +1067,7 @@ def plot_deliverable_files(
                 _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
+                savepoint.commit()
                 continue
 
             if not allow_supporting_fallback:
@@ -1066,6 +1086,7 @@ def plot_deliverable_files(
                     project_code_hint=file_project,
                 )
                 results_by_index[index] = fail_row
+                savepoint.rollback()
                 continue
 
             # No matching extractor — store as supporting file (including xlsx/csv/prn).
@@ -1081,6 +1102,7 @@ def plot_deliverable_files(
                 filename=filename,
                 payload=payload,
                 created_by=created_by,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             asset_row["request_id"] = request_id
             asset_row["file_role"] = "asset"
@@ -1092,6 +1114,12 @@ def plot_deliverable_files(
                     or result.error
                     or "Stored as supporting file (no parser matched this file)."
                 )
+                _link_embedded_assets_to_ingest(
+                    db,
+                    embedded_assets,
+                    asset_row.get("ingest_id") or parent_id,
+                )
+                _apply_embedded_asset_results_to_row(asset_row, embedded_assets, embedded_errors)
             asset_row = _apply_upload_scope_to_row(
                 asset_row,
                 scope_proj_id=scope_proj_id,
@@ -1100,8 +1128,12 @@ def plot_deliverable_files(
                 project_code_hint=file_project,
             )
             results_by_index[index] = asset_row
+            if asset_row.get("ok"):
+                savepoint.commit()
+            else:
+                savepoint.rollback()
         except Exception as exc:
-            db.rollback()
+            savepoint.rollback()
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
@@ -1111,6 +1143,7 @@ def plot_deliverable_files(
             )
 
     for index, filename, payload, file_project, file_location in asset_jobs:
+        savepoint = db.begin_nested()
         try:
             scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
                 db,
@@ -1123,6 +1156,18 @@ def plot_deliverable_files(
                 primary_results=primary_results,
                 parent_trans_id=parent_trans_id,
             )
+            embedded_assets: list[dict[str, Any]] = []
+            embedded_errors: list[str] = []
+            if _should_persist_workbook_embedded_images(filename, payload):
+                embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
+                    db,
+                    parent_trans_id=parent_id,
+                    project_code=file_project,
+                    source_filename=filename,
+                    workbook_payload=payload,
+                    created_by=created_by,
+                    allow_duplicate_reingest=allow_duplicate_reingest,
+                )
             row = register_supplemental_file(
                 db,
                 parent_trans_id=parent_id,
@@ -1130,11 +1175,18 @@ def plot_deliverable_files(
                 filename=filename,
                 payload=payload,
                 created_by=created_by,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             row["request_id"] = request_id
             row["file_role"] = "asset"
             if row.get("ok"):
                 row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
+                _link_embedded_assets_to_ingest(
+                    db,
+                    embedded_assets,
+                    row.get("ingest_id") or parent_id,
+                )
+                _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
             row = _apply_upload_scope_to_row(
                 row,
                 scope_proj_id=scope_proj_id,
@@ -1143,8 +1195,12 @@ def plot_deliverable_files(
                 project_code_hint=file_project,
             )
             results_by_index[index] = row
+            if row.get("ok"):
+                savepoint.commit()
+            else:
+                savepoint.rollback()
         except Exception as exc:
-            db.rollback()
+            savepoint.rollback()
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
@@ -1163,7 +1219,12 @@ def plot_deliverable_files(
     if not any(row.get("ok") for row in results):
         failed = [row for row in results if not row.get("ok")]
         message = failed[0].get("error") if failed else "No deliverable rows were saved."
-        raise HTTPException(status_code=400, detail=message)
+        status = (
+            503
+            if any(is_infrastructure_error_message(row.get("error")) for row in failed)
+            else 400
+        )
+        raise HTTPException(status_code=status, detail=message)
 
     db.commit()
     return results

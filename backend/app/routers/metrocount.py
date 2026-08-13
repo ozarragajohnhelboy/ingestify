@@ -21,6 +21,8 @@ from app.metrocount.mc_parse import (
 )
 from app.rate_limit import limiter
 from app.services import job_trans_store
+from app.services.ad_identity import resolve_request_created_by
+from app.text_chars import validate_text_upload_bytes
 
 router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
 settings = get_settings()
@@ -234,9 +236,11 @@ async def _read_metrocount_upload(upload: UploadFile) -> tuple[str, bytes] | dic
         return _rejected_file_row(file_name, "Binary/corrupt TXT is not supported")
 
     try:
-        payload.decode("utf-8")
+        validate_text_upload_bytes(payload)
     except UnicodeDecodeError:
         return _rejected_file_row(file_name, "TXT must be UTF-8/ASCII readable")
+    except ValueError as exc:
+        return _rejected_file_row(file_name, str(exc))
 
     try:
         _validate_metrocount_payload_or_raise(file_name=file_name, payload=payload)
@@ -275,7 +279,7 @@ async def process_txt_files_bulk(
         payloads.append(outcome)
 
     correlation_id = getattr(request.state, "correlation_id", "unknown")
-    created_by = getattr(request.state, "created_by", None)
+    created_by = resolve_request_created_by(request)
     runtime = getattr(request.app.state, "ingestify_runtime", None)
 
     processed_rows: list[dict[str, Any]] = list(rejected)

@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
 from app.services import deliverable_store
+from app.services.ad_identity import resolve_request_created_by
 
 router = APIRouter(prefix="/api/deliverable", tags=["deliverable"])
 settings = get_settings()
@@ -341,6 +342,7 @@ async def upload_deliverable_files(
     file_overrides: Annotated[str, Form()] = "",
     parent_trans_id: Annotated[str, Form()] = "",
     fallback_as_supporting_file: Annotated[str, Form()] = "",
+    allow_duplicate_reingest: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
     """Parse deliverable files and load into count-data star schema.
@@ -391,7 +393,7 @@ async def upload_deliverable_files(
         except json.JSONDecodeError:
             pass
 
-    created_by = getattr(request.state, "created_by", None)
+    created_by = resolve_request_created_by(request)
     try:
         registered = deliverable_store.plot_deliverable_files(
             db,
@@ -404,6 +406,7 @@ async def upload_deliverable_files(
             file_overrides=per_file_overrides or None,
             parent_trans_id=parent_trans_id.strip() or None,
             fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
+            allow_duplicate_reingest=_parse_fallback_flag(allow_duplicate_reingest),
         )
     except HTTPException:
         db.rollback()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -11,6 +13,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
+from app.text_chars import normalize_created_by
 from app.count_data.lookups import (
     VehicleTypeResolver,
     ensure_deliv_loc_id,
@@ -25,6 +29,7 @@ from app.models.db import DelivJobTrans, DelivTransObject, DimJobTrans
 from app.services.interval_time import interval_start_for_db
 
 DELIVERABLE_SOURCE = "deliverable"
+_DELIV_COPY_CHUNK_SIZE = 5000
 
 
 def _worksheet_key(obs: Observation, meta: StudyMetadata) -> str | None:
@@ -66,6 +71,147 @@ def _backfill_deliv_job_trans_loc_id(db: Session, *, trans_id: uuid.UUID, loc_id
     db.flush()
 
 
+def _datetime_copy_value(value: datetime | None) -> str:
+    return value.isoformat() if value else ""
+
+
+def _text_copy_value(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _uuid_copy_value(value: uuid.UUID | str | None) -> str:
+    return str(value) if value else ""
+
+
+def _raw_pg_cursor(db: Session):
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql":
+        return None
+    raw_conn = db.connection().connection
+    if not hasattr(raw_conn, "cursor"):
+        return None
+    cursor = raw_conn.cursor()
+    if not hasattr(cursor, "copy_expert"):
+        cursor.close()
+        return None
+    return cursor
+
+
+def _insert_deliv_job_trans_with_copy(db: Session, mappings: list[dict[str, Any]]) -> int:
+    """COPY tbl_deliv_job_trans rows; returns inserted count or 0 when unavailable."""
+    if not mappings:
+        return 0
+    cursor = _raw_pg_cursor(db)
+    if cursor is None:
+        return 0
+
+    copy_sql = (
+        "COPY tbl_deliv_job_trans "
+        "(job_txn_id, trans_id, loc_id, interval_start, payload, created_by) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+    inserted = 0
+    try:
+        for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
+            chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
+            buffer = build_pg_copy_csv_buffer(
+                [
+                    [
+                        _uuid_copy_value(row["job_txn_id"]),
+                        _uuid_copy_value(row["trans_id"]),
+                        _uuid_copy_value(row.get("loc_id")),
+                        _datetime_copy_value(row.get("interval_start")),
+                        _text_copy_value(row.get("payload")),
+                        _text_copy_value(row.get("created_by")),
+                    ]
+                    for row in chunk
+                ]
+            )
+            cursor.copy_expert(copy_sql, buffer)
+            inserted += len(chunk)
+    finally:
+        cursor.close()
+    return inserted
+
+
+def _insert_deliv_objects_with_copy(db: Session, mappings: list[dict[str, Any]]) -> int:
+    """COPY tbl_deliv_object rows; returns inserted count or 0 when unavailable."""
+    if not mappings:
+        return 0
+    cursor = _raw_pg_cursor(db)
+    if cursor is None:
+        return 0
+
+    copy_sql = (
+        "COPY tbl_deliv_object "
+        "(trans_obj_id, job_txn_id, entry_name, exit_name, movement, "
+        "vehicle_type_id, count_value, speed) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+    inserted = 0
+    try:
+        for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
+            chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
+            buffer = build_pg_copy_csv_buffer(
+                [
+                    [
+                        _uuid_copy_value(row["trans_obj_id"]),
+                        _uuid_copy_value(row["job_txn_id"]),
+                        _text_copy_value(row.get("entry_name")),
+                        _text_copy_value(row.get("exit_name")),
+                        _text_copy_value(row.get("movement")),
+                        _uuid_copy_value(row.get("vehicle_type_id")),
+                        "" if row.get("count_value") is None else str(row["count_value"]),
+                        "" if row.get("speed") is None else str(row["speed"]),
+                    ]
+                    for row in chunk
+                ]
+            )
+            cursor.copy_expert(copy_sql, buffer)
+            inserted += len(chunk)
+    finally:
+        cursor.close()
+    return inserted
+
+
+def _insert_deliv_job_trans_with_bulk(db: Session, mappings: list[dict[str, Any]]) -> int:
+    if not mappings:
+        return 0
+    for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
+        chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
+        db.bulk_insert_mappings(DelivJobTrans, chunk)
+    return len(mappings)
+
+
+def _insert_deliv_objects_with_bulk(db: Session, mappings: list[dict[str, Any]]) -> int:
+    if not mappings:
+        return 0
+    for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
+        chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
+        db.bulk_insert_mappings(DelivTransObject, chunk)
+    return len(mappings)
+
+
+def _insert_deliverable_facts(
+    db: Session,
+    *,
+    job_trans_mappings: list[dict[str, Any]],
+    object_mappings: list[dict[str, Any]],
+) -> None:
+    """Persist interval + fact rows via Postgres COPY, with bulk_insert fallback."""
+    if job_trans_mappings:
+        inserted = _insert_deliv_job_trans_with_copy(db, job_trans_mappings)
+        if inserted != len(job_trans_mappings):
+            _insert_deliv_job_trans_with_bulk(db, job_trans_mappings)
+
+    if object_mappings:
+        inserted = _insert_deliv_objects_with_copy(db, object_mappings)
+        if inserted != len(object_mappings):
+            _insert_deliv_objects_with_bulk(db, object_mappings)
+
+
 def load_canonical_dataset(
     db: Session,
     *,
@@ -76,12 +222,13 @@ def load_canonical_dataset(
     created_by: str | None,
     project_code: str | None = None,
     location_index: str | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> dict[str, Any]:
     normalized_hash = str(file_hash or "").strip().lower()
-    existing = _find_by_file_hash(db, normalized_hash)
+    existing = None if allow_duplicate_reingest else _find_by_file_hash(db, normalized_hash)
     meta = dataset.metadata
     resolved_project = project_code or meta.project_id
-    actor = created_by or "system"
+    actor = normalize_created_by(created_by) or "system"
     loc_index = resolve_deliv_location_index(
         ui_location_index=location_index,
         station_id=meta.station_id,
@@ -203,27 +350,38 @@ def load_canonical_dataset(
 
     resolver = VehicleTypeResolver(db, auto_register=True)
     study_ids: list[str] = []
+    job_trans_mappings: list[dict[str, Any]] = []
+    object_mappings: list[dict[str, Any]] = []
     count = 0
     for (worksheet, ts), obs_list in grouped.items():
-        study = DelivJobTrans(
-            trans_id=ingest.trans_id,
-            loc_id=loc_id,
-            interval_start=interval_start_for_db(ts),
-            payload=interval_payload(worksheet=worksheet, observations=obs_list),
-            created_by=actor,
+        job_txn_id = uuid.uuid4()
+        study_ids.append(str(job_txn_id))
+        job_trans_mappings.append(
+            {
+                "job_txn_id": job_txn_id,
+                "trans_id": ingest.trans_id,
+                "loc_id": loc_id,
+                "interval_start": interval_start_for_db(ts),
+                "payload": interval_payload(worksheet=worksheet, observations=obs_list),
+                "created_by": actor,
+            }
         )
-        db.add(study)
-        db.flush()
-        study_ids.append(str(study.job_txn_id))
-
         for obs in obs_list:
-            db.add(
-                DelivTransObject(
-                    job_txn_id=study.job_txn_id,
-                    **fact_fields_from_observation(db, obs, filename=source_file, resolver=resolver),
-                )
+            fields = fact_fields_from_observation(db, obs, filename=source_file, resolver=resolver)
+            object_mappings.append(
+                {
+                    "trans_obj_id": uuid.uuid4(),
+                    "job_txn_id": job_txn_id,
+                    **fields,
+                }
             )
             count += 1
+
+    _insert_deliverable_facts(
+        db,
+        job_trans_mappings=job_trans_mappings,
+        object_mappings=object_mappings,
+    )
 
     ingest._payload_set("row_count", count)
     ingest._payload_set("status", "LOADED")

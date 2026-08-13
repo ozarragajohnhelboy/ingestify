@@ -1,10 +1,11 @@
 """Upload-side dataclasses — typed handoff between parse and persist layers."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
+
+from app.db import json_dumps_db
 
 
 UploadKind = Literal["trj", "mc", "bt"]
@@ -27,7 +28,7 @@ class UploadTransObject:
         if self.types is None:
             return None
         if isinstance(self.types, list):
-            return json.dumps(self.types)
+            return json_dumps_db(self.types)
         return str(self.types)
 
 

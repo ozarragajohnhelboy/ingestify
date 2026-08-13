@@ -20,6 +20,7 @@ from app.services.ad_identity import (
     normalize_sam_account_name,
     remote_user_from_proxy_headers,
     resolve_created_by_display_name,
+    resolve_request_created_by,
 )
 
 
@@ -37,6 +38,34 @@ def test_remote_user_from_proxy_headers() -> None:
 def test_display_name_from_ad_record_prefers_display_name() -> None:
     record = {"display_name": "Jane Doe", "sam_account_name": "jdoe"}
     assert display_name_from_ad_record(record) == "Jane Doe"
+
+
+def test_display_name_from_ad_record_preserves_enye() -> None:
+    record = {"displayName": "José Niño"}
+    assert display_name_from_ad_record(record) == "José Niño"
+
+
+def test_resolve_request_created_by_uses_jwt_name_with_unicode() -> None:
+    class _State:
+        created_by = "María Peña"
+        user_info = {}
+
+    class _Request:
+        state = _State()
+
+    assert resolve_request_created_by(_Request()) == "María Peña"
+
+
+def test_resolve_request_created_by_falls_back_to_user_info_name() -> None:
+    class _State:
+        created_by = None
+        user_info = {"name": "Señor Tester"}
+        sam_account_name = "tester"
+
+    class _Request:
+        state = _State()
+
+    assert resolve_request_created_by(_Request()) == "Señor Tester"
 
 
 @patch("app.services.ad_identity.lookup_ad_user")

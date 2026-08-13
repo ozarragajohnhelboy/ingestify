@@ -8,7 +8,10 @@ import {
   formatCsvValidationAlert,
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
+  formatMissingClassificationAlert,
+  findMissingClassificationsAcrossLocations,
   mergeUploadAlerts,
+  uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
   looksLikeBinaryCsvBytes,
@@ -317,7 +320,25 @@ describe("formatCsvWarningsAlert", () => {
     expect(alert.technical).toContain("line 5 NL: abc");
   });
 
-  it("returns null when nothing is flagged", () => {
+    it("reports empty count cells", () => {
+      const alert = formatCsvWarningsAlert({
+        results: [
+          {
+            object_name: "Peds/26-780068 Peds-001.csv",
+            ok: true,
+            warnings: [
+              "12 count cell(s) are empty or missing and will be stored as null in the database — ENB (12, lines 13-24).",
+            ],
+          },
+        ],
+      });
+      expect(alert.severity).toBe("warning");
+      expect(alert.summary).toMatch(/empty counts/);
+      expect(alert.technical).toContain("26-780068 Peds-001.csv");
+      expect(alert.technical).toContain("ENB (12, lines 13-24)");
+    });
+
+    it("returns null when nothing is flagged", () => {
     expect(formatCsvWarningsAlert(null)).toBeNull();
     expect(
       formatCsvWarningsAlert({ results: [{ object_name: "a.csv", ok: true, warnings: [] }] }),
@@ -328,16 +349,17 @@ describe("formatCsvWarningsAlert", () => {
 describe("mergeUploadAlerts", () => {
   it("passes a single alert through and drops nulls", () => {
     const alert = { severity: "warning", summary: "one" };
-    expect(mergeUploadAlerts([null, alert])).toBe(alert);
+    expect(mergeUploadAlerts([null, alert])).toEqual({ ...alert, findings: ["one"] });
     expect(mergeUploadAlerts([null, null])).toBeNull();
   });
 
-  it("combines summaries and technical details", () => {
+  it("combines summaries and technical details as separate findings", () => {
     const merged = mergeUploadAlerts([
       { severity: "warning", summary: "A.", technical: "a-detail" },
       { severity: "warning", summary: "B.", technical: "b-detail" },
     ]);
-    expect(merged.summary).toBe("A. B.");
+    expect(merged.summary).toBe("A.\nB.");
+    expect(merged.findings).toEqual(["A.", "B."]);
     expect(merged.technical).toBe("a-detail\n\nb-detail");
     expect(merged.severity).toBe("warning");
   });
@@ -348,7 +370,17 @@ describe("mergeUploadAlerts", () => {
       { summary: "B.", technical: "" },
     ]);
     expect(merged.severity).toBeUndefined();
+    expect(merged.findings).toEqual(["A.", "B."]);
     expect(merged.technical).toBe("a");
+  });
+});
+
+describe("uploadAlertFindingLines", () => {
+  it("prefers explicit findings and splits summary newlines", () => {
+    expect(uploadAlertFindingLines({ findings: ["A.", "B."] })).toEqual(["A.", "B."]);
+    expect(uploadAlertFindingLines({ summary: "A.\nB." })).toEqual(["A.", "B."]);
+    expect(uploadAlertFindingLines({ summary: "one" })).toEqual(["one"]);
+    expect(uploadAlertFindingLines(null)).toEqual([]);
   });
 });
 
@@ -620,5 +652,42 @@ describe("validateAllPlottableCsvs", () => {
       { relativePath: "readme.txt", file: new File(["x"], "readme.txt") },
     ]);
     expect(results).toEqual([]);
+  });
+});
+
+describe("findMissingClassificationsAcrossLocations", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  });
+
+  const locFiles = (loc, types, project = "26-340108") => types.map((type) => ({
+    relativePath: `${project}/${loc}/${project} ${type}-${loc}.csv`,
+    ...csvFile(`${project} ${type}-${loc}.csv`),
+  }));
+
+  it("returns no gaps for a single location", () => {
+    const gaps = findMissingClassificationsAcrossLocations(locFiles("001", ["Bikes", "Buses", "Cars"]));
+    expect(gaps).toEqual([]);
+  });
+
+  it("flags missing classification at one location", () => {
+    const items = [
+      ...locFiles("001", ["Bikes", "Buses", "Cars", "HT", "Peds_Peds"]),
+      ...locFiles("002", ["Bikes", "Cars", "HT", "Peds_Peds"]),
+      ...locFiles("003", ["Bikes", "Buses", "Cars", "HT", "Peds_Peds"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "002", type: "Buses" });
+    expect(gaps[0].exampleFileName).toBe("26-340108 Buses-002.csv");
+  });
+
+  it("formats a user-facing warning", () => {
+    const alert = formatMissingClassificationAlert([
+      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
+    ]);
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/missing across/i);
+    expect(alert?.technical).toMatch(/Buses-002\.csv/);
   });
 });

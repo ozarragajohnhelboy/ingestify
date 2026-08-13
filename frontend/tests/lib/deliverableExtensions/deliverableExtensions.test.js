@@ -30,7 +30,7 @@ describe("deliverableExtensions", () => {
   it("returns user-facing extension errors", () => {
     expect(deliverableExtensionError("")).toBe("Each file must have a filename.");
     expect(deliverableExtensionError("good.xlsx")).toBeNull();
-    expect(deliverableExtensionError("bad.exe")).toMatch(/not allowed/i);
+    expect(deliverableExtensionError("bad.exe")).toMatch(/not a supported file type/i);
     expect(deliverableExtensionError("bad.exe")).toContain("bad.exe");
   });
 });

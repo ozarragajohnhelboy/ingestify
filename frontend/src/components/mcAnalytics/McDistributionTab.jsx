@@ -50,10 +50,18 @@ export default function McDistributionTab({
   hourOfDayDistribution,
   directionDistribution,
   classTypeHourHeatmap,
+  intervalMinutes = 60,
   renderSingleSeries,
 }) {
   const { card, secTitle, barColor } = theme;
   const hasDirectionChart = directionDistribution.length > 1;
+  const showIntervalProfile = kind === "volume" && intervalMinutes < 1440;
+  const showHourOfDay = !(kind === "volume" && intervalMinutes === 60);
+  const intervalProfileTitle = intervalMinutes === 60
+    ? "Hourly (24-Hour)"
+    : intervalMinutes >= 60 && intervalMinutes % 60 === 0
+      ? `${intervalMinutes / 60}-Hour Profile`
+      : `${intervalMinutes}-min Profile`;
 
   return (
     <div className="space-y-4">
@@ -70,11 +78,11 @@ export default function McDistributionTab({
           </div>
         )}
 
-        {kind === "volume" && (
+        {showIntervalProfile && (
           <div className={`${card} p-4 lg:col-span-2`}>
             <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
               <div className="flex items-center gap-2">
-                <p className={secTitle + " mb-0"}>Hourly (24-Hour)</p>
+                <p className={secTitle + " mb-0"}>{intervalProfileTitle}</p>
                 <GapBadge count={hourlyVolumeData.filter((r) => r.count == null).length} d={d} />
               </div>
               {showChartTypeOptions && (
@@ -85,12 +93,14 @@ export default function McDistributionTab({
           </div>
         )}
 
-        <div className={`${card} p-4 ${kind === "volume" ? "lg:col-span-1" : ""}`}>
-          <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <p className={secTitle + " mb-0"}>Time of Day</p>
+        {showHourOfDay && (
+          <div className={`${card} p-4 ${kind === "volume" ? "lg:col-span-1" : ""}`}>
+            <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+              <p className={secTitle + " mb-0"}>Time of Day</p>
+            </div>
+            {renderSingleSeries("bar", hourOfDayDistribution, "count", "vehicles", d ? "#38bdf8" : "#0ea5e9", 220, "label")}
           </div>
-          {renderSingleSeries("bar", hourOfDayDistribution, "count", "vehicles", d ? "#38bdf8" : "#0ea5e9", 220, "label")}
-        </div>
+        )}
 
         {hasDirectionChart ? (
           <div className={`${card} p-4`}>
@@ -129,14 +139,28 @@ export default function McDistributionTab({
         )}
       </div>
 
-      {kind === "class" && classTypeHourHeatmap?.activeClasses?.some(Boolean) && (
+      {kind === "class" && classTypeHourHeatmap?.grid?.length > 0 && (
         <div className={`${card} p-4`}>
           <McClassHourHeatmap
             d={d}
             heatmap={classTypeHourHeatmap}
-            title="Class Type × Hour"
+            title={
+              classTypeHourHeatmap.intervalMinutes >= 1440
+                ? "Class Type × Day"
+                : classTypeHourHeatmap.intervalMinutes >= 60
+                  ? "Class Type × Hour"
+                  : "Class Type × Interval"
+            }
             exportLabel="Class Type by Time Interval"
           />
+        </div>
+      )}
+      {kind === "class" && !(classTypeHourHeatmap?.grid?.length > 0) && (
+        <div className={`${card} p-4`}>
+          <p className={secTitle}>Class Type × Interval</p>
+          <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No class-by-interval counts were found for this file.
+          </p>
         </div>
       )}
     </div>

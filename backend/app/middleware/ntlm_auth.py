@@ -41,6 +41,7 @@ from app.services.ad_identity import (
     normalize_sam_account_name,
     resolve_created_by_display_name,
 )
+from app.text_chars import normalize_created_by, safe_http_header_value
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,9 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
         set_session_cookie: bool = False,
     ) -> Response:
         sam = normalize_sam_account_name(username)
-        created_by = await asyncio.to_thread(resolve_created_by_display_name, username)
+        created_by = normalize_created_by(
+            await asyncio.to_thread(resolve_created_by_display_name, username)
+        )
 
         request.state.remote_user = username
         request.state.sam_account_name = sam or None
@@ -165,7 +168,9 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = cid
         if created_by:
-            response.headers["X-Created-By"] = created_by
+            header = safe_http_header_value(created_by)
+            if header:
+                response.headers["X-Created-By"] = header
         if set_session_cookie:
             response.set_cookie(
                 key=_SESSION_COOKIE,

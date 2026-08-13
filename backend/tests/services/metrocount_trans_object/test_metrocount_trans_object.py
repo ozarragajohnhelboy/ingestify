@@ -63,6 +63,23 @@ def test_analytics_rows_from_normalized_matches_db_shape() -> None:
     assert rows[0]["interval_start"] == "2026-03-15T08:00:00"
 
 
+def test_analytics_rows_from_normalized_parses_json_types_string() -> None:
+    rows = analytics_rows_from_normalized(
+        [
+            {
+                "interval_start": datetime(2026, 3, 15, 8, 0, 0),
+                "movement": "WT",
+                "types": '["FHWA2"]',
+                "lane": 2,
+                "count_value": 256,
+            }
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["types"] == ["FHWA2"]
+    assert rows[0]["count_value"] == 256
+
+
 def test_metrocount_trans_object_mappings_split_types_by_job_txn_id() -> None:
     job_txn_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     rows = metrocount_trans_object_mappings(
