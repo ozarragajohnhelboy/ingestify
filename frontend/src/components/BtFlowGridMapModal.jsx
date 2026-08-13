@@ -7,8 +7,9 @@ import {
   ARROW_TEMPLATES,
   arrowTemplateSvgMarkup,
 } from "../lib/flowArrowDraw.js";
-import { estimateCorridorHeadingDeg } from "../lib/flowCompareCore.js";
+import { estimateCorridorHeadingDeg, estimateIntersectionApproaches } from "../lib/flowCompareCore.js";
 import {
+  AUTO_PLOT_ARROW_TEMPLATES,
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   formatGridMapArrowRowLabel,
@@ -16,11 +17,23 @@ import {
 } from "../lib/pinDirectionList.js";
 
 const GRID_BOUNCE_STYLE_ID = "bt-flow-grid-arrow-bounce-style";
-const PIN_MAP_ZOOM = 19;
+export const PIN_MAP_ZOOM = 19;
 /** Large enough that out/in value chips don't hide the glyph. */
-const GRID_ARROW_SIZE = 42;
+export const GRID_ARROW_SIZE = 42;
 const APPROACH_ARM = 86;
-const SVG_SIZE = 400;
+export const SVG_SIZE = 400;
+/**
+ * On-screen width of the traffic-flow mini map (panel is 22rem minus px-3).
+ * Ties one SVG unit to a fixed ground distance at PIN_MAP_ZOOM, so the main
+ * map can redraw the same arrows and scale them with its own zoom.
+ */
+export const GRID_MAP_VIEW_PX = 328;
+/**
+ * When the map is CSS-rotated, grow the layer so corners stay filled
+ * (√2 covers up to 45°/135°). Arrow glyphs are drawn smaller by this factor
+ * so they keep the same on-screen size as north-up.
+ */
+const MAP_ROTATE_FILL = Math.SQRT2;
 
 const PIN_MAP_OPTIONS = {
   disableDefaultUI: true,
@@ -36,7 +49,7 @@ const PIN_MAP_OPTIONS = {
   disableDoubleClickZoom: true,
 };
 
-function ensureGridBounceStyles() {
+export function ensureGridBounceStyles() {
   if (typeof document === "undefined") return;
   if (document.getElementById(GRID_BOUNCE_STYLE_ID)) return;
   const style = document.createElement("style");
@@ -144,15 +157,26 @@ function clientToSvg(svgEl, clientX, clientY) {
 function GridArrowsSvg({
   rows,
   layoutsById,
-  selectedId,
+  selectedIds,
   bounceId,
   onPickRow,
   onLayoutChange,
   showValues,
+  /** CSS layer scale vs viewport (1 = north-up; √2 when rotated fill). */
+  layerScale = 1,
 }) {
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const lastPosRef = useRef(null);
+  const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const scale = Number(layerScale) > 0 ? Number(layerScale) : 1;
+  // Counter-scale glyphs so a larger rotated layer does not make arrows look bigger.
+  const glyphSize = GRID_ARROW_SIZE / scale;
+  const hitR = 34 / scale;
+  const labelFont = 11 / scale;
+  const labelW = 44 / scale;
+  const labelH = 18 / scale;
+  const labelRx = 3 / scale;
 
   const onPointerDown = (e, rowId) => {
     e.preventDefault();
@@ -163,7 +187,7 @@ function GridArrowsSvg({
     if (!layout) return;
     const pt = clientToSvg(svg, e.clientX, e.clientY);
     if (!pt) return;
-    const alreadySelected = selectedId === rowId;
+    const alreadySelected = selectedSet.has(rowId);
     dragRef.current = {
       id: rowId,
       ox: pt.x - layout.x,
@@ -217,37 +241,59 @@ function GridArrowsSvg({
       className="pointer-events-none absolute inset-0 h-full w-full"
       aria-label="Draggable direction arrows"
     >
+      {/* Arrow bodies first so value chips can paint above every glyph. */}
       {rows.map((row) => {
         const layout = layoutsById[row.id];
         if (!layout) return null;
-        const selected = selectedId === row.id;
+        const selected = selectedSet.has(row.id);
         const bouncing = bounceId === row.id;
         const baseColor = row.color || ARROW_TEMPLATE_META[row.template]?.color || "#2563eb";
         const color = selected || bouncing ? "#f59e0b" : baseColor;
-        const mark = arrowTemplateSvgMarkup(row.template, { color, size: GRID_ARROW_SIZE });
-        const anchors = valueLabelAnchors(row.template, GRID_ARROW_SIZE);
+        const mark = arrowTemplateSvgMarkup(row.template, { color, size: glyphSize });
         const rot = layout.rotation ?? 0;
         return (
           <g
-            key={row.id}
+            key={`arrow-${row.id}`}
             className="pointer-events-auto"
             transform={`translate(${layout.x} ${layout.y}) rotate(${rot})`}
             style={{ cursor: "grab", touchAction: "none" }}
             onPointerDown={(e) => onPointerDown(e, row.id)}
           >
             <g className={bouncing ? "bt-grid-arrow-bounce" : undefined}>
-              <circle r="34" fill="transparent" />
+              <circle r={hitR} fill="transparent" />
               <g dangerouslySetInnerHTML={{ __html: mark.body }} />
             </g>
-            {showValues && selected ? (
-              <g style={{ pointerEvents: "none" }}>
+          </g>
+        );
+      })}
+      {/* Value chips on top — never covered by neighboring arrows. */}
+      {showValues
+        ? rows.map((row) => {
+            if (!selectedSet.has(row.id)) return null;
+            const layout = layoutsById[row.id];
+            if (!layout) return null;
+            const anchors = valueLabelAnchors(row.template, glyphSize);
+            const rot = layout.rotation ?? 0;
+            return (
+              <g
+                key={`vals-${row.id}`}
+                transform={`translate(${layout.x} ${layout.y}) rotate(${rot})`}
+                style={{ pointerEvents: "none" }}
+              >
                 <g transform={`translate(${anchors.out.x} ${anchors.out.y}) rotate(${-rot})`}>
-                  <rect x="-22" y="-10" width="44" height="18" rx="3" fill="rgba(15,23,42,0.88)" />
+                  <rect
+                    x={-labelW / 2}
+                    y={-labelH / 2}
+                    width={labelW}
+                    height={labelH}
+                    rx={labelRx}
+                    fill="rgba(15,23,42,0.92)"
+                  />
                   <text
                     textAnchor="middle"
-                    y="4"
+                    y={labelFont * 0.35}
                     fill="#fbbf24"
-                    fontSize="11"
+                    fontSize={labelFont}
                     fontWeight="700"
                     fontFamily="ui-monospace,monospace"
                   >
@@ -255,12 +301,19 @@ function GridArrowsSvg({
                   </text>
                 </g>
                 <g transform={`translate(${anchors.inn.x} ${anchors.inn.y}) rotate(${-rot})`}>
-                  <rect x="-22" y="-10" width="44" height="18" rx="3" fill="rgba(15,23,42,0.88)" />
+                  <rect
+                    x={-labelW / 2}
+                    y={-labelH / 2}
+                    width={labelW}
+                    height={labelH}
+                    rx={labelRx}
+                    fill="rgba(15,23,42,0.92)"
+                  />
                   <text
                     textAnchor="middle"
-                    y="4"
+                    y={labelFont * 0.35}
                     fill="#93c5fd"
-                    fontSize="11"
+                    fontSize={labelFont}
                     fontWeight="700"
                     fontFamily="ui-monospace,monospace"
                   >
@@ -268,10 +321,9 @@ function GridArrowsSvg({
                   </text>
                 </g>
               </g>
-            ) : null}
-          </g>
-        );
-      })}
+            );
+          })
+        : null}
     </svg>
   );
 }
@@ -296,20 +348,42 @@ export function BtFlowGridMapModal({
   onArrowsChange,
   onHeadingOffsetChange,
   toolsApiRef = null,
+  selectedIds: selectedIdsProp = null,
+  onSelectedIdsChange = null,
+  bounceId: bounceIdProp = null,
+  onBounceIdChange = null,
   theme,
   d,
 }) {
-  const [selectedId, setSelectedId] = useState(null);
-  const [bounceId, setBounceId] = useState(null);
+  const [selectedIdsInner, setSelectedIdsInner] = useState(() => new Set());
+  const [bounceIdInner, setBounceIdInner] = useState(null);
+  const selectedIds = onSelectedIdsChange && selectedIdsProp instanceof Set
+    ? selectedIdsProp
+    : selectedIdsInner;
+  const bounceId = onBounceIdChange ? bounceIdProp : bounceIdInner;
+  const setSelectedIds = useCallback((updater) => {
+    const prev = onSelectedIdsChange && selectedIdsProp instanceof Set
+      ? selectedIdsProp
+      : selectedIdsInner;
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    if (next === prev) return;
+    if (onSelectedIdsChange) onSelectedIdsChange(next);
+    else setSelectedIdsInner(next);
+  }, [onSelectedIdsChange, selectedIdsProp, selectedIdsInner]);
+  const setBounceId = useCallback((id) => {
+    if (onBounceIdChange) onBounceIdChange(id);
+    else setBounceIdInner(id);
+  }, [onBounceIdChange]);
   const [pinMap, setPinMap] = useState(null);
-  const [headingOffset, setHeadingOffset] = useState(() => Number(savedHeadingOffset) || 0);
+  const [headingOffset, setHeadingOffset] = useState(0);
   const [layoutsById, setLayoutsById] = useState({});
   const listItemRefs = useRef({});
   const seededForPinRef = useRef(null);
+  const publishLayoutsRef = useRef(null);
   const layoutsByIdRef = useRef(layoutsById);
   layoutsByIdRef.current = layoutsById;
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
 
   useEffect(() => {
     ensureGridBounceStyles();
@@ -317,19 +391,34 @@ export function BtFlowGridMapModal({
 
   useEffect(() => {
     if (!open) {
-      setSelectedId(null);
-      setBounceId(null);
       setPinMap(null);
       setLayoutsById({});
       seededForPinRef.current = null;
       return;
     }
-    setHeadingOffset(Number(savedHeadingOffset) || 0);
-  }, [open, savedHeadingOffset, pinId]);
+    // Always open north-up (same orientation as the main map).
+    setHeadingOffset(0);
+    onHeadingOffsetChange?.(0);
+    // Intentionally omit onHeadingOffsetChange from deps (inline parent callback).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, pinId]);
+
+  const autoApproaches = useMemo(() => {
+    if (!Number.isFinite(Number(pinLat)) || !Number.isFinite(Number(pinLng))) {
+      return ["north", "south", "east", "west"];
+    }
+    return estimateIntersectionApproaches(
+      { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
+      neighborPins,
+    );
+  }, [pinId, pinLat, pinLng, neighborPins]);
 
   const csvRows = useMemo(
-    () => buildGridMapArrowRows(file, fromMin, toMin),
-    [file, fromMin, toMin],
+    () => buildGridMapArrowRows(file, fromMin, toMin, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: autoApproaches,
+    }),
+    [file, fromMin, toMin, autoApproaches],
   );
 
   // Seed layouts once per open/pin (saved wins; else CSV auto-plot).
@@ -366,6 +455,8 @@ export function BtFlowGridMapModal({
       next[row.id] = defaultGridArrowLayout(row);
     }
     setLayoutsById(next);
+    // Publish the auto-plot so the same arrows show on the main map right away.
+    publishLayoutsRef.current?.(next);
   }, [open, pinId, savedArrows, csvRows, file, fromMin, toMin]);
 
   const rows = useMemo(() => {
@@ -387,10 +478,25 @@ export function BtFlowGridMapModal({
   }, [bounceId]);
 
   useEffect(() => {
-    if (!selectedId) return;
-    const el = listItemRefs.current[selectedId];
+    if (!selectedIds.size) return;
+    const firstId = [...selectedIds][0];
+    const el = listItemRefs.current[firstId];
     el?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-  }, [selectedId]);
+  }, [selectedIds]);
+
+  // Drop selection for arrows that no longer exist.
+  useEffect(() => {
+    const live = new Set(rows.map((r) => r.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set();
+      for (const id of prev) {
+        if (live.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [rows]);
 
   const center = useMemo(() => {
     const lat = Number(pinLat);
@@ -436,6 +542,7 @@ export function BtFlowGridMapModal({
     }));
     onArrowsChange(list);
   }, [onArrowsChange]);
+  publishLayoutsRef.current = publishLayouts;
 
   const onLayoutChange = useCallback((id, pos, commit) => {
     setLayoutsById((prev) => {
@@ -451,19 +558,33 @@ export function BtFlowGridMapModal({
   }, [publishLayouts]);
 
   const onPickRow = useCallback((id) => {
-    if (selectedIdRef.current === id) {
-      setSelectedId(null);
-      setBounceId(null);
-      return;
-    }
-    setSelectedId(id);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
     setBounceId(id);
   }, []);
 
   const clearSelection = useCallback(() => {
-    setSelectedId(null);
+    setSelectedIds(new Set());
     setBounceId(null);
   }, []);
+
+  const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
+
+  const toggleSelectAll = useCallback(() => {
+    if (!rows.length) return;
+    if (rows.every((r) => selectedIdsRef.current.has(r.id))) {
+      setSelectedIds(new Set());
+      setBounceId(null);
+      return;
+    }
+    const next = new Set(rows.map((r) => r.id));
+    setSelectedIds(next);
+    setBounceId(rows[0]?.id || null);
+  }, [rows]);
 
   const placeTemplate = useCallback((template) => {
     const kind = ARROW_TEMPLATES.includes(template) ? template : "through";
@@ -489,28 +610,34 @@ export function BtFlowGridMapModal({
       publishLayouts(next);
       return next;
     });
-    setSelectedId(id);
+    setSelectedIds(new Set([id]));
     setBounceId(id);
     return id;
   }, [file, fromMin, toMin, publishLayouts]);
 
   const rotateSelected = useCallback((action, opts = {}) => {
-    const id = selectedIdRef.current;
-    if (!id) return false;
+    const ids = [...selectedIdsRef.current];
+    if (!ids.length) return false;
     const commit = opts.commit !== false;
     // Fine nudge for left/right; flip stays 180°.
     const delta = action === "left" ? -5 : action === "right" ? 5 : action === "flip" ? 180 : 0;
     if (!delta) return false;
     setLayoutsById((prev) => {
-      const cur = prev[id];
-      if (!cur) return prev;
-      const rotation = (((Number(cur.rotation) || 0) + delta) % 360 + 360) % 360;
-      const next = { ...prev, [id]: { ...cur, rotation } };
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        const cur = next[id];
+        if (!cur) continue;
+        const rotation = (((Number(cur.rotation) || 0) + delta) % 360 + 360) % 360;
+        next[id] = { ...cur, rotation };
+        changed = true;
+      }
+      if (!changed) return prev;
       layoutsByIdRef.current = next;
       if (commit) publishLayouts(next);
       return next;
     });
-    if (opts.bounce !== false) setBounceId(id);
+    if (opts.bounce !== false) setBounceId(ids[ids.length - 1]);
     return true;
   }, [publishLayouts]);
 
@@ -519,16 +646,21 @@ export function BtFlowGridMapModal({
   }, [publishLayouts]);
 
   const deleteSelected = useCallback(() => {
-    const id = selectedIdRef.current;
-    if (!id) return false;
+    const ids = [...selectedIdsRef.current];
+    if (!ids.length) return false;
     setLayoutsById((prev) => {
-      if (!prev[id]) return prev;
       const next = { ...prev };
-      delete next[id];
+      let changed = false;
+      for (const id of ids) {
+        if (!next[id]) continue;
+        delete next[id];
+        changed = true;
+      }
+      if (!changed) return prev;
       publishLayouts(next);
       return next;
     });
-    setSelectedId(null);
+    setSelectedIds(new Set());
     setBounceId(null);
     return true;
   }, [publishLayouts]);
@@ -545,14 +677,14 @@ export function BtFlowGridMapModal({
       rotateSelected,
       commitLayouts,
       deleteSelected,
-      hasSelection: () => Boolean(selectedIdRef.current),
+      hasSelection: () => selectedIdsRef.current.size > 0,
     };
     return () => {
       toolsApiRef.current = null;
     };
   }, [open, toolsApiRef, placeTemplate, rotateSelected, commitLayouts, deleteSelected]);
 
-  // Escape unselects; Delete / Backspace removes the highlighted arrow.
+  // Escape unselects; Delete / Backspace removes highlighted arrow(s).
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => {
@@ -560,14 +692,14 @@ export function BtFlowGridMapModal({
       if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
 
       if (e.key === "Escape") {
-        if (!selectedIdRef.current) return;
+        if (!selectedIdsRef.current.size) return;
         e.preventDefault();
         clearSelection();
         return;
       }
 
       if (e.key !== "Delete" && e.key !== "Backspace") return;
-      if (!selectedIdRef.current) return;
+      if (!selectedIdsRef.current.size) return;
       e.preventDefault();
       deleteSelected();
     };
@@ -617,7 +749,7 @@ export function BtFlowGridMapModal({
             {heading}
           </h2>
           <p className={`mt-0.5 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-            Loc {locLabel} · grid map
+            Loc {locLabel} · traffic flow
           </p>
         </div>
         <button
@@ -634,8 +766,8 @@ export function BtFlowGridMapModal({
 
       <div className={`shrink-0 border-b px-3 py-2 ${d ? "border-[#1e3052] bg-amber-500/10" : "border-slate-200 bg-amber-50"}`}>
         <p className={`text-[11px] leading-snug ${d ? "text-amber-100/90" : "text-amber-950"}`}>
-          Use header Arrows to plot · Rotate for the highlighted arrow · Delete key removes it.
-          Drag onto correct lanes — positions autosave.
+          Use header Arrows to plot (U-turn is manual) · Rotate for highlighted · Delete removes.
+          First open auto-plots Through / Left / Right on approaches guessed from nearby pins.
         </p>
       </div>
 
@@ -646,55 +778,45 @@ export function BtFlowGridMapModal({
           }`}
         >
           {center ? (
-            headingDeg === 0 ? (
-              <GoogleMap
-                mapContainerStyle={{ width: "100%", height: "100%", position: "absolute", inset: 0 }}
-                center={center}
-                zoom={PIN_MAP_ZOOM}
-                options={PIN_MAP_OPTIONS}
-                onLoad={onPinMapLoad}
-              />
-            ) : (
-              <div className="absolute inset-0 overflow-hidden">
-                <div
-                  style={{
-                    position: "absolute",
-                    left: "50%",
-                    top: "50%",
-                    width: "145%",
-                    height: "145%",
-                    transform: `translate(-50%, -50%) rotate(${-headingDeg}deg)`,
-                  }}
-                >
-                  <GoogleMap
-                    mapContainerStyle={{ width: "100%", height: "100%" }}
-                    center={center}
-                    zoom={PIN_MAP_ZOOM}
-                    options={PIN_MAP_OPTIONS}
-                    onLoad={onPinMapLoad}
+            <div className="absolute inset-0 overflow-hidden" style={{ background: d ? "#0b1730" : "#e2e8f0" }}>
+              <div
+                style={{
+                  position: "absolute",
+                  left: "50%",
+                  top: "50%",
+                  width: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
+                  height: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
+                  transform: `translate(-50%, -50%) rotate(${-headingDeg}deg)`,
+                }}
+              >
+                <GoogleMap
+                  mapContainerStyle={{ width: "100%", height: "100%", position: "absolute", inset: 0 }}
+                  center={center}
+                  zoom={PIN_MAP_ZOOM}
+                  options={PIN_MAP_OPTIONS}
+                  onLoad={onPinMapLoad}
+                />
+                <div className="pointer-events-none absolute inset-0">
+                  <GridArrowsSvg
+                    rows={rows}
+                    layoutsById={layoutsById}
+                    selectedIds={selectedIds}
+                    bounceId={bounceId}
+                    onPickRow={onPickRow}
+                    onLayoutChange={onLayoutChange}
+                    showValues
+                    layerScale={headingDeg === 0 ? 1 : MAP_ROTATE_FILL}
                   />
                 </div>
               </div>
-            )
+            </div>
           ) : (
             <div className={`absolute inset-0 flex items-center justify-center text-xs ${d ? "bg-[#0b1730] text-slate-500" : "bg-slate-200 text-slate-500"}`}>
               No pin coordinates
             </div>
           )}
 
-          <div className="pointer-events-none absolute inset-0">
-            <GridArrowsSvg
-              rows={rows}
-              layoutsById={layoutsById}
-              selectedId={selectedId}
-              bounceId={bounceId}
-              onPickRow={onPickRow}
-              onLayoutChange={onLayoutChange}
-              showValues
-            />
-          </div>
-
-          <div className="pointer-events-none absolute right-2 top-2">
+          <div className="pointer-events-none absolute right-2 top-2 z-[1]">
             <div
               className="flex h-14 w-14 flex-col items-center justify-center rounded-full border border-slate-300/80 shadow-md"
               style={{ background: "rgba(248,250,252,0.94)" }}
@@ -718,9 +840,23 @@ export function BtFlowGridMapModal({
         </div>
 
         <div className="mt-2 flex items-center justify-between gap-2">
-          <p className={`text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-            Drag to align · yellow = out · blue = in
-          </p>
+          <label
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-[11px] font-semibold select-none ${
+              d
+                ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-[#122447]"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            } ${!rows.length ? "opacity-50 pointer-events-none" : ""}`}
+            title={allSelected ? "Unselect all arrows" : "Select all arrows in the list"}
+          >
+            <input
+              type="checkbox"
+              className="h-3.5 w-3.5 accent-blue-600"
+              checked={allSelected}
+              onChange={toggleSelectAll}
+              disabled={!rows.length}
+            />
+            All
+          </label>
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
@@ -780,7 +916,7 @@ export function BtFlowGridMapModal({
         {rows.length ? (
           <ul className="space-y-1">
             {rows.map((row) => {
-              const active = selectedId === row.id;
+              const active = selectedIds.has(row.id);
               const label = formatGridMapArrowRowLabel(row);
               const paren = label.indexOf(" (");
               const codeText = paren >= 0 ? label.slice(0, paren) : row.code;

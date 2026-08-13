@@ -101,13 +101,13 @@ const TOOL_ICONS = {
 };
 
 function MovementGlyph({ template, color, active }) {
-  const mark = arrowTemplateSvgMarkup(template, { color, size: 22 });
+  const mark = arrowTemplateSvgMarkup(template, { color, size: 34 });
   return (
     <svg
-      width="28"
-      height="28"
+      width="40"
+      height="40"
       viewBox={mark.viewBox}
-      className={active ? "opacity-100" : "opacity-90"}
+      className={active ? "opacity-100" : "opacity-95"}
       aria-hidden
     >
       <g dangerouslySetInnerHTML={{ __html: mark.body }} />
@@ -203,7 +203,7 @@ export function BtFlowMapToolbar({ theme, d, className = "", toolsApiRef = null 
   const requireGridTools = () => {
     const api = toolsApiRef?.current;
     if (!api) {
-      setToolHint("Open View Grid Map on a pin first");
+      setToolHint("Open View Traffic Flow on a pin first");
       return null;
     }
     return api;
@@ -319,7 +319,7 @@ export function BtFlowMapToolbar({ theme, d, className = "", toolsApiRef = null 
                         key={t}
                         type="button"
                         onClick={() => onPickTemplate(t)}
-                        className={`flex min-w-[3.25rem] flex-col items-center gap-0.5 rounded-lg px-2 py-1.5 transition-colors ${
+                        className={`flex min-w-[3.75rem] flex-col items-center gap-1 rounded-lg px-2.5 py-2 transition-colors ${
                           on
                             ? d
                               ? "bg-blue-500/20 ring-1 ring-inset ring-blue-400/60"
@@ -329,7 +329,7 @@ export function BtFlowMapToolbar({ theme, d, className = "", toolsApiRef = null 
                               : "hover:bg-slate-50"
                         }`}
                         aria-pressed={on}
-                        title={`Plot ${meta.label} on grid map`}
+                        title={`Plot ${meta.label} on traffic flow map`}
                       >
                         <MovementGlyph template={t} color={meta.color} active={on} />
                         <span className={`text-[10px] font-semibold leading-none ${theme.textSub}`}>

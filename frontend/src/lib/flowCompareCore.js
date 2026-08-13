@@ -980,6 +980,52 @@ export function estimateCorridorHeadingDeg(pin, others = []) {
   return bearingDeg(pin, best) % 180;
 }
 
+function bearingToCardinal(bearing) {
+  const b = ((Number(bearing) % 360) + 360) % 360;
+  if (b >= 315 || b < 45) return "north";
+  if (b >= 45 && b < 135) return "east";
+  if (b >= 135 && b < 225) return "south";
+  return "west";
+}
+
+const CARDINAL_OPPOSITE = {
+  north: "south",
+  south: "north",
+  east: "west",
+  west: "east",
+};
+
+const CARDINAL_ORDER = ["north", "south", "east", "west"];
+
+/**
+ * Guess which intersection approaches (legs) exist from nearby All Flow pins.
+ * - 2+ distinct cardinal neighbors → those legs (T / 4-way / …)
+ * - 1 neighbor → that leg + opposite (corridor / 2-leg)
+ * - none → all four (CSV still filters which movements plot)
+ */
+export function estimateIntersectionApproaches(pin, others = []) {
+  if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) {
+    return [...CARDINAL_ORDER];
+  }
+  const dirs = new Set();
+  for (const other of others || []) {
+    if (!other || other.id === pin.id) continue;
+    if (!Number.isFinite(other.lat) || !Number.isFinite(other.lng)) continue;
+    const dist = haversineMeters(pin, other);
+    if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+    dirs.add(bearingToCardinal(bearingDeg(pin, other)));
+  }
+  if (dirs.size >= 2) {
+    return CARDINAL_ORDER.filter((a) => dirs.has(a));
+  }
+  if (dirs.size === 1) {
+    const only = [...dirs][0];
+    const pair = new Set([only, CARDINAL_OPPOSITE[only]]);
+    return CARDINAL_ORDER.filter((a) => pair.has(a));
+  }
+  return [...CARDINAL_ORDER];
+}
+
 function findBestCardinalNeighbor(from, others, direction) {
   let best = null;
   let bestDist = Infinity;

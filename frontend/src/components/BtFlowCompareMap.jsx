@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Circle,
   GoogleMap,
@@ -40,7 +40,15 @@ import {
   parseKmzOrKmlFile,
   summarizeKmzMatch,
 } from "../lib/kmzPinCoords.js";
-import { BtFlowGridMapModal } from "./BtFlowGridMapModal.jsx";
+import {
+  BtFlowGridMapModal,
+  GRID_ARROW_SIZE,
+  GRID_MAP_VIEW_PX,
+  PIN_MAP_ZOOM,
+  SVG_SIZE as GRID_SVG_SIZE,
+  ensureGridBounceStyles,
+} from "./BtFlowGridMapModal.jsx";
+import { ARROW_TEMPLATE_META, arrowTemplateSvgMarkup } from "../lib/flowArrowDraw.js";
 import {
   formatGridMapArrowRowLabel,
   formatPinDirectionRowLabel,
@@ -270,6 +278,185 @@ function PinSVG({ fillColor, highlighted = false }) {
       />
       <circle cx="14" cy="13" r="5.5" fill="white" opacity={highlighted ? 0.35 : 0.22} />
     </svg>
+  );
+}
+
+/** Below this zoom the pin arrows would be unreadable specks, so they hide. */
+const PIN_ARROWS_MIN_ZOOM = 16;
+const EMPTY_ARROW_IDS = new Set();
+
+function clientToLocalSvg(svgEl, clientX, clientY) {
+  const pt = svgEl.createSVGPoint();
+  pt.x = clientX;
+  pt.y = clientY;
+  const ctm = svgEl.getScreenCTM();
+  if (!ctm) return null;
+  const local = pt.matrixTransform(ctm.inverse());
+  return {
+    x: Math.min(GRID_SVG_SIZE - 8, Math.max(8, local.x)),
+    y: Math.min(GRID_SVG_SIZE - 8, Math.max(8, local.y)),
+  };
+}
+
+/**
+ * Arrows arranged in View Traffic Flow, redrawn on the main map at their pin.
+ * One SVG unit is a fixed ground distance (GRID_MAP_VIEW_PX at PIN_MAP_ZOOM),
+ * so the layer grows and shrinks with the map zoom instead of staying a
+ * constant pixel size. Arrows can be dragged here; sizing stays in the panel.
+ */
+function PinFlowArrows({
+  pin,
+  arrows,
+  zoom,
+  selectedIds,
+  bounceId,
+  onPickRow,
+  onArrowsChange,
+  onInteractionStart,
+  onInteractionEnd,
+}) {
+  const svgRef = useRef(null);
+  const dragRef = useRef(null);
+  const [draft, setDraft] = useState(null);
+  const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+
+  const list = useMemo(
+    () => (arrows || []).filter((a) => a && a.id && Number.isFinite(a.x) && Number.isFinite(a.y)),
+    [arrows],
+  );
+
+  const boxPx = GRID_MAP_VIEW_PX * (2 ** (zoom - PIN_MAP_ZOOM));
+  const getOffset = useCallback(() => ({ x: -boxPx / 2, y: -boxPx / 2 }), [boxPx]);
+
+  useEffect(() => {
+    ensureGridBounceStyles();
+  }, []);
+
+  if (!list.length || zoom < PIN_ARROWS_MIN_ZOOM) return null;
+
+  const stopMapClick = (e) => {
+    e.stopPropagation();
+    if (typeof e.nativeEvent?.stopImmediatePropagation === "function") {
+      e.nativeEvent.stopImmediatePropagation();
+    }
+  };
+
+  const onPointerDown = (e, arrowId) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    stopMapClick(e);
+    const svg = svgRef.current;
+    if (!svg) return;
+    const arrow = list.find((a) => a.id === arrowId);
+    if (!arrow) return;
+    const pt = clientToLocalSvg(svg, e.clientX, e.clientY);
+    if (!pt) return;
+    onInteractionStart?.();
+    const alreadySelected = selectedSet.has(arrowId);
+    dragRef.current = {
+      id: arrowId,
+      ox: pt.x - arrow.x,
+      oy: pt.y - arrow.y,
+      pointerId: e.pointerId,
+      startX: arrow.x,
+      startY: arrow.y,
+      last: { x: arrow.x, y: arrow.y },
+      moved: false,
+      wasSelected: alreadySelected,
+    };
+    if (!alreadySelected) onPickRow?.(arrowId);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+
+    const onMove = (ev) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const next = clientToLocalSvg(svg, ev.clientX, ev.clientY);
+      if (!next) return;
+      const pos = { x: next.x - drag.ox, y: next.y - drag.oy };
+      if (Math.abs(pos.x - drag.startX) > 2 || Math.abs(pos.y - drag.startY) > 2) {
+        drag.moved = true;
+      }
+      drag.last = pos;
+      setDraft({ id: drag.id, ...pos });
+    };
+    const onUp = (ev) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        e.currentTarget.releasePointerCapture?.(ev.pointerId);
+      } catch {
+        // ignore
+      }
+      dragRef.current = null;
+      setDraft(null);
+      if (drag.moved) {
+        onArrowsChange?.(
+          pin.id,
+          list.map((a) => (a.id === drag.id ? { ...a, x: drag.last.x, y: drag.last.y } : a)),
+        );
+      } else if (drag.wasSelected) {
+        onPickRow?.(drag.id);
+      }
+      onInteractionEnd?.();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  return (
+    <OverlayView
+      position={{ lat: pin.lat, lng: pin.lng }}
+      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
+      zIndex={40}
+      getPixelPositionOffset={getOffset}
+    >
+      <div style={{ width: boxPx, height: boxPx, pointerEvents: "none" }}>
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${GRID_SVG_SIZE} ${GRID_SVG_SIZE}`}
+          width={boxPx}
+          height={boxPx}
+          style={{ overflow: "visible", pointerEvents: "none" }}
+          aria-hidden
+        >
+          {list.map((a) => {
+            const live = draft && draft.id === a.id ? draft : a;
+            const selected = selectedSet.has(a.id);
+            const bouncing = bounceId === a.id;
+            const meta = ARROW_TEMPLATE_META[a.template] || ARROW_TEMPLATE_META.through;
+            const color = selected || bouncing ? "#f59e0b" : meta.color;
+            const mark = arrowTemplateSvgMarkup(a.template, {
+              color,
+              size: GRID_ARROW_SIZE,
+            });
+            return (
+              <g
+                key={a.id}
+                transform={`translate(${live.x} ${live.y}) rotate(${a.rotation ?? 0})`}
+                style={{ pointerEvents: "auto", cursor: "grab", touchAction: "none" }}
+                onPointerDown={(e) => onPointerDown(e, a.id)}
+                onMouseDown={stopMapClick}
+                onMouseUp={stopMapClick}
+                onClick={stopMapClick}
+              >
+                <g className={bouncing ? "bt-grid-arrow-bounce" : undefined}>
+                  <circle r="30" fill="transparent" />
+                  <g dangerouslySetInnerHTML={{ __html: mark.body }} />
+                </g>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </OverlayView>
   );
 }
 
@@ -634,7 +821,7 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    View Grid Map
+                    View Traffic Flow
                   </button>
                 </div>
               ) : (
@@ -659,7 +846,7 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    View Grid Map
+                    View Traffic Flow
                   </button>
                 </div>
               )}
@@ -1905,6 +2092,11 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   /** Pin whose View Grid Map panel is open (right side). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
+  const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
+  const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
+  const [bounceArrowId, setBounceArrowId] = useState(null);
+  const selectedArrowPinIdRef = useRef(null);
+  selectedArrowPinIdRef.current = selectedArrowPinId;
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
@@ -2099,6 +2291,46 @@ export default function BtFlowCompareMap({
       map?.setOptions({ draggable: true, gestureHandling: "greedy" });
     }, 150);
   }, [map]);
+
+  const onPickArrow = useCallback((pinId, arrowId) => {
+    const samePin = selectedArrowPinIdRef.current === pinId;
+    selectedArrowPinIdRef.current = pinId;
+    setSelectedArrowPinId(pinId);
+    setSelectedArrowIds((prev) => {
+      const next = samePin ? new Set(prev) : new Set();
+      if (next.has(arrowId)) next.delete(arrowId);
+      else next.add(arrowId);
+      return next;
+    });
+    setBounceArrowId(arrowId);
+  }, []);
+
+  const clearArrowSelection = useCallback(() => {
+    selectedArrowPinIdRef.current = null;
+    setSelectedArrowPinId(null);
+    setSelectedArrowIds(new Set());
+    setBounceArrowId(null);
+  }, []);
+
+  useEffect(() => {
+    if (!bounceArrowId) return undefined;
+    const t = window.setTimeout(() => setBounceArrowId(null), 1500);
+    return () => window.clearTimeout(t);
+  }, [bounceArrowId]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (gridModalPinId) return;
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
+      if (!selectedArrowIds.size) return;
+      e.preventDefault();
+      clearArrowSelection();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [gridModalPinId, selectedArrowIds, clearArrowSelection]);
 
   const handleMapLoad = useCallback((mapInstance) => {
     mapRef.current = mapInstance;
@@ -3094,8 +3326,21 @@ export default function BtFlowCompareMap({
               const inStack = hoveredStackIds.length >= 2 && hoveredStackIds.includes(pin.id);
               const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
               return (
+              <Fragment key={pin.id}>
+              <PinFlowArrows
+                pin={pin}
+                arrows={pinGridArrowsById?.[pin.id] || null}
+                zoom={zoom}
+                selectedIds={selectedArrowPinId === pin.id ? selectedArrowIds : null}
+                bounceId={selectedArrowPinId === pin.id ? bounceArrowId : null}
+                onPickRow={(arrowId) => onPickArrow(pin.id, arrowId)}
+                onArrowsChange={(pinId, list) => {
+                  setPinGridArrowsById?.((prev) => ({ ...prev, [pinId]: list }));
+                }}
+                onInteractionStart={handlePinInteractionStart}
+                onInteractionEnd={handlePinInteractionEnd}
+              />
               <PinMarker
-                key={pin.id}
                 pin={pin}
                 map={map}
                 zIndex={100 + index}
@@ -3138,6 +3383,7 @@ export default function BtFlowCompareMap({
                 theme={theme}
                 d={d}
               />
+              </Fragment>
               );
             })}
           </GoogleMap>
@@ -3218,6 +3464,14 @@ export default function BtFlowCompareMap({
               }));
             }}
             toolsApiRef={gridMapToolsRef}
+            selectedIds={selectedArrowPinId === modalPin.id ? selectedArrowIds : EMPTY_ARROW_IDS}
+            onSelectedIdsChange={(next) => {
+              selectedArrowPinIdRef.current = modalPin.id;
+              setSelectedArrowPinId(modalPin.id);
+              setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
+            }}
+            bounceId={selectedArrowPinId === modalPin.id ? bounceArrowId : null}
+            onBounceIdChange={setBounceArrowId}
             theme={theme}
             d={d}
           />
