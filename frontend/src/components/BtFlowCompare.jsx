@@ -702,6 +702,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [pinGridArrowsById, setPinGridArrowsById] = useState({});
   /** Map rotation offset per pin for the grid panel. */
   const [gridHeadingOffsetByPinId, setGridHeadingOffsetByPinId] = useState({});
+  /**
+   * Legs with zero recorded volume that the user confirmed do exist, keyed by
+   * pin id: { [pinId]: ["south", "east"] }. Zero volume alone cannot tell a
+   * missing leg from an empty one, so the schematic shades it until confirmed.
+   */
+  const [confirmedLegsByPinId, setConfirmedLegsByPinId] = useState({});
   /** Imperative API from legs view (place / rotate / delete arrows). */
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
@@ -898,6 +904,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       delete next[pinId];
       return next;
     });
+    setConfirmedLegsByPinId((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
     toggleNodeSelection(pinId, false);
   }, [labels, syncReleasedPinCodes, toggleNodeSelection]);
 
@@ -923,6 +935,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinNameEdits({});
     setPinGridArrowsById({});
     setGridHeadingOffsetByPinId({});
+    setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
     setHydratedFromDb(false);
     setLayoutReady(!projectId);
@@ -1020,6 +1033,20 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           setGridHeadingOffsetByPinId(byId);
         } else {
           setGridHeadingOffsetByPinId({});
+        }
+        const savedLegs = hydrated.ui?.confirmed_legs_by_pin_key;
+        if (savedLegs && typeof savedLegs === "object") {
+          const byId = {};
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            const sides = code ? savedLegs[code] : null;
+            if (Array.isArray(sides) && sides.length) {
+              byId[p.id] = sides.map((s) => String(s || "").trim()).filter(Boolean);
+            }
+          });
+          setConfirmedLegsByPinId(byId);
+        } else {
+          setConfirmedLegsByPinId({});
         }
         if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
           setViewMode(hydrated.ui.view_mode);
@@ -1217,6 +1244,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinNameEdits({});
     setPinGridArrowsById({});
     setGridHeadingOffsetByPinId({});
+    setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
@@ -1374,6 +1402,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               })
               .filter(Boolean),
           ),
+          confirmed_legs_by_pin_key: Object.fromEntries(
+            Object.entries(confirmedLegsByPinId)
+              .map(([id, sides]) => {
+                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+                const list = Array.isArray(sides) ? sides.filter(Boolean) : [];
+                return code && list.length ? [code, list] : null;
+              })
+              .filter(Boolean),
+          ),
         },
       });
       setSaveStatus("saving");
@@ -1398,6 +1435,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     nodeSlots,
     pinGridArrowsById,
     gridHeadingOffsetByPinId,
+    confirmedLegsByPinId,
     iterateAdjByPairKey,
     selectedTypes,
     selectedKeys,
@@ -1698,6 +1736,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             setPinGridArrowsById={setPinGridArrowsById}
             gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
             setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+            confirmedLegsByPinId={confirmedLegsByPinId}
+            setConfirmedLegsByPinId={setConfirmedLegsByPinId}
             gridMapToolsRef={gridMapToolsRef}
             viewMode={viewMode}
             skipAutoPinAll={hydratedFromDb}

@@ -68,6 +68,9 @@ import {
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
 
+/** Stable empty list for pins with no user-confirmed zero-volume legs. */
+const EMPTY_CONFIRMED_SIDES = [];
+
 const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin once.",
   "Click the map to add numbered pins.",
@@ -2143,6 +2146,8 @@ export default function BtFlowCompareMap({
   setPinGridArrowsById,
   gridHeadingOffsetByPinId = {},
   setGridHeadingOffsetByPinId,
+  confirmedLegsByPinId = {},
+  setConfirmedLegsByPinId,
   gridMapToolsRef = null,
   viewMode = "legs",
   skipAutoPinAll = false,
@@ -3471,6 +3476,8 @@ export default function BtFlowCompareMap({
               setPinGridArrowsById={setPinGridArrowsById}
               gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
               setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+              confirmedLegsByPinId={confirmedLegsByPinId}
+              setConfirmedLegsByPinId={setConfirmedLegsByPinId}
               selectedKeys={selectedKeys}
               toggleNodeSelection={toggleNodeSelection}
               toolsApiRef={gridMapToolsRef}
@@ -3555,6 +3562,18 @@ export default function BtFlowCompareMap({
             toMin={toMin}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
             savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            confirmedSides={confirmedLegsByPinId?.[modalPin.id] || EMPTY_CONFIRMED_SIDES}
+            onToggleSide={setConfirmedLegsByPinId
+              ? (side, on) => {
+                setConfirmedLegsByPinId((prev) => {
+                  const cur = Array.isArray(prev?.[modalPin.id]) ? prev[modalPin.id] : [];
+                  const next = on
+                    ? [...new Set([...cur, side])]
+                    : cur.filter((s) => s !== side);
+                  return { ...prev, [modalPin.id]: next };
+                });
+              }
+              : null}
             onArrowsChange={(list) => {
               setPinGridArrowsById?.((prev) => ({
                 ...prev,

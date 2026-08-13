@@ -37,6 +37,22 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 /** On-canvas size of each intersection schematic (px). */
 const NODE_PX = 220;
 
+/**
+ * Keep schematics from overlapping: the geographic layout is scaled uniformly
+ * until the closest pair of nodes is at least this far apart.
+ */
+const MIN_NODE_GAP_PX = Math.round(NODE_PX * 1.45);
+
+/** Stable empty array so LegNode memo deps do not churn. */
+const EMPTY_SIDES = [];
+
+/**
+ * How far canvas-wide guides run past the measured canvas, in world px.
+ * The camera can pan and zoom out well beyond the original rect, so guides
+ * sized to the canvas alone stop mid-view.
+ */
+const CANVAS_OVERSCAN_PX = 8000;
+
 /** Zoom factor used by the close-view animation. */
 const CLOSE_VIEW_SCALE = 2.6;
 const ZOOM_MIN = 0.45;
@@ -163,9 +179,12 @@ function CorridorRoads({ geo, d }) {
   if (!geo) return null;
   const { nsLines, ewLines, toXY, focus } = geo;
   const stroke = d ? "#7f1d1d" : "#f87171";
+  // Run the corridor lines far past the canvas (overflow-visible) so they never
+  // stop mid-air when the user pans or zooms out.
+  const over = CANVAS_OVERSCAN_PX;
   return (
     <svg
-      className="pointer-events-none absolute inset-0 h-full w-full"
+      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
       viewBox={`0 0 ${geo.W} ${geo.H}`}
       preserveAspectRatio="none"
       aria-hidden
@@ -176,9 +195,9 @@ function CorridorRoads({ geo, d }) {
           <line
             key={`ns-${i}`}
             x1={x}
-            y1={0}
+            y1={-over}
             x2={x}
-            y2={geo.H}
+            y2={geo.H + over}
             stroke={stroke}
             strokeWidth="1.25"
             opacity="0.55"
@@ -190,9 +209,9 @@ function CorridorRoads({ geo, d }) {
         return (
           <line
             key={`ew-${i}`}
-            x1={0}
+            x1={-over}
             y1={y}
-            x2={geo.W}
+            x2={geo.W + over}
             y2={y}
             stroke={stroke}
             strokeWidth="1.25"
@@ -202,6 +221,88 @@ function CorridorRoads({ geo, d }) {
       })}
     </svg>
   );
+}
+
+/**
+ * Place legged nodes from geographic XY (same relative layout as the main map).
+ * Uniform scale only — never push individual pairs apart — so pins that are
+ * close on the map stay close here (and far stay far). Scale up so the
+ * closest pair clears MIN_NODE_GAP when possible, then fit/center on canvas.
+ */
+function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
+  const ids = (pinIds || []).filter((id) => rawById?.[id]);
+  if (!ids.length) return {};
+  if (ids.length === 1) {
+    const p = rawById[ids[0]];
+    return {
+      [ids[0]]: {
+        x: Number.isFinite(p?.x) ? p.x : canvasW / 2,
+        y: Number.isFinite(p?.y) ? p.y : canvasH / 2,
+      },
+    };
+  }
+
+  const pts = ids.map((id, i) => {
+    let x = Number(rawById[id].x) || 0;
+    let y = Number(rawById[id].y) || 0;
+    return { id, x, y, i };
+  });
+
+  // Only break exact overlaps (same pixel) with a tiny deterministic nudge —
+  // do not reshape the geographic neighborhood.
+  for (let i = 0; i < pts.length; i += 1) {
+    for (let j = i + 1; j < pts.length; j += 1) {
+      const dx = pts[j].x - pts[i].x;
+      const dy = pts[j].y - pts[i].y;
+      if (Math.hypot(dx, dy) >= 0.5) continue;
+      const ang = ((i * 17 + j * 31) % 360) * (Math.PI / 180);
+      pts[j].x += Math.cos(ang) * 0.75;
+      pts[j].y += Math.sin(ang) * 0.75;
+    }
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minPair = Infinity;
+  for (let i = 0; i < pts.length; i += 1) {
+    minX = Math.min(minX, pts[i].x);
+    maxX = Math.max(maxX, pts[i].x);
+    minY = Math.min(minY, pts[i].y);
+    maxY = Math.max(maxY, pts[i].y);
+    for (let j = i + 1; j < pts.length; j += 1) {
+      const d = Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y);
+      if (d > 0 && d < minPair) minPair = d;
+    }
+  }
+  if (!Number.isFinite(minPair) || minPair <= 0) minPair = 1;
+
+  const spanX = Math.max(maxX - minX, 1e-6);
+  const spanY = Math.max(maxY - minY, 1e-6);
+  const pad = NODE_PX / 2 + 28;
+  const availW = Math.max(canvasW - 2 * pad, MIN_NODE_GAP_PX);
+  const availH = Math.max(canvasH - 2 * pad, MIN_NODE_GAP_PX);
+
+  // Uniform scale only: grow for min gap and/or to fill the canvas.
+  // Never shrink below gapScale (layout may extend past the viewport — pan/zoom).
+  const gapScale = MIN_NODE_GAP_PX / minPair;
+  const fitScale = Math.min(availW / spanX, availH / spanY);
+  const scale = Math.max(
+    gapScale,
+    Number.isFinite(fitScale) ? fitScale : 1,
+  );
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const out = {};
+  for (const p of pts) {
+    out[p.id] = {
+      x: canvasW / 2 + (p.x - cx) * scale,
+      y: canvasH / 2 + (p.y - cy) * scale,
+    };
+  }
+  return out;
 }
 
 /**
@@ -351,6 +452,8 @@ function LegNode({
   onToggleSummary,
   iterateChecked = false,
   onIterateChange,
+  confirmedSides = [],
+  onToggleSide,
   savedArrows = null,
   uiScale = 1,
   left,
@@ -381,6 +484,12 @@ function LegNode({
   const extraLegs = useMemo(
     () => activeExtraLegs(structureFile, null, null),
     [structureFile],
+  );
+
+  /** Stable key so arrow seeding re-runs when the user confirms a leg. */
+  const confirmedKey = useMemo(
+    () => [...(confirmedSides || [])].sort().join(","),
+    [confirmedSides],
   );
 
   /**
@@ -421,7 +530,7 @@ function LegNode({
     const hasCsv = Boolean(file) && fromMin != null && toMin != null;
     if (!hasCsv) return;
 
-    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}`;
+    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}|${confirmedKey}`;
     if (seedKeyRef.current === seedKey) return;
     seedKeyRef.current = seedKey;
     editedRef.current = false;
@@ -432,14 +541,21 @@ function LegNode({
       if (s?.id) savedById[s.id] = s;
     }
 
-    const approaches = approachesForPin(
-      file,
-      { id: pin.id, lat: pin.lat, lng: pin.lng },
-      neighborPins,
-      estimateIntersectionApproaches,
-      fromMin,
-      toMin,
-    );
+    // A user-confirmed zero-volume leg is a real approach, so turns into it
+    // stop being filtered out as impossible.
+    const approaches = [...new Set([
+      ...approachesForPin(
+        file,
+        { id: pin.id, lat: pin.lat, lng: pin.lng },
+        neighborPins,
+        estimateIntersectionApproaches,
+        fromMin,
+        toMin,
+      ),
+      ...(confirmedKey ? confirmedKey.split(",") : []).map(
+        (side) => APPROACH_OPPOSITE[side] || side,
+      ),
+    ])];
     const csvRows = buildGridMapArrowRows(file, fromMin, toMin, {
       templates: AUTO_PLOT_ARROW_TEMPLATES,
       approaches,
@@ -472,6 +588,7 @@ function LegNode({
     pin.lat,
     pin.lng,
     neighborPins,
+    confirmedKey,
     publish,
   ]);
 
@@ -568,6 +685,8 @@ function LegNode({
           sides={sides}
           extraLegs={extraLegs}
           angleDeg={angleDeg}
+          confirmedSides={confirmedSides}
+          onToggleSide={disabled ? null : onToggleSide}
           d={false}
         />
         {rows.length ? (
@@ -770,6 +889,8 @@ export function BtFlowLegsView({
   setPinGridArrowsById,
   gridHeadingOffsetByPinId = {},
   setGridHeadingOffsetByPinId,
+  confirmedLegsByPinId = {},
+  setConfirmedLegsByPinId,
   selectedKeys = [],
   toggleNodeSelection,
   toolsApiRef = null,
@@ -842,12 +963,19 @@ export function BtFlowLegsView({
 
   const positionsById = useMemo(() => {
     if (!geo) return {};
-    const out = {};
+    // Geographic XY (not corridor-snap) so nearby pins keep distinct slots —
+    // snap was collapsing several locs onto one intersection pixel.
+    const raw = {};
     for (const p of geo.pins) {
-      out[p.id] = geo.snap(p);
+      raw[p.id] = geo.toXY(p.lat, p.lng);
     }
-    return out;
-  }, [geo]);
+    return layoutLegPositions(
+      raw,
+      geo.pins.map((p) => p.id),
+      canvasSize.w,
+      canvasSize.h,
+    );
+  }, [geo, canvasSize.w, canvasSize.h]);
 
   useEffect(() => {
     if (!geoPins.length) {
@@ -971,6 +1099,17 @@ export function BtFlowLegsView({
       return prev === pinId ? null : pinId;
     });
   }, []);
+
+  /** User verdict on a zero-volume leg: keep it drawn solid (real) or shaded. */
+  const toggleConfirmedLeg = useCallback((pinId, side, on) => {
+    if (!setConfirmedLegsByPinId) return;
+    setConfirmedLegsByPinId((prev) => {
+      const cur = Array.isArray(prev?.[pinId]) ? prev[pinId] : [];
+      const next = on ? [...new Set([...cur, side])] : cur.filter((s) => s !== side);
+      if (next.length === cur.length && next.every((s, i) => s === cur[i])) return prev;
+      return { ...prev, [pinId]: next };
+    });
+  }, [setConfirmedLegsByPinId]);
 
   const setHeading = useCallback((pinId, deg) => {
     if (!setGridHeadingOffsetByPinId) return;
@@ -1260,17 +1399,22 @@ export function BtFlowLegsView({
           willChange: "transform",
         }}
       >
-        <CorridorRoads geo={geo} d={false} />
-
-        <NeighborLegConnectors
-          pins={geoPins}
-          positionsById={positionsById}
-          headingByPinId={effectiveHeadingByPinId}
-          width={canvasSize.w}
-          height={canvasSize.h}
-        />
+        {/* Close view: hide corridor guides, neighbor links, and other pins. */}
+        {!focusedPinId ? (
+          <>
+            <CorridorRoads geo={geo} d={false} />
+            <NeighborLegConnectors
+              pins={geoPins}
+              positionsById={positionsById}
+              headingByPinId={effectiveHeadingByPinId}
+              width={canvasSize.w}
+              height={canvasSize.h}
+            />
+          </>
+        ) : null}
 
         {geoPins.map((pin) => {
+          if (focusedPinId && pin.id !== focusedPinId) return null;
           const pos = positionsById[pin.id];
           if (!pos) return null;
           return (
@@ -1310,6 +1454,10 @@ export function BtFlowLegsView({
               }}
               iterateChecked={selectedKeys.includes(pin.id)}
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
+              confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
+              onToggleSide={setConfirmedLegsByPinId
+                ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
+                : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
               uiScale={1}
               left={pos.x}

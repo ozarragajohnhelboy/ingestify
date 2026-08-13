@@ -67,6 +67,8 @@ export function BtFlowGridMapModal({
   toMin = null,
   savedArrows = null,
   savedHeadingOffset = 0,
+  confirmedSides = [],
+  onToggleSide = null,
   onArrowsChange,
   onHeadingOffsetChange,
   toolsApiRef = null,
@@ -136,19 +138,27 @@ export function BtFlowGridMapModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pinId, exactMap]);
 
+  /** Legs the user confirmed despite zero volume, as travel directions. */
+  const confirmedKey = useMemo(
+    () => [...(confirmedSides || [])].sort().join(","),
+    [confirmedSides],
+  );
+
   const autoApproaches = useMemo(() => {
-    if (!Number.isFinite(Number(pinLat)) || !Number.isFinite(Number(pinLng))) {
-      return approachesForPin(file, null, [], estimateIntersectionApproaches, fromMin, toMin);
-    }
-    return approachesForPin(
-      file,
-      { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
-      neighborPins,
-      estimateIntersectionApproaches,
-      fromMin,
-      toMin,
-    );
-  }, [file, pinId, pinLat, pinLng, neighborPins, fromMin, toMin]);
+    const confirmed = (confirmedKey ? confirmedKey.split(",") : [])
+      .map((side) => APPROACH_OPPOSITE[side] || side);
+    const base = Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))
+      ? approachesForPin(
+        file,
+        { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
+        neighborPins,
+        estimateIntersectionApproaches,
+        fromMin,
+        toMin,
+      )
+      : approachesForPin(file, null, [], estimateIntersectionApproaches, fromMin, toMin);
+    return [...new Set([...base, ...confirmed])];
+  }, [file, pinId, pinLat, pinLng, neighborPins, fromMin, toMin, confirmedKey]);
 
   /** Legs geometry ignores Flow Type — same union CSV as the legs canvas. */
   const geometryApproaches = useMemo(() => {
@@ -622,6 +632,8 @@ export function BtFlowGridMapModal({
                 sides={legSides}
                 extraLegs={extraLegs}
                 angleDeg={cardinalDeviationDeg(headingOffset)}
+                confirmedSides={confirmedSides}
+                onToggleSide={onToggleSide}
                 d={false}
               />
               {Object.keys(layoutsById).length ? (

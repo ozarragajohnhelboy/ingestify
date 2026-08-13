@@ -93,6 +93,62 @@ function LaneArm({ approach, d }) {
   );
 }
 
+export const ALL_LEG_SIDES = ["north", "south", "east", "west"];
+
+/** Opacity for a leg whose bound total is 0 and that the user has not confirmed. */
+const UNCONFIRMED_LEG_OPACITY = 0.2;
+
+/**
+ * Checkbox at the tip of a zero-volume leg: the CSV cannot tell "no such leg"
+ * from "no traffic recorded", so the user confirms whether the leg is real.
+ */
+function LegConfirmCheckbox({ side, angleDeg, checked, onToggle, d }) {
+  const base = LEG_TIP[side];
+  if (!base) return null;
+  const out = 1 + 26 / Math.hypot(base.x - 200, base.y - 200);
+  const at = rotateAboutCentre(
+    { x: 200 + (base.x - 200) * out, y: 200 + (base.y - 200) * out },
+    angleDeg,
+  );
+  const s = 20;
+  return (
+    <g
+      style={{ pointerEvents: "auto", cursor: "pointer" }}
+      data-no-pan="1"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={`${LEG_LABEL[side]} leg exists`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle?.(side, !checked);
+      }}
+    >
+      <title>{checked ? "Leg confirmed — uncheck if it does not exist" : "No volume recorded — check if this leg exists"}</title>
+      <rect
+        x={at.x - s / 2}
+        y={at.y - s / 2}
+        width={s}
+        height={s}
+        rx={5}
+        fill={checked ? "#16a34a" : d ? "#0b1730" : "#ffffff"}
+        stroke={checked ? "#15803d" : "#94a3b8"}
+        strokeWidth="2"
+      />
+      {checked ? (
+        <path
+          d={`M ${at.x - 5} ${at.y} L ${at.x - 1} ${at.y + 4} L ${at.x + 5} ${at.y - 4}`}
+          fill="none"
+          stroke="#ffffff"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
+    </g>
+  );
+}
+
 /** Compass letter at the end of a leg — stays upright while roads tilt. */
 function LegTipLabel({ side, angleDeg, d }) {
   const base = LEG_TIP[side];
@@ -128,24 +184,45 @@ function LegTipLabel({ side, angleDeg, d }) {
 }
 
 /**
- * @param {string[]} sides — physical legs (already flipped from travel direction)
+ * @param {string[]} sides — physical legs with volume (already flipped from travel direction)
  * @param {number} angleDeg — per-pin road tilt (manual), not shared corridor
+ * @param {string[]} confirmedSides — zero-volume legs the user marked as real
+ * @param {Function} onToggleSide — (side, next) => void; enables the leg checkboxes
  */
-export function IntersectionSchematic({ locCode, sides, extraLegs, angleDeg, d }) {
+export function IntersectionSchematic({
+  locCode,
+  sides,
+  extraLegs,
+  angleDeg,
+  confirmedSides = [],
+  onToggleSide = null,
+  d,
+}) {
   const hubFill = d ? "#334155" : "#64748b";
   const hubStroke = d ? "#0f172a" : "#334155";
-  const legCount = (sides || []).length;
   const spin = `rotate(${angleDeg || 0} 200 200)`;
+
+  // Draw all four legs. A leg with no volume in the CSV is shaded until the
+  // user confirms it exists, so a 3-leg reading is a choice and not a guess.
+  const withVolume = new Set(sides || []);
+  const confirmed = new Set(confirmedSides || []);
+  const zeroSides = ALL_LEG_SIDES.filter((s) => !withVolume.has(s));
+  const legCount = withVolume.size + zeroSides.filter((s) => confirmed.has(s)).length;
+  const legOpacity = (side) => (
+    withVolume.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
+  );
 
   return (
     <svg
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
       className="pointer-events-none absolute inset-0 h-full w-full"
-      aria-hidden
+      aria-hidden={!onToggleSide}
     >
       <g transform={spin}>
-        {(sides || []).map((side) => (
-          <LaneArm key={`arm-${side}`} approach={side} d={d} />
+        {ALL_LEG_SIDES.map((side) => (
+          <g key={`arm-${side}`} opacity={legOpacity(side)}>
+            <LaneArm approach={side} d={d} />
+          </g>
         ))}
 
         {(extraLegs || []).map((leg) => {
@@ -215,9 +292,24 @@ export function IntersectionSchematic({ locCode, sides, extraLegs, angleDeg, d }
         {legCount}-leg
       </text>
 
-      {(sides || []).map((side) => (
-        <LegTipLabel key={`tip-${side}`} side={side} angleDeg={angleDeg} d={d} />
+      {ALL_LEG_SIDES.map((side) => (
+        <g key={`tip-${side}`} opacity={legOpacity(side)}>
+          <LegTipLabel side={side} angleDeg={angleDeg} d={d} />
+        </g>
       ))}
+
+      {onToggleSide
+        ? zeroSides.map((side) => (
+          <LegConfirmCheckbox
+            key={`confirm-${side}`}
+            side={side}
+            angleDeg={angleDeg}
+            checked={confirmed.has(side)}
+            onToggle={onToggleSide}
+            d={d}
+          />
+        ))
+        : null}
     </svg>
   );
 }
