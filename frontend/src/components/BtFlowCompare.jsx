@@ -937,7 +937,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
-    setSelectedTypes(types[0] ? [types[0]] : []);
+    setSelectedTypes([]);
   }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
 
   // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
@@ -945,8 +945,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (!open || !types.length) return;
     setSelectedTypes((prev) => {
       const kept = prev.filter((t) => types.includes(t));
-      if (kept.length) return kept;
-      return types[0] ? [types[0]] : [];
+      // Do not auto-pick the first type (e.g. Bikes) — user chooses Flow Type.
+      return kept;
     });
   }, [open, types]);
 
