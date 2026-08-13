@@ -68,10 +68,10 @@ export default function McPeakHoursTab({
         color,
         totalCount,
         peakCount,
-        peakLabel,
+        peakLabel: totalCount > 0 ? peakLabel : "—",
         peakSlot,
       };
-    }).filter((item) => item.totalCount > 0);
+    });
 
     return { slotMinutes, rowsBySlot, series };
   }, [kind, intervalMinutes, minIntervalMinutes, rows, palette, d]);
@@ -98,7 +98,7 @@ export default function McPeakHoursTab({
 
   const focusedClassKey = pinnedClassKey || hoverClassKey;
   const focusedClassPeak = useMemo(
-    () => classChartModel.series.find((series) => series.key === focusedClassKey) || null,
+    () => classChartModel.series.find((series) => series.key === focusedClassKey && series.totalCount > 0) || null,
     [classChartModel.series, focusedClassKey],
   );
   const isFocusedClassPeakPoint = (payload) => (
@@ -161,23 +161,27 @@ export default function McPeakHoursTab({
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
                 {classChartModel.series.map((series) => {
-                  const slotValue = activeSlotIndex == null ? null : Number(classChartModel.rowsBySlot[activeSlotIndex]?.[series.key]) || 0;
-                  const pinned = pinnedClassKey === series.key;
-                  const active = focusedClassKey === series.key;
+                  const empty = series.totalCount <= 0;
+                  const slotValue = empty || activeSlotIndex == null ? null : Number(classChartModel.rowsBySlot[activeSlotIndex]?.[series.key]) || 0;
+                  const pinned = !empty && pinnedClassKey === series.key;
+                  const active = !empty && focusedClassKey === series.key;
                   return (
                     <button
                       key={series.key}
                       type="button"
-                      onMouseEnter={() => setHoverClassKey(series.key)}
-                      onMouseLeave={() => setHoverClassKey(null)}
-                      onClick={() => {
+                      disabled={empty}
+                      onMouseEnter={empty ? undefined : () => setHoverClassKey(series.key)}
+                      onMouseLeave={empty ? undefined : () => setHoverClassKey(null)}
+                      onClick={empty ? undefined : () => {
                         setPinnedClassKey((prev) => (prev === series.key ? null : series.key));
                         setHoverClassKey(null);
                       }}
                       className={`rounded-md border px-2 py-1.5 text-left transition-all ${
-                        active
-                          ? d ? "bg-slate-700/60 border-slate-500" : "bg-slate-100 border-slate-300"
-                          : d ? "bg-slate-800/45 border-slate-700/60 hover:bg-slate-700/40" : "bg-white border-slate-200 hover:bg-slate-50"
+                        empty
+                          ? d ? "bg-slate-900/40 border-slate-800/70 opacity-45 cursor-not-allowed" : "bg-slate-50 border-slate-200 opacity-45 cursor-not-allowed"
+                          : active
+                            ? d ? "bg-slate-700/60 border-slate-500" : "bg-slate-100 border-slate-300"
+                            : d ? "bg-slate-800/45 border-slate-700/60 hover:bg-slate-700/40" : "bg-white border-slate-200 hover:bg-slate-50"
                       }`}
                     >
                       <p className="text-[10px] font-bold leading-tight" style={{ color: series.color }}>{series.key}</p>
@@ -194,7 +198,7 @@ export default function McPeakHoursTab({
                 style={{ height: 280, userSelect: "none", WebkitUserSelect: "none" }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                {classChartModel.series.length === 0 ? (
+                {classChartModel.series.every((series) => series.totalCount <= 0) ? (
                   <div className={`h-full flex items-center justify-center text-xs ${mutedLabel}`}>
                     No FHWA class counts to plot for the current filters.
                   </div>
@@ -234,7 +238,7 @@ export default function McPeakHoursTab({
                         }}
                       />
                     )}
-                    {classChartModel.series.map((series) => {
+                    {classChartModel.series.filter((series) => series.totalCount > 0).map((series) => {
                       const hasFocus = Boolean(focusedClassKey);
                       const focused = focusedClassKey === series.key;
                       const focusedLabelFill = d ? "#e2e8f0" : "#334155";

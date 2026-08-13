@@ -2067,17 +2067,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           color,
           totalCount,
           peakCount,
-          peakLabel,
+          peakLabel: totalCount > 0 ? peakLabel : "—",
           peakSlot,
+          disabled: totalCount <= 0,
         };
-      })
-      .filter((item) => item.totalCount > 0);
+      });
 
     return { slotMinutes, rowsBySlot, series };
   }, [intervalMinutes, classTypeKeys, rows, includeBikes, d]);
 
   const focusedPeakClassKey = pinnedPeakClassKey || hoverPeakClassKey;
-  const focusedPeakClass = peakClassIntervalModel.series.find((series) => series.key === focusedPeakClassKey) || null;
+  const focusedPeakClass = peakClassIntervalModel.series.find((series) => series.key === focusedPeakClassKey && series.totalCount > 0) || null;
   const activePeakClassKey = focusedPeakClass?.key || null;
 
   const peakClassChartMaxY = useMemo(() => {
@@ -5055,25 +5055,29 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </p>
                       <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
                         {peakClassIntervalModel.series.map((series) => {
-                          const slotValue = activePeakClassSlot == null
+                          const empty = series.totalCount <= 0;
+                          const slotValue = empty || activePeakClassSlot == null
                             ? null
                             : Number(peakClassIntervalModel.rowsBySlot[activePeakClassSlot]?.[series.key]) || 0;
-                          const pinned = pinnedPeakClassKey === series.key;
-                          const active = activePeakClassKey === series.key;
+                          const pinned = !empty && pinnedPeakClassKey === series.key;
+                          const active = !empty && activePeakClassKey === series.key;
                           return (
                             <button
                               key={series.key}
                               type="button"
-                              onMouseEnter={() => setHoverPeakClassKey(series.key)}
-                              onMouseLeave={() => setHoverPeakClassKey(null)}
-                              onClick={() => {
+                              disabled={empty}
+                              onMouseEnter={empty ? undefined : () => setHoverPeakClassKey(series.key)}
+                              onMouseLeave={empty ? undefined : () => setHoverPeakClassKey(null)}
+                              onClick={empty ? undefined : () => {
                                 setPinnedPeakClassKey((prev) => (prev === series.key ? null : series.key));
                                 setHoverPeakClassKey(null);
                               }}
                               className={`rounded-md border px-2 py-1.5 text-left transition-all ${
-                                active
-                                  ? d ? "bg-slate-700/60 border-slate-500" : "bg-slate-100 border-slate-300"
-                                  : d ? "bg-slate-800/45 border-slate-700/60 hover:bg-slate-700/40" : "bg-white border-slate-200 hover:bg-slate-50"
+                                empty
+                                  ? d ? "bg-slate-900/40 border-slate-800/70 opacity-45 cursor-not-allowed" : "bg-slate-50 border-slate-200 opacity-45 cursor-not-allowed"
+                                  : active
+                                    ? d ? "bg-slate-700/60 border-slate-500" : "bg-slate-100 border-slate-300"
+                                    : d ? "bg-slate-800/45 border-slate-700/60 hover:bg-slate-700/40" : "bg-white border-slate-200 hover:bg-slate-50"
                               }`}
                             >
                               <p className="text-[10px] font-bold leading-tight" style={{ color: series.color }}>{series.label}</p>
@@ -5127,7 +5131,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 }}
                               />
                             )}
-                            {peakClassIntervalModel.series.map((series) => {
+                            {peakClassIntervalModel.series.filter((series) => series.totalCount > 0).map((series) => {
                               const hasFocus = Boolean(activePeakClassKey);
                               const focused = activePeakClassKey === series.key;
                               const focusedLabelFill = d ? "#e2e8f0" : "#334155";
