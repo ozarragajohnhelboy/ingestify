@@ -201,6 +201,41 @@ def test_derive_bt_register_type_code_branches():
 
 
 @patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_merges_json_and_plain_legacy_codes(_mock_ready):
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = None
+    select_result = MagicMock()
+    select_result.fetchone.return_value = ("vt-existing", "BT-CARS", '["CARS"]')
+    update_result = MagicMock()
+    conn.execute.side_effect = [insert_result, select_result, update_result]
+
+    code, vehicle_type_id = register_bt_csv_vehicle_type(
+        conn,
+        type_code="BT-CARS",
+        legacy_tokens=["cars", "BT-CARS", "AUTO", ""],
+    )
+    assert code == "BT-CARS"
+    assert vehicle_type_id == "vt-existing"
+    assert conn.execute.call_count == 3
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_merges_invalid_json_legacy_string(_mock_ready):
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = None
+    select_result = MagicMock()
+    select_result.fetchone.return_value = ("vt-existing", "BT-CARS", "not-json")
+    update_result = MagicMock()
+    conn.execute.side_effect = [insert_result, select_result, update_result]
+
+    code, _ = register_bt_csv_vehicle_type(conn, type_code="BT-CARS", legacy_tokens=["SEDAN"])
+    assert code == "BT-CARS"
+    assert conn.execute.call_count == 3
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
 def test_register_conflict_selects_existing(_mock_ready):
     conn = MagicMock()
     insert_result = MagicMock()

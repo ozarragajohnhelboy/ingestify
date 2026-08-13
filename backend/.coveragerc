@@ -16,6 +16,7 @@ source =
     app/deliverable/prn_movement
     app/count_data/transformers
     app/ingest/numeric
+    app/ingest/upload_safety
     app/ingest/loaders/star_schema
 
 [report]
@@ -39,4 +40,5 @@ include =
     app/deliverable/prn_movement.py
     app/count_data/transformers.py
     app/ingest/numeric.py
+    app/ingest/upload_safety.py
     app/ingest/loaders/star_schema.py

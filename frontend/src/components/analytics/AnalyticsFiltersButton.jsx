@@ -10,11 +10,14 @@ import {
 } from "../../lib/analyticsDateFilter.js";
 import {
   allowedIntervalPresets,
+  clampCustomIntervalMinutes,
   intervalFilterActive,
   intervalFilterBadge,
   intervalMinutesToPreset,
   isCustomIntervalValue,
+  MAX_CUSTOM_INTERVAL_MINUTES,
   parseIntervalMinutes,
+  sanitizeCustomIntervalInput,
 } from "../../lib/analyticsIntervalFilter.js";
 
 export function AnalyticsFilterSection({ d, title, badge, children, compact = false }) {
@@ -320,7 +323,10 @@ export function AnalyticsIntervalFilterField({
   const customMinValue = customUnit === "hr"
     ? Math.max(1, Math.ceil(minMinutes / 60))
     : minMinutes;
-  const customMaxValue = customUnit === "hr" ? 24 : 1440;
+  const customMaxValue = customUnit === "hr" ? 24 : MAX_CUSTOM_INTERVAL_MINUTES;
+  const customValEmpty = customVal === "" || customVal == null;
+  const customValNumber = customValEmpty ? NaN : Number(customVal);
+  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber);
   const showCustom = customSelected || customOpen;
   const badge = intervalFilterBadge(value, minMinutes);
 
@@ -329,20 +335,31 @@ export function AnalyticsIntervalFilterField({
     onChange?.(preset);
   };
 
+  const handleCustomValChange = (raw) => {
+    const next = sanitizeCustomIntervalInput(raw, { max: customMaxValue });
+    if (next === null) return;
+    setCustomVal(next);
+  };
+
   const handleUnitChange = (nextUnit) => {
-    const currentMins = customUnit === "hr" ? customVal * 60 : customVal;
+    if (customValEmpty) {
+      setCustomUnit(nextUnit);
+      return;
+    }
+    const currentMins = customUnit === "hr" ? customValNumber * 60 : customValNumber;
     if (nextUnit === "hr") {
-      const minHr = Math.max(1, Math.ceil(minMinutes / 60));
-      setCustomVal(Math.max(minHr, Math.round(currentMins / 60) || minHr));
+      const hours = Math.round(currentMins / 60) || 1;
+      setCustomVal(Math.min(24, Math.max(1, hours)));
     } else {
-      setCustomVal(Math.max(minMinutes, currentMins || minMinutes));
+      setCustomVal(clampCustomIntervalMinutes(currentMins || minMinutes, 1));
     }
     setCustomUnit(nextUnit);
   };
 
   const applyCustom = () => {
-    const rawMins = customUnit === "hr" ? customVal * 60 : customVal;
-    const mins = Math.max(minMinutes, rawMins);
+    if (customApplyDisabled) return;
+    const rawMins = customUnit === "hr" ? customValNumber * 60 : customValNumber;
+    const mins = clampCustomIntervalMinutes(rawMins, minMinutes);
     onChange?.(intervalMinutesToPreset(mins));
   };
 
@@ -379,16 +396,17 @@ export function AnalyticsIntervalFilterField({
           d ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
         }`}>
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
             min={customMinValue}
             max={customMaxValue}
-            value={Math.max(customVal, customMinValue)}
-            onChange={(e) => setCustomVal(
-              Math.max(customMinValue, Number(e.target.value) || customMinValue),
-            )}
-            className={`w-10 text-[10px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
+            value={customValEmpty ? "" : String(customVal)}
+            onChange={(e) => handleCustomValChange(e.target.value)}
+            className={`w-12 text-[10px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
               d ? "text-slate-100" : "text-slate-800"
             }`}
+            aria-label="Custom interval"
           />
           <select
             value={customUnit}
@@ -402,8 +420,15 @@ export function AnalyticsIntervalFilterField({
           </select>
           <button
             type="button"
+            disabled={customApplyDisabled}
             onClick={applyCustom}
-            className="text-[10px] px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold transition-colors"
+            className={`text-[10px] px-2 py-0.5 rounded font-bold transition-colors ${
+              customApplyDisabled
+                ? d
+                  ? "bg-slate-700 text-slate-500 cursor-not-allowed"
+                  : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                : "bg-blue-600 hover:bg-blue-500 text-white"
+            }`}
           >
             Apply
           </button>

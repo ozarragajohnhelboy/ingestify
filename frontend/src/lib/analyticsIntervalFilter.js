@@ -12,6 +12,29 @@ export const INTERVAL_PRESET_MINUTES = {
   "24h": 24 * 60,
 };
 
+/** Hard cap for typed custom intervals (one day). */
+export const MAX_CUSTOM_INTERVAL_MINUTES = 1440;
+
+export function clampCustomIntervalMinutes(minutes, minMinutes = 1) {
+  const min = Math.max(1, Number(minMinutes) || 1);
+  const n = Number(minutes);
+  if (!Number.isFinite(n) || n <= 0) return min;
+  return Math.min(MAX_CUSTOM_INTERVAL_MINUTES, Math.max(min, n));
+}
+
+/**
+ * Sanitize the custom interval text field.
+ * Empty stays empty so digits can be deleted; non-digits are rejected (null).
+ */
+export function sanitizeCustomIntervalInput(raw, { max = MAX_CUSTOM_INTERVAL_MINUTES } = {}) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return "";
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(Math.max(0, max), n);
+}
+
 /** Parse legacy/disallowed preset keys still stored in session state. */
 export const LEGACY_INTERVAL_PRESET_MINUTES = {
   raw: 0,
@@ -30,12 +53,16 @@ export function parseIntervalMinutes(value, fallback = 15) {
   if (!raw) return fallback;
   if (LEGACY_INTERVAL_PRESET_MINUTES[raw] != null) return LEGACY_INTERVAL_PRESET_MINUTES[raw];
   const custom = raw.match(/^custom:(\d+)$/);
-  if (custom) return Math.max(1, Number(custom[1]) || fallback);
+  if (custom) {
+    const n = Number(custom[1]);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.min(MAX_CUSTOM_INTERVAL_MINUTES, Math.max(1, n));
+  }
   return fallback;
 }
 
 export function intervalMinutesToPreset(minutes) {
-  const mins = Math.max(1, Number(minutes) || 15);
+  const mins = clampCustomIntervalMinutes(Number(minutes) || 15, 1);
   const preset = Object.entries(INTERVAL_PRESET_MINUTES).find(([, value]) => value === mins);
   return preset?.[0] ?? `custom:${mins}`;
 }
@@ -46,7 +73,7 @@ export function nearestAllowedIntervalMinutes(value, minIntervalMinutes = 1) {
   const raw = String(value || "").trim().toLowerCase();
 
   if (raw.startsWith("custom:")) {
-    return `custom:${Math.max(min, parsed || min)}`;
+    return intervalMinutesToPreset(clampCustomIntervalMinutes(parsed || min, min));
   }
 
   const allowedPresets = Object.entries(INTERVAL_PRESET_MINUTES)
@@ -61,10 +88,10 @@ export function nearestAllowedIntervalMinutes(value, minIntervalMinutes = 1) {
   if (exactPreset) return exactPreset[0];
 
   if (parsed >= min) {
-    return `custom:${parsed}`;
+    return intervalMinutesToPreset(clampCustomIntervalMinutes(parsed, min));
   }
 
-  return allowedPresets[0]?.[0] ?? `custom:${min}`;
+  return allowedPresets[0]?.[0] ?? intervalMinutesToPreset(clampCustomIntervalMinutes(min, min));
 }
 
 export function allowedIntervalPresets(minIntervalMinutes = 1) {

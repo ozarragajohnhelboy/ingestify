@@ -416,6 +416,8 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   layout = "horizontal",
   // Stretch columns to fill the card width (Class FHWA grids); fixed widths otherwise.
   fillWidth = false,
+  // Stretch the card to the parent height and let the grid scroller fill the rest.
+  fillHeight = false,
   verticalMaxHeightClass = "max-h-[min(640px,70vh)]",
 }) {
   // `rows`/`columns` carry only light metadata ({ key, label, missing? }); the
@@ -575,9 +577,11 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const hCol = hover ? gridColumns[hover.c] : null;
   const hCell = hover && hRow && hCol ? gridGetCell(hover.r, hover.c) : null;
 
-  const scrollerOverflow = isVertical
-    ? `w-full overflow-x-auto overflow-y-auto ${verticalMaxHeightClass}`
-    : `overflow-x-auto ${scrollClass || ""}`;
+  const scrollerOverflow = fillHeight
+    ? "min-h-0 flex-1 overflow-x-auto overflow-y-auto"
+    : isVertical
+      ? `w-full overflow-x-auto overflow-y-auto ${verticalMaxHeightClass}`
+      : `overflow-x-auto ${scrollClass || ""}`;
 
   const stretchCols = Boolean(fillWidth);
   const cellBoxClass = stretchCols
@@ -586,16 +590,16 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const headerBoxClass = stretchCols
     ? `min-w-0 flex-1 ${headerWrapClass.replace(/\bw-\d+\b/g, "").replace(/\bmin-w-\S+/g, "").trim()}`
     : headerWrapClass;
-  // Vertical mode puts time/date on the row axis. Size to the label, not a
-  // leftover gutter — 6rem fits "8/13 12:15 PM" / "12:00 AM" without clipping.
-  const verticalRowLabelWidth = "w-24";
+  // Vertical mode puts time/date on the row axis. Size to the label so the
+  // grid sits flush like Speed (no leftover left gutter).
+  const verticalRowLabelWidth = "w-[5.5rem]";
   const rowLabelClass = isVertical
-    ? `${verticalRowLabelWidth} shrink-0 text-[10px] font-semibold text-right pr-1 leading-tight whitespace-nowrap`
-    : `${rowLabelWidthClass} text-[11px] font-semibold text-right pr-1`;
+    ? `${verticalRowLabelWidth} shrink-0 text-[10px] font-semibold text-right pr-1 leading-none whitespace-nowrap`
+    : `${rowLabelWidthClass} text-[11px] font-semibold text-right pr-1 whitespace-nowrap`;
 
   return (
-    <div className={`${card} p-3 sm:p-4`}>
-      <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
+    <div className={`${card} p-3 sm:p-4 ${fillHeight ? "h-full min-h-0 flex flex-col" : ""}`}>
+      <div className="flex items-center justify-between gap-3 mb-2 flex-wrap shrink-0">
         <p className={`${secTitle} mb-0`}>{title}</p>
         <div className="flex items-center gap-3 min-w-0">
           {titleAside || null}
@@ -633,7 +637,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
           onMouseOver={handleGridOver}
           onMouseLeave={handleGridLeave}
         >
-          <div className={`flex gap-[3px] mb-2 ${stretchCols ? "w-full" : ""} ${stickyHeader && !isVertical ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
+          <div className={`flex gap-[3px] ${stretchCols ? "w-full" : ""} ${isVertical ? "mb-1" : "mb-2"} ${stickyHeader && !isVertical ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
             <div className={isVertical ? `${verticalRowLabelWidth} shrink-0` : rowLabelWidthClass} />
             {leadColPx > 0 && virtualizeCols && <div style={{ width: leadColPx }} aria-hidden />}
             {visCols.map((col, j) => {
@@ -713,7 +717,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
         </div>
       </div>
 
-      <div className={`flex items-center gap-2 mt-2 ${isVertical ? "" : legendPadClass}`}>
+      <div className={`flex items-center gap-2 mt-2 shrink-0 ${isVertical ? "" : legendPadClass}`}>
         <span className={`text-[9px] ${muted}`}>{legendLow}</span>
         <div className="w-24 h-2 rounded-full" style={{ background: heatGradient }} />
         <span className={`text-[9px] ${muted}`}>{legendHigh}</span>
@@ -1313,6 +1317,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [timeInterval, setTimeInterval] = useState("15m");
   // Adjustable speed percentile card (0–100); empty clears the value display.
   const [speedPercentileRank, setSpeedPercentileRank] = useState("85");
+  const bumpSpeedPercentile = (delta) => {
+    const current = speedPercentileRank === "" ? 0 : Number(speedPercentileRank);
+    const base = Number.isFinite(current) ? current : 0;
+    setSpeedPercentileRank(String(Math.max(0, Math.min(100, base + delta))));
+  };
   // Issue Breakdown rows with details expand into a File-Results-style drop-down.
   const [expandedIssues, setExpandedIssues] = useState(() => new Set());
   // Statistics-per-Day cross-highlight: hovering a period/peak block in the
@@ -3546,7 +3555,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   function renderDirectionVisibilityControls() {
     if (movements.length < 2) return null;
     return (
-      <div className="flex flex-wrap items-center gap-1.5 mb-3">
+      <div className="flex flex-wrap items-center gap-1.5 mb-3 shrink-0">
         <button
           type="button"
           onClick={() => setShowAllVolume((v) => !v)}
@@ -3630,7 +3639,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   ) : (
                     <>
                       <span className={d ? "text-slate-400" : "text-slate-500"}>
-                        local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                        {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
                       </span>
                       <span className="ml-auto font-semibold" style={{ color: eventColor }}>
                         {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
@@ -4075,8 +4084,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               }
               d={d}
               labelAside={(
-                <label className={`inline-flex items-center gap-1 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`} title="Choose percentile 0–100">
+                <div className={`inline-flex items-center gap-0.5 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`} title="Choose percentile 0–100">
                   <span className="sr-only">Percentile rank</span>
+                  <button
+                    type="button"
+                    aria-label="Decrease percentile"
+                    disabled={speedPercentileRank === "" || Number(speedPercentileRank) <= 0}
+                    onClick={() => bumpSpeedPercentile(-1)}
+                    className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
+                      d
+                        ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    −
+                  </button>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -4093,13 +4115,26 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       if (!Number.isFinite(n) || n > 100) return;
                       setSpeedPercentileRank(String(n));
                     }}
-                    className={`w-12 rounded-md border px-1.5 py-0.5 text-[11px] font-bold tabular-nums outline-none ${
+                    className={`w-10 rounded-md border px-1 py-0.5 text-center text-[11px] font-bold tabular-nums outline-none ${
                       d
                         ? "bg-slate-900/60 border-slate-600 text-slate-100"
                         : "bg-white border-slate-300 text-slate-800"
                     }`}
                   />
-                </label>
+                  <button
+                    type="button"
+                    aria-label="Increase percentile"
+                    disabled={Number(speedPercentileRank) >= 100}
+                    onClick={() => bumpSpeedPercentile(1)}
+                    className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
+                      d
+                        ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    +
+                  </button>
+                </div>
               )}
             />
             <StatCard label="Date Range" value={stats.dateRange} d={d} />
@@ -4158,12 +4193,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {overviewTab === "volume" && (
                 <>
                 <div className={overviewLayout === "vertical"
-                  ? "grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-4 items-start"
+                  ? "grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-4 items-stretch"
                   : "flex flex-col gap-4"
                 }>
               {/* Time Series with Anomaly Detection */}
-              <div className={`${card} p-4 min-w-0`}>
-                <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+              <div className={`${card} p-4 min-w-0 ${overviewLayout === "vertical" ? "h-[min(720px,75vh)] flex flex-col" : ""}`}>
+                <div className="flex items-center justify-between mb-3 flex-wrap gap-2 shrink-0">
                   <p className={secTitle}>Volume Over Time</p>
                   <div className="flex items-center gap-2 flex-wrap">
                     {volumeMissingCount > 0 && (
@@ -4186,14 +4221,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {(() => {
                   const volumeVertical = overviewLayout === "vertical";
                   const volumePoints = volumeChart.data?.length || 0;
-                  // Space rows so category ticks stay readable; thin dense series with tick interval.
-                  const volumeRowPx = volumePoints <= 40 ? 24 : volumePoints <= 96 ? 18 : 15;
+                  // Keep 15m / 1h / custom intervals at the same time density (~24px per hour).
+                  const volumeRowPx = Math.max(6, Math.min(28, (24 * intervalMinutes) / 60));
                   const volumeHeight = volumeVertical
-                    ? Math.max(420, volumePoints * volumeRowPx)
+                    ? Math.max(420, Math.round(volumePoints * volumeRowPx))
                     : 270;
-                  const volumeScrollMax = "max-h-[min(720px,70vh)]";
-                  const volumeTickInterval = volumeVertical && volumePoints > 36
-                    ? Math.max(0, Math.ceil(volumePoints / 36) - 1)
+                  const volumeTickInterval = volumeVertical
+                    ? Math.max(0, Math.round(120 / Math.max(intervalMinutes, 1)) - 1)
                     : 0;
                   const volumeTooltip = (props) => {
                     if (!props.active || !props.payload?.length) return null;
@@ -4218,7 +4252,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   };
                   return (
                 <div className={volumeVertical
-                  ? `w-full ${volumeScrollMax} overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
+                  ? `w-full min-h-0 flex-1 overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
                   : "w-full overflow-hidden"
                 }>
                 <ResponsiveContainer key={volumeVertical ? "vol-vertical" : "vol-horizontal"} width="100%" height={volumeHeight}>
@@ -4261,14 +4295,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <YAxis
                           type="category"
                           dataKey="label"
-                          width={96}
-                          tickMargin={4}
+                          width={124}
+                          tickMargin={2}
                           padding={{ top: 0, bottom: 0 }}
-                          tick={{ fill: axisColor, fontSize: 10, fontWeight: 600 }}
                           tickLine={false}
                           axisLine={false}
                           interval={volumeTickInterval}
                           minTickGap={12}
+                          tick={(props) => {
+                            const { x, y, payload } = props;
+                            return (
+                              <text
+                                x={x}
+                                y={y}
+                                dy={3}
+                                textAnchor="end"
+                                fill={axisColor}
+                                fontSize={10}
+                                fontWeight={600}
+                                style={{ whiteSpace: "nowrap" }}
+                              >
+                                {payload?.value}
+                              </text>
+                            );
+                          }}
                         />
                       </>
                     ) : (
@@ -4394,26 +4444,45 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Heatmap */}
-              <div className="min-w-0">
+              <div className={overviewLayout === "vertical" ? "min-w-0 h-[min(720px,75vh)]" : "min-w-0"}>
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
-                layout={overviewLayout}
+                layout="horizontal"
                 fillWidth={overviewLayout === "vertical"}
-                verticalMaxHeightClass={overviewLayout === "vertical" ? "max-h-[min(720px,70vh)]" : undefined}
+                fillHeight={overviewLayout === "vertical"}
+                stickyHeader={overviewLayout === "vertical"}
                 title="Traffic Pattern — Hour × Day of Week"
-                rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
+                rowLabelWidthClass={overviewLayout === "vertical" ? "w-20" : (timeMode === "raw" ? "w-16" : "w-9")}
                 cellWidthClass="w-8"
                 cellHeightClass="h-7"
                 cellTextClass="text-[10px]"
                 rowIntrinsicHeight={28}
-                legendPadClass={timeMode === "raw" ? "pl-16" : "pl-9"}
-                headerWrapClass={timeMode === "raw" ? "w-8 h-24 relative text-[10px] font-semibold" : "w-8 text-center text-[11px] font-semibold"}
-                renderHeaderLabel={(col) => timeMode === "raw"
-                  ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
-                  : (col.slot % 3 === 0 ? col.label : "")}
-                columns={volumeColMeta}
-                rows={volumeRowMeta}
-                getCell={getVolumeCell}
+                legendPadClass={overviewLayout === "vertical" ? "pl-20" : (timeMode === "raw" ? "pl-16" : "pl-9")}
+                headerWrapClass={overviewLayout === "vertical"
+                  ? "h-11 flex flex-col items-center justify-end leading-tight text-[10px] font-semibold whitespace-nowrap"
+                  : (timeMode === "raw" ? "w-8 h-14 relative text-[10px] font-semibold" : "w-8 text-center text-[11px] font-semibold")}
+                renderHeaderLabel={(col) => {
+                  if (overviewLayout === "vertical") {
+                    const parts = String(col.label || "").split(/\s+/).filter(Boolean);
+                    if (parts.length >= 2) {
+                      return (
+                        <>
+                          <span>{parts[0]}</span>
+                          <span className="font-medium opacity-85">{parts.slice(1).join(" ")}</span>
+                        </>
+                      );
+                    }
+                    return col.label;
+                  }
+                  return timeMode === "raw"
+                    ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
+                    : (col.slot % 3 === 0 ? col.label : "");
+                }}
+                columns={overviewLayout === "vertical" ? volumeRowMeta : volumeColMeta}
+                rows={overviewLayout === "vertical" ? volumeColMeta : volumeRowMeta}
+                getCell={overviewLayout === "vertical"
+                  ? (r, c) => getVolumeCell(c, r)
+                  : getVolumeCell}
                 legendLow="Low"
                 legendHigh={`High (${heatmap.max.toLocaleString()})`}
                 hasMissing={heatmap.hasMissing}
@@ -4433,22 +4502,39 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <InteractiveHeatmap
                     d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                     sync={classHeatmapSync}
-                    layout={overviewLayout}
+                    layout="horizontal"
                     fillWidth={overviewLayout === "vertical"}
+                    scrollClass={overviewLayout === "vertical" ? "max-h-[min(760px,72vh)] overflow-y-auto" : undefined}
+                    stickyHeader={overviewLayout === "vertical"}
                     title="Class Traffic Pattern"
-                    rowLabelWidthClass="w-10"
+                    rowLabelWidthClass={overviewLayout === "vertical" ? "w-20" : "w-10"}
                     cellWidthClass="w-5"
                     cellHeightClass="h-7"
                     cellTextClass="text-[8px]"
                     rowIntrinsicHeight={28}
-                    legendPadClass="pl-10"
-                    headerWrapClass="w-5 h-20 relative text-[9px] font-semibold"
-                    renderHeaderLabel={(col) => (
-                      <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
-                    )}
-                    columns={classColMeta}
-                    rows={classRowMeta}
-                    getCell={getClassCountCell}
+                    legendPadClass={overviewLayout === "vertical" ? "pl-20" : "pl-10"}
+                    headerWrapClass={overviewLayout === "vertical"
+                      ? "h-11 flex flex-col items-center justify-end leading-tight text-[9px] font-semibold"
+                      : "w-8 h-14 relative text-[9px] font-semibold"}
+                    renderHeaderLabel={(col) => {
+                      if (overviewLayout === "vertical") {
+                        const num = parseInt(String(col.label || "").replace(/^FHWA/i, ""), 10);
+                        return Number.isFinite(num) ? (
+                          <>
+                            <span>FHWA</span>
+                            <span className="font-medium opacity-85">{num}</span>
+                          </>
+                        ) : col.label;
+                      }
+                      return (
+                        <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
+                      );
+                    }}
+                    columns={overviewLayout === "vertical" ? classRowMeta : classColMeta}
+                    rows={overviewLayout === "vertical" ? classColMeta : classRowMeta}
+                    getCell={overviewLayout === "vertical"
+                      ? (r, c) => getClassCountCell(c, r)
+                      : getClassCountCell}
                     legendLow="Low"
                     legendHigh={`High (${classHeatmap.max.toLocaleString()})`}
                     hasMissing={classHeatmap.hasMissing}
@@ -4457,22 +4543,39 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <InteractiveHeatmap
                     d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                     sync={classHeatmapSync}
-                    layout={overviewLayout}
+                    layout="horizontal"
                     fillWidth={overviewLayout === "vertical"}
+                    scrollClass={overviewLayout === "vertical" ? "max-h-[min(760px,72vh)] overflow-y-auto" : undefined}
+                    stickyHeader={overviewLayout === "vertical"}
                     title="Class Traffic Pattern Percentage"
-                    rowLabelWidthClass="w-10"
+                    rowLabelWidthClass={overviewLayout === "vertical" ? "w-20" : "w-10"}
                     cellWidthClass="w-5"
                     cellHeightClass="h-7"
                     cellTextClass="text-[8px]"
                     rowIntrinsicHeight={28}
-                    legendPadClass="pl-10"
-                    headerWrapClass="w-5 h-20 relative text-[9px] font-semibold"
-                    renderHeaderLabel={(col) => (
-                      <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
-                    )}
-                    columns={classShareColMeta}
-                    rows={classShareRowMeta}
-                    getCell={getClassShareCell}
+                    legendPadClass={overviewLayout === "vertical" ? "pl-20" : "pl-10"}
+                    headerWrapClass={overviewLayout === "vertical"
+                      ? "h-11 flex flex-col items-center justify-end leading-tight text-[9px] font-semibold"
+                      : "w-8 h-14 relative text-[9px] font-semibold"}
+                    renderHeaderLabel={(col) => {
+                      if (overviewLayout === "vertical") {
+                        const num = parseInt(String(col.label || "").replace(/^FHWA/i, ""), 10);
+                        return Number.isFinite(num) ? (
+                          <>
+                            <span>FHWA</span>
+                            <span className="font-medium opacity-85">{num}</span>
+                          </>
+                        ) : col.label;
+                      }
+                      return (
+                        <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
+                      );
+                    }}
+                    columns={overviewLayout === "vertical" ? classShareRowMeta : classShareColMeta}
+                    rows={overviewLayout === "vertical" ? classShareColMeta : classShareRowMeta}
+                    getCell={overviewLayout === "vertical"
+                      ? (r, c) => getClassShareCell(c, r)
+                      : getClassShareCell}
                     legendLow="0%"
                     legendHigh="100% of interval"
                     hasMissing={classShareHeatmap.hasMissing}

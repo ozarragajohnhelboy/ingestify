@@ -44,10 +44,12 @@ describe("btAnalyticsTabs", () => {
   });
 
   it("builds File Results + Analytics top-level tabs", () => {
-    expect(buildBtResultTabs({ showAnalytics: false }).map((t) => t.id)).toEqual(["results"]);
+    expect(buildBtResultTabs({ showAnalytics: false }).map((t) => t.id)).toEqual(["results", "analytics"]);
+    expect(buildBtResultTabs({ showAnalytics: false })[1].disabled).toBe(true);
     expect(buildBtResultTabs({ showAnalytics: true }).map((t) => t.label)).toEqual([
       "File Results",
       "Analytics",
     ]);
+    expect(buildBtResultTabs({ showAnalytics: true })[1].disabled).toBe(false);
   });
 });

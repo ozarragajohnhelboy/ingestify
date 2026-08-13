@@ -141,6 +141,33 @@ describe("analyticsDateFilter", () => {
     expect(filterBtIntervalsByAnalyticsFilters(["bad-label"], "all", [5])).toEqual([]);
   });
 
+  it("skips invalid speed samples and empty row collections", () => {
+    expect(availableDatesFromBtIntervals(null)).toEqual([]);
+    expect(availableDatesFromRows(null)).toEqual([]);
+    expect(availableDatesFromRows([{ interval_start: "not-a-date" }])).toEqual([]);
+    expect(filterRowsByDateFilter(null, "all")).toEqual([]);
+    expect(filterBtIntervalsByDate(null, "all")).toEqual([]);
+    expect(btIntervalDateKey("03/15/2024")).toBeNull();
+    expect(btIntervalDateKey("03-15-2024 07:00")).toBeNull();
+    expect(weekdayFromIso(null)).toBeNull();
+    expect(weekdayFromBtLabel("bad")).toBeNull();
+    expect(availableWeekdaysFromDateKeys(null).size).toBe(0);
+    expect(formatAnalyticsDateLabel("")).toBe("All dates");
+    expect(formatSpeedStat(Number.NaN)).toBe("—");
+    expect(formatSpeedStat(10)).toBe("10");
+
+    const stats = computeSpeedPercentilesFromRows([
+      { speed_value: "fast", count_value: 4 },
+      { speed_value: 20, count_value: 0 },
+      { speed_value: 40, count_value: 2 },
+    ]);
+    expect(stats.sampleSize).toBe(2);
+    expect(stats.valueAt("50")).toBe(40);
+    expect(stats.valueAt(Number.NaN)).toBeNull();
+    expect(filterRowsByAnalyticsFilters(null, "all")).toEqual([]);
+    expect(filterBtIntervalsByAnalyticsFilters(null, "all")).toEqual([]);
+  });
+
   it("does not clear day-of-week selection when no dates are known yet", () => {
     const allDays = [0, 1, 2, 3, 4, 5, 6];
     expect(pruneSelectedWeekdays(allDays, new Set())).toBe(allDays);

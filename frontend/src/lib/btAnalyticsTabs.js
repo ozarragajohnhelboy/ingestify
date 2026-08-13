@@ -40,7 +40,8 @@ export function defaultBtAnalyticsVisualTab({ dataVisualEnabled = true } = {}) {
 
 /** Top-level BT post-upload tabs (File Results + Analytics). */
 export function buildBtResultTabs({ showAnalytics = false } = {}) {
-  const tabs = [{ id: "results", label: "File Results" }];
-  if (showAnalytics) tabs.push({ id: "analytics", label: "Analytics" });
-  return tabs;
+  return [
+    { id: "results", label: "File Results" },
+    { id: "analytics", label: "Analytics", disabled: !showAnalytics },
+  ];
 }

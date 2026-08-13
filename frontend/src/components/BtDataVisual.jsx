@@ -1341,16 +1341,18 @@ export function BtDataVisualPanel({
               {dbValidationLoading ? "Checking…" : "Recheck"}
             </button>
           )}
-          <button
-            onClick={onClose}
-            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-              d
-                ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
-                : "border-slate-300 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            Close
-          </button>
+          {typeof onClose === "function" ? (
+            <button
+              onClick={onClose}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                d
+                  ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/60"
+                  : "border-slate-300 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Close
+            </button>
+          ) : null}
         </div>
       </div>
 

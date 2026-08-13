@@ -1355,6 +1355,38 @@ export function useBtUpload(shell = {}) {
     folderInputRef.current?.click();
   };
 
+  const clearBtQueue = () => {
+    if (loading) return;
+    csvValidationGen.current += 1;
+    setFileItems([]);
+    setFolderLabel("");
+    setClientHint("");
+    setBannerAlert(null);
+    setCsvValidationOk(true);
+    setCsvValidating(false);
+    setPostUploadMinimalUi(false);
+    setRetryQueue([]);
+  };
+
+  const removeBtQueueItem = (relativePath) => {
+    if (loading) return;
+    const key = String(relativePath || "");
+    const next = fileItems.filter((item) => String(item.relativePath || "") !== key);
+    if (next.length === fileItems.length) return;
+    csvValidationGen.current += 1;
+    if (!next.length) {
+      clearBtQueue();
+      return;
+    }
+    const label =
+      filePickMode === "files"
+        ? next.length === 1
+          ? getBaseName(next[0].relativePath || next[0].file?.name || "")
+          : `${next.length} files selected`
+        : folderLabel;
+    applyPickedItems(next, label);
+  };
+
   const onClearSelection = () => {
     setFolderLabel("");
     setProjectId("");
@@ -2502,6 +2534,8 @@ export function useBtUpload(shell = {}) {
     onFolderDrop,
     onFilesDrop,
     onClearSelection,
+    removeBtQueueItem,
+    clearBtQueue,
     folderSummary,
     generatedPlan,
     generatedPlanReady,

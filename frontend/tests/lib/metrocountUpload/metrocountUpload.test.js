@@ -57,6 +57,10 @@ describe("isTwoTubeVolumeContent", () => {
     expect(isTwoTubeVolumeContent(["not a metrocount file"])).toBe(false);
     expect(isTwoTubeVolumeContent(undefined)).toBe(false);
     expect(isTwoTubeVolumeContent(["01 0000 081225"])).toBe(false);
+    expect(isTwoTubeVolumeContent([
+      "01 0000 102725 2400 102725 0060",
+      "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+    ])).toBe(true);
   });
 });
 
@@ -87,6 +91,7 @@ describe("movementFromMcFilename", () => {
     expect(movementFromMcFilename("00032333.PRN")).toBeNull();
     expect(movementFromMcFilename("")).toBeNull();
     expect(movementFromMcFilename("folder/notes.prn")).toBeNull();
+    expect(movementFromMcFilename("00032333 _.txt")).toBeNull();
   });
 });
 

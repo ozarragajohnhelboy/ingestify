@@ -22,6 +22,7 @@ import {
   isTrjIdInput,
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
+  getBaseName,
 } from "../lib/uploadClassification.js";
 import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
 import { DELIVERABLE_FILE_ACCEPT } from "../lib/deliverableExtensions.js";
@@ -33,6 +34,21 @@ import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountR
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
+
+function BackToUploadButton({ onClick, label = "Back to Upload" }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
+    >
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
+      </svg>
+      {label}
+    </button>
+  );
+}
 
 class McFileResultsErrorBoundary extends Component {
   constructor(props) {
@@ -64,6 +80,7 @@ export default function RawUploadWorkspace({
   u,
   fromHomeUpload,
   onReturnHome,
+  onReturnToTrjCloud,
   isUnifiedAnalyticsTab,
   mcResultTab,
   setMcResultTab,
@@ -77,6 +94,9 @@ export default function RawUploadWorkspace({
   uploadProgressPanel,
 }) {
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
+  const hideUploadFormAfterSuccess =
+    (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
+  const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
   const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length ?? 0;
   const trjSelectedFolderCount = u.trjSourcePrefixes?.length ?? 0;
   const canConfirmTrjFolderSelection = Boolean(u.canConfirmTrjFolderSelection);
@@ -93,7 +113,7 @@ export default function RawUploadWorkspace({
     <>
         <section
           className={`relative overflow-visible rounded-2xl border p-6 transition-all duration-200 ${u.theme.card} ${
-            u.isMetrocountUpload && u.postUploadMinimalUi ? "hidden" : ""
+            hideUploadFormAfterSuccess ? "hidden" : ""
           } ${
             SIDEBAR_NAV_RETAIN_PAGE_ENABLED && isUnifiedAnalyticsTab ? "hidden" : ""
           }`}
@@ -102,36 +122,6 @@ export default function RawUploadWorkspace({
             <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
           ) : null}
           {!isUnifiedAnalyticsTab ? (
-            <>
-          {u.showBtAnalyticsTab ? (
-            <div className="mb-4">
-              <SegmentedTabs
-                tabs={buildBtResultTabs({ showAnalytics: true })}
-                activeId={btResultTab}
-                onChange={onBtResultTabChange}
-                d={u.d}
-              />
-            </div>
-          ) : null}
-          {u.showBtAnalyticsTab && u.dataVisualOpen ? (
-            <BtDataVisualPanel
-              projectId={u.projectId}
-              destinationPrefix={u.destinationPrefix}
-              result={u.dataVisualResult}
-              loading={u.dataVisualLoading}
-              error={u.dataVisualError}
-              onClose={u.onCloseDataVisual}
-              onRecheck={u.onRefreshDataVisual}
-              dbValidationLoading={u.dbValidationLoading}
-              dbValidationResult={u.dbValidationResult}
-              dbValidationError={u.dbValidationError}
-              dbValidationIssueCount={u.dbValidationIssueCount}
-              onRecheckDbValidation={u.onRecheckDbValidation}
-              onEnsureDbValidation={u.ensureDbValidation}
-              theme={u.theme}
-              d={u.d}
-            />
-          ) : (
             <>
           <div className={`flex items-start justify-between gap-4 ${u.isTrjUpload ? "mb-3" : "mb-6"}`}>
             <div className="min-w-0">
@@ -160,21 +150,10 @@ export default function RawUploadWorkspace({
                 </p>
               ) : null}
             </div>
-            {fromHomeUpload ? (
-              <button
-                type="button"
-                onClick={onReturnHome}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
-                </svg>
-                Back to Upload
-              </button>
-            ) : null}
+            {fromHomeUpload ? <BackToUploadButton onClick={onReturnHome} /> : null}
           </div>
 
-          {!u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5">
+          {!hideUploadFormAfterSuccess ? <div className="space-y-5">
             {u.isTrjUpload && !u.trjLocalMode && (
               <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -494,7 +473,7 @@ export default function RawUploadWorkspace({
               )}
               {u.isBtUpload && u.destinationPrefix && u.destinationReady && (
                 <div className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${u.theme.success}`}>
-                  Destination ready:{" "}
+                  Cloud Destination ready:{" "}
                   <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
@@ -961,13 +940,43 @@ export default function RawUploadWorkspace({
 
             {u.isBtUpload && u.fileItems.length > 0 && (
               <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Selected</p>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                  {u.filePickMode === "files" ? "Selected" : "Selected folder"}
+                </p>
                 <p className={`mt-1 text-sm font-semibold ${u.theme.text}`}>
                   {u.folderLabel || u.folderSummary?.rootName || "Files"}
                 </p>
                 <p className={`text-xs ${u.theme.textSub}`}>
                   {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} queued for configuration
                 </p>
+                <div className="mt-3">
+                  <p className={`mb-2 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                    Files ({u.fileItems.length})
+                  </p>
+                  <ul className="space-y-1.5 max-h-56 overflow-y-auto">
+                    {u.fileItems.map((item, index) => {
+                      const fileName = getBaseName(item.relativePath || item.file?.name || "");
+                      const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
+                      const showPath = relativePath && relativePath !== fileName;
+                      return (
+                        <li
+                          key={relativePath || `${fileName}-${index}`}
+                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${u.theme.cardInner}`}
+                        >
+                          <span className={`text-xs tabular-nums w-6 ${u.theme.textMuted}`}>{index + 1}.</span>
+                          <div className="min-w-0 flex-1">
+                            <p className={`text-xs font-mono break-all ${u.theme.text}`}>{fileName}</p>
+                            {showPath ? (
+                              <p className={`mt-0.5 text-[10px] font-mono break-all ${u.theme.textMuted}`}>
+                                {relativePath}
+                              </p>
+                            ) : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               </div>
             )}
 
@@ -1848,22 +1857,15 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.postUploadMinimalUi && !u.isMetrocountUpload && (
-              <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
-                Use <strong className={u.theme.text}>Back to Upload</strong> to select another source.
-              </p>
-            )}
           </div> : null}
-            </>
-          )}
             </>
           ) : null}
         </section>
 
-        {!isUnifiedAnalyticsTab && !u.loading && u.result && !u.networkInterruptionActive && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (
+        {!isUnifiedAnalyticsTab && !u.loading && u.result && !u.networkInterruptionActive && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
-              {u.isMetrocountUpload ? (
+              {showRawPostUploadHeader ? (
                 <>
                   <div className="flex min-w-0 items-center gap-2">
                     <div className="h-2 w-2 shrink-0 rounded-full bg-blue-500" />
@@ -1871,22 +1873,16 @@ export default function RawUploadWorkspace({
                       {u.selectedUploadType.label}
                     </h2>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onReturnHome}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
-                  >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
-                    </svg>
-                    Back to Upload
-                  </button>
+                  <BackToUploadButton
+                    onClick={u.isTrjUpload ? (onReturnToTrjCloud || onReturnHome) : onReturnHome}
+                    label={u.isTrjUpload ? "Back to TRJ cloud upload" : "Back to Upload"}
+                  />
                 </>
               ) : (
                 <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
               )}
             </div>
-            {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
+            {!u.isBtUpload && !u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
               <p className={`text-xs leading-relaxed ${u.theme.textMuted}`}>
                 Your selection was <strong className={u.theme.text}>{u.folderSummary.totalFiles}</strong> file
                 {u.folderSummary.totalFiles === 1 ? "" : "s"}
@@ -1939,69 +1935,116 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.result?.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
-              <div className={`rounded-xl border p-4 ${u.theme.success}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
-                  {u.isMetrocountUpload ? "Saved successfully" : "Uploaded file types"}
-                </p>
-                <UploadedFilesByType
-                  groups={u.uploadedByExtension}
-                  pickedFolderLabel={u.folderLabel}
-                  theme={u.theme}
+            {u.isBtUpload ? (
+              <div className="space-y-3">
+                <SegmentedTabs
+                  tabs={buildBtResultTabs({ showAnalytics: u.showBtAnalyticsTab })}
+                  activeId={btResultTab}
+                  onChange={onBtResultTabChange}
                   d={u.d}
                 />
-              </div>
-            )}
-
-            {u.isTrjUpload && u.result?.ingest_summary && (
-              <div className={`rounded-xl border p-4 ${u.theme.success}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ DATABASE STATUS</p>
-                <p className={`text-sm ${u.theme.text}`}>{u.result.ingest_summary.message}</p>
-                <p className={`mt-2 text-sm ${u.theme.textSub}`}>
-                  {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) uploaded,{" "}
-                  {u.result.ingest_summary.trajectory_count || 0} trajectory row(s).
-                  {(u.result.ingest_summary.skipped_file_count || 0) > 0
-                    ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped.`
-                    : null}
-                </p>
-                {TRJ_INGEST_TIMINGS_ENABLED && u.result.ingest_summary.timings ? (
-                  <div className={`mt-3 grid gap-2 text-xs sm:grid-cols-4 ${u.theme.textSub}`}>
-                    <div>
-                      <span className="font-semibold uppercase tracking-wider">Elapsed</span>{" "}
-                      {formatDurationMs(u.result.ingest_summary.timings.wall_ms)}
-                    </div>
-                    <div>
-                      <span className="font-semibold uppercase tracking-wider">Read Work</span>{" "}
-                      {formatDurationMs(u.result.ingest_summary.timings.read_ms)}
-                    </div>
-                    <div>
-                      <span className="font-semibold uppercase tracking-wider">Parse Work</span>{" "}
-                      {formatDurationMs(u.result.ingest_summary.timings.parse_ms)}
-                    </div>
-                    <div>
-                      <span className="font-semibold uppercase tracking-wider">DB Work</span>{" "}
-                      {formatDurationMs(u.result.ingest_summary.timings.write_db_ms)}
-                    </div>
+                {btResultTab === "analytics" && u.showBtAnalyticsTab ? (
+                  <BtDataVisualPanel
+                    projectId={u.projectId}
+                    destinationPrefix={u.destinationPrefix}
+                    result={u.dataVisualResult}
+                    loading={u.dataVisualLoading}
+                    error={u.dataVisualError}
+                    onRecheck={u.onRefreshDataVisual}
+                    dbValidationLoading={u.dbValidationLoading}
+                    dbValidationResult={u.dbValidationResult}
+                    dbValidationError={u.dbValidationError}
+                    dbValidationIssueCount={u.dbValidationIssueCount}
+                    onRecheckDbValidation={u.onRecheckDbValidation}
+                    onEnsureDbValidation={u.ensureDbValidation}
+                    theme={u.theme}
+                    d={u.d}
+                  />
+                ) : (
+                  <div className="space-y-4">
+                    {u.result?.uploaded?.length > 0 ? (
+                      <div className={`rounded-xl border p-4 ${u.theme.success}`}>
+                        <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                          Uploaded file types
+                        </p>
+                        <UploadedFilesByType
+                          groups={u.uploadedByExtension}
+                          pickedFolderLabel={u.folderLabel}
+                          theme={u.theme}
+                          d={u.d}
+                        />
+                      </div>
+                    ) : null}
+                    {u.result?.skipped?.length > 0 ? (
+                      <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
+                        <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
+                        <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
+                          {u.result.skipped.map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {(u.result?.errorItems?.length ?? 0) > 0 ? (
+                      <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
+                        <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
+                        <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
+                          These files did not finish. You can try again without re-selecting the folder.
+                        </p>
+                        <ul className="space-y-3 max-h-64 overflow-y-auto">
+                          {u.result.errorItems.map((item, i) => (
+                            <li
+                              key={`${item.path}-${i}`}
+                              className={`rounded-lg border px-3 py-2.5 ${
+                                u.d ? "border-red-900/40 bg-[#0a1525]/40" : "border-red-200/80 bg-white/50"
+                              }`}
+                            >
+                              <p className={`font-mono text-[11px] break-all mb-1 ${u.theme.textMuted}`}>{item.path}</p>
+                              <p className={`text-sm leading-snug ${u.theme.text}`}>{item.summary}</p>
+                              {item.technical ? (
+                                <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                                  <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
+                                    Technical details (for support)
+                                  </summary>
+                                  <pre
+                                    className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${
+                                      u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
+                                    }`}
+                                  >
+                                    {item.technical}
+                                  </pre>
+                                </details>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                        {u.retryQueue.length > 0 ? (
+                          <button
+                            type="button"
+                            disabled={!u.canRetryFailed}
+                            onClick={u.onRetryFailed}
+                            className={`mt-4 inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
+                              u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                            }`}
+                          >
+                            {u.loading ? (
+                              <>
+                                <Spinner size={15} />
+                                Retrying…
+                              </>
+                            ) : (
+                              `Retry failed files (${u.retryQueue.length})`
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-                {(u.result.ingest_summary.skipped_objects || []).length > 0 ? (
-                  <details className={`mt-3 text-xs ${u.theme.textSub}`}>
-                    <summary className="cursor-pointer font-semibold hover:underline">
-                      Skipped / corrupted TRJ files ({u.result.ingest_summary.skipped_objects.length})
-                    </summary>
-                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono">
-                      {u.result.ingest_summary.skipped_objects.map((item, index) => (
-                        <li key={`${item}-${index}`} className="break-all">
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
+                )}
               </div>
-            )}
+            ) : null}
 
-            {u.isTrjUpload && u.showDbValidationTab ? (
+            {u.isTrjUpload ? (
               <div className="space-y-3">
                 <SegmentedTabs
                   tabs={[
@@ -2019,14 +2062,65 @@ export default function RawUploadWorkspace({
                 />
 
                 {trjResultTab === "results" || !showTrjAnalytics ? (
-                  <TrjDbValidationPanel
-                    result={u.dbValidationResult}
-                    loading={u.dbValidationLoading}
-                    error={u.dbValidationError}
-                    onRecheck={u.onRecheckDbValidation}
-                    theme={u.theme}
-                    d={u.d}
-                  />
+                  <div className="space-y-4">
+                    {u.result?.ingest_summary ? (
+                      <div className={`rounded-xl border p-4 ${u.theme.success}`}>
+                        <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ DATABASE STATUS</p>
+                        <p className={`text-sm ${u.theme.text}`}>{u.result.ingest_summary.message}</p>
+                        <p className={`mt-2 text-sm ${u.theme.textSub}`}>
+                          {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) uploaded,{" "}
+                          {u.result.ingest_summary.trajectory_count || 0} trajectory row(s).
+                          {(u.result.ingest_summary.skipped_file_count || 0) > 0
+                            ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped.`
+                            : null}
+                        </p>
+                        {TRJ_INGEST_TIMINGS_ENABLED && u.result.ingest_summary.timings ? (
+                          <div className={`mt-3 grid gap-2 text-xs sm:grid-cols-4 ${u.theme.textSub}`}>
+                            <div>
+                              <span className="font-semibold uppercase tracking-wider">Elapsed</span>{" "}
+                              {formatDurationMs(u.result.ingest_summary.timings.wall_ms)}
+                            </div>
+                            <div>
+                              <span className="font-semibold uppercase tracking-wider">Read Work</span>{" "}
+                              {formatDurationMs(u.result.ingest_summary.timings.read_ms)}
+                            </div>
+                            <div>
+                              <span className="font-semibold uppercase tracking-wider">Parse Work</span>{" "}
+                              {formatDurationMs(u.result.ingest_summary.timings.parse_ms)}
+                            </div>
+                            <div>
+                              <span className="font-semibold uppercase tracking-wider">DB Work</span>{" "}
+                              {formatDurationMs(u.result.ingest_summary.timings.write_db_ms)}
+                            </div>
+                          </div>
+                        ) : null}
+                        {(u.result.ingest_summary.skipped_objects || []).length > 0 ? (
+                          <details className={`mt-3 text-xs ${u.theme.textSub}`}>
+                            <summary className="cursor-pointer font-semibold hover:underline">
+                              Skipped / corrupted TRJ files ({u.result.ingest_summary.skipped_objects.length})
+                            </summary>
+                            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono">
+                              {u.result.ingest_summary.skipped_objects.map((item, index) => (
+                                <li key={`${item}-${index}`} className="break-all">
+                                  {item}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {u.showDbValidationTab ? (
+                      <TrjDbValidationPanel
+                        result={u.dbValidationResult}
+                        loading={u.dbValidationLoading}
+                        error={u.dbValidationError}
+                        onRecheck={u.onRecheckDbValidation}
+                        theme={u.theme}
+                        d={u.d}
+                      />
+                    ) : null}
+                  </div>
                 ) : u.dbAnalyticsLoading ? (
                   <div className={`rounded-xl border p-6 text-sm ${u.theme.cardInner} ${u.theme.textSub}`}>
                     Loading analytics data...
@@ -2337,7 +2431,7 @@ export default function RawUploadWorkspace({
               </McFileResultsErrorBoundary>
             )}
 
-            {!u.isTrjUpload && !u.isMetrocountUpload && u.result?.skipped?.length > 0 && (
+            {!u.isBtUpload && !u.isTrjUpload && !u.isMetrocountUpload && u.result?.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
@@ -2348,7 +2442,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {(u.result?.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
+            {(u.result?.errorItems?.length ?? 0) > 0 && !u.isBtUpload && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
                 <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
