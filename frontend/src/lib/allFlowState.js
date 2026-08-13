@@ -78,6 +78,8 @@ export function sanitizeGridArrow(arrow) {
     x,
     y,
     rotation: Number.isFinite(Number(arrow.rotation)) ? Number(arrow.rotation) : 0,
+    flipX: Boolean(arrow.flipX ?? arrow.flipped),
+    flipY: Boolean(arrow.flipY),
   };
 }
 

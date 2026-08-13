@@ -87,28 +87,29 @@ export function arrowTemplateSvgBody(type, size = 40) {
  * @param {"through"|"left"|"right"|"uturn"} type
  * @param {number} [size]
  */
-export function arrowTemplateAnimPath(type, size = 40) {
+export function arrowTemplateAnimPath(type, size = 40, overshoot = 0) {
   const s = Math.min(Math.max(Number(size) || 40, 20), 72);
+  const extra = Math.max(0, Number(overshoot) || 0);
   const hs = Math.max(4, s / 4);
   if (type === "through") {
-    return `M0,${s} L0,${-(s - hs)}`;
+    return `M0,${s + extra} L0,${-(s + extra)}`;
   }
   if (type === "right") {
     const arm = s * 0.85;
-    return `M0,${s} L0,${hs * 0.2} Q0,0 ${arm * 0.35},0 L${arm},0`;
+    return `M0,${s + extra} L0,${hs * 0.2} Q0,0 ${arm * 0.35},0 L${s + extra},0`;
   }
   if (type === "left") {
     const arm = s * 0.85;
-    return `M0,${s} L0,${hs * 0.2} Q0,0 -${arm * 0.35},0 L-${arm},0`;
+    return `M0,${s + extra} L0,${hs * 0.2} Q0,0 -${arm * 0.35},0 L-${s + extra},0`;
   }
   if (type === "uturn") {
     const w = Math.max(s * 0.34, 8);
-    const yBot = s * 0.88;
+    const yBot = s * 0.88 + extra;
     const yJoin = -s * 0.05;
-    const apex = yJoin - w * 1.25;
+    const apex = yJoin - w * 1.25 - extra * 0.35;
     return `M${-w},${yBot} L${-w},${yJoin} C${-w},${apex} ${w},${apex} ${w},${yJoin} L${w},${yBot}`;
   }
-  return `M0,${s} L0,${-(s - hs)}`;
+  return `M0,${s + extra} L0,${-(s + extra)}`;
 }
 
 /**
@@ -149,6 +150,39 @@ export function arrowLabelAnchors(template, box) {
     mid: { x: cx, y: b * 0.5 },
     tip: { x: cx, y: 8 },
   };
+}
+
+/**
+ * Chevrons that travel along the shaft, like a road chevron sign, to mark a
+ * selected arrow. Faint by design so the glyph and value chips stay readable.
+ * @returns {string} SVG inner markup (self-contained, no ids to collide)
+ */
+export function arrowFlowChevronsMarkup(type, {
+  color = "#f97316",
+  size = 40,
+  count = 3,
+  durSec = 1.5,
+  opacity = 0.5,
+} = {}) {
+  const s = Math.min(Math.max(Number(size) || 40, 20), 72);
+  const extra = s * 0.42;
+  const path = arrowTemplateAnimPath(type, s, extra);
+  const half = Math.max(4, s * 0.2);
+  const sw = Math.max(2, s / 9);
+  let out = "";
+  for (let i = 0; i < count; i += 1) {
+    // Negative begin starts each chevron mid-cycle so they stay evenly spaced.
+    const begin = -((durSec * i) / count).toFixed(3);
+    out +=
+      `<g opacity="${opacity}" pointer-events="none">` +
+      `<path d="M${-half * 0.55},${-half} L${half * 0.55},0 L${-half * 0.55},${half}"` +
+      ` fill="none" stroke="${color}" stroke-width="${sw}"` +
+      ` stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<animateMotion dur="${durSec}s" begin="${begin}s" repeatCount="indefinite"` +
+      ` rotate="auto" path="${path}"/>` +
+      `</g>`;
+  }
+  return out;
 }
 
 export function arrowTemplateSvgMarkup(type, { color, size = 40 } = {}) {
@@ -294,6 +328,20 @@ const LEFT_TURN_DEST = {
   east: "north",
 };
 
+/**
+ * Travel direction a movement ends up in: through keeps its direction, turns
+ * bend to the side. Used to reject movements that would exit a leg the
+ * intersection does not have (e.g. a right turn to south at a 3-leg).
+ */
+export function arrowDestinationApproach(template, approach) {
+  const dir = ARROW_APPROACHES.includes(approach) ? approach : null;
+  if (!dir) return null;
+  if (template === "right") return RIGHT_TURN_DEST[dir] || null;
+  if (template === "left") return LEFT_TURN_DEST[dir] || null;
+  if (template === "uturn") return OPPOSITE_APPROACH[dir] || null;
+  return dir;
+}
+
 function titleCaseDir(dir) {
   const s = String(dir || "");
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
@@ -436,6 +484,66 @@ export function approachFromBearing(bearingDeg) {
   return "west";
 }
 
+/**
+ * Which intersection leg an arrow sits on (SVG: +x east, +y south, center 200,200).
+ * Bottom of the map = northbound approach, right side = westbound, etc.
+ */
+export function approachFromScreenPosition(x, y, cx = 200, cy = 200, fallback = "north") {
+  const dx = Number(x) - cx;
+  const dy = Number(y) - cy;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return fallback;
+  if (Math.hypot(dx, dy) < 28) return ARROW_APPROACHES.includes(fallback) ? fallback : "north";
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? "west" : "east";
+  return dy >= 0 ? "north" : "south";
+}
+
+/** Snap rotations for Flip → Up / Right / Down / Left (glyph tip / U-loop). */
+export const FACE_ROTATION_DEG = {
+  "face-up": 0,
+  "face-right": 90,
+  "face-down": 180,
+  "face-left": 270,
+};
+
+/** Closest arrow center to a point, within maxDist (SVG units). */
+export function nearestArrowLayoutId(pt, layouts, maxDist) {
+  if (!pt || !layouts?.length) return null;
+  const maxD2 = maxDist * maxDist;
+  let best = null;
+  let bestD = maxD2;
+  for (const a of layouts) {
+    if (!a?.id || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+    const d = (pt.x - a.x) ** 2 + (pt.y - a.y) ** 2;
+    if (d <= bestD) {
+      bestD = d;
+      best = a.id;
+    }
+  }
+  return best;
+}
+
+/**
+ * Keep layout.approach + code aligned with facing and/or map position
+ * so the traffic-flow list (NT / SL / …) follows the glyph.
+ */
+export function syncLayoutDirection(layout, source = "rotation") {
+  if (!layout) return layout;
+  const rotation = (((Number(layout.rotation) || 0) % 360) + 360) % 360;
+  const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
+  const approach = source === "position"
+    ? approachFromScreenPosition(layout.x, layout.y, 200, 200, layout.approach)
+    : approachFromBearing(rotation);
+  const code = arrowMovementCode(template, approach);
+  if (
+    layout.approach === approach
+    && layout.code === code
+    && layout.rotation === rotation
+  ) {
+    return layout;
+  }
+  return { ...layout, rotation, approach, code };
+}
+
 export const ARROW_SIZE_MIN = 24;
 export const ARROW_SIZE_MAX = 72;
 export const ARROW_SIZE_STEP = 4;
@@ -518,7 +626,7 @@ const SLD_ARROW_RADIUS_M = 80;
  * snapped onto their road intersection so the schematic always lines up
  * cleanly (real-world lat/lng rarely forms a perfect grid on its own).
  */
-function computeSldGeometry({ pins: rawPins, focusPinId, width, height }) {
+export function computeSldGeometry({ pins: rawPins, focusPinId, width, height }) {
   const pins = (rawPins || []).filter(
     (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng),
   );

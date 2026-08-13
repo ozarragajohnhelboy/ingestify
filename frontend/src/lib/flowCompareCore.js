@@ -66,9 +66,10 @@ export const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 export const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
 
 export const PERIOD_DEFAULTS = {
-  AM: { from: 6 * 60, to: 9 * 60 },
-  NOON: { from: 11 * 60, to: 13 * 60 },
-  PM: { from: 16 * 60, to: 18 * 60 },
+  // Ideal windows; From/To still snap to times present in the CSV.
+  AM: { from: 0, to: 10 * 60 }, // 12:00 am – 10:00 am
+  NOON: { from: 10 * 60 + 15, to: 14 * 60 }, // 10:15 am – 2:00 pm
+  PM: { from: 14 * 60 + 15, to: 24 * 60 }, // 2:15 pm – 12:00 midnight
 };
 
 export const FLOW_COMPARE_PERIOD_OPTIONS = [
@@ -84,6 +85,27 @@ export function nearestAvailableTime(target, availableTimes) {
     (best, x) => (Math.abs(x - target) < Math.abs(best - target) ? x : best),
     availableTimes[0],
   );
+}
+
+/**
+ * Snap a period preset onto CSV interval labels.
+ * Prefers the earliest/latest slots that actually fall inside the ideal window;
+ * falls back to nearest overall times when the CSV has nothing in that band.
+ */
+export function snapPeriodToAvailableTimes(wantFrom, wantTo, availableTimes) {
+  if (!availableTimes?.length) {
+    return { from: wantFrom, to: wantTo };
+  }
+  const lo = Math.min(wantFrom, wantTo);
+  const hi = Math.max(wantFrom, wantTo);
+  const inWindow = availableTimes.filter((t) => t >= lo && t <= hi);
+  if (inWindow.length >= 1) {
+    return { from: inWindow[0], to: inWindow[inWindow.length - 1] };
+  }
+  const from = nearestAvailableTime(wantFrom, availableTimes);
+  let to = nearestAvailableTime(wantTo, availableTimes);
+  if (to < from) to = from;
+  return { from, to };
 }
 
 /** Period preset windows overlapped by a user From–To range (manual time pick). */
@@ -667,6 +689,27 @@ export function resolveFilesForPin(name, selectedTypes, files) {
         && fileMatchesPinName(file.file_name, token),
     );
     if (match) matches.push(match);
+  }
+  return matches;
+}
+
+/**
+ * Every BT file for a loc code, regardless of Flow Type checkbox.
+ * Used for intersection geometry (3-leg vs 4-leg) so a quiet bike-only
+ * approach does not collapse a real T-junction into a 1-leg stub.
+ */
+export function resolveAllFilesForPin(name, files) {
+  const token = String(name || "").trim();
+  if (!token) return [];
+  const seen = new Set();
+  const matches = [];
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    if (!fileMatchesPinName(file.file_name, token)) continue;
+    const key = String(file.file_name || "");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matches.push(file);
   }
   return matches;
 }

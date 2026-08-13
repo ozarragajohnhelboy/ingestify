@@ -17,12 +17,13 @@ import {
   locationLabel,
   mergeFlowFiles,
   minutesToHHMM,
-  nearestAvailableTime,
   newMapPinId,
   normalizeLocIndex,
   PERIOD_DEFAULTS,
   recyclePinCode,
+  resolveAllFilesForPin,
   resolveFilesForPin,
+  snapPeriodToAvailableTimes,
   takeNextPinCode,
   extractLocIndexesFromFiles,
   isPointInScopeRadius,
@@ -701,8 +702,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [pinGridArrowsById, setPinGridArrowsById] = useState({});
   /** Map rotation offset per pin for the grid panel. */
   const [gridHeadingOffsetByPinId, setGridHeadingOffsetByPinId] = useState({});
-  /** Imperative API from open View Grid Map (place / rotate / delete arrows). */
+  /** Imperative API from legs view (place / rotate / delete arrows). */
   const gridMapToolsRef = useRef(null);
+  /** Main canvas: Google "map" first (pin before legs), or "legs". */
+  const [viewMode, setViewMode] = useState("map");
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
@@ -1018,6 +1021,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         } else {
           setGridHeadingOffsetByPinId({});
         }
+        if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
+          setViewMode(hydrated.ui.view_mode);
+        }
         setHydratedFromDb(true);
         setLayoutReady(true);
         setSaveStatus("saved");
@@ -1047,8 +1053,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       return;
     }
     const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
-    setFromMin(nearestAvailableTime(want.from, availableTimes));
-    setToMin(nearestAvailableTime(want.to, availableTimes));
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
   }, [availableTimes]);
 
   // Initial time window only — do not clear skipApplyPinDataRef (hydrate may be in flight).
@@ -1056,8 +1063,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (!availableTimes.length || fromMin != null) return;
     setActivePeriods((prev) => (prev?.length ? prev : ["AM"]));
     const want = PERIOD_DEFAULTS.AM;
-    setFromMin(nearestAvailableTime(want.from, availableTimes));
-    setToMin(nearestAvailableTime(want.to, availableTimes));
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
   }, [availableTimes, fromMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
@@ -1269,6 +1277,19 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return map;
   }, [mapPins, labels, fileForPinName]);
 
+  // Geometry ignores the Flow Type checkboxes — union of every vehicle CSV for
+  // the loc code — so a quiet bike approach cannot collapse a real T-junction.
+  const pinGeometryFileMap = useMemo(() => {
+    const map = {};
+    mapPins.forEach((pin) => {
+      const code = String(labels[pin.id] || "").trim();
+      if (!code) return;
+      const file = mergeFlowFiles(resolveAllFilesForPin(code, files));
+      if (file) map[pin.id] = file;
+    });
+    return map;
+  }, [mapPins, labels, files]);
+
   const pinDisplayNames = useMemo(() => {
     const map = {};
     mapPins.forEach((pin) => {
@@ -1341,6 +1362,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           from_min: fromMin,
           to_min: toMin,
           active_periods: activePeriods,
+          view_mode: viewMode === "map" ? "map" : "legs",
           selected_pin_keys: selectedKeys
             .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
             .filter(Boolean),
@@ -1382,6 +1404,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     fromMin,
     toMin,
     activePeriods,
+    viewMode,
   ]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
@@ -1583,7 +1606,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         </div>
         <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 flex -translate-y-1/2 justify-center px-40 max-md:static max-md:z-auto max-md:translate-y-0 max-md:justify-start max-md:px-0 max-md:order-3 max-md:w-full">
           <div className="pointer-events-auto">
-            <BtFlowMapToolbar theme={theme} d={d} toolsApiRef={gridMapToolsRef} />
+            <BtFlowMapToolbar
+              theme={theme}
+              d={d}
+              toolsApiRef={gridMapToolsRef}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+            />
           </div>
         </div>
         <div className="relative z-[1] flex shrink-0 items-center gap-2">
@@ -1661,6 +1690,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             fillViewport={isPage}
             sidebarFilters={sidebarFilters}
             pinFileMap={pinFileMap}
+            pinGeometryFileMap={pinGeometryFileMap}
+            flowTypeSelected={selectedTypes.length > 0}
             fromMin={fromMin}
             toMin={toMin}
             pinGridArrowsById={pinGridArrowsById}
@@ -1668,6 +1699,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
             setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
             gridMapToolsRef={gridMapToolsRef}
+            viewMode={viewMode}
             skipAutoPinAll={hydratedFromDb}
             theme={theme}
             d={d}

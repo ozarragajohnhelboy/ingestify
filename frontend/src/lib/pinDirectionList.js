@@ -7,6 +7,7 @@ import {
   ARROW_APPROACHES,
   ARROW_TEMPLATE_META,
   ARROW_TEMPLATES,
+  arrowDestinationApproach,
   arrowEndpointSlots,
   arrowMovementCode,
   arrowTravelLabels,
@@ -15,6 +16,7 @@ import {
 import {
   expandFlowMovementAllowlist,
   fileMovementTotals,
+  intervalMinutes,
   movementInFlowAllowlist,
   startSlotValues,
 } from "./flowCompareCore.js";
@@ -144,6 +146,295 @@ export function buildGridMapArrowRow(template, approach, file, fromMin, toMin, i
 /** Templates auto-seeded on first View Traffic Flow open (U-turn is manual). */
 export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right"];
 
+const MOVEMENT_LEG_RE = /^([NSEW])(\d*)([LTRU])(\d*)$/i;
+/** Synchro 3-letter: NBL → N+L, EBT → E+T */
+const SYNCHRO_LEG_RE = /^([NSEW])B([LTRU])$/i;
+const LETTER_TO_APPROACH = { N: "north", S: "south", E: "east", W: "west" };
+const APPROACH_ORDER = ["north", "south", "east", "west"];
+
+function parseMovementLeg(raw) {
+  const mv = String(raw || "").trim().toUpperCase();
+  if (!mv) return null;
+  let m = MOVEMENT_LEG_RE.exec(mv);
+  if (m) {
+    const letter = m[1].toUpperCase();
+    const extra = m[2] || "";
+    const approach = LETTER_TO_APPROACH[letter];
+    if (!approach) return null;
+    return { id: `${letter}${extra}`, approach, letter, extra, movement: mv };
+  }
+  m = SYNCHRO_LEG_RE.exec(mv);
+  if (m) {
+    const letter = m[1].toUpperCase();
+    const approach = LETTER_TO_APPROACH[letter];
+    if (!approach) return null;
+    return { id: letter, approach, letter, extra: "", movement: mv };
+  }
+  return null;
+}
+
+/**
+ * Derive intersection legs from CSV movement columns.
+ * "NL" → { id: "N", approach: "north", letter: "N", extra: "" }
+ * "E2L2" → { id: "E2", approach: "east", letter: "E", extra: "2" }
+ * "NBL" (Synchro) → { id: "N", approach: "north", … }
+ */
+export function legsFromFileMovements(file) {
+  const present = [...(file?.movements || [])]
+    .map((m) => String(m || "").trim().toUpperCase())
+    .filter(Boolean);
+  if (!present.length) return [];
+
+  const byId = new Map();
+  for (const mv of present) {
+    const parsed = parseMovementLeg(mv);
+    if (!parsed) continue;
+    if (!byId.has(parsed.id)) {
+      byId.set(parsed.id, {
+        id: parsed.id,
+        approach: parsed.approach,
+        letter: parsed.letter,
+        extra: parsed.extra,
+      });
+    }
+  }
+
+  const legs = [...byId.values()];
+  legs.sort((a, b) => {
+    const ai = APPROACH_ORDER.indexOf(a.approach);
+    const bi = APPROACH_ORDER.indexOf(b.approach);
+    if (ai !== bi) return ai - bi;
+    const an = Number(a.extra) || 0;
+    const bn = Number(b.extra) || 0;
+    return an - bn;
+  });
+  return legs;
+}
+
+/**
+ * Approaches that actually carry traffic, read from the interval series.
+ *
+ * Manual-count CSVs template all four cardinals even at a T-junction, so the
+ * column list alone cannot tell 3-leg from 4-leg. A leg that does not exist
+ * stays 0 for every interval, while a real leg has at least one non-zero
+ * count somewhere. That "zero the whole time" signal is what we test here.
+ *
+ * @param {number|null} fromMin — window start; null scans every interval
+ * @param {number|null} toMin
+ * @returns {string[]} cardinal approach names, or [] when undecidable
+ */
+export function activeApproachesFromSeries(file, fromMin = null, toMin = null) {
+  const intervals = file?.intervals || [];
+  const series = file?.series || {};
+  if (!intervals.length) return [];
+
+  const inWindow = intervals.map((iv) => {
+    const mins = intervalMinutes(iv);
+    if (mins == null) return false;
+    if (fromMin != null && mins < fromMin) return false;
+    if (toMin != null && mins > toMin) return false;
+    return true;
+  });
+  if (!inWindow.some(Boolean)) return [];
+
+  const live = new Set();
+  for (const mv of file?.movements || []) {
+    const parsed = parseMovementLeg(mv);
+    if (!parsed || parsed.extra) continue;
+    if (live.has(parsed.approach)) continue;
+    const values = series[mv]?.values || [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      if (!inWindow[i]) continue;
+      const v = values[i];
+      if (v == null) continue;
+      if (Number(v) > 0) {
+        live.add(parsed.approach);
+        break;
+      }
+    }
+  }
+
+  if (!live.size) return [];
+  return APPROACH_ORDER.filter((a) => live.has(a));
+}
+
+/**
+ * Movement letters name the direction of travel — an "N" movement heads north,
+ * so those vehicles enter the box from the SOUTH leg. Use this to turn a
+ * travel direction into the physical side of the intersection it belongs to.
+ */
+export const APPROACH_OPPOSITE = {
+  north: "south",
+  south: "north",
+  east: "west",
+  west: "east",
+};
+
+/** Total volume per travel direction in the window (null when unknown). */
+export function approachVolumes(file, fromMin = null, toMin = null) {
+  const out = { north: null, south: null, east: null, west: null };
+  if (!file || fromMin == null || toMin == null) return out;
+  const totals = fileMovementTotals(file, fromMin, toMin);
+  for (const [key, val] of Object.entries(totals || {})) {
+    const parsed = parseMovementLeg(key);
+    if (!parsed || parsed.extra) continue;
+    if (val == null) continue;
+    const n = Number(val);
+    if (!Number.isFinite(n)) continue;
+    out[parsed.approach] = (out[parsed.approach] ?? 0) + n;
+  }
+  return out;
+}
+
+const TURN_ORDER = ["L", "T", "R", "U"];
+const APPROACH_BOUND_LABEL = {
+  north: "NB",
+  south: "SB",
+  east: "EB",
+  west: "WB",
+};
+
+/**
+ * Per-approach movement table for the Summary panel.
+ * @returns {{ approach: string, bound: string, turns: { code: string, turn: string, value: number|null }[] }[]}
+ */
+export function approachMovementSummary(file, fromMin = null, toMin = null) {
+  if (!file || fromMin == null || toMin == null) return [];
+  const totals = fileMovementTotals(file, fromMin, toMin);
+  const byApproach = new Map();
+
+  for (const [key, val] of Object.entries(totals || {})) {
+    const mv = String(key || "").trim().toUpperCase();
+    let letter = null;
+    let turn = null;
+    let m = MOVEMENT_LEG_RE.exec(mv);
+    if (m) {
+      letter = m[1].toUpperCase();
+      turn = (m[3] || "").toUpperCase();
+    } else {
+      m = SYNCHRO_LEG_RE.exec(mv);
+      if (m) {
+        letter = m[1].toUpperCase();
+        turn = (m[2] || "").toUpperCase();
+      }
+    }
+    if (!letter || !turn) continue;
+    const approach = LETTER_TO_APPROACH[letter];
+    if (!approach) continue;
+    if (!byApproach.has(approach)) byApproach.set(approach, new Map());
+    const turns = byApproach.get(approach);
+    const code = `${letter}${turn}`;
+    const n = val == null ? null : Number(val);
+    const prev = turns.get(code);
+    if (prev == null || prev.value == null) {
+      turns.set(code, { code, turn, value: Number.isFinite(n) ? n : null });
+    } else if (Number.isFinite(n)) {
+      turns.set(code, { code, turn, value: prev.value + n });
+    }
+  }
+
+  return APPROACH_ORDER
+    .filter((a) => byApproach.has(a))
+    .map((approach) => {
+      const turnsMap = byApproach.get(approach);
+      const turns = TURN_ORDER
+        .map((t) => {
+          const letter = { north: "N", south: "S", east: "E", west: "W" }[approach];
+          const code = `${letter}${t}`;
+          return turnsMap.get(code) || null;
+        })
+        .filter(Boolean);
+      // Include any extra turn codes not in L/T/R/U order
+      for (const row of turnsMap.values()) {
+        if (!turns.some((t) => t.code === row.code)) turns.push(row);
+      }
+      return {
+        approach,
+        bound: APPROACH_BOUND_LABEL[approach] || approach,
+        turns,
+      };
+    })
+    .filter((row) => row.turns.length > 0);
+}
+
+/**
+ * How far a road axis leans off the nearest cardinal, in (−45, 45].
+ * Corridor bearings fold onto a 90° axis, so a road at 115° reads as +25°.
+ */
+export function cardinalDeviationDeg(headingDeg) {
+  const h = (((Number(headingDeg) || 0) % 90) + 90) % 90;
+  return h > 45 ? h - 90 : h;
+}
+
+/** Numbered extra legs (E2, S2…) that carry traffic — same zero test. */
+export function activeExtraLegs(file, fromMin = null, toMin = null) {
+  const intervals = file?.intervals || [];
+  const series = file?.series || {};
+  if (!intervals.length) return [];
+
+  const inWindow = intervals.map((iv) => {
+    const mins = intervalMinutes(iv);
+    if (mins == null) return false;
+    if (fromMin != null && mins < fromMin) return false;
+    if (toMin != null && mins > toMin) return false;
+    return true;
+  });
+
+  const byId = new Map();
+  for (const mv of file?.movements || []) {
+    const parsed = parseMovementLeg(mv);
+    if (!parsed || !parsed.extra) continue;
+    if (byId.has(parsed.id)) continue;
+    const values = series[mv]?.values || [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      if (!inWindow[i]) continue;
+      const v = values[i];
+      if (v == null) continue;
+      if (Number(v) > 0) {
+        byId.set(parsed.id, {
+          id: parsed.id,
+          approach: parsed.approach,
+          letter: parsed.letter,
+          extra: parsed.extra,
+        });
+        break;
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Approaches (cardinal names) for a pin. Prefers legs that carry traffic in
+ * the selected window, then any traffic in the whole file, then the raw column
+ * list, then a geography guess.
+ */
+export function approachesForPin(
+  file,
+  pin,
+  neighborPins = [],
+  estimateFn,
+  fromMin = null,
+  toMin = null,
+) {
+  const inWindow = activeApproachesFromSeries(file, fromMin, toMin);
+  if (inWindow.length) return inWindow;
+
+  const wholeFile = activeApproachesFromSeries(file, null, null);
+  if (wholeFile.length) return wholeFile;
+
+  const fromFile = legsFromFileMovements(file)
+    .filter((leg) => !leg.extra)
+    .map((leg) => leg.approach);
+  if (fromFile.length) {
+    return APPROACH_ORDER.filter((a) => fromFile.includes(a));
+  }
+  if (typeof estimateFn === "function" && pin) {
+    return estimateFn(pin, neighborPins);
+  }
+  return [...APPROACH_ORDER];
+}
+
 /**
  * Auto-plot rows for View Grid Map: one entry per approach × turn that exists
  * in the pin’s CSV movements for the selected period.
@@ -164,10 +455,25 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
   const approaches = (opts.approaches || ARROW_APPROACHES).filter((a) => ARROW_APPROACHES.includes(a));
   if (!templates.length || !approaches.length) return [];
 
+  const requireVolume = opts.requireVolume !== false;
+  const travelSet = new Set(approaches);
+  /**
+   * A movement also needs the leg it exits through. The leg on the side a
+   * vehicle travels toward only exists when the opposite travel direction is
+   * counted too, so a 3-leg junction drops turns into the missing side.
+   */
+  const legExistsForDestination = (template, approach) => {
+    const dest = arrowDestinationApproach(template, approach);
+    if (!dest) return false;
+    return travelSet.has(APPROACH_OPPOSITE[dest] || dest);
+  };
+
   const rows = [];
 
   for (const approach of approaches) {
     for (const template of templates) {
+      if (!legExistsForDestination(template, approach)) continue;
+
       const movementKeys = movementsForArrow(template, approach);
       if (!movementKeys.length) continue;
       const allow = expandFlowMovementAllowlist(movementKeys);
@@ -175,8 +481,10 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
       if (!inFile) continue;
 
       const totals = fileMovementTotals(file, fromMin, toMin);
-      const { present: hasTotal } = sumMatchedMovements(totals, movementKeys);
+      const { present: hasTotal, value } = sumMatchedMovements(totals, movementKeys);
       if (!hasTotal) continue;
+      // A turn counted as zero for the whole window is not a real movement.
+      if (requireVolume && value === 0) continue;
 
       rows.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin));
     }

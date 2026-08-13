@@ -46,13 +46,18 @@ import {
   GRID_MAP_VIEW_PX,
   PIN_MAP_ZOOM,
   SVG_SIZE as GRID_SVG_SIZE,
-  ensureGridBounceStyles,
 } from "./BtFlowGridMapModal.jsx";
-import { ARROW_TEMPLATE_META, arrowTemplateSvgMarkup } from "../lib/flowArrowDraw.js";
+import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
+import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 import {
-  formatGridMapArrowRowLabel,
+  ARROW_TEMPLATE_META,
+  arrowFlowChevronsMarkup,
+  arrowTemplateSvgMarkup,
+  nearestArrowLayoutId,
+  syncLayoutDirection,
+} from "../lib/flowArrowDraw.js";
+import {
   formatPinDirectionRowLabel,
-  buildGridMapArrowRows,
   pinDirectionRowsForSlots,
 } from "../lib/pinDirectionList.js";
 import {
@@ -162,26 +167,26 @@ function highlightNumericValues(text, valueClassName) {
   });
 }
 
-/** Compact list: NT / NL / NR / … from file movements (fallback: through slot pairs). */
+/** Compact NB/SB/EB/WB movement table for the pin info box (no scroll list). */
 function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }) {
-  const rows = useMemo(() => {
-    if (file && fromMin != null && toMin != null) {
-      const fromFile = buildGridMapArrowRows(file, fromMin, toMin);
-      if (fromFile.length) {
-        return fromFile.map((row) => ({
-          key: row.id,
-          code: row.code,
-          label: formatGridMapArrowRowLabel(row),
-        }));
-      }
-    }
-    return pinDirectionRowsForSlots(visibleSlots).map((row) => ({
-      key: row.code,
-      code: row.code,
-      label: formatPinDirectionRowLabel(row, values),
-    }));
-  }, [file, fromMin, toMin, values, visibleSlots]);
+  if (file && fromMin != null && toMin != null) {
+    return (
+      <ApproachSummaryTable
+        file={file}
+        fromMin={fromMin}
+        toMin={toMin}
+        d={d}
+        compact
+      />
+    );
+  }
 
+  // Fallback when no file window: keep a tiny through-slot preview.
+  const rows = pinDirectionRowsForSlots(visibleSlots).map((row) => ({
+    key: row.code,
+    code: row.code,
+    label: formatPinDirectionRowLabel(row, values),
+  }));
   if (!rows.length) return null;
 
   const text = d ? "text-slate-200" : "text-slate-700";
@@ -189,7 +194,7 @@ function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }
   const valueColor = d ? "text-amber-300" : "text-amber-600";
 
   return (
-    <ul className={`max-h-48 space-y-1 overflow-y-auto overscroll-contain font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
+    <ul className={`space-y-1 font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
       {rows.map((row) => {
         const paren = row.label.indexOf(" (");
         const codeText = paren >= 0 ? row.label.slice(0, paren) : row.code;
@@ -283,7 +288,6 @@ function PinSVG({ fillColor, highlighted = false }) {
 
 /** Below this zoom the pin arrows would be unreadable specks, so they hide. */
 const PIN_ARROWS_MIN_ZOOM = 16;
-const EMPTY_ARROW_IDS = new Set();
 
 function clientToLocalSvg(svgEl, clientX, clientY) {
   const pt = svgEl.createSVGPoint();
@@ -314,10 +318,12 @@ function PinFlowArrows({
   onArrowsChange,
   onInteractionStart,
   onInteractionEnd,
+  interactive = true,
 }) {
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const [draft, setDraft] = useState(null);
+  const [hoveredId, setHoveredId] = useState(null);
   const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
 
   const list = useMemo(
@@ -327,10 +333,7 @@ function PinFlowArrows({
 
   const boxPx = GRID_MAP_VIEW_PX * (2 ** (zoom - PIN_MAP_ZOOM));
   const getOffset = useCallback(() => ({ x: -boxPx / 2, y: -boxPx / 2 }), [boxPx]);
-
-  useEffect(() => {
-    ensureGridBounceStyles();
-  }, []);
+  const hitR = 22;
 
   if (!list.length || zoom < PIN_ARROWS_MIN_ZOOM) return null;
 
@@ -341,20 +344,33 @@ function PinFlowArrows({
     }
   };
 
+  const pickNearest = (clientX, clientY) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const pt = clientToLocalSvg(svg, clientX, clientY);
+    if (!pt) return null;
+    const layouts = list.map((a) => {
+      const live = draft && draft.id === a.id ? draft : a;
+      return { id: a.id, x: live.x, y: live.y };
+    });
+    return nearestArrowLayoutId(pt, layouts, hitR * 1.2);
+  };
+
   const onPointerDown = (e, arrowId) => {
     if (e.button != null && e.button !== 0) return;
     e.preventDefault();
     stopMapClick(e);
     const svg = svgRef.current;
     if (!svg) return;
-    const arrow = list.find((a) => a.id === arrowId);
+    const id = pickNearest(e.clientX, e.clientY) || arrowId;
+    const arrow = list.find((a) => a.id === id);
     if (!arrow) return;
     const pt = clientToLocalSvg(svg, e.clientX, e.clientY);
     if (!pt) return;
     onInteractionStart?.();
-    const alreadySelected = selectedSet.has(arrowId);
+    const alreadySelected = selectedSet.has(id);
     dragRef.current = {
-      id: arrowId,
+      id,
       ox: pt.x - arrow.x,
       oy: pt.y - arrow.y,
       pointerId: e.pointerId,
@@ -364,7 +380,8 @@ function PinFlowArrows({
       moved: false,
       wasSelected: alreadySelected,
     };
-    if (!alreadySelected) onPickRow?.(arrowId);
+    setHoveredId(id);
+    if (!alreadySelected) onPickRow?.(id);
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
     const onMove = (ev) => {
@@ -399,7 +416,11 @@ function PinFlowArrows({
       if (drag.moved) {
         onArrowsChange?.(
           pin.id,
-          list.map((a) => (a.id === drag.id ? { ...a, x: drag.last.x, y: drag.last.y } : a)),
+          list.map((a) => (
+            a.id === drag.id
+              ? syncLayoutDirection({ ...a, x: drag.last.x, y: drag.last.y }, "position")
+              : a
+          )),
         );
       } else if (drag.wasSelected) {
         onPickRow?.(drag.id);
@@ -427,10 +448,14 @@ function PinFlowArrows({
           style={{ overflow: "visible", pointerEvents: "none" }}
           aria-hidden
         >
-          {list.map((a) => {
+          {([...list].sort((a, b) => {
+            const score = (id) => (id === hoveredId ? 2 : selectedSet.has(id) ? 1 : 0);
+            return score(a.id) - score(b.id);
+          })).map((a) => {
             const live = draft && draft.id === a.id ? draft : a;
             const selected = selectedSet.has(a.id);
             const bouncing = bounceId === a.id;
+            const hovered = hoveredId === a.id;
             const meta = ARROW_TEMPLATE_META[a.template] || ARROW_TEMPLATE_META.through;
             const color = selected || bouncing ? "#f59e0b" : meta.color;
             const mark = arrowTemplateSvgMarkup(a.template, {
@@ -441,16 +466,50 @@ function PinFlowArrows({
               <g
                 key={a.id}
                 transform={`translate(${live.x} ${live.y}) rotate(${a.rotation ?? 0})`}
-                style={{ pointerEvents: "auto", cursor: "grab", touchAction: "none" }}
-                onPointerDown={(e) => onPointerDown(e, a.id)}
-                onMouseDown={stopMapClick}
-                onMouseUp={stopMapClick}
-                onClick={stopMapClick}
+                style={{
+                  pointerEvents: interactive ? "auto" : "none",
+                  cursor: interactive ? "grab" : "default",
+                  touchAction: "none",
+                }}
+                onPointerDown={interactive ? (e) => onPointerDown(e, a.id) : undefined}
+                onPointerMove={
+                  interactive
+                    ? (e) => {
+                        if (dragRef.current) return;
+                        setHoveredId(pickNearest(e.clientX, e.clientY));
+                      }
+                    : undefined
+                }
+                onPointerLeave={
+                  interactive
+                    ? (e) => {
+                        if (dragRef.current) return;
+                        setHoveredId(pickNearest(e.clientX, e.clientY));
+                      }
+                    : undefined
+                }
+                onMouseDown={interactive ? stopMapClick : undefined}
+                onMouseUp={interactive ? stopMapClick : undefined}
+                onClick={interactive ? stopMapClick : undefined}
               >
-                <g className={bouncing ? "bt-grid-arrow-bounce" : undefined}>
-                  <circle r="30" fill="transparent" />
-                  <g dangerouslySetInnerHTML={{ __html: mark.body }} />
-                </g>
+                <circle r={hitR} fill="transparent" />
+                <g
+                  style={{
+                    pointerEvents: "none",
+                    filter: hovered
+                      ? "drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 3.5px #fff)"
+                      : undefined,
+                  }}
+                  dangerouslySetInnerHTML={{ __html: mark.body }}
+                />
+                {selected || bouncing ? (
+                  <g
+                    style={{ pointerEvents: "none" }}
+                    dangerouslySetInnerHTML={{
+                      __html: arrowFlowChevronsMarkup(a.template, { size: GRID_ARROW_SIZE }),
+                    }}
+                  />
+                ) : null}
               </g>
             );
           })}
@@ -1909,6 +1968,8 @@ function FlowCompareMapSidebar({
   onKmzFile,
   onKmzClear,
   canClearKmz = false,
+  /** When true, only Period / From-To / Flow Type filters are shown. */
+  legsMode = false,
 }) {
   const [showKmzPanel, setShowKmzPanel] = useState(false);
   const clearCls = d
@@ -1950,92 +2011,96 @@ function FlowCompareMapSidebar({
     >
       <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
-          <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={kmzToggle} />
+          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
           </section>
         ) : (
-          <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={kmzToggle} />
+          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
           </section>
         )}
 
-        <section className="flex flex-col gap-2.5">
-          <SectionHeader icon="◎" title="Map controls" />
-          {showKmzPanel ? (
-            <KmzExactPinsUpload
-              disabled={!projectLocations.length}
-              busy={kmzBusy}
-              status={kmzStatus}
-              onFile={onKmzFile}
-              onClear={onKmzClear}
-              canClear={canClearKmz}
-              theme={theme}
-              d={d}
-            />
-          ) : (
-            <>
-              <ProjectLocationSelect
-                projectId={projectId}
-                locations={projectLocations}
-                selectedKey={selectedLocationKey}
-                onSelect={onLocationSelect}
-                theme={theme}
-                d={d}
+        {!legsMode ? (
+          <section className="flex flex-col gap-2.5">
+            <SectionHeader icon="◎" title="Map controls" />
+            {showKmzPanel ? (
+              <KmzExactPinsUpload
                 disabled={!projectLocations.length}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onRequestClear}
-                  disabled={!canClear}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={onRequestUndo}
-                  disabled={!canUndo}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
-                  title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
-                >
-                  Undo
-                </button>
-              </div>
-
-              <ScopeRadiusAdjuster
-                radiusMeters={scopeRadiusMeters}
-                onChange={onScopeRadiusChange}
-                disabled={!scopeAvailable}
+                busy={kmzBusy}
+                status={kmzStatus}
+                onFile={onKmzFile}
+                onClear={onKmzClear}
+                canClear={canClearKmz}
                 theme={theme}
                 d={d}
               />
-            </>
-          )}
-        </section>
+            ) : (
+              <>
+                <ProjectLocationSelect
+                  projectId={projectId}
+                  locations={projectLocations}
+                  selectedKey={selectedLocationKey}
+                  onSelect={onLocationSelect}
+                  theme={theme}
+                  d={d}
+                  disabled={!projectLocations.length}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onRequestClear}
+                    disabled={!canClear}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRequestUndo}
+                    disabled={!canUndo}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+                    title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
+                  >
+                    Undo
+                  </button>
+                </div>
 
-        {locationsError ? (
+                <ScopeRadiusAdjuster
+                  radiusMeters={scopeRadiusMeters}
+                  onChange={onScopeRadiusChange}
+                  disabled={!scopeAvailable}
+                  theme={theme}
+                  d={d}
+                />
+              </>
+            )}
+          </section>
+        ) : null}
+
+        {locationsError && !legsMode ? (
           <p className={`text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
             {locationsError}
           </p>
         ) : null}
       </div>
 
-      <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
-        <SidebarContextPreview
-          pins={pins}
-          labels={labels}
-          pinDisplayNames={pinDisplayNames}
-          previewPinId={previewPinId}
-          onPreviewPinChange={onPreviewPinChange}
-          streetViewOpen={streetViewOpen}
-          streetViewPos={streetViewPos}
-          mapsReady={mapsReady}
-          theme={theme}
-          d={d}
-        />
-      </div>
+      {!legsMode ? (
+        <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
+          <SidebarContextPreview
+            pins={pins}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            previewPinId={previewPinId}
+            onPreviewPinChange={onPreviewPinChange}
+            streetViewOpen={streetViewOpen}
+            streetViewPos={streetViewPos}
+            mapsReady={mapsReady}
+            theme={theme}
+            d={d}
+          />
+        </div>
+      ) : null}
     </aside>
   );
 }
@@ -2070,6 +2135,8 @@ export default function BtFlowCompareMap({
   fillViewport = false,
   sidebarFilters = null,
   pinFileMap = {},
+  pinGeometryFileMap = {},
+  flowTypeSelected = true,
   fromMin = null,
   toMin = null,
   pinGridArrowsById = {},
@@ -2077,6 +2144,7 @@ export default function BtFlowCompareMap({
   gridHeadingOffsetByPinId = {},
   setGridHeadingOffsetByPinId,
   gridMapToolsRef = null,
+  viewMode = "legs",
   skipAutoPinAll = false,
   theme,
   d,
@@ -2092,6 +2160,8 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   /** Pin whose View Grid Map panel is open (right side). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
+  /** "trafficFlow" from main map; "exactMap" from legs view. */
+  const [gridModalMode, setGridModalMode] = useState("trafficFlow");
   const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
   const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
   const [bounceArrowId, setBounceArrowId] = useState(null);
@@ -3276,9 +3346,11 @@ export default function BtFlowCompareMap({
         onKmzFile={handleKmzFile}
         onKmzClear={requestKmzClear}
         canClearKmz={Boolean(kmzStatus)}
+        legsMode={viewMode !== "map"}
       />
       <div
         ref={mapContainerRef}
+        data-bt-flow-stage="1"
         className="relative min-h-0 min-w-0 flex-1"
         style={
           fillViewport
@@ -3286,7 +3358,8 @@ export default function BtFlowCompareMap({
             : { minHeight: MAP_MIN_HEIGHT_PX }
         }
       >
-        {!isLoaded ? (
+        {/* Keep GoogleMap mounted (invisible in legs mode) so tiles stay warm. */}
+        {viewMode === "map" && !isLoaded ? (
           <div className={`flex h-full flex-col items-center justify-center gap-3 ${theme.textSub}`}>
             <span
               className={`h-6 w-6 animate-spin rounded-full border-2 border-t-transparent ${
@@ -3296,8 +3369,13 @@ export default function BtFlowCompareMap({
             />
             <span className="text-sm font-medium">Loading map…</span>
           </div>
-        ) : (
-          <div className="absolute inset-0">
+        ) : isLoaded ? (
+          <div
+            className={`absolute inset-0 ${
+              viewMode === "map" ? "" : "invisible pointer-events-none"
+            }`}
+            aria-hidden={viewMode !== "map"}
+          >
           <GoogleMap
             mapContainerStyle={{ width: "100%", height: "100%" }}
             center={center}
@@ -3327,19 +3405,6 @@ export default function BtFlowCompareMap({
               const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
               return (
               <Fragment key={pin.id}>
-              <PinFlowArrows
-                pin={pin}
-                arrows={pinGridArrowsById?.[pin.id] || null}
-                zoom={zoom}
-                selectedIds={selectedArrowPinId === pin.id ? selectedArrowIds : null}
-                bounceId={selectedArrowPinId === pin.id ? bounceArrowId : null}
-                onPickRow={(arrowId) => onPickArrow(pin.id, arrowId)}
-                onArrowsChange={(pinId, list) => {
-                  setPinGridArrowsById?.((prev) => ({ ...prev, [pinId]: list }));
-                }}
-                onInteractionStart={handlePinInteractionStart}
-                onInteractionEnd={handlePinInteractionEnd}
-              />
               <PinMarker
                 pin={pin}
                 map={map}
@@ -3367,6 +3432,7 @@ export default function BtFlowCompareMap({
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
                 onViewGridMap={() => {
+                  setGridModalMode("trafficFlow");
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
@@ -3388,18 +3454,55 @@ export default function BtFlowCompareMap({
             })}
           </GoogleMap>
           </div>
-        )}
+        ) : null}
 
-        {pins.length > 0 ? (
+        {viewMode !== "map" ? (
+          <div className="absolute inset-0 z-10">
+            <BtFlowLegsView
+              pins={pins}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              pinFileMap={pinFileMap}
+              pinGeometryFileMap={pinGeometryFileMap}
+              flowTypeSelected={flowTypeSelected}
+              fromMin={fromMin}
+              toMin={toMin}
+              pinGridArrowsById={pinGridArrowsById}
+              setPinGridArrowsById={setPinGridArrowsById}
+              gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
+              setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+              selectedKeys={selectedKeys}
+              toggleNodeSelection={toggleNodeSelection}
+              toolsApiRef={gridMapToolsRef}
+              onOpenTrafficFlow={(pinId) => {
+                setGridModalMode("exactMap");
+                setGridModalPinId(pinId);
+                setOpenPinIds(new Set());
+              }}
+              onSelectedIdsChange={(next) => {
+                setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
+              }}
+              onBounceIdChange={setBounceArrowId}
+              onActivePinChange={(pinId) => {
+                selectedArrowPinIdRef.current = pinId;
+                setSelectedArrowPinId(pinId);
+              }}
+              theme={theme}
+              d={d}
+            />
+          </div>
+        ) : null}
+
+        {viewMode === "map" && pins.length > 0 ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
             <MapCompass />
             <MapLegend theme={theme} d={d} />
           </div>
-        ) : (
+        ) : viewMode === "map" ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20">
             <MapCompass />
           </div>
-        )}
+        ) : null}
 
         <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
@@ -3412,7 +3515,7 @@ export default function BtFlowCompareMap({
           />
         </div>
 
-        {streetViewOpen && streetViewCanPin ? (
+        {viewMode === "map" && streetViewOpen && streetViewCanPin ? (
           <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
             <button
               type="button"
@@ -3447,6 +3550,7 @@ export default function BtFlowCompareMap({
             pinLng={modalPin.lng}
             neighborPins={pins}
             file={pinFileMap?.[modalPin.id] || null}
+            geometryFile={pinGeometryFileMap?.[modalPin.id] || pinFileMap?.[modalPin.id] || null}
             fromMin={fromMin}
             toMin={toMin}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
@@ -3463,14 +3567,13 @@ export default function BtFlowCompareMap({
                 [modalPin.id]: Number(off) || 0,
               }));
             }}
-            toolsApiRef={gridMapToolsRef}
-            selectedIds={selectedArrowPinId === modalPin.id ? selectedArrowIds : EMPTY_ARROW_IDS}
+            arrowsEditable={false}
+            panelMode={gridModalMode}
             onSelectedIdsChange={(next) => {
               selectedArrowPinIdRef.current = modalPin.id;
               setSelectedArrowPinId(modalPin.id);
               setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
             }}
-            bounceId={selectedArrowPinId === modalPin.id ? bounceArrowId : null}
             onBounceIdChange={setBounceArrowId}
             theme={theme}
             d={d}
