@@ -116,12 +116,25 @@ export function BtFlowGridMapModal({
       seededForPinRef.current = null;
       return;
     }
-    // Always open north-up (same orientation as the main map).
-    setHeadingOffset(0);
-    onHeadingOffsetChange?.(0);
+    // Exact map: north-up. Traffic flow: follow corridor lean (or saved tilt).
+    let next = 0;
+    if (!exactMap) {
+      if (Number.isFinite(Number(savedHeadingOffset)) && Number(savedHeadingOffset) !== 0) {
+        next = Number(savedHeadingOffset);
+      } else if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
+        next = cardinalDeviationDeg(
+          estimateCorridorHeadingDeg(
+            { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
+            neighborPins,
+          ),
+        );
+      }
+    }
+    setHeadingOffset(next);
+    onHeadingOffsetChange?.(next);
     // Intentionally omit onHeadingOffsetChange from deps (inline parent callback).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, pinId]);
+  }, [open, pinId, exactMap]);
 
   const autoApproaches = useMemo(() => {
     if (!Number.isFinite(Number(pinLat)) || !Number.isFinite(Number(pinLng))) {
@@ -612,7 +625,13 @@ export function BtFlowGridMapModal({
                 d={false}
               />
               {Object.keys(layoutsById).length ? (
-                <div className="pointer-events-none absolute inset-0">
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    transform: `rotate(${cardinalDeviationDeg(headingOffset)}deg)`,
+                    transformOrigin: "center center",
+                  }}
+                >
                   <FlowArrowsCanvas
                     rows={rows}
                     layoutsById={layoutsById}

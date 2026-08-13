@@ -17,6 +17,7 @@ import {
 } from "../lib/pinDirectionList.js";
 import {
   estimateIntersectionApproaches,
+  estimateCorridorHeadingDeg,
   bearingDeg,
   haversineMeters,
   MAX_NEIGHBOR_DISTANCE_M,
@@ -204,9 +205,9 @@ function CorridorRoads({ geo, d }) {
 }
 
 /**
- * Always-on dashed links between geographically neighboring pins.
- * Endpoints sit on compass leg tips (e.g. E of A → W of B) from map bearing,
- * and move when pin lat/lng (or road tilt) changes — same source as close view.
+ * Dashed links between pins that are mutual nearest neighbors along a
+ * compass direction (matches corridor topology better than one-way nearest).
+ * Endpoints sit on rotated leg tips so lines follow the road tilt.
  */
 function NeighborLegConnectors({
   pins,
@@ -221,6 +222,16 @@ function NeighborLegConnectors({
     );
     if (list.length < 2) return [];
 
+    const CARDINALS = ["north", "south", "east", "west"];
+
+    const cardinalOf = (br) => {
+      const b = ((Number(br) % 360) + 360) % 360;
+      if (b >= 315 || b < 45) return "north";
+      if (b < 135) return "east";
+      if (b < 225) return "south";
+      return "west";
+    };
+
     const tipAt = (pinId, side) => {
       const center = positionsById[pinId];
       const tip = LEG_TIP[side];
@@ -234,7 +245,7 @@ function NeighborLegConnectors({
       };
     };
 
-    const CARDINALS = ["north", "south", "east", "west"];
+    // Nearest neighbor in each cardinal from every pin.
     const bestByPin = new Map();
     for (const a of list) {
       const best = { north: null, south: null, east: null, west: null };
@@ -242,13 +253,7 @@ function NeighborLegConnectors({
         if (a.id === b.id) continue;
         const dist = haversineMeters(a, b);
         if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
-        const card = (() => {
-          const br = bearingDeg(a, b);
-          if (br >= 315 || br < 45) return "north";
-          if (br < 135) return "east";
-          if (br < 225) return "south";
-          return "west";
-        })();
+        const card = cardinalOf(bearingDeg(a, b));
         if (!best[card] || dist < best[card].dist) {
           best[card] = { pin: b, dist };
         }
@@ -265,18 +270,18 @@ function NeighborLegConnectors({
         const hit = best[fromSide];
         if (!hit) continue;
         const b = hit.pin;
+        const toSide = cardinalOf(bearingDeg(b, a));
+        // Mutual: B must also see A as nearest in the return direction.
+        const back = bestByPin.get(b.id)?.[toSide];
+        if (!back || back.pin.id !== a.id) continue;
+
         const key = [a.id, b.id].sort().join("|");
         if (seen.has(key)) continue;
         seen.add(key);
-        const brBA = bearingDeg(b, a);
-        const toSide =
-          brBA >= 315 || brBA < 45
-            ? "north"
-            : brBA < 135
-              ? "east"
-              : brBA < 225
-                ? "south"
-                : "west";
+
+        // Prefer the physical tip that faces the partner (fromSide / toSide).
+        // Fall back to opposite if that tip is missing from the schematic —
+        // tipAt still has coordinates for all four compass sides.
         const p1 = tipAt(a.id, fromSide);
         const p2 = tipAt(b.id, toSide);
         if (!p1 || !p2) continue;
@@ -566,19 +571,28 @@ function LegNode({
           d={false}
         />
         {rows.length ? (
-          <FlowArrowsCanvas
-            rows={rows}
-            layoutsById={layoutsById}
-            selectedIds={active ? selectedIds : null}
-            bounceId={active ? bounceId : null}
-            onPickRow={handlePickRow}
-            onLayoutChange={handleLayoutChange}
-            showValues={false}
-            alwaysAnimate={active || focused}
-            editable={!disabled}
-            arrowSize={arrowSize}
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          />
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              // Match schematic road tilt so auto-plotted arrows follow the corridor.
+              transform: `rotate(${angleDeg}deg)`,
+              transformOrigin: "center center",
+            }}
+          >
+            <FlowArrowsCanvas
+              rows={rows}
+              layoutsById={layoutsById}
+              selectedIds={active ? selectedIds : null}
+              bounceId={active ? bounceId : null}
+              onPickRow={handlePickRow}
+              onLayoutChange={handleLayoutChange}
+              showValues={false}
+              alwaysAnimate={active || focused}
+              editable={!disabled}
+              arrowSize={arrowSize}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            />
+          </div>
         ) : null}
       </div>
 
@@ -964,6 +978,20 @@ export function BtFlowLegsView({
     setGridHeadingOffsetByPinId((prev) => ({ ...prev, [pinId]: next }));
   }, [setGridHeadingOffsetByPinId]);
 
+  /** Manual override when stored; otherwise lean of the corridor toward the nearest neighbor. */
+  const effectiveHeadingByPinId = useMemo(() => {
+    const out = {};
+    for (const pin of geoPins) {
+      const stored = gridHeadingOffsetByPinId?.[pin.id];
+      if (stored != null && Number.isFinite(Number(stored))) {
+        out[pin.id] = Number(stored);
+      } else {
+        out[pin.id] = estimateCorridorHeadingDeg(pin, geoPins);
+      }
+    }
+    return out;
+  }, [geoPins, gridHeadingOffsetByPinId]);
+
   useEffect(() => {
     if (!focusedPinId) return undefined;
     const onKey = (e) => {
@@ -1237,7 +1265,7 @@ export function BtFlowLegsView({
         <NeighborLegConnectors
           pins={geoPins}
           positionsById={positionsById}
-          headingByPinId={gridHeadingOffsetByPinId}
+          headingByPinId={effectiveHeadingByPinId}
           width={canvasSize.w}
           height={canvasSize.h}
         />
@@ -1272,7 +1300,7 @@ export function BtFlowLegsView({
               }}
               onPickRow={onPickRow}
               registerPinApi={registerPinApi}
-              headingOffsetDeg={Number(gridHeadingOffsetByPinId?.[pin.id]) || 0}
+              headingOffsetDeg={Number(effectiveHeadingByPinId[pin.id]) || 0}
               onSetHeading={(deg) => setHeading(pin.id, deg)}
               arrowSize={arrowSize}
               summaryOpen={summaryPinId === pin.id}
