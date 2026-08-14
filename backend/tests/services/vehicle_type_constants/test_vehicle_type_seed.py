@@ -5,19 +5,68 @@ from app.services.vehicle_type_constants import (
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema
 
 
-class _Result:
-    def scalar(self):
+class _Nested:
+    def commit(self):
+        return None
+
+    def rollback(self):
         return None
 
 
+class _Result:
+    def __init__(self, value=None):
+        self._value = value
+
+    def scalar(self):
+        return self._value
+
+
 class _Conn:
-    def __init__(self):
+    def __init__(self, *, tables=True, columns=False, indexes=False):
         self.sql = []
+        self.tables = tables
+        self.columns = columns
+        self.indexes = indexes
+
+    def begin_nested(self):
+        return _Nested()
 
     def execute(self, statement, params=None):
         del params
-        self.sql.append(str(statement))
-        return _Result()
+        sql = str(statement)
+        self.sql.append(sql)
+        if "to_regclass" in sql:
+            return _Result("present" if self.tables else None)
+        if "information_schema.columns" in sql:
+            return _Result(1 if self.columns else None)
+        if "relkind = 'i'" in sql or "pg_indexes" in sql:
+            return _Result(1 if self.indexes else None)
+        return _Result(None)
+
+
+def test_vehicle_type_schema_uses_trans_object_job_txn_id():
+    conn = _Conn(tables=True, columns=False, indexes=False)
+
+    ensure_vehicle_type_schema(conn)
+
+    sql = "\n".join(conn.sql)
+    assert "job_txn_id" in sql
+    assert "ADD COLUMN IF NOT EXISTS job_txn_id" in sql
+    assert "confidence_value" in sql
+    assert "fk_tbl_trans_object_job_txn_id" in sql
+    assert "idx_tbl_trans_object_job_txn_id" in sql
+    assert "job_trans_id" not in sql
+
+
+def test_vehicle_type_schema_skips_alter_when_columns_exist():
+    conn = _Conn(tables=True, columns=True, indexes=True)
+
+    ensure_vehicle_type_schema(conn)
+
+    sql = "\n".join(conn.sql)
+    assert "ADD COLUMN IF NOT EXISTS" not in sql
+    assert "CREATE INDEX IF NOT EXISTS" not in sql
+    assert "fk_tbl_trans_object_job_txn_id" in sql
 
 
 def test_vehicle_type_seed_includes_trj_and_bt_codes():

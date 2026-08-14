@@ -16,55 +16,55 @@ logger = logging.getLogger(__name__)
 def ensure_vehicle_type_schema(conn: Any) -> None:
     from sqlalchemy import text
 
-    conn.execute(
-        text("""
-            CREATE TABLE IF NOT EXISTS dim_vehicle_type (
-                vehicle_type_id UUID PRIMARY KEY,
-                type_code VARCHAR(32) NOT NULL UNIQUE,
-                display_name TEXT NOT NULL,
-                source_system VARCHAR(16) NOT NULL,
-                category VARCHAR(32),
-                fhwa_number INTEGER,
-                manual_count_folder VARCHAR(32),
-                legacy_codes JSONB,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                is_active BOOLEAN NOT NULL DEFAULT true,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    from app.services.db_schema_migrate import (
+        _ddl_with_lock_retry,
+        column_exists,
+        index_exists,
+        schema_name,
+        table_exists,
+    )
+
+    schema = schema_name()
+    if not table_exists(conn, "dim_vehicle_type", schema):
+        conn.execute(
+            text("""
+                CREATE TABLE IF NOT EXISTS dim_vehicle_type (
+                    vehicle_type_id UUID PRIMARY KEY,
+                    type_code VARCHAR(32) NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    source_system VARCHAR(16) NOT NULL,
+                    category VARCHAR(32),
+                    fhwa_number INTEGER,
+                    manual_count_folder VARCHAR(32),
+                    legacy_codes JSONB,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    is_active BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+        )
+
+    # ADD COLUMN IF NOT EXISTS still takes ACCESS EXCLUSIVE; skip when present
+    # so migrate can finish on a busy live tbl_trans_object.
+    trans_cols: tuple[tuple[str, str], ...] = (
+        ("job_txn_id", "UUID"),
+        ("speed", "DOUBLE PRECISION"),
+        ("confidence_value", "DOUBLE PRECISION"),
+        ("vehicle_type_id", "UUID"),
+    )
+    if table_exists(conn, "tbl_trans_object", schema):
+        for column, ddl in trans_cols:
+            if column_exists(conn, "tbl_trans_object", column, schema):
+                print(f"[schema] tbl_trans_object: {column} already present", flush=True)
+                continue
+            _ddl_with_lock_retry(
+                conn,
+                f'ALTER TABLE "{schema}"."tbl_trans_object" '
+                f"ADD COLUMN IF NOT EXISTS {column} {ddl}",
+                label=f"tbl_trans_object ADD {column}",
             )
-        """)
-    )
-    conn.execute(
-        text(
-            """
-            ALTER TABLE tbl_trans_object
-            ADD COLUMN IF NOT EXISTS job_txn_id UUID
-            """
-        )
-    )
-    conn.execute(
-        text(
-            """
-            ALTER TABLE tbl_trans_object
-            ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION
-            """
-        )
-    )
-    conn.execute(
-        text(
-            """
-            ALTER TABLE tbl_trans_object
-            ADD COLUMN IF NOT EXISTS confidence_value DOUBLE PRECISION
-            """
-        )
-    )
-    conn.execute(
-        text(
-            """
-            ALTER TABLE tbl_trans_object
-            ADD COLUMN IF NOT EXISTS vehicle_type_id UUID
-            """
-        )
-    )
+            print(f"[schema] tbl_trans_object: added {column}", flush=True)
+
     has_vehicle_type_fk = conn.execute(
         text(
             """
@@ -82,82 +82,78 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
         )
     ).scalar()
     if not has_vehicle_type_fk:
-        conn.execute(
-            text(
-                """
-                DO $$
-                BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1
-                        FROM pg_constraint
-                        WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
-                    ) THEN
-                        ALTER TABLE tbl_trans_object
-                            ADD CONSTRAINT fk_tbl_trans_object_vehicle_type_id
-                            FOREIGN KEY (vehicle_type_id)
-                            REFERENCES dim_vehicle_type(vehicle_type_id)
-                            ON DELETE SET NULL
-                            NOT VALID;
-                    END IF;
-                END $$;
-                """
-            )
+        _ddl_with_lock_retry(
+            conn,
+            """
+            ALTER TABLE tbl_trans_object
+                ADD CONSTRAINT fk_tbl_trans_object_vehicle_type_id
+                FOREIGN KEY (vehicle_type_id)
+                REFERENCES dim_vehicle_type(vehicle_type_id)
+                ON DELETE SET NULL
+                NOT VALID
+            """,
+            label="tbl_trans_object FK vehicle_type_id",
         )
-    conn.execute(
+
+    needs_validate = conn.execute(
         text(
             """
-            DO $$
-            BEGIN
-                IF EXISTS (
-                    SELECT 1
-                    FROM pg_constraint
-                    WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
-                      AND NOT convalidated
-                ) THEN
-                    ALTER TABLE tbl_trans_object
-                        VALIDATE CONSTRAINT fk_tbl_trans_object_vehicle_type_id;
-                END IF;
-            END $$;
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
+              AND NOT convalidated
+            LIMIT 1
             """
         )
-    )
-    conn.execute(
+    ).scalar()
+    if needs_validate:
+        _ddl_with_lock_retry(
+            conn,
+            "ALTER TABLE tbl_trans_object VALIDATE CONSTRAINT fk_tbl_trans_object_vehicle_type_id",
+            label="tbl_trans_object VALIDATE FK vehicle_type_id",
+        )
+
+    has_job_txn_fk = conn.execute(
         text(
             """
-            DO $$
-            BEGIN
-                IF NOT EXISTS (
-                    SELECT 1
-                    FROM pg_constraint
-                    WHERE conname = 'fk_tbl_trans_object_job_txn_id'
-                ) THEN
-                    ALTER TABLE tbl_trans_object
-                        ADD CONSTRAINT fk_tbl_trans_object_job_txn_id
-                        FOREIGN KEY (job_txn_id)
-                        REFERENCES tbl_job_trans(job_txn_id)
-                        ON DELETE CASCADE
-                        NOT VALID;
-                END IF;
-            END $$;
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = 'fk_tbl_trans_object_job_txn_id'
+            LIMIT 1
             """
         )
-    )
-    conn.execute(
-        text(
+    ).scalar()
+    if not has_job_txn_fk:
+        _ddl_with_lock_retry(
+            conn,
             """
-            CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_job_txn_id
-            ON tbl_trans_object (job_txn_id)
-            """
+            ALTER TABLE tbl_trans_object
+                ADD CONSTRAINT fk_tbl_trans_object_job_txn_id
+                FOREIGN KEY (job_txn_id)
+                REFERENCES tbl_job_trans(job_txn_id)
+                ON DELETE CASCADE
+                NOT VALID
+            """,
+            label="tbl_trans_object FK job_txn_id",
         )
+    indexes: tuple[tuple[str, str], ...] = (
+        (
+            "idx_tbl_trans_object_job_txn_id",
+            'CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_job_txn_id '
+            f'ON "{schema}"."tbl_trans_object" (job_txn_id)',
+        ),
+        (
+            "idx_tbl_trans_object_vehicle_type_id",
+            'CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id '
+            f'ON "{schema}"."tbl_trans_object" (vehicle_type_id)',
+        ),
     )
-    conn.execute(
-        text(
-            """
-            CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id
-            ON tbl_trans_object (vehicle_type_id)
-            """
-        )
-    )
+    for index_name, sql in indexes:
+        if index_exists(conn, index_name, schema):
+            print(f"[schema] tbl_trans_object: {index_name} already present", flush=True)
+            continue
+        _ddl_with_lock_retry(conn, sql, label=f"tbl_trans_object {index_name}")
+        print(f"[schema] tbl_trans_object: created {index_name}", flush=True)
 
 
 def ensure_vehicle_types_seeded(conn: Any) -> int:
