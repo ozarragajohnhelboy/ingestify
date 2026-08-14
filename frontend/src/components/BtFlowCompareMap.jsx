@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Circle,
   GoogleMap,
@@ -89,14 +90,84 @@ const FLOW_COMPARE_GRID_HELP = [
 
 export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ top: 0, right: 0 });
+  const wrapRef = useRef(null);
+  const panelRef = useRef(null);
+  const closeTimerRef = useRef(null);
   const lines = viewMode === "map" ? FLOW_COMPARE_MAP_HELP : FLOW_COMPARE_GRID_HELP;
   const title = viewMode === "map" ? "How to use — Map" : "How to use — Grid view";
 
+  const cancelClose = () => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimerRef.current = window.setTimeout(() => setOpen(false), 160);
+  };
+
+  const updatePos = () => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({
+      top: Math.round(r.bottom + 6),
+      right: Math.round(window.innerWidth - r.right),
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    updatePos();
+    const onWin = () => updatePos();
+    window.addEventListener("resize", onWin);
+    window.addEventListener("scroll", onWin, true);
+    return () => {
+      window.removeEventListener("resize", onWin);
+      window.removeEventListener("scroll", onWin, true);
+    };
+  }, [open, viewMode]);
+
+  useEffect(() => () => cancelClose(), []);
+
+  const panel = open && typeof document !== "undefined"
+    ? createPortal(
+        <div
+          ref={panelRef}
+          className={`fixed z-[300] w-72 rounded-xl border p-3 text-left shadow-2xl ${
+            d ? "border-[#1e3052] bg-[#0a1525] text-slate-200" : "border-slate-200 bg-white text-slate-700"
+          }`}
+          style={{ top: pos.top, right: pos.right }}
+          onMouseEnter={() => {
+            cancelClose();
+            setOpen(true);
+          }}
+          onMouseLeave={scheduleClose}
+        >
+          <p className={`mb-2 text-xs font-bold ${theme.text}`}>{title}</p>
+          <ol className="list-decimal space-y-1.5 pl-4 text-[11px] leading-snug">
+            {lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ol>
+        </div>,
+        document.body,
+      )
+    : null;
+
   return (
     <div
-      className={`relative inline-flex ${className}`}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      ref={wrapRef}
+      className={`relative z-30 inline-flex ${className}`}
+      onMouseEnter={() => {
+        cancelClose();
+        updatePos();
+        setOpen(true);
+      }}
+      onMouseLeave={scheduleClose}
     >
       <button
         type="button"
@@ -106,6 +177,12 @@ export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) 
             : "border-slate-400 text-slate-600 hover:border-slate-500 hover:bg-slate-100"
         }`}
         aria-label={title}
+        aria-expanded={open}
+        onClick={() => {
+          cancelClose();
+          updatePos();
+          setOpen((prev) => !prev);
+        }}
       >
         <span
           className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
@@ -117,20 +194,7 @@ export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) 
         </span>
         How to use
       </button>
-      {open && (
-        <div
-          className={`absolute right-0 top-full z-[80] mt-1.5 w-72 rounded-xl border p-3 text-left shadow-2xl ${
-            d ? "border-[#1e3052] bg-[#0a1525] text-slate-200" : "border-slate-200 bg-white text-slate-700"
-          }`}
-        >
-          <p className={`mb-2 text-xs font-bold ${theme.text}`}>{title}</p>
-          <ol className="list-decimal space-y-1.5 pl-4 text-[11px] leading-snug">
-            {lines.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ol>
-        </div>
-      )}
+      {panel}
     </div>
   );
 }

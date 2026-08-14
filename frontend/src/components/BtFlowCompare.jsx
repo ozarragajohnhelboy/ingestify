@@ -1653,7 +1653,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             />
           </div>
         </div>
-        <div className="relative z-[1] flex shrink-0 items-center gap-2">
+        <div className="relative z-30 flex shrink-0 items-center gap-2">
           {projectId ? (
             <span
               className={`text-[11px] font-medium ${

@@ -117,6 +117,55 @@ def column_exists(conn: Connection, table: str, column: str, schema: str | None 
     )
 
 
+def index_exists(conn: Connection, index_name: str, schema: str | None = None) -> bool:
+    schema = schema or schema_name()
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_class i
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = :schema
+                  AND i.relkind = 'i'
+                  AND i.relname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": index_name},
+        ).scalar()
+    )
+
+
+def _is_lock_timeout(exc: OperationalError) -> bool:
+    orig = getattr(exc, "orig", None)
+    name = type(orig).__name__ if orig is not None else ""
+    msg = str(exc).lower()
+    return name == "LockNotAvailable" or "lock timeout" in msg or "locknotavailable" in msg
+
+
+def _ddl_with_lock_retry(conn: Connection, sql: str, *, label: str, attempts: int = 8) -> None:
+    """Run DDL that needs a table lock; retry after lock timeout without aborting the migration txn."""
+    import time
+
+    stmt = text(sql)
+    for attempt in range(1, attempts + 1):
+        nested = conn.begin_nested()
+        try:
+            conn.execute(stmt)
+            nested.commit()
+            return
+        except OperationalError as exc:
+            nested.rollback()
+            if not _is_lock_timeout(exc) or attempt == attempts:
+                raise
+            print(
+                f"[schema] {label}: lock timeout (attempt {attempt}/{attempts}), retrying...",
+                flush=True,
+            )
+            time.sleep(min(2.0 * attempt, 10.0))
+
+
 def column_is_nullable(conn: Connection, table: str, column: str, schema: str | None = None) -> bool | None:
     schema = schema or schema_name()
     value = conn.execute(
@@ -429,23 +478,43 @@ def rename_preserved_tables(conn: Connection, *, schema: str | None = None) -> N
 
 
 def upgrade_dim_loc_schema(conn: Connection, *, schema: str | None = None) -> None:
-    """BT Locations List: payload + loc_index on dim_loc."""
+    """BT Locations List: payload + loc_index on dim_loc.
+
+    Skip ALTER/CREATE when objects already exist. ``ADD COLUMN IF NOT EXISTS`` still
+    takes ACCESS EXCLUSIVE and fails under lock_timeout on a busy live ``dim_loc``.
+    """
     schema = schema or schema_name()
     if not table_exists(conn, "dim_loc", schema):
         return
-    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS payload JSONB'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
-    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS loc_index VARCHAR'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
-    conn.execute(
-        text(f'CREATE INDEX IF NOT EXISTS idx_dim_loc_loc_index ON "{schema}"."dim_loc" (loc_index)')  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
-    )
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
-            f"""
-            CREATE INDEX IF NOT EXISTS idx_dim_loc_payload_location_index
-            ON "{schema}"."dim_loc" ((payload->>'location_index'))
-            """
+    qtable = _qname(schema, "dim_loc")
+    for column, ddl in (("payload", "JSONB"), ("loc_index", "VARCHAR")):
+        if column_exists(conn, "dim_loc", column, schema):
+            print(f"[schema] dim_loc: {column} already present", flush=True)
+            continue
+        _ddl_with_lock_retry(
+            conn,
+            f"ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS {_ident(column)} {ddl}",  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            label=f"dim_loc ADD {column}",
         )
+        print(f"[schema] dim_loc: added {column}", flush=True)
+
+    indexes: tuple[tuple[str, str], ...] = (
+        (
+            "idx_dim_loc_loc_index",
+            f"CREATE INDEX IF NOT EXISTS idx_dim_loc_loc_index ON {qtable} (loc_index)",
+        ),
+        (
+            "idx_dim_loc_payload_location_index",
+            f"CREATE INDEX IF NOT EXISTS idx_dim_loc_payload_location_index "
+            f"ON {qtable} ((payload->>'location_index'))",
+        ),
     )
+    for index_name, sql in indexes:
+        if index_exists(conn, index_name, schema):
+            print(f"[schema] dim_loc: {index_name} already present", flush=True)
+            continue
+        _ddl_with_lock_retry(conn, sql, label=f"dim_loc {index_name}")  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        print(f"[schema] dim_loc: created {index_name}", flush=True)
 
 
 def drop_deliverable_tables(
