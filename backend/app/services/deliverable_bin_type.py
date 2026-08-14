@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
 from app.bt.bt_parse import parse_vehicle_type_token_from_filename, vehicle_type_code_from_filename_token
@@ -48,7 +49,7 @@ def deliverable_bin_seed_rows() -> list[tuple[str, str, str | None]]:
     return rows
 
 
-def seed_deliverable_bin_types(conn: Any, *, schema: str | None = None) -> None:
+def seed_deliverable_bin_types(conn: Connection, *, schema: str | None = None) -> None:
     from app.services.db_schema_migrate import _qname, schema_name
 
     schema = schema or schema_name()
@@ -72,7 +73,7 @@ def seed_deliverable_bin_types(conn: Any, *, schema: str | None = None) -> None:
 
 
 def ensure_deliv_bin_type(
-    conn: Any,
+    conn: Connection,
     category: str,
     name: str,
     *,
@@ -165,7 +166,7 @@ def _normalize_fhwa_bin_name(raw: str) -> tuple[str, str]:
     return "class", raw_text.replace("_", " ").title()
 
 
-def register_bins_from_parse_summary(conn: Any, parse_summary: dict[str, Any] | None) -> None:
+def register_bins_from_parse_summary(conn: Connection, parse_summary: dict[str, Any] | None) -> None:
     """Ensure every bin referenced in parsed output exists in dim_deliv_bin_type."""
     if not parse_summary:
         return

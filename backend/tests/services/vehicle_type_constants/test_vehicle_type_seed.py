@@ -2,71 +2,32 @@ from app.services.vehicle_type_constants import (
     VEHICLE_TYPE_SEED,
     vehicle_type_code_from_worksheet,
 )
-from app.services.vehicle_type_seed import ensure_vehicle_type_schema
-
-
-class _Nested:
-    def commit(self):
-        return None
-
-    def rollback(self):
-        return None
+from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 
 
 class _Result:
     def __init__(self, value=None):
         self._value = value
 
-    def scalar(self):
+    def fetchone(self):
         return self._value
 
 
 class _Conn:
-    def __init__(self, *, tables=True, columns=False, indexes=False):
+    def __init__(self, *, table=None, count=0):
         self.sql = []
-        self.tables = tables
-        self.columns = columns
-        self.indexes = indexes
-
-    def begin_nested(self):
-        return _Nested()
+        self.table = table
+        self.count = count
 
     def execute(self, statement, params=None):
         del params
         sql = str(statement)
         self.sql.append(sql)
         if "to_regclass" in sql:
-            return _Result("present" if self.tables else None)
-        if "information_schema.columns" in sql:
-            return _Result(1 if self.columns else None)
-        if "relkind = 'i'" in sql or "pg_indexes" in sql:
-            return _Result(1 if self.indexes else None)
+            return _Result((self.table,) if self.table else (None,))
+        if "COUNT(*)" in sql:
+            return _Result((self.count,))
         return _Result(None)
-
-
-def test_vehicle_type_schema_uses_trans_object_job_txn_id():
-    conn = _Conn(tables=True, columns=False, indexes=False)
-
-    ensure_vehicle_type_schema(conn)
-
-    sql = "\n".join(conn.sql)
-    assert "job_txn_id" in sql
-    assert "ADD COLUMN IF NOT EXISTS job_txn_id" in sql
-    assert "confidence_value" in sql
-    assert "fk_tbl_trans_object_job_txn_id" in sql
-    assert "idx_tbl_trans_object_job_txn_id" in sql
-    assert "job_trans_id" not in sql
-
-
-def test_vehicle_type_schema_skips_alter_when_columns_exist():
-    conn = _Conn(tables=True, columns=True, indexes=True)
-
-    ensure_vehicle_type_schema(conn)
-
-    sql = "\n".join(conn.sql)
-    assert "ADD COLUMN IF NOT EXISTS" not in sql
-    assert "CREATE INDEX IF NOT EXISTS" not in sql
-    assert "fk_tbl_trans_object_job_txn_id" in sql
 
 
 def test_vehicle_type_seed_includes_trj_and_bt_codes():
@@ -85,17 +46,16 @@ def test_vehicle_type_seed_includes_trj_and_bt_codes():
     assert "HT" in (trucks.get("legacy_codes") or [])
 
 
-def test_vehicle_type_schema_uses_trans_object_job_txn_id():
-    conn = _Conn()
+def test_vehicle_types_ready_skips_when_table_missing():
+    conn = _Conn(table=None)
 
-    ensure_vehicle_type_schema(conn)
+    seeded = ensure_vehicle_types_ready(conn)
 
+    assert seeded == 0
     sql = "\n".join(conn.sql)
-    assert "job_txn_id" in sql
-    assert "confidence_value" in sql
-    assert "fk_tbl_trans_object_job_txn_id" in sql
-    assert "idx_tbl_trans_object_job_txn_id" in sql
-    assert "job_trans_id" not in sql
+    assert "INSERT INTO dim_vehicle_type" not in sql
+    assert "CREATE TABLE" not in sql
+    assert "ALTER TABLE" not in sql
 
 
 def test_vehicle_type_code_from_worksheet_data_tabs():
