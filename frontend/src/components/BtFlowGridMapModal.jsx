@@ -12,6 +12,7 @@ import {
   AUTO_PLOT_ARROW_TEMPLATES,
   activeExtraLegs,
   approachesForPin,
+  arrowIdsForApproach,
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
@@ -78,6 +79,8 @@ export function BtFlowGridMapModal({
   arrowsEditable = true,
   /** "trafficFlow" = legs + arrows; "exactMap" = Google Map, no arrows. */
   panelMode = "trafficFlow",
+  /** When set, select that approach's arrows after layouts seed (NB → north). */
+  selectApproach = null,
   theme,
   d,
 }) {
@@ -117,6 +120,11 @@ export function BtFlowGridMapModal({
       setLayoutsById({});
       seededForPinRef.current = null;
       return;
+    }
+    // Exact map has no arrows — never keep a bound selection highlighted.
+    if (exactMap) {
+      setSelectedIds(new Set());
+      setBounceId(null);
     }
     // Exact map: north-up. Traffic flow: follow corridor lean (or saved tilt).
     let next = 0;
@@ -224,6 +232,14 @@ export function BtFlowGridMapModal({
     setLayoutsById(next);
     publishLayoutsRef.current?.(next);
   }, [open, pinId, savedArrows, csvRows, file, fromMin, toMin, exactMap]);
+
+  useEffect(() => {
+    if (!open || exactMap || !selectApproach) return;
+    const ids = arrowIdsForApproach(layoutsById, selectApproach);
+    if (!ids.length) return;
+    setSelectedIds(new Set(ids));
+    setBounceId(ids[0]);
+  }, [open, exactMap, selectApproach, layoutsById]);
 
   // Exact map list: CSV movements (view-only). Editable: from arrow layouts.
   const rows = useMemo(() => {
@@ -767,6 +783,15 @@ export function BtFlowGridMapModal({
               toMin={toMin}
               d={d}
               compact={false}
+              onBoundSelect={exactMap
+                ? null
+                : (approach) => {
+                  const ids = arrowIdsForApproach(layoutsByIdRef.current, approach);
+                  const fromRows = arrowIdsForApproach(rows, approach);
+                  const next = ids.length ? ids : fromRows;
+                  setSelectedIds(new Set(next));
+                  setBounceId(next[0] || null);
+                }}
             />
           </div>
         ) : (

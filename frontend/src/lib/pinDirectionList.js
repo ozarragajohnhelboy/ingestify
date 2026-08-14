@@ -287,12 +287,32 @@ export function approachVolumes(file, fromMin = null, toMin = null) {
 }
 
 const TURN_ORDER = ["L", "T", "R", "U"];
-const APPROACH_BOUND_LABEL = {
+export const APPROACH_BOUND_LABEL = {
   north: "NB",
   south: "SB",
   east: "EB",
   west: "WB",
 };
+
+export const BOUND_TO_APPROACH = {
+  NB: "north",
+  SB: "south",
+  EB: "east",
+  WB: "west",
+};
+
+/** Arrow layout/row ids whose travel approach matches (NB → north, …). */
+export function arrowIdsForApproach(items, approach) {
+  const want = String(approach || "").toLowerCase();
+  if (!want) return [];
+  const list = Array.isArray(items) ? items : Object.values(items || {});
+  const ids = [];
+  for (const item of list) {
+    if (!item?.id) continue;
+    if (String(item.approach || "").toLowerCase() === want) ids.push(item.id);
+  }
+  return ids;
+}
 
 /**
  * Per-approach movement table for the Summary panel.

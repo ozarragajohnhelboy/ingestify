@@ -15,6 +15,7 @@ export function ApproachSummaryTable({
   d,
   compact = false,
   className = "",
+  onBoundSelect = null,
 }) {
   const summary = approachMovementSummary(file, fromMin, toMin);
   const [bound, setBound] = useState(summary?.[0]?.bound || "NB");
@@ -38,6 +39,11 @@ export function ApproachSummaryTable({
   const btnPad = compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
   const cellPad = compact ? "px-1.5 py-1 text-[11px]" : "px-2 py-1.5 text-xs";
 
+  const pickBound = (row) => {
+    setBound(row.bound);
+    onBoundSelect?.(row.approach, row.bound);
+  };
+
   return (
     <div className={className}>
       <div className="mb-2 flex flex-wrap gap-1">
@@ -47,7 +53,7 @@ export function ApproachSummaryTable({
             <button
               key={row.bound}
               type="button"
-              onClick={() => setBound(row.bound)}
+              onClick={() => pickBound(row)}
               className={`rounded-md border font-bold ${btnPad} ${
                 on
                   ? d

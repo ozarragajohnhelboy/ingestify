@@ -576,31 +576,29 @@ export function BtFlowMapToolbar({
   return (
     <div ref={rootRef} className={`relative flex items-center ${className}`}>
       <div className="flex items-center gap-2.5" role="toolbar" aria-label="Map tools">
-        {DROPDOWN_TOOLS.map((t) => {
-          const on = activeTool === t.id;
-          const Icon = TOOL_ICONS[t.id];
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                if (mapMode) {
-                  updatePanelPos();
-                  setToolHint("Switch to the legs view to use arrow tools");
-                  return;
-                }
-                setActiveTool((prev) => (prev === t.id ? null : t.id));
-              }}
-              className={btnCls(on)}
-              aria-pressed={on}
-              aria-expanded={on && (t.id === "arrows" || t.id === "rotate")}
-              title={t.title}
-            >
-              {Icon ? <Icon className="shrink-0 opacity-90" /> : null}
-              {t.label}
-            </button>
-          );
-        })}
+        {/* Arrow tools only in Grid view — main map shows the view toggle alone. */}
+        {!mapMode
+          ? DROPDOWN_TOOLS.map((t) => {
+            const on = activeTool === t.id;
+            const Icon = TOOL_ICONS[t.id];
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setActiveTool((prev) => (prev === t.id ? null : t.id));
+                }}
+                className={btnCls(on)}
+                aria-pressed={on}
+                aria-expanded={on && (t.id === "arrows" || t.id === "rotate")}
+                title={t.title}
+              >
+                {Icon ? <Icon className="shrink-0 opacity-90" /> : null}
+                {t.label}
+              </button>
+            );
+          })
+          : null}
         <button
           type="button"
           onClick={() => {

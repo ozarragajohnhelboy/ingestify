@@ -11,6 +11,7 @@ import {
   AUTO_PLOT_ARROW_TEMPLATES,
   activeExtraLegs,
   approachesForPin,
+  arrowIdsForApproach,
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
@@ -131,7 +132,17 @@ function legBtnClass(d, tone = "blue") {
 }
 
 /** NB / SB / EB / WB tabs + movement table (NL NT NR …). */
-function LegsSummaryPanel({ file, fromMin, toMin, open, onClose, d, uiScale = 1, large = false }) {
+function LegsSummaryPanel({
+  file,
+  fromMin,
+  toMin,
+  open,
+  onClose,
+  d,
+  uiScale = 1,
+  large = false,
+  onBoundSelect = null,
+}) {
   if (!open) return null;
 
   return (
@@ -170,6 +181,7 @@ function LegsSummaryPanel({ file, fromMin, toMin, open, onClose, d, uiScale = 1,
         toMin={toMin}
         d={d}
         compact={!large}
+        onBoundSelect={onBoundSelect}
       />
     </div>
   );
@@ -450,6 +462,7 @@ function LegNode({
   arrowSize = ARROW_SIZE_DEFAULT,
   summaryOpen = false,
   onToggleSummary,
+  onSelectApproach,
   iterateChecked = false,
   onIterateChange,
   confirmedSides = [],
@@ -866,6 +879,10 @@ function LegNode({
           onClose={() => onToggleSummary?.(false)}
           d={d}
           uiScale={uiScale}
+          onBoundSelect={(approach) => {
+            onActivate?.();
+            onSelectApproach?.(approach);
+          }}
         />
       ) : null}
     </div>
@@ -1100,6 +1117,12 @@ export function BtFlowLegsView({
     });
   }, []);
 
+  useEffect(() => {
+    if (summaryPinId) return;
+    setSelectedIds(new Set());
+    setBounceId(null);
+  }, [summaryPinId]);
+
   /** User verdict on a zero-volume leg: keep it drawn solid (real) or shaded. */
   const toggleConfirmedLeg = useCallback((pinId, side, on) => {
     if (!setConfirmedLegsByPinId) return;
@@ -1182,6 +1205,15 @@ export function BtFlowLegsView({
     });
     setBounceId(id);
   }, []);
+
+  const selectApproachArrows = useCallback((pinId, approach) => {
+    if (!pinId || !approach) return;
+    setActive(pinId);
+    const api = pinApisRef.current[pinId];
+    const ids = arrowIdsForApproach(api?.getLayouts?.() || {}, approach);
+    setSelectedIds(new Set(ids));
+    setBounceId(ids[0] || null);
+  }, [setActive]);
 
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set());
@@ -1452,6 +1484,7 @@ export function BtFlowLegsView({
                 setActive(pin.id);
                 toggleSummary(pin.id, force);
               }}
+              onSelectApproach={(approach) => selectApproachArrows(pin.id, approach)}
               iterateChecked={selectedKeys.includes(pin.id)}
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
@@ -1519,6 +1552,7 @@ export function BtFlowLegsView({
           onClose={() => setSummaryPinId(null)}
           d={d}
           large
+          onBoundSelect={(approach) => selectApproachArrows(focusedPinId, approach)}
         />
       ) : null}
 
