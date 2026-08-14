@@ -62,37 +62,24 @@ export function sanitizeIterateAdj(raw) {
   return out;
 }
 
-function sanitizeArrow(arrow) {
+/** Grid-map arrow layout (SVG coords in the 400×400 schematic). */
+export function sanitizeGridArrow(arrow) {
   if (!arrow || typeof arrow !== "object") return null;
-  const lat = Number(arrow.lat);
-  const lng = Number(arrow.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const x = Number(arrow.x);
+  const y = Number(arrow.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const id = String(arrow.id || "").trim();
+  if (!id) return null;
   return {
-    id: String(arrow.id || ""),
-    template: arrow.template || "through",
-    approach: arrow.approach || "north",
-    lat,
-    lng,
+    id,
+    code: String(arrow.code || "").trim() || undefined,
+    approach: arrow.approach || undefined,
+    template: arrow.template || undefined,
+    x,
+    y,
     rotation: Number.isFinite(Number(arrow.rotation)) ? Number(arrow.rotation) : 0,
     flipX: Boolean(arrow.flipX ?? arrow.flipped),
     flipY: Boolean(arrow.flipY),
-    flipped: Boolean(arrow.flipX ?? arrow.flipped),
-    color: arrow.color || undefined,
-    size: Number.isFinite(Number(arrow.size)) ? Number(arrow.size) : 40,
-    movementKeys: Array.isArray(arrow.movementKeys) ? [...arrow.movementKeys] : [],
-  };
-}
-
-function sanitizeCamera(cam) {
-  if (!cam || typeof cam !== "object") return null;
-  const lat = Number(cam.lat);
-  const lng = Number(cam.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return {
-    lat,
-    lng,
-    zoom: Number.isFinite(Number(cam.zoom)) ? Number(cam.zoom) : 19,
-    heading: Number.isFinite(Number(cam.heading)) ? Number(cam.heading) : 0,
   };
 }
 
@@ -105,8 +92,7 @@ export function buildAllFlowStatePayload({
   pinDisplayNames = {},
   cells = {},
   nodeSlots = {},
-  pinArrowsById = {},
-  pinCloseMapCameraById = {},
+  pinGridArrowsById = {},
   iterateAdjByPairKey = {},
   ui = null,
 } = {}) {
@@ -114,7 +100,6 @@ export function buildAllFlowStatePayload({
   const cellsByKey = {};
   const slotsByKey = {};
   const arrowsByKey = {};
-  const cameraByKey = {};
 
   for (const pin of pins) {
     if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) continue;
@@ -140,10 +125,8 @@ export function buildAllFlowStatePayload({
     if (Array.isArray(nodeSlots?.[pin.id])) {
       slotsByKey[pinKey] = [...nodeSlots[pin.id]];
     }
-    const arrows = (pinArrowsById?.[pin.id] || []).map(sanitizeArrow).filter(Boolean);
+    const arrows = (pinGridArrowsById?.[pin.id] || []).map(sanitizeGridArrow).filter(Boolean);
     if (arrows.length) arrowsByKey[pinKey] = arrows;
-    const cam = sanitizeCamera(pinCloseMapCameraById?.[pin.id]);
-    if (cam) cameraByKey[pinKey] = cam;
   }
 
   const iterateAdj = sanitizeIterateAdj(iterateAdjByPairKey);
@@ -155,7 +138,6 @@ export function buildAllFlowStatePayload({
     cells_by_pin_key: cellsByKey,
     node_slots_by_pin_key: slotsByKey,
     arrows_by_pin_key: arrowsByKey,
-    close_map_camera_by_pin_key: cameraByKey,
     iterate_adj_by_pair_key: iterateAdj,
   };
 }
@@ -174,8 +156,7 @@ export function hydrateAllFlowState(state) {
   const pinNameEdits = {};
   const cells = {};
   const nodeSlots = {};
-  const pinArrowsById = {};
-  const pinCloseMapCameraById = {};
+  const pinGridArrowsById = {};
   const nodeKeys = [];
 
   for (const row of savedPins) {
@@ -214,10 +195,9 @@ export function hydrateAllFlowState(state) {
     }
     const savedArrows = state.arrows_by_pin_key?.[pinKey];
     if (Array.isArray(savedArrows) && savedArrows.length) {
-      pinArrowsById[id] = savedArrows.map(sanitizeArrow).filter(Boolean);
+      const grid = savedArrows.map(sanitizeGridArrow).filter(Boolean);
+      if (grid.length) pinGridArrowsById[id] = grid;
     }
-    const savedCam = sanitizeCamera(state.close_map_camera_by_pin_key?.[pinKey]);
-    if (savedCam) pinCloseMapCameraById[id] = savedCam;
   }
 
   if (!mapPins.length) return null;
@@ -229,8 +209,7 @@ export function hydrateAllFlowState(state) {
     cells,
     nodeSlots,
     nodeKeys,
-    pinArrowsById,
-    pinCloseMapCameraById,
+    pinGridArrowsById,
     iterateAdjByPairKey: sanitizeIterateAdj(state.iterate_adj_by_pair_key),
     ui: state.ui && typeof state.ui === "object" ? state.ui : null,
   };

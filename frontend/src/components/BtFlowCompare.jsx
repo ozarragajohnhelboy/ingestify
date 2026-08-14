@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
+import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
@@ -9,6 +10,7 @@ import {
   detectFlowType,
   expandFlowMovementAllowlist,
   FLOW_COMPARE_PERIOD_OPTIONS,
+  isAutoFlowPinLabel,
   isFlowCompareSkipType,
   intervalMinutes,
   iterateAdjDif,
@@ -16,12 +18,13 @@ import {
   locationLabel,
   mergeFlowFiles,
   minutesToHHMM,
-  nearestAvailableTime,
   newMapPinId,
   normalizeLocIndex,
   PERIOD_DEFAULTS,
   recyclePinCode,
+  resolveAllFilesForPin,
   resolveFilesForPin,
+  snapPeriodToAvailableTimes,
   takeNextPinCode,
   extractLocIndexesFromFiles,
   isPointInScopeRadius,
@@ -695,9 +698,20 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [nodeSlots, setNodeSlots] = useState({}); // { [key]: string[] }
   const [nodeKeys, setNodeKeys] = useState([]);
   const [pinNameEdits, setPinNameEdits] = useState({});
-  /** Persisted close-map arrows + cameras (keyed by pin id). */
-  const [pinArrowsById, setPinArrowsById] = useState({});
-  const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
+  /** Grid-map arrow layouts (SVG x/y/rotation), keyed by pin id — saved as arrows_by_pin_key. */
+  const [pinGridArrowsById, setPinGridArrowsById] = useState({});
+  /** Map rotation offset per pin for the grid panel. */
+  const [gridHeadingOffsetByPinId, setGridHeadingOffsetByPinId] = useState({});
+  /**
+   * Legs with zero recorded volume that the user confirmed do exist, keyed by
+   * pin id: { [pinId]: ["south", "east"] }. Zero volume alone cannot tell a
+   * missing leg from an empty one, so the schematic shades it until confirmed.
+   */
+  const [confirmedLegsByPinId, setConfirmedLegsByPinId] = useState({});
+  /** Imperative API from legs view (place / rotate / delete arrows). */
+  const gridMapToolsRef = useRef(null);
+  /** Main canvas: Google "map" first (pin before legs), or "legs". */
+  const [viewMode, setViewMode] = useState("map");
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
@@ -705,6 +719,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [layoutReady, setLayoutReady] = useState(false);
   const skipNextSaveRef = useRef(true);
   const skipApplyPinDataRef = useRef(false);
+  /** Allow persisting an empty pin list (explicit Clear) without the open-race wipe. */
+  const allowEmptySaveRef = useRef(false);
   const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
@@ -876,13 +892,19 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys((prev) => prev.filter((key) => key !== pinId));
     setLabels((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
     setPinNameEdits((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
-    setPinArrowsById((prev) => {
+    setPinGridArrowsById((prev) => {
       if (!(pinId in prev)) return prev;
       const next = { ...prev };
       delete next[pinId];
       return next;
     });
-    setPinCloseMapCameraById((prev) => {
+    setGridHeadingOffsetByPinId((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
+    setConfirmedLegsByPinId((prev) => {
       if (!(pinId in prev)) return prev;
       const next = { ...prev };
       delete next[pinId];
@@ -911,14 +933,16 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeSlots({});
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
-    setPinArrowsById({});
-    setPinCloseMapCameraById({});
+    setPinGridArrowsById({});
+    setGridHeadingOffsetByPinId({});
+    setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
     setHydratedFromDb(false);
     setLayoutReady(!projectId);
     setSaveStatus("");
     skipNextSaveRef.current = true;
     skipApplyPinDataRef.current = false;
+    allowEmptySaveRef.current = false;
     syncReleasedPinCodes([]);
     locationScopeRef.current = null;
     clearUndoStack();
@@ -926,7 +950,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
-    setSelectedTypes(types[0] ? [types[0]] : []);
+    setSelectedTypes([]);
   }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
 
   // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
@@ -934,8 +958,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (!open || !types.length) return;
     setSelectedTypes((prev) => {
       const kept = prev.filter((t) => types.includes(t));
-      if (kept.length) return kept;
-      return types[0] ? [types[0]] : [];
+      // Do not auto-pick the first type (e.g. Bikes) — user chooses Flow Type.
+      return kept;
     });
   }, [open, types]);
 
@@ -964,8 +988,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         setCells(hydrated.cells);
         setNodeSlots(hydrated.nodeSlots);
         setNodeKeys(hydrated.nodeKeys);
-        setPinArrowsById(hydrated.pinArrowsById);
-        setPinCloseMapCameraById(hydrated.pinCloseMapCameraById);
+        setPinGridArrowsById(hydrated.pinGridArrowsById || {});
         setIterateAdjByPairKey(hydrated.iterateAdjByPairKey || {});
         // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
         const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
@@ -998,6 +1021,36 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         if (Array.isArray(hydrated.ui?.active_periods) && hydrated.ui.active_periods.length) {
           setActivePeriods(hydrated.ui.active_periods);
         }
+        const savedHeadings = hydrated.ui?.grid_heading_offset_by_pin_key;
+        if (savedHeadings && typeof savedHeadings === "object") {
+          const byId = {};
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            if (code && Number.isFinite(Number(savedHeadings[code]))) {
+              byId[p.id] = Number(savedHeadings[code]);
+            }
+          });
+          setGridHeadingOffsetByPinId(byId);
+        } else {
+          setGridHeadingOffsetByPinId({});
+        }
+        const savedLegs = hydrated.ui?.confirmed_legs_by_pin_key;
+        if (savedLegs && typeof savedLegs === "object") {
+          const byId = {};
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            const sides = code ? savedLegs[code] : null;
+            if (Array.isArray(sides) && sides.length) {
+              byId[p.id] = sides.map((s) => String(s || "").trim()).filter(Boolean);
+            }
+          });
+          setConfirmedLegsByPinId(byId);
+        } else {
+          setConfirmedLegsByPinId({});
+        }
+        if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
+          setViewMode(hydrated.ui.view_mode);
+        }
         setHydratedFromDb(true);
         setLayoutReady(true);
         setSaveStatus("saved");
@@ -1027,8 +1080,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       return;
     }
     const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
-    setFromMin(nearestAvailableTime(want.from, availableTimes));
-    setToMin(nearestAvailableTime(want.to, availableTimes));
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
   }, [availableTimes]);
 
   // Initial time window only — do not clear skipApplyPinDataRef (hydrate may be in flight).
@@ -1036,8 +1090,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (!availableTimes.length || fromMin != null) return;
     setActivePeriods((prev) => (prev?.length ? prev : ["AM"]));
     const want = PERIOD_DEFAULTS.AM;
-    setFromMin(nearestAvailableTime(want.from, availableTimes));
-    setToMin(nearestAvailableTime(want.to, availableTimes));
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
   }, [availableTimes, fromMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
@@ -1085,21 +1140,21 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setCells((prev) => {
       const nc = { ...prev };
       nodeKeys.forEach((key) => {
-        const pinName = pinMatchName(key);
-        const file = fileForPinName(pinName);
+        const code = String(labels[key] || "").trim();
+        const file = fileForPinName(code || pinMatchName(key));
         const slots = nodeSlots[key] || [];
         if (!file) return;
         const computed = startSlotValues(file, from, to);
         const cellData = emptyCells(slots);
         slots.forEach((slotKey) => {
-      const v = computed[slotKey];
-      cellData[slotKey] = v === "null" ? "null" : String(v ?? "0");
-    });
+          const v = computed[slotKey];
+          cellData[slotKey] = v === "null" ? "null" : String(v ?? "0");
+        });
         nc[key] = cellData;
       });
       return nc;
     });
-  }, [nodeKeys, nodeSlots, pinMatchName, fileForPinName]);
+  }, [nodeKeys, nodeSlots, labels, pinMatchName, fileForPinName]);
 
   const handleTypeToggle = useCallback((type, on) => {
     skipApplyPinDataRef.current = false;
@@ -1179,14 +1234,17 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         releasedPinCodes: [...releasedPinCodesRef.current],
       });
     }
+    allowEmptySaveRef.current = true;
+    setHydratedFromDb(false);
     setMapPins([]);
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
     setLabels({});
     setPinNameEdits({});
-    setPinArrowsById({});
-    setPinCloseMapCameraById({});
+    setPinGridArrowsById({});
+    setGridHeadingOffsetByPinId({});
+    setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
@@ -1233,60 +1291,132 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
+  // Always resolve files by loc code (001), not the display title — otherwise a
+  // stale "… HT-001" edit breaks Cars matching and the info box falls back to
+  // through-only All Flow slots.
   const pinFileMap = useMemo(() => {
     const map = {};
     mapPins.forEach((pin) => {
-      const file = fileForPinName(pinMatchName(pin.id));
+      const code = String(labels[pin.id] || "").trim();
+      if (!code) return;
+      const file = fileForPinName(code);
       if (file) map[pin.id] = file;
     });
     return map;
-  }, [mapPins, pinMatchName, fileForPinName]);
+  }, [mapPins, labels, fileForPinName]);
+
+  // Geometry ignores the Flow Type checkboxes — union of every vehicle CSV for
+  // the loc code — so a quiet bike approach cannot collapse a real T-junction.
+  const pinGeometryFileMap = useMemo(() => {
+    const map = {};
+    mapPins.forEach((pin) => {
+      const code = String(labels[pin.id] || "").trim();
+      if (!code) return;
+      const file = mergeFlowFiles(resolveAllFilesForPin(code, files));
+      if (file) map[pin.id] = file;
+    });
+    return map;
+  }, [mapPins, labels, files]);
 
   const pinDisplayNames = useMemo(() => {
     const map = {};
     mapPins.forEach((pin) => {
-      if (pinNameEdits[pin.id] != null && pinNameEdits[pin.id] !== "") {
-        map[pin.id] = pinNameEdits[pin.id];
-        return;
-      }
       const file = pinFileMap[pin.id];
-      // Multiple checked Types merge into one virtual file whose file_name is a
-      // "A.csv + B.csv" join — not a real name, so fall back to the pin code.
-      map[pin.id] = file && !file.file_name.includes(" + ")
+      const autoName = file && !String(file.file_name || "").includes(" + ")
         ? locationLabel(file.file_name)
         : (labels[pin.id] || "");
+      const edited = pinNameEdits[pin.id];
+      const editedTrim = edited != null ? String(edited).trim() : "";
+      // Keep custom titles; refresh auto BT stems from the currently checked Type.
+      if (editedTrim && !isAutoFlowPinLabel(editedTrim)) {
+        map[pin.id] = editedTrim;
+      } else {
+        map[pin.id] = autoName;
+      }
     });
     return map;
   }, [mapPins, pinFileMap, labels, pinNameEdits]);
+
+  // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
+  useEffect(() => {
+    if (!mapPins.length) return;
+    setPinNameEdits((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const pin of mapPins) {
+        const code = String(labels[pin.id] || "").trim();
+        const file = code ? fileForPinName(code) : null;
+        const autoName = file && !String(file.file_name || "").includes(" + ")
+          ? locationLabel(file.file_name)
+          : "";
+        const cur = next[pin.id];
+        const curTrim = cur != null ? String(cur).trim() : "";
+        if (curTrim && !isAutoFlowPinLabel(curTrim)) continue;
+        if (autoName) {
+          if (curTrim !== autoName) {
+            next[pin.id] = autoName;
+            changed = true;
+          }
+        } else if (curTrim && isAutoFlowPinLabel(curTrim)) {
+          delete next[pin.id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTypes.join("|"), mapPins, labels, fileForPinName]);
 
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
     if (!open || !projectId) return undefined;
     if (skipNextSaveRef.current) return undefined;
+    // Opening clears pins before KMZ auto-pin / hydrate finishes — never persist
+    // that empty snapshot or reopen loses Exact Location pins.
+    if (!mapPins.length && !allowEmptySaveRef.current) return undefined;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(async () => {
+      if (!mapPins.length && !allowEmptySaveRef.current) return;
       const payload = buildAllFlowStatePayload({
         pins: mapPins,
         labels,
         pinDisplayNames,
         cells,
         nodeSlots,
-        pinArrowsById,
-        pinCloseMapCameraById,
+        pinGridArrowsById,
         iterateAdjByPairKey,
         ui: {
           selected_types: selectedTypes,
           from_min: fromMin,
           to_min: toMin,
           active_periods: activePeriods,
+          view_mode: viewMode === "map" ? "map" : "legs",
           selected_pin_keys: selectedKeys
             .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
             .filter(Boolean),
+          grid_heading_offset_by_pin_key: Object.fromEntries(
+            Object.entries(gridHeadingOffsetByPinId)
+              .map(([id, off]) => {
+                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+                return code && Number.isFinite(Number(off)) ? [code, Number(off)] : null;
+              })
+              .filter(Boolean),
+          ),
+          confirmed_legs_by_pin_key: Object.fromEntries(
+            Object.entries(confirmedLegsByPinId)
+              .map(([id, sides]) => {
+                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+                const list = Array.isArray(sides) ? sides.filter(Boolean) : [];
+                return code && list.length ? [code, list] : null;
+              })
+              .filter(Boolean),
+          ),
         },
       });
       setSaveStatus("saving");
       try {
         await saveAllFlowState(projectId, payload);
+        allowEmptySaveRef.current = false;
         setSaveStatus("saved");
       } catch {
         setSaveStatus("error");
@@ -1303,14 +1433,16 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     pinDisplayNames,
     cells,
     nodeSlots,
-    pinArrowsById,
-    pinCloseMapCameraById,
+    pinGridArrowsById,
+    gridHeadingOffsetByPinId,
+    confirmedLegsByPinId,
     iterateAdjByPairKey,
     selectedTypes,
     selectedKeys,
     fromMin,
     toMin,
     activePeriods,
+    viewMode,
   ]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
@@ -1486,7 +1618,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const shell = (
     <>
-      <div className={`relative flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
+      <div className={`relative flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-2xl"
           style={{
@@ -1494,7 +1626,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           }}
           aria-hidden
         />
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <span
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base font-bold shadow-sm ${
               d ? "bg-blue-500/15 text-blue-300 ring-1 ring-inset ring-blue-500/30" : "bg-blue-50 text-blue-600 ring-1 ring-inset ring-blue-200"
@@ -1503,14 +1635,25 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           >
             ⇄
           </span>
-          <div>
+          <div className="min-w-0">
             <h2 className={`text-base font-bold tracking-tight ${theme.text}`}>Flow Comparison</h2>
             <p className={`mt-0.5 text-xs ${theme.textSub}`}>
               Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
             </p>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 flex -translate-y-1/2 justify-center px-40 max-md:static max-md:z-auto max-md:translate-y-0 max-md:justify-start max-md:px-0 max-md:order-3 max-md:w-full">
+          <div className="pointer-events-auto">
+            <BtFlowMapToolbar
+              theme={theme}
+              d={d}
+              toolsApiRef={gridMapToolsRef}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+            />
+          </div>
+        </div>
+        <div className="relative z-[1] flex shrink-0 items-center gap-2">
           {projectId ? (
             <span
               className={`text-[11px] font-medium ${
@@ -1522,7 +1665,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
                       ? (d ? "text-emerald-400" : "text-emerald-600")
                       : (d ? "text-slate-500" : "text-slate-400")
               }`}
-              title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, slot values, and arrows"}
+              title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, and slot values"}
             >
               {saveStatus === "saving"
                 ? "Saving…"
@@ -1533,7 +1676,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
                     : ""}
             </span>
           ) : null}
-          <FlowCompareHelp theme={theme} d={d} />
+          <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
           <button type="button" onClick={onClose}
             className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
             {isPage ? "Close tab" : "Close"}
@@ -1584,10 +1727,19 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             fileLocIndexes={fileLocIndexes}
             fillViewport={isPage}
             sidebarFilters={sidebarFilters}
-            pinArrowsById={pinArrowsById}
-            setPinArrowsById={setPinArrowsById}
-            pinCloseMapCameraById={pinCloseMapCameraById}
-            setPinCloseMapCameraById={setPinCloseMapCameraById}
+            pinFileMap={pinFileMap}
+            pinGeometryFileMap={pinGeometryFileMap}
+            flowTypeSelected={selectedTypes.length > 0}
+            fromMin={fromMin}
+            toMin={toMin}
+            pinGridArrowsById={pinGridArrowsById}
+            setPinGridArrowsById={setPinGridArrowsById}
+            gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
+            setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+            confirmedLegsByPinId={confirmedLegsByPinId}
+            setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            gridMapToolsRef={gridMapToolsRef}
+            viewMode={viewMode}
             skipAutoPinAll={hydratedFromDb}
             theme={theme}
             d={d}

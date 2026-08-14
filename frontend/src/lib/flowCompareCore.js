@@ -68,9 +68,10 @@ export const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 export const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
 
 export const PERIOD_DEFAULTS = {
-  AM: { from: 6 * 60, to: 9 * 60 },
-  NOON: { from: 11 * 60, to: 13 * 60 },
-  PM: { from: 16 * 60, to: 18 * 60 },
+  // Ideal windows; From/To still snap to times present in the CSV.
+  AM: { from: 0, to: 10 * 60 }, // 12:00 am – 10:00 am
+  NOON: { from: 10 * 60 + 15, to: 14 * 60 }, // 10:15 am – 2:00 pm
+  PM: { from: 14 * 60 + 15, to: 24 * 60 }, // 2:15 pm – 12:00 midnight
 };
 
 export const FLOW_COMPARE_PERIOD_OPTIONS = [
@@ -86,6 +87,27 @@ export function nearestAvailableTime(target, availableTimes) {
     (best, x) => (Math.abs(x - target) < Math.abs(best - target) ? x : best),
     availableTimes[0],
   );
+}
+
+/**
+ * Snap a period preset onto CSV interval labels.
+ * Prefers the earliest/latest slots that actually fall inside the ideal window;
+ * falls back to nearest overall times when the CSV has nothing in that band.
+ */
+export function snapPeriodToAvailableTimes(wantFrom, wantTo, availableTimes) {
+  if (!availableTimes?.length) {
+    return { from: wantFrom, to: wantTo };
+  }
+  const lo = Math.min(wantFrom, wantTo);
+  const hi = Math.max(wantFrom, wantTo);
+  const inWindow = availableTimes.filter((t) => t >= lo && t <= hi);
+  if (inWindow.length >= 1) {
+    return { from: inWindow[0], to: inWindow[inWindow.length - 1] };
+  }
+  const from = nearestAvailableTime(wantFrom, availableTimes);
+  let to = nearestAvailableTime(wantTo, availableTimes);
+  if (to < from) to = from;
+  return { from, to };
 }
 
 /** Period preset windows overlapped by a user From–To range (manual time pick). */
@@ -109,12 +131,18 @@ export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
   const active = activePeriodsForRange(fromMin, toMin, availableTimes);
   if (active.includes("WHOLE_DAY")) return "WHOLE_DAY";
   if (active.length === 1) return active[0];
+  const start = Math.min(fromMin, toMin);
+  const end = Math.max(fromMin, toMin);
   let best = active[0];
+  let bestOverlap = -1;
   let bestScore = Infinity;
   for (const key of active) {
     const range = PERIOD_DEFAULTS[key];
+    const overlap = Math.max(0, Math.min(end, range.to) - Math.max(start, range.from));
+    // Prefer the preset the range covers most; break ties by endpoint distance.
     const score = Math.abs(fromMin - range.from) + Math.abs(toMin - range.to);
-    if (score < bestScore) {
+    if (overlap > bestOverlap || (overlap === bestOverlap && score < bestScore)) {
+      bestOverlap = overlap;
       bestScore = score;
       best = key;
     }
@@ -166,6 +194,16 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
   if (!match) return null;
   const token = String(match[2] || "").trim();
   return token || null;
+}
+
+/**
+ * True when a pin title looks like an auto BT stem (e.g. "26-120066 Cars-001"),
+ * not a user-typed custom label. Used so Flow Type switches can refresh the title.
+ */
+export function isAutoFlowPinLabel(name) {
+  const stem = String(name || "").trim();
+  if (!stem) return false;
+  return /^\d{2}-\d{6}\s+.+\-\d{1,3}$/i.test(stem);
 }
 
 /** True when a detected Flow Type should stay out of the All Flow type picker. */
@@ -664,6 +702,27 @@ export function resolveFilesForPin(name, selectedTypes, files) {
 }
 
 /**
+ * Every BT file for a loc code, regardless of Flow Type checkbox.
+ * Used for intersection geometry (3-leg vs 4-leg) so a quiet bike-only
+ * approach does not collapse a real T-junction into a 1-leg stub.
+ */
+export function resolveAllFilesForPin(name, files) {
+  const token = String(name || "").trim();
+  if (!token) return [];
+  const seen = new Set();
+  const matches = [];
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    if (!fileMatchesPinName(file.file_name, token)) continue;
+    const key = String(file.file_name || "");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matches.push(file);
+  }
+  return matches;
+}
+
+/**
  * Combines several vehicle-type files (e.g. Cars-001.csv + Trucks-001.csv)
  * into one virtual file whose per-interval movement counts are the sum of
  * every input file — so checking multiple Types adds their values together
@@ -775,7 +834,8 @@ export function flowCompare(aRaw, bRaw) {
   return { text: `${pctA}% | ${signedDiff} | ${pctB}%`, tone, diff, pctA, pctB };
 }
 
-function movementTotals(file, fromMin, toMin) {
+/** Per-movement totals for one file in the selected time window. */
+export function fileMovementTotals(file, fromMin, toMin) {
   const totals = {};
   const intervals = file?.intervals || [];
   for (const mv of file?.movements || []) {
@@ -799,6 +859,10 @@ function movementTotals(file, fromMin, toMin) {
     totals[key] = hasNull ? null : sum;
   }
   return totals;
+}
+
+function movementTotals(file, fromMin, toMin) {
+  return fileMovementTotals(file, fromMin, toMin);
 }
 
 function sumMovements(totals, movements) {
@@ -942,6 +1006,75 @@ export function bearingDeg(a, b) {
   const y = Math.sin(dLng) * Math.cos(lat2);
   const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
   return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+/**
+ * Best-guess road axis at a pin from nearby corridor pins (Google tiles alone
+ * don’t expose centerline bearing). Returns degrees clockwise from north,
+ * folded to [0, 180) so either travel direction of the same road matches.
+ */
+export function estimateCorridorHeadingDeg(pin, others = []) {
+  if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) return 0;
+  let best = null;
+  let bestDist = Infinity;
+  for (const other of others || []) {
+    if (!other || other.id === pin.id) continue;
+    if (!Number.isFinite(other.lat) || !Number.isFinite(other.lng)) continue;
+    const dist = haversineMeters(pin, other);
+    if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = other;
+    }
+  }
+  if (!best) return 0;
+  return bearingDeg(pin, best) % 180;
+}
+
+function bearingToCardinal(bearing) {
+  const b = ((Number(bearing) % 360) + 360) % 360;
+  if (b >= 315 || b < 45) return "north";
+  if (b >= 45 && b < 135) return "east";
+  if (b >= 135 && b < 225) return "south";
+  return "west";
+}
+
+const CARDINAL_OPPOSITE = {
+  north: "south",
+  south: "north",
+  east: "west",
+  west: "east",
+};
+
+const CARDINAL_ORDER = ["north", "south", "east", "west"];
+
+/**
+ * Guess which intersection approaches (legs) exist from nearby All Flow pins.
+ * - 2+ distinct cardinal neighbors → those legs (T / 4-way / …)
+ * - 1 neighbor → that leg + opposite (corridor / 2-leg)
+ * - none → all four (CSV still filters which movements plot)
+ */
+export function estimateIntersectionApproaches(pin, others = []) {
+  if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) {
+    return [...CARDINAL_ORDER];
+  }
+  const dirs = new Set();
+  for (const other of others || []) {
+    if (!other || other.id === pin.id) continue;
+    if (!Number.isFinite(other.lat) || !Number.isFinite(other.lng)) continue;
+    const dist = haversineMeters(pin, other);
+    if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+    dirs.add(bearingToCardinal(bearingDeg(pin, other)));
+  }
+  if (dirs.size >= 2) {
+    return CARDINAL_ORDER.filter((a) => dirs.has(a));
+  }
+  if (dirs.size === 1) {
+    const only = [...dirs][0];
+    const pair = new Set([only, CARDINAL_OPPOSITE[only]]);
+    return CARDINAL_ORDER.filter((a) => pair.has(a));
+  }
+  return [...CARDINAL_ORDER];
 }
 
 function findBestCardinalNeighbor(from, others, direction) {

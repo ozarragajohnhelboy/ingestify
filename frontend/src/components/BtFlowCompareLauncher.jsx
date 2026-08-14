@@ -1,39 +1,39 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
-import { hasKmzPinCoords } from "../lib/flowCompareCore.js";
+import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
 import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
-import { BtKmzUploadModal } from "./BtKmzUploadModal.jsx";
+import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - KMZ pins already plotted → open a new tab immediately (sync window.open
+ * - Locations List already plotted → open a new tab immediately (sync window.open
  *   to avoid popup blockers). The new tab fetches full-project BT series itself.
- * - No KMZ pin coords yet → upload modal first, then same sync open.
+ * - No Locations List yet → upload modal first, then same sync open.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
-  const [hasKmzPins, setHasKmzPins] = useState(null); // null = unknown/loading
+  const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
   const [checking, setChecking] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
-  const refreshKmzPinStatus = useCallback(async () => {
+  const refreshLocationsListStatus = useCallback(async () => {
     if (!projectId) {
-      setHasKmzPins(null);
+      setHasLocationsList(null);
       return;
     }
     setChecking(true);
     try {
       const payload = await fetchProjectLocations(projectId);
-      setHasKmzPins(hasKmzPinCoords(payload?.locations));
+      setHasLocationsList(hasLocationsListStreetData(payload?.locations));
     } catch {
-      setHasKmzPins(null);
+      setHasLocationsList(null);
     } finally {
       setChecking(false);
     }
   }, [projectId]);
 
   useEffect(() => {
-    refreshKmzPinStatus();
-  }, [refreshKmzPinStatus]);
+    refreshLocationsListStatus();
+  }, [refreshLocationsListStatus]);
 
   const openAllFlow = useCallback(() => {
     // Synchronous — must not await before window.open (popup blockers).
@@ -47,16 +47,16 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const onClick = useCallback(() => {
     // Keep this path synchronous so window.open is not blocked.
     // Status is usually already known from the mount-time refresh.
-    if (hasKmzPins == null) {
-      refreshKmzPinStatus();
+    if (hasLocationsList == null) {
+      refreshLocationsListStatus();
       return;
     }
-    if (hasKmzPins) {
+    if (hasLocationsList) {
       openAllFlow();
     } else {
       setUploadModalOpen(true);
     }
-  }, [hasKmzPins, openAllFlow, refreshKmzPinStatus]);
+  }, [hasLocationsList, openAllFlow, refreshLocationsListStatus]);
 
   return (
     <>
@@ -77,12 +77,12 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       </button>
 
       {uploadModalOpen ? (
-        <BtKmzUploadModal
+        <BtLocationsListUploadModal
           projectId={projectId}
           files={files}
           onClose={() => {
             setUploadModalOpen(false);
-            refreshKmzPinStatus();
+            refreshLocationsListStatus();
           }}
           theme={theme}
           d={d}

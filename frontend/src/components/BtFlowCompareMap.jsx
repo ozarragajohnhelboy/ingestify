@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Circle,
   GoogleMap,
@@ -31,10 +31,35 @@ import {
   resolvePinLocDisplay,
   iterateAdjDif,
   iterateLocHeader,
+  locationDropdownLabel,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
-import { BtFlowPinGridModal } from "./BtFlowPinGridModal.jsx";
-import { CorridorSldView } from "./CorridorSldView.jsx";
+import {
+  matchKmzPlacemarksToLocations,
+  mergeKmzOverridesIntoCoords,
+  parseKmzOrKmlFile,
+  summarizeKmzMatch,
+} from "../lib/kmzPinCoords.js";
+import {
+  BtFlowGridMapModal,
+  GRID_ARROW_SIZE,
+  GRID_MAP_VIEW_PX,
+  PIN_MAP_ZOOM,
+  SVG_SIZE as GRID_SVG_SIZE,
+} from "./BtFlowGridMapModal.jsx";
+import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
+import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
+import {
+  ARROW_TEMPLATE_META,
+  arrowFlowChevronsMarkup,
+  arrowTemplateSvgMarkup,
+  nearestArrowLayoutId,
+  syncLayoutDirection,
+} from "../lib/flowArrowDraw.js";
+import {
+  formatPinDirectionRowLabel,
+  pinDirectionRowsForSlots,
+} from "../lib/pinDirectionList.js";
 import {
   FLOW_INFO_BOX_SIDE_OFFSET_PX,
   FLOW_PIN_H,
@@ -43,20 +68,29 @@ import {
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
 
-const FLOW_COMPARE_HELP_LINES = [
-  "Select a Location to zoom and auto-place a pin once.",
-  "Click the map to add numbered pins.",
-  "Drag a pin to reposition it on the map.",
-  "Use the yellow person (Street View) for the full street view.",
-  "The blue circle is the data radius — pins outside it won't load data.",
-  "Choose a Period and Flow Type(s) to load traffic data.",
-  "Click a pin to view its TMC details.",
-  "Overlapping pins alternate bounce on hover so you can tell more than one marker is stacked.",
-  "Select two or more pins to use Iterate.",
+/** Stable empty list for pins with no user-confirmed zero-volume legs. */
+const EMPTY_CONFIRMED_SIDES = [];
+
+const FLOW_COMPARE_MAP_HELP = [
+  "Click the map to add pins; drag a pin to move it.",
+  "Pins outside the blue data radius have no data.",
+  "Set Period and Flow Type in Filters to load traffic.",
+  "Click a pin for details; select pins to use Iterate.",
+  "Switch to Grid view for legged schematics.",
 ];
 
-export function FlowCompareHelp({ theme, d, className = "" }) {
+const FLOW_COMPARE_GRID_HELP = [
+  "Drag to pan; use scroll or +/− to zoom.",
+  "Hover a pin for close view, exact map, and data summary.",
+  "Shaded legs have zero volume — check them if the leg is real.",
+  "Use Arrows / Rotate on the active pin to edit movements.",
+  "Close view focuses one pin; press Esc to exit.",
+];
+
+export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) {
   const [open, setOpen] = useState(false);
+  const lines = viewMode === "map" ? FLOW_COMPARE_MAP_HELP : FLOW_COMPARE_GRID_HELP;
+  const title = viewMode === "map" ? "How to use — Map" : "How to use — Grid view";
 
   return (
     <div
@@ -71,7 +105,7 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
             ? "border-slate-500 text-slate-300 hover:border-slate-400 hover:bg-[#1e3052]"
             : "border-slate-400 text-slate-600 hover:border-slate-500 hover:bg-slate-100"
         }`}
-        aria-label="How to use flow comparison"
+        aria-label={title}
       >
         <span
           className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
@@ -89,9 +123,9 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
             d ? "border-[#1e3052] bg-[#0a1525] text-slate-200" : "border-slate-200 bg-white text-slate-700"
           }`}
         >
-          <p className={`mb-2 text-xs font-bold ${theme.text}`}>How to use</p>
+          <p className={`mb-2 text-xs font-bold ${theme.text}`}>{title}</p>
           <ol className="list-decimal space-y-1.5 pl-4 text-[11px] leading-snug">
-            {FLOW_COMPARE_HELP_LINES.map((line) => (
+            {lines.map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ol>
@@ -123,6 +157,68 @@ const POPUP_W = FLOW_POPUP_W;
  */
 const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
 const INFO_BOX_CARET_LEFT_PX = 12;
+
+/** Yellow-highlight only numeric tokens (not direction words). */
+function highlightNumericValues(text, valueClassName) {
+  const raw = String(text || "");
+  if (!raw) return null;
+  const parts = raw.split(/(-?\d+(?:\.\d+)?|null|—)/gi);
+  return parts.map((part, i) => {
+    if (!part) return null;
+    if (/^(?:-?\d+(?:\.\d+)?|null|—)$/i.test(part)) {
+      return (
+        <span key={`n-${i}`} className={`font-semibold ${valueClassName}`}>
+          {part}
+        </span>
+      );
+    }
+    return <span key={`t-${i}`}>{part}</span>;
+  });
+}
+
+/** Compact NB/SB/EB/WB movement table for the pin info box (no scroll list). */
+function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }) {
+  if (file && fromMin != null && toMin != null) {
+    return (
+      <ApproachSummaryTable
+        file={file}
+        fromMin={fromMin}
+        toMin={toMin}
+        d={d}
+        compact
+      />
+    );
+  }
+
+  // Fallback when no file window: keep a tiny through-slot preview.
+  const rows = pinDirectionRowsForSlots(visibleSlots).map((row) => ({
+    key: row.code,
+    code: row.code,
+    label: formatPinDirectionRowLabel(row, values),
+  }));
+  if (!rows.length) return null;
+
+  const text = d ? "text-slate-200" : "text-slate-700";
+  const code = d ? "text-slate-100" : "text-slate-900";
+  const valueColor = d ? "text-amber-300" : "text-amber-600";
+
+  return (
+    <ul className={`space-y-1 font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
+      {rows.map((row) => {
+        const paren = row.label.indexOf(" (");
+        const codeText = paren >= 0 ? row.label.slice(0, paren) : row.code;
+        const rest = paren >= 0 ? row.label.slice(paren) : "";
+        return (
+          <li key={row.key} className="whitespace-nowrap">
+            <span className={`font-semibold ${code}`}>{codeText}</span>
+            {rest ? highlightNumericValues(rest, valueColor) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
 /** Alternate bounce duration for overlapping pins (matches CSS keyframes). */
@@ -199,11 +295,247 @@ function PinSVG({ fillColor, highlighted = false }) {
   );
 }
 
+/** Below this zoom the pin arrows would be unreadable specks, so they hide. */
+const PIN_ARROWS_MIN_ZOOM = 16;
+
+function clientToLocalSvg(svgEl, clientX, clientY) {
+  const pt = svgEl.createSVGPoint();
+  pt.x = clientX;
+  pt.y = clientY;
+  const ctm = svgEl.getScreenCTM();
+  if (!ctm) return null;
+  const local = pt.matrixTransform(ctm.inverse());
+  return {
+    x: Math.min(GRID_SVG_SIZE - 8, Math.max(8, local.x)),
+    y: Math.min(GRID_SVG_SIZE - 8, Math.max(8, local.y)),
+  };
+}
+
+/**
+ * Arrows arranged in View Traffic Flow, redrawn on the main map at their pin.
+ * One SVG unit is a fixed ground distance (GRID_MAP_VIEW_PX at PIN_MAP_ZOOM),
+ * so the layer grows and shrinks with the map zoom instead of staying a
+ * constant pixel size. Arrows can be dragged here; sizing stays in the panel.
+ */
+function PinFlowArrows({
+  pin,
+  arrows,
+  zoom,
+  selectedIds,
+  bounceId,
+  onPickRow,
+  onArrowsChange,
+  onInteractionStart,
+  onInteractionEnd,
+  interactive = true,
+}) {
+  const svgRef = useRef(null);
+  const dragRef = useRef(null);
+  const [draft, setDraft] = useState(null);
+  const [hoveredId, setHoveredId] = useState(null);
+  const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+
+  const list = useMemo(
+    () => (arrows || []).filter((a) => a && a.id && Number.isFinite(a.x) && Number.isFinite(a.y)),
+    [arrows],
+  );
+
+  const boxPx = GRID_MAP_VIEW_PX * (2 ** (zoom - PIN_MAP_ZOOM));
+  const getOffset = useCallback(() => ({ x: -boxPx / 2, y: -boxPx / 2 }), [boxPx]);
+  const hitR = 22;
+
+  if (!list.length || zoom < PIN_ARROWS_MIN_ZOOM) return null;
+
+  const stopMapClick = (e) => {
+    e.stopPropagation();
+    if (typeof e.nativeEvent?.stopImmediatePropagation === "function") {
+      e.nativeEvent.stopImmediatePropagation();
+    }
+  };
+
+  const pickNearest = (clientX, clientY) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const pt = clientToLocalSvg(svg, clientX, clientY);
+    if (!pt) return null;
+    const layouts = list.map((a) => {
+      const live = draft && draft.id === a.id ? draft : a;
+      return { id: a.id, x: live.x, y: live.y };
+    });
+    return nearestArrowLayoutId(pt, layouts, hitR * 1.2);
+  };
+
+  const onPointerDown = (e, arrowId) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    stopMapClick(e);
+    const svg = svgRef.current;
+    if (!svg) return;
+    const id = pickNearest(e.clientX, e.clientY) || arrowId;
+    const arrow = list.find((a) => a.id === id);
+    if (!arrow) return;
+    const pt = clientToLocalSvg(svg, e.clientX, e.clientY);
+    if (!pt) return;
+    onInteractionStart?.();
+    const alreadySelected = selectedSet.has(id);
+    dragRef.current = {
+      id,
+      ox: pt.x - arrow.x,
+      oy: pt.y - arrow.y,
+      pointerId: e.pointerId,
+      startX: arrow.x,
+      startY: arrow.y,
+      last: { x: arrow.x, y: arrow.y },
+      moved: false,
+      wasSelected: alreadySelected,
+    };
+    setHoveredId(id);
+    if (!alreadySelected) onPickRow?.(id);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+
+    const onMove = (ev) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const next = clientToLocalSvg(svg, ev.clientX, ev.clientY);
+      if (!next) return;
+      const pos = { x: next.x - drag.ox, y: next.y - drag.oy };
+      if (Math.abs(pos.x - drag.startX) > 2 || Math.abs(pos.y - drag.startY) > 2) {
+        drag.moved = true;
+      }
+      drag.last = pos;
+      setDraft({ id: drag.id, ...pos });
+    };
+    const onUp = (ev) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        e.currentTarget.releasePointerCapture?.(ev.pointerId);
+      } catch {
+        // ignore
+      }
+      dragRef.current = null;
+      setDraft(null);
+      if (drag.moved) {
+        onArrowsChange?.(
+          pin.id,
+          list.map((a) => (
+            a.id === drag.id
+              ? syncLayoutDirection({ ...a, x: drag.last.x, y: drag.last.y }, "position")
+              : a
+          )),
+        );
+      } else if (drag.wasSelected) {
+        onPickRow?.(drag.id);
+      }
+      onInteractionEnd?.();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  return (
+    <OverlayView
+      position={{ lat: pin.lat, lng: pin.lng }}
+      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
+      zIndex={40}
+      getPixelPositionOffset={getOffset}
+    >
+      <div style={{ width: boxPx, height: boxPx, pointerEvents: "none" }}>
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${GRID_SVG_SIZE} ${GRID_SVG_SIZE}`}
+          width={boxPx}
+          height={boxPx}
+          style={{ overflow: "visible", pointerEvents: "none" }}
+          aria-hidden
+        >
+          {([...list].sort((a, b) => {
+            const score = (id) => (id === hoveredId ? 2 : selectedSet.has(id) ? 1 : 0);
+            return score(a.id) - score(b.id);
+          })).map((a) => {
+            const live = draft && draft.id === a.id ? draft : a;
+            const selected = selectedSet.has(a.id);
+            const bouncing = bounceId === a.id;
+            const hovered = hoveredId === a.id;
+            const meta = ARROW_TEMPLATE_META[a.template] || ARROW_TEMPLATE_META.through;
+            const color = selected || bouncing ? "#f59e0b" : meta.color;
+            const mark = arrowTemplateSvgMarkup(a.template, {
+              color,
+              size: GRID_ARROW_SIZE,
+            });
+            return (
+              <g
+                key={a.id}
+                transform={`translate(${live.x} ${live.y}) rotate(${a.rotation ?? 0})`}
+                style={{
+                  pointerEvents: interactive ? "auto" : "none",
+                  cursor: interactive ? "grab" : "default",
+                  touchAction: "none",
+                }}
+                onPointerDown={interactive ? (e) => onPointerDown(e, a.id) : undefined}
+                onPointerMove={
+                  interactive
+                    ? (e) => {
+                        if (dragRef.current) return;
+                        setHoveredId(pickNearest(e.clientX, e.clientY));
+                      }
+                    : undefined
+                }
+                onPointerLeave={
+                  interactive
+                    ? (e) => {
+                        if (dragRef.current) return;
+                        setHoveredId(pickNearest(e.clientX, e.clientY));
+                      }
+                    : undefined
+                }
+                onMouseDown={interactive ? stopMapClick : undefined}
+                onMouseUp={interactive ? stopMapClick : undefined}
+                onClick={interactive ? stopMapClick : undefined}
+              >
+                <circle r={hitR} fill="transparent" />
+                <g
+                  style={{
+                    pointerEvents: "none",
+                    filter: hovered
+                      ? "drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 3.5px #fff)"
+                      : undefined,
+                  }}
+                  dangerouslySetInnerHTML={{ __html: mark.body }}
+                />
+                {selected || bouncing ? (
+                  <g
+                    style={{ pointerEvents: "none" }}
+                    dangerouslySetInnerHTML={{
+                      __html: arrowFlowChevronsMarkup(a.template, { size: GRID_ARROW_SIZE }),
+                    }}
+                  />
+                ) : null}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </OverlayView>
+  );
+}
+
 function PinMarker({
   pin,
   map,
   values,
   visibleSlots,
+  file = null,
+  fromMin = null,
+  toMin = null,
   displayName,
   pinCode,
   inScope = true,
@@ -217,7 +549,7 @@ function PinMarker({
   onRemove,
   isOpen,
   onToggleOpen,
-  onViewCloseMap,
+  onViewGridMap,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -532,22 +864,23 @@ function PinMarker({
                 <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
                   {OUT_OF_SCOPE_PIN_MESSAGE}
                 </p>
-              ) : (
+              ) : visibleSlots.length > 0 ? (
                 <div className="space-y-2 px-3 py-3">
-                  {visibleSlots.length === 0 ? (
-                    <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                      {locLabel || pinCode
-                        ? `No matching file for "${editName || locLabel || pinCode}"`
-                        : "Add pin to load file"}
-                    </p>
-                  ) : null}
+                  <PinDirectionValueList
+                    file={file}
+                    fromMin={fromMin}
+                    toMin={toMin}
+                    values={values}
+                    visibleSlots={visibleSlots}
+                    d={d}
+                  />
                   <button
                     type="button"
                     onMouseDown={stopMapClick}
                     onPointerDown={stopMapClick}
                     onClick={(e) => {
                       stopMapClick(e);
-                      onViewCloseMap?.();
+                      onViewGridMap?.();
                     }}
                     disabled={!inScope}
                     className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -556,7 +889,32 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    View Close Map
+                    View Traffic Flow
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2 px-3 py-3">
+                  <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                    {locLabel || pinCode
+                      ? `No matching file for "${editName || locLabel || pinCode}"`
+                      : "Add pin to load file"}
+                  </p>
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      onViewGridMap?.();
+                    }}
+                    disabled={!inScope}
+                    className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      d
+                        ? "bg-blue-600 text-white hover:bg-blue-500"
+                        : "bg-blue-600 text-white hover:bg-blue-700"
+                    }`}
+                  >
+                    View Traffic Flow
                   </button>
                 </div>
               )}
@@ -813,6 +1171,30 @@ function MapLegend({ theme, d }) {
   );
 }
 
+/** Absolute-north compass for the main map (map stays north-up). */
+function MapCompass() {
+  return (
+    <div
+      className="flex h-14 w-14 flex-col items-center justify-center rounded-full border border-slate-300/80 shadow-md"
+      style={{ pointerEvents: "none", background: "rgba(248,250,252,0.94)" }}
+      title="Absolute north"
+      aria-label="Compass — north is up"
+    >
+      <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden>
+        <circle cx="24" cy="24" r="22" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.25" />
+        <circle cx="24" cy="24" r="15" fill="#eef2f7" stroke="#cbd5e1" strokeWidth="0.75" />
+        <polygon points="24,11 20.8,24 27.2,24" fill="#dc2626" />
+        <polygon points="24,37 20.8,24 27.2,24" fill="#64748b" />
+        <circle cx="24" cy="24" r="2" fill="#0f172a" />
+        <text x="24" y="9" textAnchor="middle" fill="#b91c1c" fontSize="7.5" fontWeight="800" fontFamily="system-ui,sans-serif">N</text>
+        <text x="39.5" y="26.5" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">E</text>
+        <text x="24" y="43" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">S</text>
+        <text x="8.5" y="26.5" textAnchor="middle" fill="#334155" fontSize="7" fontWeight="700" fontFamily="system-ui,sans-serif">W</text>
+      </svg>
+    </div>
+  );
+}
+
 function MapIterateSectionTable({
   title,
   slotA,
@@ -1065,6 +1447,51 @@ const FIT_BOUNDS_PADDING = 24;
 /** After fitBounds, don't zoom out past this (restores closer All locations view). */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
 
+function ProjectLocationSelect({
+  projectId,
+  locations,
+  selectedKey,
+  onSelect,
+  theme,
+  d,
+  disabled,
+}) {
+  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
+  const selectedLoc = selectedKey && selectedKey !== ALL_LOCATIONS_KEY && selectedKey !== PICK_LOCATION_KEY
+    ? locations.find((loc) => locationRowKey(loc) === selectedKey)
+    : null;
+  const title = selectedLoc
+    ? locationDropdownLabel(projectId, selectedLoc)
+    : selectedKey === ALL_LOCATIONS_KEY
+      ? "All locations"
+      : "Pick a location";
+
+  return (
+    <label className="flex w-full flex-col gap-1.5">
+      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
+      <select
+        className={selectCls}
+        value={selectedKey}
+        disabled={disabled || !locations.length}
+        onChange={(e) => onSelect(e.target.value)}
+        aria-label="Project location"
+        title={title}
+      >
+        <option value={PICK_LOCATION_KEY}>Pick a location</option>
+        <option value={ALL_LOCATIONS_KEY}>All locations</option>
+        {locations.map((loc) => {
+          const rowKey = locationRowKey(loc);
+          return (
+            <option key={rowKey} value={rowKey} title={locationDropdownLabel(projectId, loc)}>
+              {locationDropdownLabel(projectId, loc)}
+            </option>
+          );
+        })}
+      </select>
+    </label>
+  );
+}
+
 function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   const value = Number.isFinite(radiusMeters) ? radiusMeters : LOCATION_SCOPE_MIN_RADIUS_M;
 
@@ -1086,6 +1513,162 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
         title="How far a pin can be from a project location and still load data"
       />
     </label>
+  );
+}
+
+/** Optional last-resort KMZ/KML upload — session coords only, never saved. */
+function KmzExactPinsUpload({
+  disabled,
+  busy,
+  status,
+  onFile,
+  onClear,
+  canClear,
+  theme,
+  d,
+}) {
+  const inputRef = useRef(null);
+  const btnCls = d
+    ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
+    : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
+
+  return (
+    <div className="flex w-full flex-col gap-1.5">
+      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+        KMZ exact pins
+      </span>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0] || null;
+          e.target.value = "";
+          if (file) onFile?.(file);
+        }}
+      />
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          disabled={disabled || busy}
+          onClick={() => inputRef.current?.click()}
+          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
+          title="Upload KMZ/KML for exact map pins this session only (match Loc 001/002). Not saved to the database."
+        >
+          {busy ? "Reading…" : "Upload KMZ"}
+        </button>
+        <button
+          type="button"
+          disabled={!canClear || busy}
+          onClick={onClear}
+          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
+          title="Clear KMZ overrides and restore geocoded positions"
+        >
+          Clear KMZ
+        </button>
+      </div>
+      {status ? (
+        <p className={`text-[10px] leading-snug ${d ? "text-emerald-300/90" : "text-emerald-800"}`}>
+          {status}
+        </p>
+      ) : (
+        <p className={`text-[10px] leading-snug ${theme.textSub}`}>
+          Session only — match placemarks by Loc 001/002.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FiltersSectionToggle({ on, onChange, d }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label="Show KMZ upload instead of location picker"
+      title={on ? "Show location picker" : "Show KMZ exact pins"}
+      onClick={() => onChange(!on)}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+        on
+          ? d
+            ? "border-violet-500/60 bg-violet-500/80"
+            : "border-violet-500 bg-violet-500"
+          : d
+            ? "border-[#1e3052] bg-[#0a1525]"
+            : "border-slate-300 bg-slate-200"
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+          on ? "translate-x-[1.125rem]" : "translate-x-0.5"
+        }`}
+        aria-hidden
+      />
+      <span className="sr-only">{on ? "On" : "Off"}</span>
+    </button>
+  );
+}
+
+function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+      onClick={onCancel}
+      role="presentation"
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="flow-clear-kmz-confirm-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <span
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
+              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
+            }`}
+            aria-hidden
+          >
+            !
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="flow-clear-kmz-confirm-title" className={`text-base font-bold ${theme.text}`}>
+              Clear KMZ pins?
+            </h2>
+            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
+              This removes the session KMZ overrides and deletes the pins placed from that upload.
+              Period, type, and time settings stay as they are. You can upload the KMZ again to restore them.
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
+              d
+                ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
+                : "border-slate-300 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
+              d ? "bg-red-600 hover:bg-red-500 text-white" : "bg-red-600 hover:bg-red-700 text-white"
+            }`}
+          >
+            Clear KMZ
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1368,6 +1951,10 @@ function SidebarContextPreview({
 function FlowCompareMapSidebar({
   theme,
   d,
+  projectId,
+  projectLocations = [],
+  selectedLocationKey,
+  onLocationSelect,
   onRequestClear,
   canClear,
   onRequestUndo,
@@ -1377,8 +1964,6 @@ function FlowCompareMapSidebar({
   onScopeRadiusChange,
   scopeAvailable,
   sidebarFilters = null,
-  mainSldOn = false,
-  onMainSldChange,
   pins = [],
   labels = {},
   pinDisplayNames = {},
@@ -1387,7 +1972,15 @@ function FlowCompareMapSidebar({
   streetViewOpen = false,
   streetViewPos = null,
   mapsReady = false,
+  kmzBusy = false,
+  kmzStatus = "",
+  onKmzFile,
+  onKmzClear,
+  canClearKmz = false,
+  /** When true, only Period / From-To / Flow Type filters are shown. */
+  legsMode = false,
 }) {
+  const [showKmzPanel, setShowKmzPanel] = useState(false);
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
@@ -1412,35 +2005,11 @@ function FlowCompareMapSidebar({
     </div>
   );
 
-  const sldToggle = (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={mainSldOn}
-      aria-label="Toggle Straight Line Diagram on main map"
-      title="Corridor Straight Line Diagram — all plotted arrows"
-      onClick={() => onMainSldChange?.(!mainSldOn)}
-      className={`inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 ${
-        d ? "border-[#1e3052]/80 hover:bg-[#1e3052]/40" : "border-slate-200 hover:bg-slate-100"
-      }`}
-    >
-      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>SLD</span>
-      <span
-        className={`relative inline-block h-5 w-9 shrink-0 rounded-full transition-colors ${
-          mainSldOn
-            ? "bg-blue-500"
-            : d
-              ? "bg-[#243554]"
-              : "bg-slate-300"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-[left] duration-150 ${
-            mainSldOn ? "left-4" : "left-0.5"
-          }`}
-        />
-      </span>
-    </button>
+  const kmzToggle = (
+    <div className="flex items-center gap-1.5">
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>KMZ</span>
+      <FiltersSectionToggle on={showKmzPanel} onChange={setShowKmzPanel} d={d} />
+    </div>
   );
 
   return (
@@ -1451,64 +2020,96 @@ function FlowCompareMapSidebar({
     >
       <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
-          <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={sldToggle} />
+          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
+          </section>
+        ) : (
+          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
+          </section>
+        )}
+
+        {!legsMode ? (
+          <section className="flex flex-col gap-2.5">
+            <SectionHeader icon="◎" title="Map controls" />
+            {showKmzPanel ? (
+              <KmzExactPinsUpload
+                disabled={!projectLocations.length}
+                busy={kmzBusy}
+                status={kmzStatus}
+                onFile={onKmzFile}
+                onClear={onKmzClear}
+                canClear={canClearKmz}
+                theme={theme}
+                d={d}
+              />
+            ) : (
+              <>
+                <ProjectLocationSelect
+                  projectId={projectId}
+                  locations={projectLocations}
+                  selectedKey={selectedLocationKey}
+                  onSelect={onLocationSelect}
+                  theme={theme}
+                  d={d}
+                  disabled={!projectLocations.length}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onRequestClear}
+                    disabled={!canClear}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRequestUndo}
+                    disabled={!canUndo}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+                    title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
+                  >
+                    Undo
+                  </button>
+                </div>
+
+                <ScopeRadiusAdjuster
+                  radiusMeters={scopeRadiusMeters}
+                  onChange={onScopeRadiusChange}
+                  disabled={!scopeAvailable}
+                  theme={theme}
+                  d={d}
+                />
+              </>
+            )}
           </section>
         ) : null}
 
-        <section className="flex flex-col gap-2.5">
-          <SectionHeader icon="◎" title="Map controls" />
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={onRequestClear}
-              disabled={!canClear}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              onClick={onRequestUndo}
-              disabled={!canUndo}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
-              title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
-            >
-              Undo
-            </button>
-          </div>
-
-          <ScopeRadiusAdjuster
-            radiusMeters={scopeRadiusMeters}
-            onChange={onScopeRadiusChange}
-            disabled={!scopeAvailable}
-            theme={theme}
-            d={d}
-          />
-        </section>
-
-        {locationsError ? (
+        {locationsError && !legsMode ? (
           <p className={`text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
             {locationsError}
           </p>
         ) : null}
       </div>
 
-      <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
-        <SidebarContextPreview
-          pins={pins}
-          labels={labels}
-          pinDisplayNames={pinDisplayNames}
-          previewPinId={previewPinId}
-          onPreviewPinChange={onPreviewPinChange}
-          streetViewOpen={streetViewOpen}
-          streetViewPos={streetViewPos}
-          mapsReady={mapsReady}
-          theme={theme}
-          d={d}
-        />
-      </div>
+      {!legsMode ? (
+        <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
+          <SidebarContextPreview
+            pins={pins}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            previewPinId={previewPinId}
+            onPreviewPinChange={onPreviewPinChange}
+            streetViewOpen={streetViewOpen}
+            streetViewPos={streetViewPos}
+            mapsReady={mapsReady}
+            theme={theme}
+            d={d}
+          />
+        </div>
+      ) : null}
     </aside>
   );
 }
@@ -1542,10 +2143,19 @@ export default function BtFlowCompareMap({
   fileLocIndexes = [],
   fillViewport = false,
   sidebarFilters = null,
-  pinArrowsById = {},
-  setPinArrowsById,
-  pinCloseMapCameraById = {},
-  setPinCloseMapCameraById,
+  pinFileMap = {},
+  pinGeometryFileMap = {},
+  flowTypeSelected = true,
+  fromMin = null,
+  toMin = null,
+  pinGridArrowsById = {},
+  setPinGridArrowsById,
+  gridHeadingOffsetByPinId = {},
+  setGridHeadingOffsetByPinId,
+  confirmedLegsByPinId = {},
+  setConfirmedLegsByPinId,
+  gridMapToolsRef = null,
+  viewMode = "legs",
   skipAutoPinAll = false,
   theme,
   d,
@@ -1559,15 +2169,15 @@ export default function BtFlowCompareMap({
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
-  /** Pin whose Close Map modal is open (arrows on map + Straight Line Diagram). */
+  /** Pin whose View Grid Map panel is open (right side). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
-  /**
-   * Keep a close-map GoogleMap instance per pin that was opened so switching
-   * A → B → A does not remount overlays (arrow jump). Soft-close hides them.
-   */
-  const [closeMapRetainedPinIds, setCloseMapRetainedPinIds] = useState(() => new Set());
-  /** Main-map corridor SLD overlay (Filters row toggle). */
-  const [mainSldOn, setMainSldOn] = useState(false);
+  /** "trafficFlow" from main map; "exactMap" from legs view. */
+  const [gridModalMode, setGridModalMode] = useState("trafficFlow");
+  const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
+  const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
+  const [bounceArrowId, setBounceArrowId] = useState(null);
+  const selectedArrowPinIdRef = useRef(null);
+  selectedArrowPinIdRef.current = selectedArrowPinId;
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
@@ -1582,11 +2192,20 @@ export default function BtFlowCompareMap({
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(PICK_LOCATION_KEY);
   const [locationsError, setLocationsError] = useState("");
+  const [kmzBusy, setKmzBusy] = useState(false);
+  const [kmzStatus, setKmzStatus] = useState("");
+  const [showClearKmzConfirm, setShowClearKmzConfirm] = useState(false);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   /** Baseline coords from saved KMZ payload and/or geocode. */
   const geocodeCoordsByKeyRef = useRef({});
+  /** Session KMZ overrides by loc code (001 → {lat,lng}). */
+  const kmzByCodeRef = useRef({});
+  /** Location keys auto-pinned from the current KMZ session (removed on Clear KMZ). */
+  const kmzPinnedKeysRef = useRef(new Set());
   const pendingAutoPinAllRef = useRef(false);
+  /** Fit once to hydrated pins after the Google Map instance exists. */
+  const hydratedFitDoneRef = useRef(false);
   const projectLocationsRef = useRef([]);
   const pinsRef = useRef(pins);
   const skipAutoPinAllRef = useRef(skipAutoPinAll);
@@ -1661,9 +2280,14 @@ export default function BtFlowCompareMap({
     }
   }, [onScopeUpdated, setPins]);
 
-  const rebuildLocationCoords = useCallback((opts = {}) => {
-    publishLocationCoords(geocodeCoordsByKeyRef.current, opts);
-    return geocodeCoordsByKeyRef.current;
+  const rebuildCoordsFromGeocodeAndKmz = useCallback((opts = {}) => {
+    const merged = mergeKmzOverridesIntoCoords(
+      geocodeCoordsByKeyRef.current,
+      projectLocationsRef.current,
+      kmzByCodeRef.current,
+    );
+    publishLocationCoords(merged, opts);
+    return merged;
   }, [publishLocationCoords]);
 
   const { isLoaded, loadError } = useJsApiLoader({
@@ -1748,6 +2372,46 @@ export default function BtFlowCompareMap({
       map?.setOptions({ draggable: true, gestureHandling: "greedy" });
     }, 150);
   }, [map]);
+
+  const onPickArrow = useCallback((pinId, arrowId) => {
+    const samePin = selectedArrowPinIdRef.current === pinId;
+    selectedArrowPinIdRef.current = pinId;
+    setSelectedArrowPinId(pinId);
+    setSelectedArrowIds((prev) => {
+      const next = samePin ? new Set(prev) : new Set();
+      if (next.has(arrowId)) next.delete(arrowId);
+      else next.add(arrowId);
+      return next;
+    });
+    setBounceArrowId(arrowId);
+  }, []);
+
+  const clearArrowSelection = useCallback(() => {
+    selectedArrowPinIdRef.current = null;
+    setSelectedArrowPinId(null);
+    setSelectedArrowIds(new Set());
+    setBounceArrowId(null);
+  }, []);
+
+  useEffect(() => {
+    if (!bounceArrowId) return undefined;
+    const t = window.setTimeout(() => setBounceArrowId(null), 1500);
+    return () => window.clearTimeout(t);
+  }, [bounceArrowId]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (gridModalPinId) return;
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
+      if (!selectedArrowIds.size) return;
+      e.preventDefault();
+      clearArrowSelection();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [gridModalPinId, selectedArrowIds, clearArrowSelection]);
 
   const handleMapLoad = useCallback((mapInstance) => {
     mapRef.current = mapInstance;
@@ -2220,6 +2884,78 @@ export default function BtFlowCompareMap({
     );
   }, [onScopeUpdated]);
 
+  const handleKmzFile = useCallback(async (file) => {
+    if (!file || !projectLocations.length) return;
+    setKmzBusy(true);
+    try {
+      const placemarks = await parseKmzOrKmlFile(file);
+      if (!placemarks.length) {
+        setKmzStatus("No point placemarks found in that file.");
+        return;
+      }
+      const match = matchKmzPlacemarksToLocations(placemarks, projectLocations);
+      kmzByCodeRef.current = match.byCode;
+
+      const matchedKeys = new Set();
+      for (const loc of projectLocations) {
+        const code = normalizeLocIndex(loc?.loc_index);
+        if (!code || !match.byCode[code]) continue;
+        const key = locationRowKey(loc);
+        if (key) matchedKeys.add(key);
+      }
+      kmzPinnedKeysRef.current = matchedKeys;
+
+      rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
+      setKmzStatus(summarizeKmzMatch(match, file.name));
+      if (!match.matched.length) return;
+
+      setLocationsError("");
+      setOverlapAutoPinPrompt(null);
+      setSelectedLocationKey(ALL_LOCATIONS_KEY);
+      window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
+    } catch (err) {
+      setKmzStatus(err?.message || "Could not read KMZ/KML.");
+    } finally {
+      setKmzBusy(false);
+    }
+  }, [projectLocations, rebuildCoordsFromGeocodeAndKmz, autoPinLocationKeys]);
+
+  const handleKmzClear = useCallback(() => {
+    const keysToRemove = kmzPinnedKeysRef.current;
+    kmzByCodeRef.current = {};
+    kmzPinnedKeysRef.current = new Set();
+    setKmzStatus("");
+    setShowClearKmzConfirm(false);
+    setOverlapAutoPinPrompt(null);
+    setSelectedLocationKey(PICK_LOCATION_KEY);
+    rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: false });
+
+    const pinIds = pins
+      .filter((pin) => pin.locationKey && keysToRemove.has(pin.locationKey))
+      .map((pin) => pin.id);
+    if (!pinIds.length) return;
+
+    setOpenPinIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of pinIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+    for (const id of pinIds) {
+      onRemovePin?.(id);
+    }
+  }, [pins, rebuildCoordsFromGeocodeAndKmz, onRemovePin]);
+
+  const requestKmzClear = useCallback(() => {
+    setShowClearKmzConfirm(true);
+  }, []);
+
+  const dismissKmzClearConfirm = useCallback(() => {
+    setShowClearKmzConfirm(false);
+  }, []);
+
   useEffect(() => {
     const pid = String(projectId || "").trim();
     if (!pid || !isLoaded) return undefined;
@@ -2229,7 +2965,10 @@ export default function BtFlowCompareMap({
     let cancelled = false;
     locationCoordsByKeyRef.current = {};
     geocodeCoordsByKeyRef.current = {};
+    kmzByCodeRef.current = {};
+    kmzPinnedKeysRef.current = new Set();
     pendingAutoPinAllRef.current = false;
+    setKmzStatus("");
     const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
 
     (async () => {
@@ -2251,7 +2990,7 @@ export default function BtFlowCompareMap({
           pendingFitCoordsRef.current = null;
           onScopeUpdated?.(null);
           setSelectedLocationKey(PICK_LOCATION_KEY);
-          setLocationsError("No project locations found. Upload a KMZ map for this project first.");
+          setLocationsError("No project locations found. Upload a Locations List for this project first.");
           return;
         }
 
@@ -2311,9 +3050,14 @@ export default function BtFlowCompareMap({
 
         if (cancelled || gen !== projectLocationsGen.current) return;
         geocodeCoordsByKeyRef.current = coordsByKey;
-        locationCoordsByKeyRef.current = coordsByKey;
+        const merged = mergeKmzOverridesIntoCoords(
+          coordsByKey,
+          locations,
+          kmzByCodeRef.current,
+        );
+        locationCoordsByKeyRef.current = merged;
         const scopeCoords = locations
-          .map((loc) => coordsByKey[locationRowKey(loc)])
+          .map((loc) => merged[locationRowKey(loc)])
           .filter(Boolean);
         const center = centroidOfCoords(scopeCoords);
         const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
@@ -2323,21 +3067,24 @@ export default function BtFlowCompareMap({
         setScopeRadiusMeters(radiusMeters);
         onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
         if (!scopeCoords.length) {
-          setLocationsError("No pin coordinates found. Upload a KMZ with TMC placemarks (or Locations List streets to geocode).");
+          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
           setSelectedLocationKey(PICK_LOCATION_KEY);
           return;
         }
-        setSelectedLocationKey(ALL_LOCATIONS_KEY);
-        const skipAuto = skipAutoPinAllRef.current;
-        pendingAutoPinAllRef.current = !skipAuto;
-        // After a saved layout hydrate, fit to the user's pin positions — not the
-        // raw KMZ/geocode coords (those can differ after pin moves).
+        // Only skip KMZ/list auto-pin when hydrated pins are actually present.
+        // Otherwise stay on "Pick a location" so the Locations List dropdown drives pinning.
         const savedPinCoords = (pinsRef.current || [])
           .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
           .map((p) => ({ lat: p.lat, lng: p.lng }));
-        if (skipAuto && savedPinCoords.length) {
+        const skipAuto = Boolean(skipAutoPinAllRef.current && savedPinCoords.length);
+        if (skipAuto) {
+          setSelectedLocationKey(ALL_LOCATIONS_KEY);
+          pendingAutoPinAllRef.current = false;
           fitMapToCoordsRef.current?.(savedPinCoords);
         } else {
+          setSelectedLocationKey(PICK_LOCATION_KEY);
+          pendingAutoPinAllRef.current = false;
+          hydratedFitDoneRef.current = false;
           fitMapToCoordsRef.current?.(scopeCoords);
         }
       } catch (err) {
@@ -2408,6 +3155,39 @@ export default function BtFlowCompareMap({
     autoPinAllLocations,
   ]);
 
+  // Hydrated reopen: pins exist off-screen at DEFAULT_MAP_CENTER until fit runs.
+  // Retry fit once the map instance is ready (locations fetch may finish first).
+  useEffect(() => {
+    if (!skipAutoPinAll || !map) return;
+    const coords = (pins || [])
+      .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
+      .map((p) => ({ lat: p.lat, lng: p.lng }));
+    if (!coords.length) {
+      // Flag said "hydrated" but no pins — fall back to KMZ auto-pin.
+      if (
+        selectedLocationKey === ALL_LOCATIONS_KEY
+        && projectLocations.length
+        && projectLocations.some((loc) => resolveCoordForKey(locationRowKey(loc)))
+      ) {
+        window.requestAnimationFrame(() => autoPinAllLocations());
+      }
+      return;
+    }
+    if (hydratedFitDoneRef.current) return;
+    hydratedFitDoneRef.current = true;
+    window.requestAnimationFrame(() => fitMapToCoords(coords));
+    window.setTimeout(() => fitMapToCoords(coords), 150);
+  }, [
+    skipAutoPinAll,
+    map,
+    pins,
+    selectedLocationKey,
+    projectLocations,
+    resolveCoordForKey,
+    fitMapToCoords,
+    autoPinAllLocations,
+  ]);
+
   useEffect(() => {
     if (!map || !mapContainerRef.current) return undefined;
     const runResize = () => triggerMapResize(map);
@@ -2466,19 +3246,7 @@ export default function BtFlowCompareMap({
     setStreetViewPos(null);
   }, []);
 
-  // Drop retained close-map instances for pins that no longer exist.
   useEffect(() => {
-    setCloseMapRetainedPinIds((prev) => {
-      if (!prev.size) return prev;
-      const live = new Set(pins.map((p) => p.id));
-      let changed = false;
-      const next = new Set();
-      for (const id of prev) {
-        if (live.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
     setGridModalPinId((cur) => (cur && pins.some((p) => p.id === cur) ? cur : null));
   }, [pins]);
 
@@ -2490,12 +3258,6 @@ export default function BtFlowCompareMap({
       return next;
     });
     setGridModalPinId((cur) => (cur === pinId ? null : cur));
-    setCloseMapRetainedPinIds((prev) => {
-      if (!prev.has(pinId)) return prev;
-      const next = new Set(prev);
-      next.delete(pinId);
-      return next;
-    });
     onRemovePin?.(pinId);
   }, [onRemovePin]);
 
@@ -2569,6 +3331,10 @@ export default function BtFlowCompareMap({
       <FlowCompareMapSidebar
         theme={theme}
         d={d}
+        projectId={projectId}
+        projectLocations={projectLocations}
+        selectedLocationKey={selectedLocationKey}
+        onLocationSelect={handleLocationSelect}
         onRequestClear={onRequestClear}
         canClear={canClear}
         onRequestUndo={onRequestUndo}
@@ -2578,8 +3344,6 @@ export default function BtFlowCompareMap({
         onScopeRadiusChange={handleScopeRadiusChange}
         scopeAvailable={Boolean(scopeCenter)}
         sidebarFilters={sidebarFilters}
-        mainSldOn={mainSldOn}
-        onMainSldChange={setMainSldOn}
         pins={pins}
         labels={labels}
         pinDisplayNames={pinDisplayNames}
@@ -2588,9 +3352,16 @@ export default function BtFlowCompareMap({
         streetViewOpen={streetViewOpen}
         streetViewPos={streetViewPos}
         mapsReady={isLoaded}
+        kmzBusy={kmzBusy}
+        kmzStatus={kmzStatus}
+        onKmzFile={handleKmzFile}
+        onKmzClear={requestKmzClear}
+        canClearKmz={Boolean(kmzStatus)}
+        legsMode={viewMode !== "map"}
       />
       <div
         ref={mapContainerRef}
+        data-bt-flow-stage="1"
         className="relative min-h-0 min-w-0 flex-1"
         style={
           fillViewport
@@ -2598,7 +3369,8 @@ export default function BtFlowCompareMap({
             : { minHeight: MAP_MIN_HEIGHT_PX }
         }
       >
-        {!isLoaded ? (
+        {/* Keep GoogleMap mounted (invisible in legs mode) so tiles stay warm. */}
+        {viewMode === "map" && !isLoaded ? (
           <div className={`flex h-full flex-col items-center justify-center gap-3 ${theme.textSub}`}>
             <span
               className={`h-6 w-6 animate-spin rounded-full border-2 border-t-transparent ${
@@ -2608,15 +3380,12 @@ export default function BtFlowCompareMap({
             />
             <span className="text-sm font-medium">Loading map…</span>
           </div>
-        ) : (
+        ) : isLoaded ? (
           <div
-            className="absolute inset-0"
-            style={{
-              opacity: mainSldOn ? 0 : 1,
-              pointerEvents: mainSldOn ? "none" : "auto",
-              visibility: mainSldOn ? "hidden" : "visible",
-            }}
-            aria-hidden={mainSldOn}
+            className={`absolute inset-0 ${
+              viewMode === "map" ? "" : "invisible pointer-events-none"
+            }`}
+            aria-hidden={viewMode !== "map"}
           >
           <GoogleMap
             mapContainerStyle={{ width: "100%", height: "100%" }}
@@ -2646,13 +3415,16 @@ export default function BtFlowCompareMap({
               const inStack = hoveredStackIds.length >= 2 && hoveredStackIds.includes(pin.id);
               const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
               return (
+              <Fragment key={pin.id}>
               <PinMarker
-                key={pin.id}
                 pin={pin}
                 map={map}
                 zIndex={100 + index}
                 values={cells[pin.id]}
                 visibleSlots={nodeSlots[pin.id] || []}
+                file={pinFileMap?.[pin.id] || null}
+                fromMin={fromMin}
+                toMin={toMin}
                 displayName={pinDisplayNames?.[pin.id] ?? ""}
                 pinCode={labels[pin.id] ?? ""}
                 inScope={pin.inScope !== false}
@@ -2670,13 +3442,8 @@ export default function BtFlowCompareMap({
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
-                onViewCloseMap={() => {
-                  setCloseMapRetainedPinIds((prev) => {
-                    if (prev.has(pin.id)) return prev;
-                    const next = new Set(prev);
-                    next.add(pin.id);
-                    return next;
-                  });
+                onViewGridMap={() => {
+                  setGridModalMode("trafficFlow");
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
@@ -2693,59 +3460,63 @@ export default function BtFlowCompareMap({
                 theme={theme}
                 d={d}
               />
+              </Fragment>
               );
             })}
           </GoogleMap>
           </div>
-        )}
+        ) : null}
 
-        {mainSldOn ? (
-          <div
-            className={`absolute inset-0 z-10 flex flex-col ${
-              d ? "bg-[#07111f]" : "bg-slate-100"
-            }`}
-          >
-            <div className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 ${
-              d ? "border-[#1e3052]" : "border-slate-200"
-            }`}
-            >
-              <div className="min-w-0">
-                <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
-                  Straight Line Diagram
-                </p>
-                <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Corridor view of every plotted arrow (001, 002, …) · hover for values
-                </p>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col p-3">
-              <CorridorSldView
-                pins={pins
-                  .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-                  .map((p) => ({
-                    id: p.id,
-                    lat: p.lat,
-                    lng: p.lng,
-                    label: labels[p.id] || resolvePinLocDisplay(pinDisplayNames?.[p.id] || "", labels[p.id] || "") || p.id,
-                    name: pinDisplayNames?.[p.id] || labels[p.id] || "",
-                  }))}
-                pinArrowsById={pinArrowsById}
-                valuesByPinId={cells}
-                theme={theme}
-                d={d}
-                emptyMessage="Plot arrows on Close Map for one or more pins to see the corridor SLD."
-              />
-            </div>
+        {viewMode !== "map" ? (
+          <div className="absolute inset-0 z-10">
+            <BtFlowLegsView
+              pins={pins}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              pinFileMap={pinFileMap}
+              pinGeometryFileMap={pinGeometryFileMap}
+              flowTypeSelected={flowTypeSelected}
+              fromMin={fromMin}
+              toMin={toMin}
+              pinGridArrowsById={pinGridArrowsById}
+              setPinGridArrowsById={setPinGridArrowsById}
+              gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
+              setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+              confirmedLegsByPinId={confirmedLegsByPinId}
+              setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+              selectedKeys={selectedKeys}
+              toggleNodeSelection={toggleNodeSelection}
+              toolsApiRef={gridMapToolsRef}
+              onOpenTrafficFlow={(pinId) => {
+                setGridModalMode("exactMap");
+                setGridModalPinId(pinId);
+                setOpenPinIds(new Set());
+              }}
+              onSelectedIdsChange={(next) => {
+                setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
+              }}
+              onBounceIdChange={setBounceArrowId}
+              onActivePinChange={(pinId) => {
+                selectedArrowPinIdRef.current = pinId;
+                setSelectedArrowPinId(pinId);
+              }}
+              theme={theme}
+              d={d}
+            />
           </div>
         ) : null}
 
-        {pins.length > 0 && !mainSldOn ? (
-          <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+        {viewMode === "map" && pins.length > 0 ? (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+            <MapCompass />
             <MapLegend theme={theme} d={d} />
           </div>
+        ) : viewMode === "map" ? (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+            <MapCompass />
+          </div>
         ) : null}
 
-        {!mainSldOn ? (
         <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
             iteratePairs={iteratePairs}
@@ -2756,9 +3527,8 @@ export default function BtFlowCompareMap({
             d={d}
           />
         </div>
-        ) : null}
 
-        {streetViewOpen && streetViewCanPin && !mainSldOn ? (
+        {viewMode === "map" && streetViewOpen && streetViewCanPin ? (
           <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
             <button
               type="button"
@@ -2774,70 +3544,68 @@ export default function BtFlowCompareMap({
             </button>
           </div>
         ) : null}
-      </div>
 
-      {[...closeMapRetainedPinIds].map((retainedId) => {
-        const modalPin = pins.find((p) => p.id === retainedId);
+      {(() => {
+        const modalPin = gridModalPinId
+          ? pins.find((p) => p.id === gridModalPinId)
+          : null;
         if (!modalPin) return null;
         const displayName = pinDisplayNames?.[modalPin.id] ?? "";
         const pinCode = labels[modalPin.id] ?? "";
-        const corridorPins = pins
-          .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-          .map((p) => ({
-            id: p.id,
-            lat: p.lat,
-            lng: p.lng,
-            label: labels[p.id] || resolvePinLocDisplay(pinDisplayNames?.[p.id] || "", labels[p.id] || "") || p.id,
-            name: pinDisplayNames?.[p.id] || labels[p.id] || "",
-          }));
         return (
-          <BtFlowPinGridModal
-            key={modalPin.id}
-            open={gridModalPinId === modalPin.id}
+          <BtFlowGridMapModal
+            open
             onClose={() => setGridModalPinId(null)}
             title={displayName || pinCode || "Location"}
             pinCode={pinCode}
+            pinId={modalPin.id}
             pinLat={modalPin.lat}
             pinLng={modalPin.lng}
-            corridorPins={corridorPins}
-            values={cells[modalPin.id] || {}}
-            onSlotValuesChange={(patch) => {
-              if (!patch || typeof patch !== "object") return;
-              setCells((prev) => ({
+            neighborPins={pins}
+            file={pinFileMap?.[modalPin.id] || null}
+            geometryFile={pinGeometryFileMap?.[modalPin.id] || pinFileMap?.[modalPin.id] || null}
+            fromMin={fromMin}
+            toMin={toMin}
+            savedArrows={pinGridArrowsById?.[modalPin.id] || null}
+            savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            confirmedSides={confirmedLegsByPinId?.[modalPin.id] || EMPTY_CONFIRMED_SIDES}
+            onToggleSide={setConfirmedLegsByPinId
+              ? (side, on) => {
+                setConfirmedLegsByPinId((prev) => {
+                  const cur = Array.isArray(prev?.[modalPin.id]) ? prev[modalPin.id] : [];
+                  const next = on
+                    ? [...new Set([...cur, side])]
+                    : cur.filter((s) => s !== side);
+                  return { ...prev, [modalPin.id]: next };
+                });
+              }
+              : null}
+            onArrowsChange={(list) => {
+              setPinGridArrowsById?.((prev) => ({
                 ...prev,
-                [modalPin.id]: { ...(prev[modalPin.id] || {}), ...patch },
+                [modalPin.id]: list || [],
               }));
             }}
-            arrows={pinArrowsById[modalPin.id] || []}
-            onArrowsChange={(next) => {
-              setPinArrowsById?.((prev) => {
-                const current = prev[modalPin.id] || [];
-                const list = typeof next === "function" ? next(current) : next;
-                return { ...prev, [modalPin.id]: list || [] };
-              });
+            onHeadingOffsetChange={(off) => {
+              setGridHeadingOffsetByPinId?.((prev) => ({
+                ...prev,
+                [modalPin.id]: Number(off) || 0,
+              }));
             }}
-            savedCamera={pinCloseMapCameraById[modalPin.id] || null}
-            onCameraChange={(cam) => {
-              if (!cam) return;
-              setPinCloseMapCameraById?.((prev) => {
-                const prevCam = prev[modalPin.id];
-                if (
-                  prevCam
-                  && Math.abs(prevCam.lat - cam.lat) < 1e-9
-                  && Math.abs(prevCam.lng - cam.lng) < 1e-9
-                  && prevCam.zoom === cam.zoom
-                  && prevCam.heading === cam.heading
-                ) {
-                  return prev;
-                }
-                return { ...prev, [modalPin.id]: cam };
-              });
+            arrowsEditable={false}
+            panelMode={gridModalMode}
+            onSelectedIdsChange={(next) => {
+              selectedArrowPinIdRef.current = modalPin.id;
+              setSelectedArrowPinId(modalPin.id);
+              setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
             }}
+            onBounceIdChange={setBounceArrowId}
             theme={theme}
             d={d}
           />
         );
-      })}
+      })()}
+      </div>
 
       {overlapAutoPinPrompt ? (
         <OverlapAutoPinModal
@@ -2845,6 +3613,15 @@ export default function BtFlowCompareMap({
           locationLabels={overlapAutoPinPrompt.locationLabels}
           onManual={dismissOverlapAutoPinPrompt}
           onProceed={proceedOverlapAutoPin}
+          d={d}
+          theme={theme}
+        />
+      ) : null}
+
+      {showClearKmzConfirm ? (
+        <ClearKmzConfirmModal
+          onConfirm={handleKmzClear}
+          onCancel={dismissKmzClearConfirm}
           d={d}
           theme={theme}
         />
