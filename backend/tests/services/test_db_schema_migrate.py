@@ -58,12 +58,12 @@ def test_upgrade_dim_loc_schema_adds_missing_payload(monkeypatch) -> None:
         lambda _conn, _table, column, schema=None: column != "payload",
     )
     monkeypatch.setattr(migrate, "index_exists", lambda *_args, **_kwargs: True)
-    ddl = MagicMock()
-    monkeypatch.setattr(migrate, "_ddl_with_lock_retry", ddl)
+    retry = MagicMock()
+    monkeypatch.setattr(migrate, "_ddl_with_lock_retry", retry)
 
     migrate.upgrade_dim_loc_schema(conn, schema="public")
 
-    assert ddl.call_count == 1
-    sql = ddl.call_args.args[0]
+    assert retry.call_count == 1
+    sql = retry.call_args.args[1]
     assert "ADD COLUMN IF NOT EXISTS" in sql
     assert "payload" in sql
