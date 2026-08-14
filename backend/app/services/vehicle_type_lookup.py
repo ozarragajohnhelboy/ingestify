@@ -8,9 +8,8 @@ import json
 import logging
 import re
 import uuid
-from typing import Any
-
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 
 from app.text_chars import collapse_non_alnum_to_dash
 from app.bt.bt_parse import (
@@ -49,7 +48,7 @@ def _normalize_token(value: str | None) -> str:
     return str(value or "").strip().upper()
 
 
-def primary_type_token(types: list | None) -> str | None:
+def primary_type_token(types: list[str] | None) -> str | None:
     if not types:
         return None
     token = str(types[0] or "").strip().upper()
@@ -98,7 +97,7 @@ def derive_bt_register_type_code(*, token: str | None, folder: str | None) -> st
 
 
 def register_bt_csv_vehicle_type(
-    conn: Any,
+    conn: Connection,
     *,
     type_code: str,
     manual_count_folder: str | None = None,
@@ -204,8 +203,8 @@ def register_bt_csv_vehicle_type(
 
 
 def canonicalize_types_for_storage(
-    conn: Any,
-    types: list | None,
+    conn: Connection,
+    types: list[str] | None,
     *,
     object_name: str | None = None,
 ) -> list[str] | None:
@@ -244,7 +243,7 @@ def canonicalize_types_for_storage(
 class VehicleTypeResolver:
     """Load dim_vehicle_type once per CSV plot; O(1) resolve per row."""
 
-    def __init__(self, conn: Any, *, auto_register_bt_csv: bool = False) -> None:
+    def __init__(self, conn: Connection, *, auto_register_bt_csv: bool = False) -> None:
         self._conn = conn
         self._auto_register_bt_csv = auto_register_bt_csv
         ensure_vehicle_types_ready(conn)
@@ -279,7 +278,7 @@ class VehicleTypeResolver:
 
     def resolve(
         self,
-        row: dict,
+        row: dict[str, object],
         *,
         object_name: str | None = None,
     ) -> tuple[list[str] | None, str | None]:
@@ -359,8 +358,8 @@ class VehicleTypeResolver:
 
 
 def attach_vehicle_type(
-    conn: Any,
-    row: dict,
+    conn: Connection,
+    row: dict[str, object],
     *,
     object_name: str | None = None,
     resolver: VehicleTypeResolver | None = None,

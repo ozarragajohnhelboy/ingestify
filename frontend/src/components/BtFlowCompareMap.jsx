@@ -241,7 +241,15 @@ function highlightNumericValues(text, valueClassName) {
 }
 
 /** Compact NB/SB/EB/WB movement table for the pin info box (no scroll list). */
-function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }) {
+function PinDirectionValueList({
+  file,
+  fromMin,
+  toMin,
+  values,
+  visibleSlots,
+  d,
+  onBoundSelect = null,
+}) {
   if (file && fromMin != null && toMin != null) {
     return (
       <ApproachSummaryTable
@@ -250,6 +258,7 @@ function PinDirectionValueList({ file, fromMin, toMin, values, visibleSlots, d }
         toMin={toMin}
         d={d}
         compact
+        onBoundSelect={onBoundSelect}
       />
     );
   }
@@ -614,6 +623,7 @@ function PinMarker({
   isOpen,
   onToggleOpen,
   onViewGridMap,
+  onBoundSelect = null,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -937,6 +947,7 @@ function PinMarker({
                     values={values}
                     visibleSlots={visibleSlots}
                     d={d}
+                    onBoundSelect={onBoundSelect}
                   />
                   <button
                     type="button"
@@ -2237,6 +2248,7 @@ export default function BtFlowCompareMap({
   const [gridModalPinId, setGridModalPinId] = useState(null);
   /** "trafficFlow" from main map; "exactMap" from legs view. */
   const [gridModalMode, setGridModalMode] = useState("trafficFlow");
+  const [gridModalBoundApproach, setGridModalBoundApproach] = useState(null);
   const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
   const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
   const [bounceArrowId, setBounceArrowId] = useState(null);
@@ -2476,6 +2488,13 @@ export default function BtFlowCompareMap({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [gridModalPinId, selectedArrowIds, clearArrowSelection]);
+
+  // Leaving map ↔ grid closes side panels (exact map / traffic flow) and clears arrow pick.
+  useEffect(() => {
+    setGridModalPinId(null);
+    setGridModalBoundApproach(null);
+    clearArrowSelection();
+  }, [viewMode, clearArrowSelection]);
 
   const handleMapLoad = useCallback((mapInstance) => {
     mapRef.current = mapInstance;
@@ -3507,6 +3526,13 @@ export default function BtFlowCompareMap({
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
                 onViewGridMap={() => {
+                  setGridModalBoundApproach(null);
+                  setGridModalMode("trafficFlow");
+                  setGridModalPinId(pin.id);
+                  setOpenPinIds(new Set());
+                }}
+                onBoundSelect={(approach) => {
+                  setGridModalBoundApproach(approach || null);
                   setGridModalMode("trafficFlow");
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
@@ -3619,7 +3645,10 @@ export default function BtFlowCompareMap({
         return (
           <BtFlowGridMapModal
             open
-            onClose={() => setGridModalPinId(null)}
+            onClose={() => {
+              setGridModalPinId(null);
+              setGridModalBoundApproach(null);
+            }}
             title={displayName || pinCode || "Location"}
             pinCode={pinCode}
             pinId={modalPin.id}
@@ -3658,6 +3687,7 @@ export default function BtFlowCompareMap({
             }}
             arrowsEditable={false}
             panelMode={gridModalMode}
+            selectApproach={gridModalBoundApproach}
             onSelectedIdsChange={(next) => {
               selectedArrowPinIdRef.current = modalPin.id;
               setSelectedArrowPinId(modalPin.id);
