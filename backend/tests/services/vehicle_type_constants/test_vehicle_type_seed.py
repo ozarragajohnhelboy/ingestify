@@ -6,18 +6,20 @@ from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 
 
 class _Result:
-    def __init__(self, value=None):
+    def __init__(self, value=None, rowcount=0):
         self._value = value
+        self.rowcount = rowcount
 
     def fetchone(self):
         return self._value
 
 
 class _Conn:
-    def __init__(self, *, table=None, count=0):
+    def __init__(self, *, table=None, count=0, insert_rowcount=0):
         self.sql = []
         self.table = table
         self.count = count
+        self.insert_rowcount = insert_rowcount
 
     def execute(self, statement, params=None):
         del params
@@ -27,6 +29,8 @@ class _Conn:
             return _Result((self.table,) if self.table else (None,))
         if "COUNT(*)" in sql:
             return _Result((self.count,))
+        if "INSERT INTO dim_vehicle_type" in sql:
+            return _Result(None, rowcount=self.insert_rowcount)
         return _Result(None)
 
 
@@ -56,6 +60,17 @@ def test_vehicle_types_ready_skips_when_table_missing():
     assert "INSERT INTO dim_vehicle_type" not in sql
     assert "CREATE TABLE" not in sql
     assert "ALTER TABLE" not in sql
+
+
+def test_vehicle_type_seed_inserts_ignore_existing_type_code():
+    from app.services.vehicle_type_seed import ensure_vehicle_types_seeded
+
+    conn = _Conn(insert_rowcount=0)
+    seeded = ensure_vehicle_types_seeded(conn)
+    assert seeded == 0
+    insert_sql = [sql for sql in conn.sql if "INSERT INTO dim_vehicle_type" in sql]
+    assert insert_sql
+    assert all("ON CONFLICT (type_code) DO NOTHING" in sql for sql in insert_sql)
 
 
 def test_vehicle_type_code_from_worksheet_data_tabs():

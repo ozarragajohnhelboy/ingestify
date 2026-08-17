@@ -1,8 +1,45 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   approachMovementSummary,
+  BOUND_TO_APPROACH,
+  boundFigureLegend,
   formatPinSlotValue,
 } from "../lib/pinDirectionList.js";
+
+function BoundFigureLegend({ bound, d }) {
+  const legend = boundFigureLegend(bound);
+  if (!legend) return null;
+  return (
+    <div
+      className={`mt-2.5 rounded-md border px-2 py-2 ${
+        d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-50"
+      }`}
+    >
+      <p className={`text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
+        Figure legend
+      </p>
+      <p className={`mt-1 text-[11px] leading-snug ${d ? "text-slate-200" : "text-slate-700"}`}>
+        Highlighted arrows on the figure are{" "}
+        <span className="font-bold">{legend.bound}</span>
+        {" "}({legend.travelName}), entering from the{" "}
+        <span className="font-bold">{legend.entryLetter}</span> leg.
+      </p>
+      <ul className="mt-1.5 space-y-0.5">
+        {legend.turns.map((t) => (
+          <li key={t.code} className="flex items-center gap-2 text-[11px]">
+            <span
+              className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm"
+              style={{ background: t.color }}
+              aria-hidden
+            />
+            <span className="font-mono font-bold tabular-nums">{t.code}</span>
+            <span className={d ? "text-slate-400" : "text-slate-500"}>{t.label}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /**
  * NB / SB / EB / WB tabs + movement totals table (NL NT NR …).
@@ -16,9 +53,12 @@ export function ApproachSummaryTable({
   compact = false,
   className = "",
   onBoundSelect = null,
+  showFigureLegend = false,
 }) {
   const summary = approachMovementSummary(file, fromMin, toMin);
   const [bound, setBound] = useState(summary?.[0]?.bound || "NB");
+  const onBoundSelectRef = useRef(onBoundSelect);
+  onBoundSelectRef.current = onBoundSelect;
 
   useEffect(() => {
     if (!summary?.length) return;
@@ -26,6 +66,12 @@ export function ApproachSummaryTable({
       setBound(summary[0].bound);
     }
   }, [summary, bound]);
+
+  useEffect(() => {
+    if (!showFigureLegend) return;
+    const approach = BOUND_TO_APPROACH[bound];
+    if (approach) onBoundSelectRef.current?.(approach, bound);
+  }, [showFigureLegend, bound]);
 
   if (!summary.length) {
     return (
@@ -102,6 +148,8 @@ export function ApproachSummaryTable({
           </tbody>
         </table>
       ) : null}
+
+      {showFigureLegend ? <BoundFigureLegend bound={active.bound} d={d} /> : null}
     </div>
   );
 }

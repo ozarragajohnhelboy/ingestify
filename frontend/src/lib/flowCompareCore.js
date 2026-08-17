@@ -152,6 +152,11 @@ export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
 
 const PEDS_MOVEMENT_RE = /^(?:D(?:NE|NW|SE|SW)|[NSEW]\d*)(?:NB|SB|EB|WB)$/i;
 
+/** Peds crosswalk columns (NEB, NWB, W2NB, DNENB, …) — not All Flow TMC. */
+export function isPedsMovement(raw) {
+  return PEDS_MOVEMENT_RE.test(String(raw || "").trim());
+}
+
 /** Types excluded from the Flow Comparison type picker. */
 export const FLOW_COMPARE_SKIP_TYPES = new Set(["Others", "Peds", "Totals"]);
 
@@ -615,7 +620,7 @@ export function recyclePinCode(releasedCodes, code) {
 function isPedsMovementFile(file) {
   const movements = file?.movements || [];
   if (!movements.length) return false;
-  return movements.every((m) => PEDS_MOVEMENT_RE.test(String(m || "").trim()));
+  return movements.every((m) => isPedsMovement(m));
 }
 
 function isPedsFileName(fileName) {

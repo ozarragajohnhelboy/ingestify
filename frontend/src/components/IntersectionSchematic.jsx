@@ -7,7 +7,7 @@ import { APPROACH_ARM, SVG_SIZE } from "./FlowArrowsCanvas.jsx";
 
 export const LEG_LABEL = { north: "N", south: "S", east: "E", west: "W" };
 
-export const LEG_LEN = APPROACH_ARM + 62;
+export const LEG_LEN = APPROACH_ARM + 74;
 
 /**
  * True-compass leg tips: north is up, matching the map compass.
@@ -31,14 +31,19 @@ export function rotateAboutCentre(pt, angleDeg) {
   return { x: 200 + dx * cos - dy * sin, y: 200 + dx * sin + dy * cos };
 }
 
+/** FHWA-style road paint — light pavement so colored arrows stay readable. No crosswalks. */
+const ROAD = {
+  asphalt: "#c5c5c5",
+  edge: "#ffffff",
+  yellow: "#e6c200",
+  lane: "#ffffff",
+};
+
 /** Asphalt lane arm drawn from the hub out to the true-compass leg tip. */
-function LaneArm({ approach, d }) {
-  const asphalt = d ? "#334155" : "#64748b";
-  const edge = d ? "#94a3b8" : "#e2e8f0";
-  const paint = d ? "#fbbf24" : "#facc15";
-  const curb = d ? "#0f172a" : "#334155";
+function LaneArm({ approach }) {
   const halfW = 26;
   const laneHalf = 13;
+  const yellowGap = 2.2;
   const hubR = 40;
   const tip = LEG_TIP[approach];
   if (!tip) return null;
@@ -49,22 +54,17 @@ function LaneArm({ approach, d }) {
     const yHub = 200 + sign * hubR;
     const y1 = Math.min(yHub, tip.y);
     const y2 = Math.max(yHub, tip.y);
+    const yMark1 = y1 + 5;
+    const yMark2 = y2 - 5;
     return (
       <g>
-        <rect x={200 - halfW} y={y1} width={halfW * 2} height={y2 - y1} fill={asphalt} />
-        <line x1={200 - halfW} y1={y1} x2={200 - halfW} y2={y2} stroke={curb} strokeWidth="3" />
-        <line x1={200 + halfW} y1={y1} x2={200 + halfW} y2={y2} stroke={curb} strokeWidth="3" />
-        <line
-          x1={200}
-          y1={y1 + 4}
-          x2={200}
-          y2={y2 - 4}
-          stroke={paint}
-          strokeWidth="2.5"
-          strokeDasharray="12 9"
-        />
-        <line x1={200 - laneHalf} y1={y1 + 4} x2={200 - laneHalf} y2={y2 - 4} stroke={edge} strokeWidth="1" strokeDasharray="5 11" opacity="0.55" />
-        <line x1={200 + laneHalf} y1={y1 + 4} x2={200 + laneHalf} y2={y2 - 4} stroke={edge} strokeWidth="1" strokeDasharray="5 11" opacity="0.55" />
+        <rect x={200 - halfW} y={y1} width={halfW * 2} height={y2 - y1} fill={ROAD.asphalt} />
+        <line x1={200 - halfW} y1={y1} x2={200 - halfW} y2={y2} stroke={ROAD.edge} strokeWidth="2.25" />
+        <line x1={200 + halfW} y1={y1} x2={200 + halfW} y2={y2} stroke={ROAD.edge} strokeWidth="2.25" />
+        <line x1={200 - yellowGap} y1={yMark1} x2={200 - yellowGap} y2={yMark2} stroke={ROAD.yellow} strokeWidth="2" />
+        <line x1={200 + yellowGap} y1={yMark1} x2={200 + yellowGap} y2={yMark2} stroke={ROAD.yellow} strokeWidth="2" />
+        <line x1={200 - laneHalf} y1={yMark1} x2={200 - laneHalf} y2={yMark2} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+        <line x1={200 + laneHalf} y1={yMark1} x2={200 + laneHalf} y2={yMark2} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
       </g>
     );
   }
@@ -73,22 +73,17 @@ function LaneArm({ approach, d }) {
   const xHub = 200 + sign * hubR;
   const x1 = Math.min(xHub, tip.x);
   const x2 = Math.max(xHub, tip.x);
+  const xMark1 = x1 + 5;
+  const xMark2 = x2 - 5;
   return (
     <g>
-      <rect x={x1} y={200 - halfW} width={x2 - x1} height={halfW * 2} fill={asphalt} />
-      <line x1={x1} y1={200 - halfW} x2={x2} y2={200 - halfW} stroke={curb} strokeWidth="3" />
-      <line x1={x1} y1={200 + halfW} x2={x2} y2={200 + halfW} stroke={curb} strokeWidth="3" />
-      <line
-        x1={x1 + 4}
-        y1={200}
-        x2={x2 - 4}
-        y2={200}
-        stroke={paint}
-        strokeWidth="2.5"
-        strokeDasharray="12 9"
-      />
-      <line x1={x1 + 4} y1={200 - laneHalf} x2={x2 - 4} y2={200 - laneHalf} stroke={edge} strokeWidth="1" strokeDasharray="5 11" opacity="0.55" />
-      <line x1={x1 + 4} y1={200 + laneHalf} x2={x2 - 4} y2={200 + laneHalf} stroke={edge} strokeWidth="1" strokeDasharray="5 11" opacity="0.55" />
+      <rect x={x1} y={200 - halfW} width={x2 - x1} height={halfW * 2} fill={ROAD.asphalt} />
+      <line x1={x1} y1={200 - halfW} x2={x2} y2={200 - halfW} stroke={ROAD.edge} strokeWidth="2.25" />
+      <line x1={x1} y1={200 + halfW} x2={x2} y2={200 + halfW} stroke={ROAD.edge} strokeWidth="2.25" />
+      <line x1={xMark1} y1={200 - yellowGap} x2={xMark2} y2={200 - yellowGap} stroke={ROAD.yellow} strokeWidth="2" />
+      <line x1={xMark1} y1={200 + yellowGap} x2={xMark2} y2={200 + yellowGap} stroke={ROAD.yellow} strokeWidth="2" />
+      <line x1={xMark1} y1={200 - laneHalf} x2={xMark2} y2={200 - laneHalf} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+      <line x1={xMark1} y1={200 + laneHalf} x2={xMark2} y2={200 + laneHalf} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
     </g>
   );
 }
@@ -105,7 +100,7 @@ const UNCONFIRMED_LEG_OPACITY = 0.2;
 function LegConfirmCheckbox({ side, angleDeg, checked, onToggle, d }) {
   const base = LEG_TIP[side];
   if (!base) return null;
-  const out = 1 + 26 / Math.hypot(base.x - 200, base.y - 200);
+  const out = 1 + 12 / Math.hypot(base.x - 200, base.y - 200);
   const at = rotateAboutCentre(
     { x: 200 + (base.x - 200) * out, y: 200 + (base.y - 200) * out },
     angleDeg,
@@ -198,8 +193,6 @@ export function IntersectionSchematic({
   onToggleSide = null,
   d,
 }) {
-  const hubFill = d ? "#334155" : "#64748b";
-  const hubStroke = d ? "#0f172a" : "#334155";
   const spin = `rotate(${angleDeg || 0} 200 200)`;
 
   // Draw all four legs. A leg with no volume in the CSV is shaded until the
@@ -221,7 +214,7 @@ export function IntersectionSchematic({
       <g transform={spin}>
         {ALL_LEG_SIDES.map((side) => (
           <g key={`arm-${side}`} opacity={legOpacity(side)}>
-            <LaneArm approach={side} d={d} />
+            <LaneArm approach={side} />
           </g>
         ))}
 
@@ -229,7 +222,7 @@ export function IntersectionSchematic({
           const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
           const tip = LEG_TIP[side];
           if (!tip) return null;
-          const fill = d ? "#475569" : "#94a3b8";
+          const fill = ROAD.asphalt;
           const off = 46;
           if (side === "north" || side === "south") {
             return (
@@ -262,10 +255,10 @@ export function IntersectionSchematic({
           y="160"
           width="80"
           height="80"
-          rx="6"
-          fill={hubFill}
-          stroke={hubStroke}
-          strokeWidth="3"
+          rx="18"
+          fill={ROAD.asphalt}
+          stroke={ROAD.edge}
+          strokeWidth="2.25"
         />
       </g>
 
@@ -273,7 +266,7 @@ export function IntersectionSchematic({
         x="200"
         y="197"
         textAnchor="middle"
-        fill="#f8fafc"
+        fill="#1e293b"
         fontSize="20"
         fontWeight="800"
         fontFamily="ui-monospace,monospace"
@@ -284,13 +277,39 @@ export function IntersectionSchematic({
         x="200"
         y="217"
         textAnchor="middle"
-        fill={d ? "#cbd5e1" : "#e2e8f0"}
+        fill="#475569"
         fontSize="10"
         fontWeight="700"
         fontFamily="system-ui,sans-serif"
       >
         {legCount}-leg
       </text>
+
+      {legCount === 0 ? (
+        <g>
+          <rect
+            x="118"
+            y="250"
+            width="164"
+            height="22"
+            rx="11"
+            fill={d ? "#7c2d12" : "#fef3c7"}
+            stroke={d ? "#f59e0b" : "#d97706"}
+            strokeWidth="1.5"
+          />
+          <text
+            x="200"
+            y="265"
+            textAnchor="middle"
+            fill={d ? "#fed7aa" : "#92400e"}
+            fontSize="10"
+            fontWeight="800"
+            fontFamily="system-ui,sans-serif"
+          >
+            0 count in all bounds
+          </text>
+        </g>
+      ) : null}
 
       {ALL_LEG_SIDES.map((side) => (
         <g key={`tip-${side}`} opacity={legOpacity(side)}>

@@ -17,6 +17,7 @@ import {
   expandFlowMovementAllowlist,
   fileMovementTotals,
   intervalMinutes,
+  isPedsMovement,
   movementInFlowAllowlist,
   startSlotValues,
 } from "./flowCompareCore.js";
@@ -87,6 +88,7 @@ function sumMatchedMovements(totals, movementKeys) {
   let any = false;
   let hasNull = false;
   for (const key of Object.keys(totals || {})) {
+    if (isPedsMovement(key)) continue;
     if (!movementInFlowAllowlist(key, allow)) continue;
     any = true;
     const t = totals[key];
@@ -143,41 +145,30 @@ export function buildGridMapArrowRow(template, approach, file, fromMin, toMin, i
   };
 }
 
-/** Templates auto-seeded on first View Traffic Flow open (U-turn is manual). */
-export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right"];
+/** Templates auto-seeded on first View Traffic Flow open (U-turn when the CSV has volume). */
+export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right", "uturn"];
 
 const MOVEMENT_LEG_RE = /^([NSEW])(\d*)([LTRU])(\d*)$/i;
-/** Synchro 3-letter: NBL → N+L, EBT → E+T */
-const SYNCHRO_LEG_RE = /^([NSEW])B([LTRU])$/i;
 const LETTER_TO_APPROACH = { N: "north", S: "south", E: "east", W: "west" };
 const APPROACH_ORDER = ["north", "south", "east", "west"];
 
 function parseMovementLeg(raw) {
   const mv = String(raw || "").trim().toUpperCase();
-  if (!mv) return null;
-  let m = MOVEMENT_LEG_RE.exec(mv);
-  if (m) {
-    const letter = m[1].toUpperCase();
-    const extra = m[2] || "";
-    const approach = LETTER_TO_APPROACH[letter];
-    if (!approach) return null;
-    return { id: `${letter}${extra}`, approach, letter, extra, movement: mv };
-  }
-  m = SYNCHRO_LEG_RE.exec(mv);
-  if (m) {
-    const letter = m[1].toUpperCase();
-    const approach = LETTER_TO_APPROACH[letter];
-    if (!approach) return null;
-    return { id: letter, approach, letter, extra: "", movement: mv };
-  }
-  return null;
+  if (!mv || isPedsMovement(mv)) return null;
+  const m = MOVEMENT_LEG_RE.exec(mv);
+  if (!m) return null;
+  const letter = m[1].toUpperCase();
+  const extra = m[2] || "";
+  const approach = LETTER_TO_APPROACH[letter];
+  if (!approach) return null;
+  return { id: `${letter}${extra}`, approach, letter, extra, movement: mv };
 }
 
 /**
  * Derive intersection legs from CSV movement columns.
  * "NL" → { id: "N", approach: "north", letter: "N", extra: "" }
  * "E2L2" → { id: "E2", approach: "east", letter: "E", extra: "2" }
- * "NBL" (Synchro) → { id: "N", approach: "north", … }
+ * Peds 3-letter columns (NEB, NWB, …) are ignored — they are not All Flow.
  */
 export function legsFromFileMovements(file) {
   const present = [...(file?.movements || [])]
@@ -301,6 +292,46 @@ export const BOUND_TO_APPROACH = {
   WB: "west",
 };
 
+const TURN_TEMPLATE = { L: "left", T: "through", R: "right", U: "uturn" };
+const APPROACH_LETTER = { north: "N", south: "S", east: "E", west: "W" };
+const APPROACH_TRAVEL_NAME = {
+  north: "northbound",
+  south: "southbound",
+  east: "eastbound",
+  west: "westbound",
+};
+
+/**
+ * Close-view Data Summary ↔ figure mapping for the selected bound.
+ * WB → westbound arrows (WL/WT/WR/WU), entering from the east leg.
+ */
+export function boundFigureLegend(boundOrApproach) {
+  const raw = String(boundOrApproach || "").trim();
+  const approach = BOUND_TO_APPROACH[raw.toUpperCase()]
+    || (ARROW_APPROACHES.includes(raw.toLowerCase()) ? raw.toLowerCase() : null);
+  if (!approach) return null;
+  const letter = APPROACH_LETTER[approach];
+  const entry = APPROACH_OPPOSITE[approach] || approach;
+  return {
+    bound: APPROACH_BOUND_LABEL[approach],
+    approach,
+    travelName: APPROACH_TRAVEL_NAME[approach],
+    entrySide: entry,
+    entryLetter: APPROACH_LETTER[entry],
+    turns: TURN_ORDER.map((turn) => {
+      const template = TURN_TEMPLATE[turn];
+      const meta = ARROW_TEMPLATE_META[template] || { label: turn, color: "#64748b" };
+      return {
+        turn,
+        code: `${letter}${turn}`,
+        template,
+        label: meta.label,
+        color: meta.color,
+      };
+    }),
+  };
+}
+
 /** Arrow layout/row ids whose travel approach matches (NB → north, …). */
 export function arrowIdsForApproach(items, approach) {
   const want = String(approach || "").toLowerCase();
@@ -325,19 +356,11 @@ export function approachMovementSummary(file, fromMin = null, toMin = null) {
 
   for (const [key, val] of Object.entries(totals || {})) {
     const mv = String(key || "").trim().toUpperCase();
-    let letter = null;
-    let turn = null;
-    let m = MOVEMENT_LEG_RE.exec(mv);
-    if (m) {
-      letter = m[1].toUpperCase();
-      turn = (m[3] || "").toUpperCase();
-    } else {
-      m = SYNCHRO_LEG_RE.exec(mv);
-      if (m) {
-        letter = m[1].toUpperCase();
-        turn = (m[2] || "").toUpperCase();
-      }
-    }
+    if (isPedsMovement(mv)) continue;
+    const m = MOVEMENT_LEG_RE.exec(mv);
+    if (!m) continue;
+    const letter = m[1].toUpperCase();
+    const turn = (m[3] || "").toUpperCase();
     if (!letter || !turn) continue;
     const approach = LETTER_TO_APPROACH[letter];
     if (!approach) continue;
@@ -384,6 +407,34 @@ export function approachMovementSummary(file, fromMin = null, toMin = null) {
 export function cardinalDeviationDeg(headingDeg) {
   const h = (((Number(headingDeg) || 0) % 90) + 90) % 90;
   return h > 45 ? h - 90 : h;
+}
+
+export function liveTravelApproaches(file, fromMin = null, toMin = null) {
+  const inWindow = activeApproachesFromSeries(file, fromMin, toMin);
+  if (inWindow.length) return inWindow;
+  return activeApproachesFromSeries(file, null, null);
+}
+
+/**
+ * Travel directions that carry volume anywhere in this loc's CSVs.
+ * Pass the merged file for every Flow Type at the loc (Cars+Bikes+…).
+ * No column-name or neighbor fallback — a bound that is 0 in every type
+ * is not a leg until the user confirms it.
+ */
+export function locationTravelApproaches(file) {
+  return activeApproachesFromSeries(file, null, null);
+}
+
+/**
+ * The leg each bound owns: NB traffic enters from the south, so NB volume
+ * proves the SOUTH arm. One bound therefore lights exactly one arm — a bound
+ * counted as 0 across the loc leaves its arm shaded with a confirm checkbox.
+ */
+export function physicalSidesFromTravel(travel) {
+  const sides = new Set(
+    (travel || []).map((a) => APPROACH_OPPOSITE[a] || a),
+  );
+  return APPROACH_ORDER.filter((s) => sides.has(s));
 }
 
 /** Numbered extra legs (E2, S2…) that carry traffic — same zero test. */
@@ -463,11 +514,16 @@ export function approachesForPin(
  * @param {object} [opts]
  * @param {string[]} [opts.templates] — default all L/T/R/U; traffic-flow seed uses through/left/right
  * @param {string[]} [opts.approaches] — default all cardinals; may be narrowed from nearby pins
+ * @param {string[]} [opts.geometryApproaches] — travel dirs that exist physically
+ *   (union of every vehicle CSV). Used to drop turns into a missing 3-leg side
+ *   without hiding a Flow Type that only uses one direction (e.g. bikes NB-only).
  */
 export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
   if (!file || fromMin == null || toMin == null) return [];
   const present = new Set(
-    [...(file.movements || [])].map((m) => String(m || "").trim().toUpperCase()).filter(Boolean),
+    [...(file.movements || [])]
+      .map((m) => String(m || "").trim().toUpperCase())
+      .filter((m) => m && !isPedsMovement(m)),
   );
   if (!present.size) return [];
 
@@ -476,11 +532,14 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
   if (!templates.length || !approaches.length) return [];
 
   const requireVolume = opts.requireVolume !== false;
-  const travelSet = new Set(approaches);
+  const geometryList = (opts.geometryApproaches || []).filter((a) => ARROW_APPROACHES.includes(a));
+  const travelSet = new Set(geometryList.length ? geometryList : approaches);
   /**
    * A movement also needs the leg it exits through. The leg on the side a
    * vehicle travels toward only exists when the opposite travel direction is
    * counted too, so a 3-leg junction drops turns into the missing side.
+   * Counted volume still plots — a quiet opposing direction (typical for
+   * bikes) must not hide a real NT/NL/NR in Data Summary.
    */
   const legExistsForDestination = (template, approach) => {
     const dest = arrowDestinationApproach(template, approach);
@@ -492,8 +551,6 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
 
   for (const approach of approaches) {
     for (const template of templates) {
-      if (!legExistsForDestination(template, approach)) continue;
-
       const movementKeys = movementsForArrow(template, approach);
       if (!movementKeys.length) continue;
       const allow = expandFlowMovementAllowlist(movementKeys);
@@ -505,6 +562,7 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
       if (!hasTotal) continue;
       // A turn counted as zero for the whole window is not a real movement.
       if (requireVolume && value === 0) continue;
+      if (!(Number(value) > 0) && !legExistsForDestination(template, approach)) continue;
 
       rows.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin));
     }

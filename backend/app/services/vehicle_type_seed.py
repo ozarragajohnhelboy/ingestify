@@ -18,21 +18,7 @@ logger = logging.getLogger(__name__)
 def ensure_vehicle_types_seeded(conn: Connection) -> int:
     inserted = 0
     for row in VEHICLE_TYPE_SEED:
-        exists = conn.execute(
-            text("SELECT manual_count_folder FROM dim_vehicle_type WHERE type_code = :code LIMIT 1"),
-            {"code": row["type_code"]},
-        ).fetchone()
-        if exists:
-            if row.get("manual_count_folder") and exists[0] is None:
-                conn.execute(
-                    text(
-                        "UPDATE dim_vehicle_type SET manual_count_folder = :folder"
-                        " WHERE type_code = :code"
-                    ),
-                    {"folder": row["manual_count_folder"], "code": row["type_code"]},
-                )
-            continue
-        conn.execute(
+        result = conn.execute(
             text("""
                 INSERT INTO dim_vehicle_type (
                     vehicle_type_id, type_code, display_name, source_system,
@@ -44,6 +30,7 @@ def ensure_vehicle_types_seeded(conn: Connection) -> int:
                     CAST(:legacy_codes AS jsonb),
                     :sort_order, true
                 )
+                ON CONFLICT (type_code) DO NOTHING
             """),
             {
                 "id": str(uuid.uuid4()),
@@ -57,7 +44,16 @@ def ensure_vehicle_types_seeded(conn: Connection) -> int:
                 "sort_order": row.get("sort_order", 0),
             },
         )
-        inserted += 1
+        if getattr(result, "rowcount", 0):
+            inserted += 1
+        elif row.get("manual_count_folder"):
+            conn.execute(
+                text(
+                    "UPDATE dim_vehicle_type SET manual_count_folder = :folder"
+                    " WHERE type_code = :code AND manual_count_folder IS NULL"
+                ),
+                {"folder": row["manual_count_folder"], "code": row["type_code"]},
+            )
     if inserted:
         logger.info("Seeded %d dim_vehicle_type row(s)", inserted)
     return inserted

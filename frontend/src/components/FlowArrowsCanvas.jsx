@@ -11,7 +11,7 @@ import { formatPinSlotValue } from "../lib/pinDirectionList.js";
 export const PIN_MAP_ZOOM = 19;
 /** Large enough that out/in value chips don't hide the glyph. */
 export const GRID_ARROW_SIZE = 42;
-export const APPROACH_ARM = 86;
+export const APPROACH_ARM = 108;
 export const SVG_SIZE = 400;
 /**
  * On-screen width of the traffic-flow mini map (panel is 22rem minus px-3).
@@ -28,17 +28,18 @@ export const APPROACH_BASE = {
 };
 
 const TEMPLATE_FAN_X = {
-  left: -28,
+  left: -26,
   through: 0,
-  right: 28,
-  uturn: -48,
+  right: 26,
+  uturn: 0,
 };
 
 const TEMPLATE_FAN_Y = {
-  left: 8,
-  through: 10,
-  right: 8,
-  uturn: 14,
+  left: 6,
+  through: 8,
+  right: 6,
+  // Past L/T/R, still on the asphalt — U-turns need the extra arm length.
+  uturn: 36,
 };
 
 /** Default SVG position for a row (after approach rotate + fan). */
@@ -100,6 +101,8 @@ export function FlowArrowsCanvas({
   layoutsById,
   selectedIds,
   bounceId,
+  /** Bound-pick pulse: these arrows run chevrons without changing color. */
+  animateIds = null,
   onPickRow,
   onLayoutChange,
   showValues,
@@ -117,6 +120,7 @@ export function FlowArrowsCanvas({
   const lastPosRef = useRef(null);
   const [hoveredId, setHoveredId] = useState(null);
   const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const pulseSet = animateIds instanceof Set ? animateIds : new Set(animateIds || []);
   const scale = Number(layerScale) > 0 ? Number(layerScale) : 1;
   const baseSize = Number(arrowSize) > 0 ? Number(arrowSize) : GRID_ARROW_SIZE;
   // Counter-scale glyphs so a larger rotated layer does not make arrows look bigger.
@@ -226,13 +230,15 @@ export function FlowArrowsCanvas({
         if (!layout) return null;
         const selected = selectedSet.has(row.id);
         const bouncing = bounceId === row.id;
+        const pulsing = pulseSet.has(row.id);
         const hovered = hoveredId === row.id;
         const baseColor = row.color || ARROW_TEMPLATE_META[row.template]?.color || "#2563eb";
-        const color = selected || bouncing ? "#f59e0b" : baseColor;
+        const color = baseColor;
         const mark = arrowTemplateSvgMarkup(row.template, { color, size: glyphSize });
         const rot = layout.rotation ?? 0;
         const sx = layout.flipX || layout.flipped ? -1 : 1;
         const sy = layout.flipY ? -1 : 1;
+        const showChevrons = pulsing || bouncing || (pulseSet.size === 0 && (alwaysAnimate || selected));
         return (
           <g
             key={`arrow-${row.id}`}
@@ -259,7 +265,7 @@ export function FlowArrowsCanvas({
               }}
               dangerouslySetInnerHTML={{ __html: mark.body }}
             />
-            {alwaysAnimate || selected || bouncing ? (
+            {showChevrons ? (
               <g
                 style={{ pointerEvents: "none" }}
                 dangerouslySetInnerHTML={{
