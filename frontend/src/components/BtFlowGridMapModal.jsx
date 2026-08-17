@@ -89,6 +89,7 @@ export function BtFlowGridMapModal({
   const exactMap = panelMode === "exactMap";
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bounceId, setBounceId] = useState(null);
+  const [boundAnimateIds, setBoundAnimateIds] = useState(() => new Set());
   const [pinMap, setPinMap] = useState(null);
   const [headingOffset, setHeadingOffset] = useState(0);
   const [layoutsById, setLayoutsById] = useState({});
@@ -118,6 +119,7 @@ export function BtFlowGridMapModal({
     if (!open) {
       setSelectedIds(new Set());
       setBounceId(null);
+      setBoundAnimateIds(new Set());
       setPinMap(null);
       setLayoutsById({});
       seededForPinRef.current = null;
@@ -127,6 +129,7 @@ export function BtFlowGridMapModal({
     if (exactMap) {
       setSelectedIds(new Set());
       setBounceId(null);
+      setBoundAnimateIds(new Set());
       // North-up in this panel only — do not write 0 back onto the legs canvas.
       setHeadingOffset(0);
       return;
@@ -235,9 +238,9 @@ export function BtFlowGridMapModal({
   useEffect(() => {
     if (!open || exactMap || !selectApproach) return;
     const ids = arrowIdsForApproach(layoutsById, selectApproach);
-    if (!ids.length) return;
-    setSelectedIds(new Set(ids));
-    setBounceId(ids[0]);
+    setBoundAnimateIds(new Set(ids));
+    setSelectedIds(new Set());
+    setBounceId(null);
   }, [open, exactMap, selectApproach, layoutsById]);
 
   // Exact map list: CSV movements (view-only). Editable: from arrow layouts.
@@ -584,7 +587,7 @@ export function BtFlowGridMapModal({
       {arrowsEditable ? (
         <div className={`shrink-0 border-b px-3 py-2 ${d ? "border-[#1e3052] bg-amber-500/10" : "border-slate-200 bg-amber-50"}`}>
           <p className={`text-[11px] leading-snug ${d ? "text-amber-100/90" : "text-amber-950"}`}>
-            Use header Arrows to plot (U-turn is manual) · Rotate for highlighted · Delete removes. First open auto-plots Through / Left / Right on approaches guessed from nearby pins.
+            Use header Arrows to plot · Rotate for highlighted · Delete removes. First open auto-plots Through / Left / Right / U-turn when the CSV has volume.
           </p>
         </div>
       ) : null}
@@ -665,9 +668,10 @@ export function BtFlowGridMapModal({
                     layoutsById={layoutsById}
                     selectedIds={selectedIds}
                     bounceId={bounceId}
+                    animateIds={boundAnimateIds}
                     onPickRow={onPickRow}
                     showValues={false}
-                    alwaysAnimate
+                    alwaysAnimate={false}
                     editable={false}
                   />
                 </div>
@@ -783,14 +787,16 @@ export function BtFlowGridMapModal({
               toMin={toMin}
               d={d}
               compact={false}
+              showFigureLegend={!exactMap}
               onBoundSelect={exactMap
                 ? null
                 : (approach) => {
                   const ids = arrowIdsForApproach(layoutsByIdRef.current, approach);
                   const fromRows = arrowIdsForApproach(rows, approach);
                   const next = ids.length ? ids : fromRows;
-                  setSelectedIds(new Set(next));
-                  setBounceId(next[0] || null);
+                  setBoundAnimateIds(new Set(next));
+                  setSelectedIds(new Set());
+                  setBounceId(null);
                 }}
             />
           </div>

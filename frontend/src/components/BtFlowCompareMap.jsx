@@ -539,7 +539,7 @@ function PinFlowArrows({
             const bouncing = bounceId === a.id;
             const hovered = hoveredId === a.id;
             const meta = ARROW_TEMPLATE_META[a.template] || ARROW_TEMPLATE_META.through;
-            const color = selected || bouncing ? "#f59e0b" : meta.color;
+            const color = meta.color;
             const mark = arrowTemplateSvgMarkup(a.template, {
               color,
               size: GRID_ARROW_SIZE,

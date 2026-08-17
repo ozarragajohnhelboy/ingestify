@@ -145,8 +145,8 @@ export function buildGridMapArrowRow(template, approach, file, fromMin, toMin, i
   };
 }
 
-/** Templates auto-seeded on first View Traffic Flow open (U-turn is manual). */
-export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right"];
+/** Templates auto-seeded on first View Traffic Flow open (U-turn when the CSV has volume). */
+export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right", "uturn"];
 
 const MOVEMENT_LEG_RE = /^([NSEW])(\d*)([LTRU])(\d*)$/i;
 const LETTER_TO_APPROACH = { N: "north", S: "south", E: "east", W: "west" };
@@ -291,6 +291,46 @@ export const BOUND_TO_APPROACH = {
   EB: "east",
   WB: "west",
 };
+
+const TURN_TEMPLATE = { L: "left", T: "through", R: "right", U: "uturn" };
+const APPROACH_LETTER = { north: "N", south: "S", east: "E", west: "W" };
+const APPROACH_TRAVEL_NAME = {
+  north: "northbound",
+  south: "southbound",
+  east: "eastbound",
+  west: "westbound",
+};
+
+/**
+ * Close-view Data Summary ↔ figure mapping for the selected bound.
+ * WB → westbound arrows (WL/WT/WR/WU), entering from the east leg.
+ */
+export function boundFigureLegend(boundOrApproach) {
+  const raw = String(boundOrApproach || "").trim();
+  const approach = BOUND_TO_APPROACH[raw.toUpperCase()]
+    || (ARROW_APPROACHES.includes(raw.toLowerCase()) ? raw.toLowerCase() : null);
+  if (!approach) return null;
+  const letter = APPROACH_LETTER[approach];
+  const entry = APPROACH_OPPOSITE[approach] || approach;
+  return {
+    bound: APPROACH_BOUND_LABEL[approach],
+    approach,
+    travelName: APPROACH_TRAVEL_NAME[approach],
+    entrySide: entry,
+    entryLetter: APPROACH_LETTER[entry],
+    turns: TURN_ORDER.map((turn) => {
+      const template = TURN_TEMPLATE[turn];
+      const meta = ARROW_TEMPLATE_META[template] || { label: turn, color: "#64748b" };
+      return {
+        turn,
+        code: `${letter}${turn}`,
+        template,
+        label: meta.label,
+        color: meta.color,
+      };
+    }),
+  };
+}
 
 /** Arrow layout/row ids whose travel approach matches (NB → north, …). */
 export function arrowIdsForApproach(items, approach) {

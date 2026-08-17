@@ -151,7 +151,7 @@ function LegsSummaryPanel({
     <div
       className={`absolute z-40 rounded-lg border p-2.5 shadow-xl ${
         large
-          ? "right-3 top-[7.5rem] w-[min(18rem,78vw)]"
+          ? "right-3 top-[7.5rem] w-[min(20rem,82vw)]"
           : "left-1/2 top-full mt-1 w-[min(16rem,70vw)]"
       } ${
         d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-200 bg-white text-slate-800"
@@ -184,6 +184,7 @@ function LegsSummaryPanel({
         d={d}
         compact={!large}
         onBoundSelect={onBoundSelect}
+        showFigureLegend={large}
       />
     </div>
   );
@@ -453,6 +454,7 @@ function LegNode({
   disabled = false,
   selectedIds,
   bounceId,
+  animateIds = null,
   onActivate,
   onOpenExactMap,
   onCloseView,
@@ -720,10 +722,11 @@ function LegNode({
               layoutsById={layoutsById}
               selectedIds={active ? selectedIds : null}
               bounceId={active ? bounceId : null}
+              animateIds={active ? animateIds : null}
               onPickRow={handlePickRow}
               onLayoutChange={handleLayoutChange}
               showValues={false}
-              alwaysAnimate={active || focused}
+              alwaysAnimate={false}
               editable={!disabled}
               arrowSize={arrowSize}
               className="pointer-events-none absolute inset-0 h-full w-full"
@@ -931,6 +934,7 @@ export function BtFlowLegsView({
   const [panning, setPanning] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bounceId, setBounceId] = useState(null);
+  const [boundAnimateIds, setBoundAnimateIds] = useState(() => new Set());
   const [canvasSize, setCanvasSize] = useState({ w: 800, h: 600 });
   const canvasRef = useRef(null);
   const viewRef = useRef(view);
@@ -1125,6 +1129,7 @@ export function BtFlowLegsView({
     if (summaryPinId) return;
     setSelectedIds(new Set());
     setBounceId(null);
+    setBoundAnimateIds(new Set());
   }, [summaryPinId]);
 
   /** User verdict on a zero-volume leg: keep it drawn solid (real) or shaded. */
@@ -1215,8 +1220,9 @@ export function BtFlowLegsView({
     setActive(pinId);
     const api = pinApisRef.current[pinId];
     const ids = arrowIdsForApproach(api?.getLayouts?.() || {}, approach);
-    setSelectedIds(new Set(ids));
-    setBounceId(ids[0] || null);
+    setBoundAnimateIds(new Set(ids));
+    setSelectedIds(new Set());
+    setBounceId(null);
   }, [setActive]);
 
   const clearSelection = useCallback(() => {
@@ -1469,6 +1475,7 @@ export function BtFlowLegsView({
               disabled={!flowTypeSelected}
               selectedIds={selectedIds}
               bounceId={bounceId}
+              animateIds={boundAnimateIds}
               onActivate={() => setActive(pin.id)}
               onOpenExactMap={() => onOpenTrafficFlow?.(pin.id)}
               onCloseView={() => toggleCloseView(pin.id)}

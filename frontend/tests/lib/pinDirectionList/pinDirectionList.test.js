@@ -3,6 +3,7 @@ import { mergeFlowFiles } from "../../../src/lib/flowCompareCore.js";
 import {
   AUTO_PLOT_ARROW_TEMPLATES,
   approachMovementSummary,
+  boundFigureLegend,
   buildGridMapArrowRows,
   liveTravelApproaches,
   locationTravelApproaches,
@@ -38,6 +39,20 @@ describe("bike flow arrows", () => {
     });
     const codes = rows.map((r) => r.code).sort();
     expect(codes).toEqual(["NL", "NR", "NT"]);
+  });
+
+  it("plots a U-turn when that bound has NU volume", () => {
+    const file = mockFile({
+      NT: 12, NL: 4, NR: 3, NU: 5,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north"],
+    });
+    expect(rows.map((r) => r.code).sort()).toEqual(["NL", "NR", "NT", "NU"]);
   });
 
   it("does not plot arrows when every bike movement is zero", () => {
@@ -138,5 +153,16 @@ describe("bike flow arrows", () => {
     const file = mockFile({ NT: 4, ST: 0, ET: 3, WT: 2 });
     expect(physicalSidesFromTravel(liveTravelApproaches(file, FROM, TO)))
       .toEqual(["south", "east", "west"]);
+  });
+
+  it("maps a Data Summary bound to the arrows shown on the figure", () => {
+    const legend = boundFigureLegend("WB");
+    expect(legend.bound).toBe("WB");
+    expect(legend.approach).toBe("west");
+    expect(legend.entrySide).toBe("east");
+    expect(legend.entryLetter).toBe("E");
+    expect(legend.turns.map((t) => t.code)).toEqual(["WL", "WT", "WR", "WU"]);
+    expect(legend.turns.find((t) => t.turn === "T")?.color).toBe("#2563eb");
+    expect(boundFigureLegend("north").bound).toBe("NB");
   });
 });
