@@ -354,6 +354,9 @@ export function BtFlowMapToolbar({
     ? "border-[#1e3052] bg-[#0a1525] text-slate-200 shadow-2xl"
     : "border-slate-200 bg-white text-slate-700 shadow-xl";
 
+  const toolHintCls =
+    "mt-1.5 whitespace-nowrap rounded-md border border-amber-500 bg-amber-100 px-2.5 py-1 text-center text-[11px] font-semibold text-amber-950 shadow-md";
+
   const closePanel = () => {
     setActiveTool(null);
   };
@@ -539,11 +542,7 @@ export function BtFlowMapToolbar({
             ) : null}
 
             {toolHint ? (
-              <p
-                className={`mt-1.5 text-center text-[11px] font-medium ${
-                  d ? "text-amber-200" : "text-amber-800"
-                }`}
-              >
+              <p className={toolHintCls}>
                 {toolHint}
               </p>
             ) : null}
@@ -561,11 +560,7 @@ export function BtFlowMapToolbar({
                 zIndex: 200,
               }}
             >
-              <p
-                className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-center text-[11px] font-medium ${panelBg} ${
-                  d ? "text-amber-200" : "text-amber-800"
-                }`}
-              >
+              <p className={`whitespace-nowrap rounded-lg border border-amber-500 bg-amber-100 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-950 shadow-md`}>
                 {toolHint}
               </p>
             </div>,
