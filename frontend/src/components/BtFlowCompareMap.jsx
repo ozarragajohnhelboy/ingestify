@@ -2054,6 +2054,10 @@ function FlowCompareMapSidebar({
   canClearKmz = false,
   /** When true, only Period / From-To / Flow Type filters are shown. */
   legsMode = false,
+  canCloseUndo = false,
+  canCloseRedo = false,
+  onCloseUndo = null,
+  onCloseRedo = null,
 }) {
   const [showKmzPanel, setShowKmzPanel] = useState(false);
   const clearCls = d
@@ -2098,6 +2102,28 @@ function FlowCompareMapSidebar({
           <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
+            {legsMode ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={onCloseUndo}
+                  disabled={!canCloseUndo}
+                  title={canCloseUndo ? "Undo last close-view change (Ctrl+Z)" : "Nothing to undo"}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={onCloseRedo}
+                  disabled={!canCloseRedo}
+                  title={canCloseRedo ? "Redo last undone change (Ctrl+Y)" : "Nothing to redo"}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+                >
+                  Redo
+                </button>
+              </div>
+            ) : null}
           </section>
         ) : (
           <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
@@ -2248,6 +2274,9 @@ export default function BtFlowCompareMap({
   const [gridModalPinId, setGridModalPinId] = useState(null);
   /** "trafficFlow" from main map; "exactMap" from legs view. */
   const [gridModalMode, setGridModalMode] = useState("trafficFlow");
+  const closeHistoryApiRef = useRef(null);
+  const [closeHistory, setCloseHistory] = useState({ canUndo: false, canRedo: false });
+  const [legsBoundPulse, setLegsBoundPulse] = useState(null);
   const [gridModalBoundApproach, setGridModalBoundApproach] = useState(null);
   const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
   const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
@@ -3441,6 +3470,10 @@ export default function BtFlowCompareMap({
         onKmzClear={requestKmzClear}
         canClearKmz={Boolean(kmzStatus)}
         legsMode={viewMode !== "map"}
+        canCloseUndo={closeHistory.canUndo}
+        canCloseRedo={closeHistory.canRedo}
+        onCloseUndo={() => closeHistoryApiRef.current?.undo?.()}
+        onCloseRedo={() => closeHistoryApiRef.current?.redo?.()}
       />
       <div
         ref={mapContainerRef}
@@ -3590,6 +3623,9 @@ export default function BtFlowCompareMap({
                 selectedArrowPinIdRef.current = pinId;
                 setSelectedArrowPinId(pinId);
               }}
+              onCloseHistoryChange={setCloseHistory}
+              closeHistoryApiRef={closeHistoryApiRef}
+              boundPulse={legsBoundPulse}
               theme={theme}
               d={d}
             />
@@ -3688,6 +3724,16 @@ export default function BtFlowCompareMap({
             arrowsEditable={false}
             panelMode={gridModalMode}
             selectApproach={gridModalBoundApproach}
+            onFigureBoundSelect={gridModalMode === "exactMap"
+              ? (approach) => {
+                if (!approach) return;
+                setLegsBoundPulse({
+                  pinId: modalPin.id,
+                  approach,
+                  key: `${approach}-${Date.now()}`,
+                });
+              }
+              : null}
             onSelectedIdsChange={(next) => {
               selectedArrowPinIdRef.current = modalPin.id;
               setSelectedArrowPinId(modalPin.id);

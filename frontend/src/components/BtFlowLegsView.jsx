@@ -63,6 +63,14 @@ const ZOOM_MAX = 6;
 const ZOOM_STEP = 1.18;
 const ARROW_SIZE_DEFAULT = 42;
 
+function cloneLayouts(byId) {
+  const out = {};
+  for (const [id, row] of Object.entries(byId || {})) {
+    if (row) out[id] = { ...row };
+  }
+  return out;
+}
+
 function LegsCompass() {
   return (
     <div
@@ -463,6 +471,7 @@ function LegNode({
   registerPinApi,
   headingOffsetDeg = 0,
   onSetHeading,
+  onCaptureUndo = null,
   arrowSize = ARROW_SIZE_DEFAULT,
   summaryOpen = false,
   onToggleSummary,
@@ -514,6 +523,7 @@ function LegNode({
     return cardinalDeviationDeg(headingOffsetDeg);
   }, [headingOffsetDeg]);
 
+  const lastCommittedRef = useRef({});
   const [layoutsById, setLayoutsById] = useState({});
   const layoutsByIdRef = useRef(layoutsById);
   layoutsByIdRef.current = layoutsById;
@@ -596,6 +606,7 @@ function LegNode({
       }
     }
     setLayoutsById(next);
+    lastCommittedRef.current = cloneLayouts(next);
     publish(next);
   }, [
     disabled,
@@ -627,6 +638,7 @@ function LegNode({
   const handleLayoutChange = useCallback((id, pos, commit) => {
     onActivate?.();
     editedRef.current = true;
+    const prevCommitted = lastCommittedRef.current;
     setLayoutsById((prev) => {
       const cur = prev[id];
       if (!cur) return prev;
@@ -635,10 +647,14 @@ function LegNode({
         [id]: syncLayoutDirection({ ...cur, x: pos.x, y: pos.y }, "position"),
       };
       layoutsByIdRef.current = next;
-      if (commit) publish(next);
       return next;
     });
-  }, [onActivate, publish]);
+    if (commit) {
+      onCaptureUndo?.({ layouts: cloneLayouts(prevCommitted) });
+      lastCommittedRef.current = cloneLayouts(layoutsByIdRef.current);
+      publish(layoutsByIdRef.current);
+    }
+  }, [onActivate, publish, onCaptureUndo]);
 
   const handlePickRow = useCallback((id) => {
     onActivate?.();
@@ -650,14 +666,19 @@ function LegNode({
     const api = {
       pinId: pin.id,
       getLayouts: () => layoutsByIdRef.current,
-      setLayoutsAndPublish: (updater, { commit = true } = {}) => {
+      setLayoutsAndPublish: (updater, { commit = true, skipUndo = false } = {}) => {
         editedRef.current = true;
+        const prevCommitted = lastCommittedRef.current;
         setLayoutsById((prev) => {
           const next = typeof updater === "function" ? updater(prev) : updater;
           layoutsByIdRef.current = next;
-          if (commit) publish(next);
           return next;
         });
+        if (commit) {
+          if (!skipUndo) onCaptureUndo?.({ layouts: cloneLayouts(prevCommitted) });
+          lastCommittedRef.current = cloneLayouts(layoutsByIdRef.current);
+          publish(layoutsByIdRef.current);
+        }
       },
       publish: () => publish(layoutsByIdRef.current),
       file,
@@ -666,7 +687,7 @@ function LegNode({
     };
     registerPinApi(pin.id, api);
     return () => registerPinApi(pin.id, null);
-  }, [pin.id, registerPinApi, publish, file, fromMin, toMin]);
+  }, [pin.id, registerPinApi, publish, file, fromMin, toMin, onCaptureUndo]);
 
   const hoverTitle = displayName || locCode || "Location";
   // Hover-only chrome so action buttons do not cover plotted arrows.
@@ -922,6 +943,9 @@ export function BtFlowLegsView({
   onSelectedIdsChange = null,
   onBounceIdChange = null,
   onActivePinChange = null,
+  onCloseHistoryChange = null,
+  closeHistoryApiRef = null,
+  boundPulse = null,
   theme,
   d,
 }) {
@@ -946,6 +970,14 @@ export function BtFlowLegsView({
   const activePinIdRef = useRef(activePinId);
   activePinIdRef.current = activePinId;
   const pinApisRef = useRef({});
+  const closeUndoRef = useRef([]);
+  const closeRedoRef = useRef([]);
+  const headingSnapRef = useRef({});
+  const confirmedSnapRef = useRef({});
+  const focusedPinIdRef = useRef(null);
+  focusedPinIdRef.current = focusedPinId;
+  const onCloseHistoryChangeRef = useRef(onCloseHistoryChange);
+  onCloseHistoryChangeRef.current = onCloseHistoryChange;
 
   useLayoutEffect(() => {
     const el = canvasRef.current;
@@ -1132,22 +1164,85 @@ export function BtFlowLegsView({
     setBoundAnimateIds(new Set());
   }, [summaryPinId]);
 
+  const syncCloseHistory = useCallback(() => {
+    onCloseHistoryChangeRef.current?.({
+      canUndo: closeUndoRef.current.length > 0,
+      canRedo: closeRedoRef.current.length > 0,
+    });
+  }, []);
+
+  const snapshotCloseState = useCallback((pinId) => ({
+    pinId,
+    layouts: cloneLayouts(pinApisRef.current[pinId]?.getLayouts?.() || {}),
+    heading: Number(headingSnapRef.current[pinId]) || 0,
+    confirmedSides: [...(confirmedSnapRef.current?.[pinId] || [])],
+  }), []);
+
+  const applyCloseHistory = useCallback((entry) => {
+    if (!entry?.pinId) return;
+    const api = pinApisRef.current[entry.pinId];
+    api?.setLayoutsAndPublish?.(() => cloneLayouts(entry.layouts), { commit: true, skipUndo: true });
+    if (setGridHeadingOffsetByPinId) {
+      setGridHeadingOffsetByPinId((prev) => ({ ...prev, [entry.pinId]: entry.heading }));
+    }
+    if (setConfirmedLegsByPinId) {
+      setConfirmedLegsByPinId((prev) => ({ ...prev, [entry.pinId]: [...(entry.confirmedSides || [])] }));
+    }
+  }, [setGridHeadingOffsetByPinId, setConfirmedLegsByPinId]);
+
+  const captureCloseUndo = useCallback((pinId, layoutSnap) => {
+    if (!pinId || pinId !== focusedPinIdRef.current) return;
+    const layouts = layoutSnap?.layouts
+      ?? cloneLayouts(pinApisRef.current[pinId]?.getLayouts?.() || {});
+    closeUndoRef.current.push({
+      pinId,
+      layouts,
+      heading: Number(headingSnapRef.current[pinId]) || 0,
+      confirmedSides: [...(confirmedSnapRef.current?.[pinId] || [])],
+    });
+    if (closeUndoRef.current.length > 50) closeUndoRef.current.shift();
+    closeRedoRef.current = [];
+    syncCloseHistory();
+  }, [syncCloseHistory]);
+
+  const undoCloseView = useCallback(() => {
+    const entry = closeUndoRef.current.pop();
+    if (!entry) return;
+    closeRedoRef.current.push(snapshotCloseState(entry.pinId));
+    if (closeRedoRef.current.length > 50) closeRedoRef.current.shift();
+    applyCloseHistory(entry);
+    syncCloseHistory();
+  }, [applyCloseHistory, snapshotCloseState, syncCloseHistory]);
+
+  const redoCloseView = useCallback(() => {
+    const entry = closeRedoRef.current.pop();
+    if (!entry) return;
+    closeUndoRef.current.push(snapshotCloseState(entry.pinId));
+    if (closeUndoRef.current.length > 50) closeUndoRef.current.shift();
+    applyCloseHistory(entry);
+    syncCloseHistory();
+  }, [applyCloseHistory, snapshotCloseState, syncCloseHistory]);
+
   /** User verdict on a zero-volume leg: keep it drawn solid (real) or shaded. */
   const toggleConfirmedLeg = useCallback((pinId, side, on) => {
     if (!setConfirmedLegsByPinId) return;
-    setConfirmedLegsByPinId((prev) => {
-      const cur = Array.isArray(prev?.[pinId]) ? prev[pinId] : [];
-      const next = on ? [...new Set([...cur, side])] : cur.filter((s) => s !== side);
-      if (next.length === cur.length && next.every((s, i) => s === cur[i])) return prev;
-      return { ...prev, [pinId]: next };
-    });
-  }, [setConfirmedLegsByPinId]);
+    const cur = Array.isArray(confirmedSnapRef.current?.[pinId])
+      ? confirmedSnapRef.current[pinId]
+      : [];
+    const next = on ? [...new Set([...cur, side])] : cur.filter((s) => s !== side);
+    if (next.length === cur.length && next.every((s, i) => s === cur[i])) return;
+    captureCloseUndo(pinId);
+    setConfirmedLegsByPinId((prev) => ({ ...prev, [pinId]: next }));
+  }, [setConfirmedLegsByPinId, captureCloseUndo]);
 
   const setHeading = useCallback((pinId, deg) => {
     if (!setGridHeadingOffsetByPinId) return;
     const next = Math.max(-45, Math.min(45, Math.round(Number(deg) || 0)));
+    const cur = Number(headingSnapRef.current[pinId]) || 0;
+    if (cur === next) return;
+    captureCloseUndo(pinId);
     setGridHeadingOffsetByPinId((prev) => ({ ...prev, [pinId]: next }));
-  }, [setGridHeadingOffsetByPinId]);
+  }, [setGridHeadingOffsetByPinId, captureCloseUndo]);
 
   /** Manual override when stored; otherwise lean of the corridor toward the nearest neighbor. */
   const effectiveHeadingByPinId = useMemo(() => {
@@ -1163,16 +1258,54 @@ export function BtFlowLegsView({
     return out;
   }, [geoPins, gridHeadingOffsetByPinId]);
 
+  headingSnapRef.current = effectiveHeadingByPinId;
+  confirmedSnapRef.current = confirmedLegsByPinId || {};
+
+  useEffect(() => {
+    closeUndoRef.current = [];
+    closeRedoRef.current = [];
+    syncCloseHistory();
+  }, [focusedPinId, syncCloseHistory]);
+
   useEffect(() => {
     if (!focusedPinId) return undefined;
     const onKey = (e) => {
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        undoCloseView();
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey)
+        && (String(e.key).toLowerCase() === "y" || (e.shiftKey && String(e.key).toLowerCase() === "z"))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        redoCloseView();
+        return;
+      }
       if (e.key !== "Escape") return;
       if (selectedIdsRef.current.size) return;
       exitCloseView();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focusedPinId, exitCloseView]);
+  }, [focusedPinId, exitCloseView, undoCloseView, redoCloseView]);
+
+  useEffect(() => {
+    if (!closeHistoryApiRef) return undefined;
+    closeHistoryApiRef.current = { undo: undoCloseView, redo: redoCloseView };
+    return () => {
+      closeHistoryApiRef.current = null;
+    };
+  }, [closeHistoryApiRef, undoCloseView, redoCloseView]);
+
+  useEffect(() => () => {
+    onCloseHistoryChangeRef.current?.({ canUndo: false, canRedo: false });
+  }, []);
 
   useEffect(() => {
     onSelectedIdsChange?.(selectedIds);
@@ -1224,6 +1357,14 @@ export function BtFlowLegsView({
     setSelectedIds(new Set());
     setBounceId(null);
   }, [setActive]);
+
+  const boundPulseKey = boundPulse
+    ? `${boundPulse.pinId || ""}|${boundPulse.approach || ""}|${boundPulse.key || ""}`
+    : "";
+  useEffect(() => {
+    if (!boundPulse?.pinId || !boundPulse?.approach) return;
+    selectApproachArrows(boundPulse.pinId, boundPulse.approach);
+  }, [boundPulseKey, boundPulse, selectApproachArrows]);
 
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set());
@@ -1314,7 +1455,8 @@ export function BtFlowLegsView({
   const commitLayouts = useCallback(() => {
     const pinId = activePinIdRef.current;
     const api = pinId ? pinApisRef.current[pinId] : null;
-    api?.publish?.();
+    // Live rotate uses commit:false; this snapshots the pre-gesture layouts for Undo.
+    api?.setLayoutsAndPublish?.((prev) => prev, { commit: true });
   }, []);
 
   const deleteSelected = useCallback(() => {
@@ -1489,6 +1631,7 @@ export function BtFlowLegsView({
               registerPinApi={registerPinApi}
               headingOffsetDeg={Number(effectiveHeadingByPinId[pin.id]) || 0}
               onSetHeading={(deg) => setHeading(pin.id, deg)}
+              onCaptureUndo={(snap) => captureCloseUndo(pin.id, snap)}
               arrowSize={arrowSize}
               summaryOpen={summaryPinId === pin.id}
               onToggleSummary={(force) => {

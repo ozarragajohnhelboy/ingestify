@@ -53,6 +53,7 @@ const PIN_MAP_OPTIONS = {
  * Right-side panel.
  * - panelMode "trafficFlow": legged schematic + arrows (from main map).
  * - panelMode "exactMap": Google Map only, no arrows (from legs "view exact map").
+ *   Bound clicks in Data Summary animate arrows on the close-view schematic.
  */
 export function BtFlowGridMapModal({
   open,
@@ -83,6 +84,8 @@ export function BtFlowGridMapModal({
   panelMode = "trafficFlow",
   /** When set, select that approach's arrows after layouts seed (NB → north). */
   selectApproach = null,
+  /** Fired when a Data Summary bound is picked (exact map uses this to pulse the schematic). */
+  onFigureBoundSelect = null,
   theme,
   d,
 }) {
@@ -125,12 +128,12 @@ export function BtFlowGridMapModal({
       seededForPinRef.current = null;
       return;
     }
-    // Exact map has no arrows — never keep a bound selection highlighted.
+    // Exact map has no arrows — north-up in this panel only. Bound clicks
+    // pulse the close-view schematic instead.
     if (exactMap) {
       setSelectedIds(new Set());
       setBounceId(null);
       setBoundAnimateIds(new Set());
-      // North-up in this panel only — do not write 0 back onto the legs canvas.
       setHeadingOffset(0);
       return;
     }
@@ -235,13 +238,15 @@ export function BtFlowGridMapModal({
     publishLayoutsRef.current?.(next);
   }, [open, pinId, savedArrows, csvRows, file, fromMin, toMin, exactMap]);
 
+  const [activeBoundApproach, setActiveBoundApproach] = useState(null);
+
   useEffect(() => {
-    if (!open || exactMap || !selectApproach) return;
-    const ids = arrowIdsForApproach(layoutsById, selectApproach);
-    setBoundAnimateIds(new Set(ids));
-    setSelectedIds(new Set());
-    setBounceId(null);
-  }, [open, exactMap, selectApproach, layoutsById]);
+    if (!open) {
+      setActiveBoundApproach(null);
+      return;
+    }
+    if (selectApproach) setActiveBoundApproach(selectApproach);
+  }, [open, selectApproach]);
 
   // Exact map list: CSV movements (view-only). Editable: from arrow layouts.
   const rows = useMemo(() => {
@@ -274,6 +279,16 @@ export function BtFlowGridMapModal({
     list.sort((a, b) => String(a.code).localeCompare(String(b.code)));
     return list;
   }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches, geometryApproaches]);
+
+  useEffect(() => {
+    if (!open || exactMap || !activeBoundApproach) return;
+    const ids = arrowIdsForApproach(layoutsById, activeBoundApproach);
+    const fromRows = arrowIdsForApproach(rows, activeBoundApproach);
+    const next = ids.length ? ids : fromRows;
+    setBoundAnimateIds(new Set(next));
+    setSelectedIds(new Set());
+    setBounceId(null);
+  }, [open, exactMap, activeBoundApproach, layoutsById, rows]);
 
   useEffect(() => {
     if (!bounceId) return undefined;
@@ -787,17 +802,11 @@ export function BtFlowGridMapModal({
               toMin={toMin}
               d={d}
               compact={false}
-              showFigureLegend={!exactMap}
-              onBoundSelect={exactMap
-                ? null
-                : (approach) => {
-                  const ids = arrowIdsForApproach(layoutsByIdRef.current, approach);
-                  const fromRows = arrowIdsForApproach(rows, approach);
-                  const next = ids.length ? ids : fromRows;
-                  setBoundAnimateIds(new Set(next));
-                  setSelectedIds(new Set());
-                  setBounceId(null);
-                }}
+              showFigureLegend
+              onBoundSelect={(approach) => {
+                setActiveBoundApproach(approach || null);
+                onFigureBoundSelect?.(approach || null);
+              }}
             />
           </div>
         ) : (
