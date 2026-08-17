@@ -292,6 +292,32 @@ export function IntersectionSchematic({
         {legCount}-leg
       </text>
 
+      {legCount === 0 ? (
+        <g>
+          <rect
+            x="118"
+            y="250"
+            width="164"
+            height="22"
+            rx="11"
+            fill={d ? "#7c2d12" : "#fef3c7"}
+            stroke={d ? "#f59e0b" : "#d97706"}
+            strokeWidth="1.5"
+          />
+          <text
+            x="200"
+            y="265"
+            textAnchor="middle"
+            fill={d ? "#fed7aa" : "#92400e"}
+            fontSize="10"
+            fontWeight="800"
+            fontFamily="system-ui,sans-serif"
+          >
+            0 count in all bounds
+          </text>
+        </g>
+      ) : null}
+
       {ALL_LEG_SIDES.map((side) => (
         <g key={`tip-${side}`} opacity={legOpacity(side)}>
           <LegTipLabel side={side} angleDeg={angleDeg} d={d} />

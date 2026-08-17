@@ -15,6 +15,8 @@ import {
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
+  locationTravelApproaches,
+  physicalSidesFromTravel,
 } from "../lib/pinDirectionList.js";
 import {
   estimateIntersectionApproaches,
@@ -476,21 +478,14 @@ function LegNode({
   const [hovered, setHovered] = useState(false);
   const structureFile = geometryFile || file;
 
+  /** Physical legs from every Flow Type at this loc, not the selected type. */
   const travelDirections = useMemo(
-    () => approachesForPin(
-      structureFile,
-      { id: pin.id, lat: pin.lat, lng: pin.lng },
-      neighborPins,
-      estimateIntersectionApproaches,
-      null,
-      null,
-    ),
-    [structureFile, pin.id, pin.lat, pin.lng, neighborPins],
+    () => locationTravelApproaches(structureFile),
+    [structureFile],
   );
 
-  /** Physical legs: an "N" movement leaves from the south leg, so flip. */
   const sides = useMemo(
-    () => travelDirections.map((a) => APPROACH_OPPOSITE[a] || a),
+    () => physicalSidesFromTravel(travelDirections),
     [travelDirections],
   );
 
@@ -498,6 +493,8 @@ function LegNode({
     () => activeExtraLegs(structureFile, null, null),
     [structureFile],
   );
+
+  const geometryTravel = travelDirections;
 
   /** Stable key so arrow seeding re-runs when the user confirms a leg. */
   const confirmedKey = useMemo(
@@ -543,7 +540,7 @@ function LegNode({
     const hasCsv = Boolean(file) && fromMin != null && toMin != null;
     if (!hasCsv) return;
 
-    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}|${confirmedKey}`;
+    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}|${confirmedKey}|${geometryTravel.join(",")}`;
     if (seedKeyRef.current === seedKey) return;
     seedKeyRef.current = seedKey;
     editedRef.current = false;
@@ -572,6 +569,12 @@ function LegNode({
     const csvRows = buildGridMapArrowRows(file, fromMin, toMin, {
       templates: AUTO_PLOT_ARROW_TEMPLATES,
       approaches,
+      geometryApproaches: [
+        ...geometryTravel,
+        ...(confirmedKey ? confirmedKey.split(",") : []).map(
+          (side) => APPROACH_OPPOSITE[side] || side,
+        ),
+      ],
     });
     const next = {};
     for (const row of csvRows) {
@@ -602,6 +605,7 @@ function LegNode({
     pin.lng,
     neighborPins,
     confirmedKey,
+    geometryTravel,
     publish,
   ]);
 

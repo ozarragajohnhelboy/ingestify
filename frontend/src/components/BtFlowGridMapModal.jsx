@@ -16,6 +16,8 @@ import {
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
+  locationTravelApproaches,
+  physicalSidesFromTravel,
 } from "../lib/pinDirectionList.js";
 import { IntersectionSchematic } from "./IntersectionSchematic.jsx";
 import {
@@ -125,20 +127,21 @@ export function BtFlowGridMapModal({
     if (exactMap) {
       setSelectedIds(new Set());
       setBounceId(null);
+      // North-up in this panel only — do not write 0 back onto the legs canvas.
+      setHeadingOffset(0);
+      return;
     }
-    // Exact map: north-up. Traffic flow: follow corridor lean (or saved tilt).
+    // Traffic flow: follow corridor lean (or saved tilt).
     let next = 0;
-    if (!exactMap) {
-      if (Number.isFinite(Number(savedHeadingOffset)) && Number(savedHeadingOffset) !== 0) {
-        next = Number(savedHeadingOffset);
-      } else if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
-        next = cardinalDeviationDeg(
-          estimateCorridorHeadingDeg(
-            { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
-            neighborPins,
-          ),
-        );
-      }
+    if (Number.isFinite(Number(savedHeadingOffset)) && Number(savedHeadingOffset) !== 0) {
+      next = Number(savedHeadingOffset);
+    } else if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
+      next = cardinalDeviationDeg(
+        estimateCorridorHeadingDeg(
+          { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
+          neighborPins,
+        ),
+      );
     }
     setHeadingOffset(next);
     onHeadingOffsetChange?.(next);
@@ -168,28 +171,24 @@ export function BtFlowGridMapModal({
     return [...new Set([...base, ...confirmed])];
   }, [file, pinId, pinLat, pinLng, neighborPins, fromMin, toMin, confirmedKey]);
 
-  /** Legs geometry ignores Flow Type — same union CSV as the legs canvas. */
-  const geometryApproaches = useMemo(() => {
-    const structure = geometryFile || file;
-    if (!Number.isFinite(Number(pinLat)) || !Number.isFinite(Number(pinLng))) {
-      return approachesForPin(structure, null, [], estimateIntersectionApproaches, null, null);
-    }
-    return approachesForPin(
-      structure,
-      { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
-      neighborPins,
-      estimateIntersectionApproaches,
-      null,
-      null,
-    );
-  }, [geometryFile, file, pinId, pinLat, pinLng, neighborPins]);
+  /** Legs geometry from every Flow Type at this loc (volume only, no column fallback). */
+  const geometryApproaches = useMemo(
+    () => locationTravelApproaches(geometryFile || file),
+    [geometryFile, file],
+  );
 
   const csvRows = useMemo(
     () => buildGridMapArrowRows(file, fromMin, toMin, {
       templates: AUTO_PLOT_ARROW_TEMPLATES,
       approaches: autoApproaches,
+      geometryApproaches: [
+        ...geometryApproaches,
+        ...((confirmedKey ? confirmedKey.split(",") : []).map(
+          (side) => APPROACH_OPPOSITE[side] || side,
+        )),
+      ],
     }),
-    [file, fromMin, toMin, autoApproaches],
+    [file, fromMin, toMin, autoApproaches, geometryApproaches, confirmedKey],
   );
 
   // Re-seed when pin / flow-type file / period changes so arrows follow Filters.
@@ -259,6 +258,7 @@ export function BtFlowGridMapModal({
       return buildGridMapArrowRows(file, fromMin, toMin, {
         templates: AUTO_PLOT_ARROW_TEMPLATES,
         approaches: autoApproaches,
+        geometryApproaches,
       });
     }
     const list = [];
@@ -270,7 +270,7 @@ export function BtFlowGridMapModal({
     }
     list.sort((a, b) => String(a.code).localeCompare(String(b.code)));
     return list;
-  }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches]);
+  }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches, geometryApproaches]);
 
   useEffect(() => {
     if (!bounceId) return undefined;
@@ -306,10 +306,10 @@ export function BtFlowGridMapModal({
     return { lat, lng };
   }, [pinLat, pinLng]);
 
-  /** Physical legs of the schematic: an "N" movement leaves from the south leg. */
+  /** Physical legs from every Flow Type at this loc, not the selected type. */
   const legSides = useMemo(
-    () => geometryApproaches.map((a) => APPROACH_OPPOSITE[a] || a),
-    [geometryApproaches],
+    () => physicalSidesFromTravel(locationTravelApproaches(geometryFile || file)),
+    [geometryFile, file],
   );
 
   const extraLegs = useMemo(

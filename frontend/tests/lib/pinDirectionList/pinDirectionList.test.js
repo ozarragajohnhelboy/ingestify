@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import { mergeFlowFiles } from "../../../src/lib/flowCompareCore.js";
+import {
+  AUTO_PLOT_ARROW_TEMPLATES,
+  approachMovementSummary,
+  buildGridMapArrowRows,
+  liveTravelApproaches,
+  locationTravelApproaches,
+  physicalSidesFromTravel,
+} from "../../../src/lib/pinDirectionList.js";
+
+const FROM = 7 * 60;
+const TO = 7 * 60;
+
+function mockFile(seriesByMv) {
+  const movements = Object.keys(seriesByMv);
+  return {
+    file_name: "Bikes-004.csv",
+    movements,
+    intervals: ["01/01/2024 07:00"],
+    series: Object.fromEntries(
+      movements.map((mv) => [mv, { values: [seriesByMv[mv]] }]),
+    ),
+  };
+}
+
+describe("bike flow arrows", () => {
+  it("plots NT/NL/NR when bikes only have northbound volume", () => {
+    const file = mockFile({
+      NT: 12, NL: 4, NR: 3, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north"],
+    });
+    const codes = rows.map((r) => r.code).sort();
+    expect(codes).toEqual(["NL", "NR", "NT"]);
+  });
+
+  it("does not plot arrows when every bike movement is zero", () => {
+    const file = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north", "south", "east", "west"],
+      geometryApproaches: ["north", "east", "west"],
+    });
+    expect(rows).toEqual([]);
+  });
+
+  it("data summary still lists every bound even when values are 0", () => {
+    const file = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 2, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const summary = approachMovementSummary(file, FROM, TO);
+    expect(summary.map((s) => s.bound)).toEqual(["NB", "SB", "EB", "WB"]);
+    expect(summary.find((s) => s.bound === "EB").turns.find((t) => t.code === "ET")?.value).toBe(2);
+    expect(summary.find((s) => s.bound === "NB").turns.find((t) => t.code === "NT")?.value).toBe(0);
+  });
+
+  it("all-zero file by itself is not a leg — column names do not invent arms", () => {
+    const empty = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    expect(locationTravelApproaches(empty)).toEqual([]);
+    expect(physicalSidesFromTravel(locationTravelApproaches(empty))).toEqual([]);
+  });
+
+  it("loc legs use every flow type at the loc, not the selected type", () => {
+    const bikes = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    bikes.file_name = "Bikes-001.csv";
+    const cars = mockFile({
+      NT: 10, NL: 1, NR: 1, NU: 0,
+      ST: 8, SL: 1, SR: 1, SU: 0,
+      ET: 6, EL: 1, ER: 1, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    cars.file_name = "Cars-001.csv";
+    const loc = mergeFlowFiles([bikes, cars]);
+    expect(locationTravelApproaches(loc)).toEqual(["north", "south", "east"]);
+    expect(physicalSidesFromTravel(locationTravelApproaches(loc)))
+      .toEqual(["north", "south", "west"]);
+    expect(buildGridMapArrowRows(bikes, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north", "south", "east", "west"],
+    })).toEqual([]);
+  });
+
+  it("a bound that is 0 in every flow type at the loc is not a leg", () => {
+    const bikes = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const trucks = mockFile({
+      NT: 0, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    expect(locationTravelApproaches(mergeFlowFiles([bikes, trucks]))).toEqual([]);
+  });
+
+  it("ignores peds 3-letter directions so they never plot as All Flow arrows", () => {
+    const file = mockFile({
+      NEB: 8, NWB: 6, SEB: 4, SWB: 3, ENB: 2, ESB: 1, WNB: 5, WSB: 7,
+    });
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north", "south", "east", "west"],
+    });
+    expect(rows).toEqual([]);
+    expect(liveTravelApproaches(file, FROM, TO)).toEqual([]);
+    expect(approachMovementSummary(file, FROM, TO)).toEqual([]);
+  });
+
+  it("leaves only the zero bound's own arm unlit", () => {
+    // SB is the quiet bound, so the north arm it enters through stays shaded.
+    const file = mockFile({ NT: 4, ST: 0, ET: 3, WT: 2 });
+    expect(physicalSidesFromTravel(liveTravelApproaches(file, FROM, TO)))
+      .toEqual(["south", "east", "west"]);
+  });
+});
