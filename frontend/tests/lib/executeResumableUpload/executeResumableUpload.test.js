@@ -21,10 +21,17 @@ vi.mock("@/lib/btFolderValidation.js", () => ({
 }));
 
 vi.mock("@/lib/connectivityProbe.js", () => ({
-  startUploadConnectivityWatch: () => () => {},
+  startUploadConnectivityWatch: ({ onLost }) => {
+    connectivityWatchOnLost = onLost;
+    return () => {
+      connectivityWatchOnLost = null;
+    };
+  },
 }));
 
-import { executeResumableUpload } from "@/lib/executeResumableUpload.js";
+let connectivityWatchOnLost = null;
+
+import { executeResumableUpload, newRequestId, plotJobSortKey } from "@/lib/executeResumableUpload.js";
 
 function csvRow(name) {
   return {
@@ -100,5 +107,126 @@ describe("executeResumableUpload", () => {
     expect(uploaded).toHaveLength(1);
     expect(errorItems).toHaveLength(1);
     expect(errorItems[0].summary).toMatch(/too many requests/i);
+  });
+
+  it("returns empty collections when there is nothing to upload", async () => {
+    const onProgress = vi.fn();
+    const result = await executeResumableUpload([], { max_concurrent_resumable: 2 }, "req-1", "dest", onProgress);
+    expect(result).toEqual({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it("adds plot_project_code for locations-list plot rows", async () => {
+    const rows = [{
+      generatedPath: "Locations List/26-430064 Locations List-001.xlsx",
+      relativePath: "Locations List/26-430064 Locations List-001.xlsx",
+      file: new File(["TIME\n08:00,1"], "26-430064 Locations List-001.xlsx", { type: "application/vnd.ms-excel" }),
+    }];
+    const { plotItems } = await executeResumableUpload(
+      rows,
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      "26-430064",
+      {
+        plotTypeFn: () => "excel",
+        isLocationsListFn: (path) => path.includes("Locations List"),
+      },
+    );
+    expect(plotItems[0]).toMatchObject({
+      plot_project_code: "26-430064",
+      object_name: "Locations List/26-430064 Locations List-001.xlsx",
+    });
+  });
+
+  it("stops the batch when connectivity watch reports a lost network", async () => {
+    initResumableUpload.mockImplementation(async () => {
+      connectivityWatchOnLost?.();
+      return {
+        upload_url: "https://example.test/slow",
+        gcs_uri: "gs://bucket/slow.bin",
+      };
+    });
+
+    await expect(
+      executeResumableUpload(
+        [csvRow("slow.bin")],
+        { max_concurrent_resumable: 1 },
+        "req-1",
+        "dest",
+        () => {},
+        null,
+        { plotTypeFn: () => null, isLocationsListFn: () => false },
+      ),
+    ).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
+  });
+
+  it("reports upload progress while chunks are transferred", async () => {
+    uploadFileResumable.mockImplementation(async (_url, _file, options) => {
+      options?.onProgress?.(4, 8);
+    });
+
+    const onProgress = vi.fn();
+    await executeResumableUpload(
+      [csvRow("Cars/a.csv")],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      onProgress,
+      null,
+      { plotTypeFn: () => null, isLocationsListFn: () => false },
+    );
+
+    expect(onProgress).toHaveBeenLastCalledWith({ done: 4, total: 12 });
+  });
+
+  it("uses the upload path when it differs from the generated path", async () => {
+    const row = {
+      generatedPath: "Cars/original.csv",
+      relativePath: "Cars/original.csv",
+      uploadPath: "Cars/renamed.csv",
+      file: new File(["TIME\n08:00,1"], "original.csv", { type: "text/csv" }),
+    };
+    const { uploaded } = await executeResumableUpload(
+      [row],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      { plotTypeFn: () => null, isLocationsListFn: () => false },
+    );
+    expect(initResumableUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ object_name: "Cars/renamed.csv" }),
+      "req-1",
+      expect.any(Object),
+    );
+    expect(uploaded[0]).toMatchObject({
+      filename: "Cars/renamed.csv",
+      relativePath: "Cars/original.csv",
+    });
+  });
+});
+
+describe("plotJobSortKey", () => {
+  it("prioritises locations list, then csv, then other files", () => {
+    expect(plotJobSortKey("Locations List/a.xlsx", () => true)).toBe(0);
+    expect(plotJobSortKey("Cars/a.csv")).toBe(1);
+    expect(plotJobSortKey("notes.txt")).toBe(2);
+  });
+});
+
+describe("newRequestId", () => {
+  it("uses crypto.randomUUID when available", () => {
+    vi.stubGlobal("crypto", { randomUUID: () => "uuid-test" });
+    expect(newRequestId()).toBe("uuid-test");
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to a timestamped id when crypto is unavailable", () => {
+    vi.stubGlobal("crypto", undefined);
+    expect(newRequestId()).toMatch(/^cid-\d+-[0-9a-f]+$/);
+    vi.unstubAllGlobals();
   });
 });
