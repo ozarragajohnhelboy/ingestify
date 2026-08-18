@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "@/lib/plotBulkChunks.js";
 
 describe("chunkPlotItems", () => {
+  it("uses the raised default batch size of 100", () => {
+    expect(DEFAULT_PLOT_BULK_MAX_ITEMS).toBe(100);
+  });
+
   it("uses default chunk size", () => {
-    const items = Array.from({ length: 56 }, (_, i) => ({ id: i }));
+    const items = Array.from({ length: 106 }, (_, i) => ({ id: i }));
     const chunks = chunkPlotItems(items);
     expect(chunks).toHaveLength(2);
     expect(chunks[0]).toHaveLength(DEFAULT_PLOT_BULK_MAX_ITEMS);

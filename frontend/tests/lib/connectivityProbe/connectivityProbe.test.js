@@ -95,4 +95,22 @@ describe("connectivityProbe", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(onLost).not.toHaveBeenCalled();
   });
+
+  it("startUploadConnectivityWatch can probe /api/health instead of the public internet", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 10_000,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 1,
+      probe: "app",
+    });
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.any(Object),
+    );
+    stop();
+  });
 });

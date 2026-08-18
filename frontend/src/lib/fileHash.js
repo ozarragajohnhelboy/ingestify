@@ -28,15 +28,36 @@ export async function sha256HexOfFile(file, buffer = null) {
 }
 
 /**
- * Hash a list of files in parallel, preserving order. Entries that fail to
- * hash come back as empty strings so the backend can fall back to filename
- * matching for them.
+ * Hash a list of files with bounded concurrency, preserving order. Entries that
+ * fail to hash come back as empty strings so the backend can fall back to
+ * filename matching for them.
+ *
+ * Unbounded Promise.all would read every large file into memory at once and
+ * stall BT uploads of big folders.
  *
  * @param {Array<File|Blob>} files
+ * @param {{ concurrency?: number }} [options]
  * @returns {Promise<string[]>}
  */
-export async function sha256HexOfFiles(files) {
-  return Promise.all((files || []).map((file) => sha256HexOfFile(file).then((h) => h || "")));
+export const HASH_FILE_CONCURRENCY = 4;
+
+export async function sha256HexOfFiles(files, options = {}) {
+  const list = files || [];
+  if (!list.length) return [];
+  const concurrency = Math.max(1, Math.floor(Number(options.concurrency) || HASH_FILE_CONCURRENCY));
+  const results = new Array(list.length);
+  let next = 0;
+
+  async function runner() {
+    while (true) {
+      const i = next++;
+      if (i >= list.length) return;
+      results[i] = (await sha256HexOfFile(list[i])) || "";
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, () => runner()));
+  return results;
 }
 
 function rightRotate(value, amount) {

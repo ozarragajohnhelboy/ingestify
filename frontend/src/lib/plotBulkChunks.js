@@ -1,5 +1,5 @@
 /** Default matches backend settings.plot_bulk_max_items. */
-export const DEFAULT_PLOT_BULK_MAX_ITEMS = 50;
+export const DEFAULT_PLOT_BULK_MAX_ITEMS = 100;
 
 /**
  * Split plot items into batches for /upload/plot/bulk (BT post-upload DB plot).
