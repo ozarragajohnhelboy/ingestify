@@ -316,16 +316,18 @@ function emptyCells(slots) {
 
 /* ─── Iterate helpers ───────────────────────────────────────────────── */
 /**
- * For horizontal pair (A left, B right):
- *   EB = eastbound boundary → EL(A) vs WL(B)
- *   WB = westbound boundary → ET(A) vs WT(B)
- * For vertical pair (A north, B south):
- *   NB = northbound on the shared link → ST(A) vs NT(B)
- *   SB = southbound on the shared link → SL(A) vs NL(B)
+ * Shared-edge slot pairs: L-column vs T-column. Titles follow travel
+ * direction on the link (same swap as NB/SB — through is the named bound).
+ * Horizontal (A west, B east):
+ *   EB = ET(A) vs WT(B)
+ *   WB = EL(A) vs WL(B)
+ * Vertical (A north, B south):
+ *   NB = ST(A) vs NT(B)
+ *   SB = SL(A) vs NL(B)
  */
 const H_ITER_SECTIONS = [
-  { title: "EB", slotA: "EL", slotB: "WL" },
-  { title: "WB", slotA: "ET", slotB: "WT" },
+  { title: "EB", slotA: "ET", slotB: "WT" },
+  { title: "WB", slotA: "EL", slotB: "WL" },
 ];
 const V_ITER_SECTIONS = [
   { title: "NB", slotA: "ST", slotB: "NT" },
