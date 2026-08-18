@@ -1082,25 +1082,81 @@ export function estimateIntersectionApproaches(pin, others = []) {
   return [...CARDINAL_ORDER];
 }
 
-function findBestCardinalNeighbor(from, others, direction) {
-  let best = null;
-  let bestDist = Infinity;
-  for (const other of others) {
-    if (other.id === from.id) continue;
-    const dist = haversineMeters(from, other);
-    if (dist > MAX_NEIGHBOR_DISTANCE_M) continue;
-    const br = bearingDeg(from, other);
-    const isMatch =
-      (direction === "east" && br >= 45 && br < 135)
-      || (direction === "south" && br >= 135 && br < 225)
-      || (direction === "west" && br >= 225 && br < 315)
-      || (direction === "north" && (br >= 315 || br < 45));
-    if (isMatch && dist < bestDist) {
-      best = other;
-      bestDist = dist;
+function neighborPairKey(aId, bId) {
+  return [String(aId), String(bId)].sort().join("|");
+}
+
+function pinLocNum(pin) {
+  const raw = pin?.locIndex ?? pin?.loc_index ?? pin?.label ?? pin?.locationKey ?? pin?.id;
+  const code = normalizeLocIndex(String(raw || ""));
+  const n = parseInt(code, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Interior angle at `at` between points `from` and `to`, in 0..180°. */
+export function turningAngleDeg(at, from, to) {
+  const ba = bearingDeg(at, from);
+  const bc = bearingDeg(at, to);
+  let delta = Math.abs(ba - bc);
+  if (delta > 180) delta = 360 - delta;
+  return delta;
+}
+
+/**
+ * Corridor links between nearby pins.
+ * Cardinal nearest-east connected 005–008 (closer) instead of 005–006 (next
+ * loc on the same road). Skip a hop when another plotted loc sits between
+ * the two loc indexes, or when a via pin lies on a nearly straight street.
+ */
+export function findCorridorNeighborPairs(pins) {
+  const list = (pins || []).filter(
+    (p) => p && p.id != null && Number.isFinite(p.lat) && Number.isFinite(p.lng),
+  );
+  const candidates = [];
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const dist = haversineMeters(list[i], list[j]);
+      if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+      candidates.push({
+        a: list[i],
+        b: list[j],
+        dist,
+        key: neighborPairKey(list[i].id, list[j].id),
+      });
     }
   }
-  return best;
+
+  const locOf = new Map(list.map((p) => [p.id, pinLocNum(p)]));
+  const drop = new Set();
+  for (const edge of candidates) {
+    const locA = locOf.get(edge.a.id);
+    const locB = locOf.get(edge.b.id);
+    if (locA != null && locB != null && Math.abs(locA - locB) > 1) {
+      const lo = Math.min(locA, locB);
+      const hi = Math.max(locA, locB);
+      const skipped = list.some((p) => {
+        const n = locOf.get(p.id);
+        if (n == null || n <= lo || n >= hi) return false;
+        const dA = haversineMeters(p, edge.a);
+        const dC = haversineMeters(p, edge.b);
+        return (dA <= MAX_NEIGHBOR_DISTANCE_M) || (dC <= MAX_NEIGHBOR_DISTANCE_M);
+      });
+      if (skipped) drop.add(edge.key);
+    }
+
+    const ac = edge.dist;
+    for (const via of list) {
+      if (via.id === edge.a.id || via.id === edge.b.id) continue;
+      const dViaA = haversineMeters(via, edge.a);
+      const dViaB = haversineMeters(via, edge.b);
+      if (dViaA < 8 || dViaB < 8) continue;
+      if (dViaA >= ac || dViaB >= ac) continue;
+      if (dViaA > MAX_NEIGHBOR_DISTANCE_M || dViaB > MAX_NEIGHBOR_DISTANCE_M) continue;
+      if (turningAngleDeg(via, edge.a, edge.b) > 145) drop.add(edge.key);
+    }
+  }
+
+  return candidates.filter((e) => !drop.has(e.key));
 }
 
 export function findCardinalNeighborPairs(pins) {
@@ -1109,22 +1165,25 @@ export function findCardinalNeighborPairs(pins) {
   const seenH = new Set();
   const seenV = new Set();
 
-  for (const pin of pins) {
-    const east = findBestCardinalNeighbor(pin, pins, "east");
-    if (east) {
-      const key = `${pin.id}|${east.id}`;
-      if (!seenH.has(key)) {
-        seenH.add(key);
-        horizontal.push({ west: pin, east });
-      }
-    }
-    const south = findBestCardinalNeighbor(pin, pins, "south");
-    if (south) {
-      const key = `${pin.id}|${south.id}`;
-      if (!seenV.has(key)) {
-        seenV.add(key);
-        vertical.push({ north: pin, south });
-      }
+  for (const { a, b, key } of findCorridorNeighborPairs(pins)) {
+    const br = bearingDeg(a, b);
+    const eastish = br >= 45 && br < 135;
+    const westish = br >= 225 && br < 315;
+    const southish = br >= 135 && br < 225;
+    const horizontalPair = eastish || westish
+      || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+    if (horizontalPair) {
+      if (seenH.has(key)) continue;
+      seenH.add(key);
+      const west = a.lng <= b.lng ? a : b;
+      const east = a.lng <= b.lng ? b : a;
+      horizontal.push({ west, east });
+    } else {
+      if (seenV.has(key)) continue;
+      seenV.add(key);
+      const north = a.lat >= b.lat ? a : b;
+      const south = a.lat >= b.lat ? b : a;
+      vertical.push({ north, south });
     }
   }
 

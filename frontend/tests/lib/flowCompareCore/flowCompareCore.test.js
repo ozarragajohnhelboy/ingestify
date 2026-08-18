@@ -29,6 +29,8 @@ import {
   takeNextPinCode,
   comparisonBadgesForPin,
   groupPinComparisonsByPartner,
+  findCorridorNeighborPairs,
+  findCardinalNeighborPairs,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
@@ -357,5 +359,28 @@ describe("flowCompareCore", () => {
     expect(iterateLocHeader("001")).toBe("Loc 001");
     expect(iterateLocHeader("1", "Cars-002")).toBe("Loc 001");
     expect(iterateLocHeader("", "25-130382 Cars-002")).toBe("Loc 002");
+  });
+
+  it("connects the L-corner (005–006 and 006–008) instead of the 005–008 shortcut", () => {
+    // 008 is closer east of 005 than 006 is (006 sits further down the diagonal).
+    const loc005 = { id: "005", lat: 40.0000, lng: -74.0050 };
+    const loc006 = { id: "006", lat: 39.9970, lng: -74.0000 };
+    const loc008 = { id: "008", lat: 40.0000, lng: -74.0000 };
+    const keys = findCorridorNeighborPairs([loc005, loc006, loc008])
+      .map((e) => e.key)
+      .sort();
+    expect(keys).toEqual(["005|006", "006|008"]);
+    const { horizontal, vertical } = findCardinalNeighborPairs([loc005, loc006, loc008]);
+    const hKeys = horizontal.map((p) => [p.west.id, p.east.id].sort().join("|")).sort();
+    const vKeys = vertical.map((p) => [p.north.id, p.south.id].sort().join("|")).sort();
+    expect([...hKeys, ...vKeys].sort()).toEqual(["005|006", "006|008"]);
+  });
+
+  it("keeps consecutive pins on a straight street and skips the far hop", () => {
+    const a = { id: "a", lat: 40.00, lng: -74.000 };
+    const b = { id: "b", lat: 40.00, lng: -74.003 };
+    const c = { id: "c", lat: 40.00, lng: -74.006 };
+    const keys = findCorridorNeighborPairs([a, b, c]).map((e) => e.key).sort();
+    expect(keys).toEqual(["a|b", "b|c"]);
   });
 });
