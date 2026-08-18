@@ -319,17 +319,17 @@ function emptyCells(slots) {
  * For horizontal pair (A left, B right):
  *   EB = eastbound boundary → EL(A) vs WL(B)
  *   WB = westbound boundary → ET(A) vs WT(B)
- * For vertical pair (A top, B bottom):
- *   NB = northbound boundary → SL(A) vs NL(B)
- *   SB = southbound boundary → ST(A) vs NT(B)
+ * For vertical pair (A north, B south):
+ *   NB = northbound on the shared link → ST(A) vs NT(B)
+ *   SB = southbound on the shared link → SL(A) vs NL(B)
  */
 const H_ITER_SECTIONS = [
   { title: "EB", slotA: "EL", slotB: "WL" },
   { title: "WB", slotA: "ET", slotB: "WT" },
 ];
 const V_ITER_SECTIONS = [
-  { title: "NB", slotA: "SL", slotB: "NL" },
-  { title: "SB", slotA: "ST", slotB: "NT" },
+  { title: "NB", slotA: "ST", slotB: "NT" },
+  { title: "SB", slotA: "SL", slotB: "NL" },
 ];
 
 function buildIntervalMap(file) {
