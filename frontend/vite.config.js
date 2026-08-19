@@ -18,6 +18,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/homeUploadRouter.js",
   "src/lib/formatSignedPct.js",
   "src/lib/btVolumeAnomalies.js",
+  "src/lib/analyticsGapSpans.js",
   "src/lib/btTimeRange.js",
   "src/lib/plotBulkChunks.js",
   "src/lib/btAnalyticsTabs.js",

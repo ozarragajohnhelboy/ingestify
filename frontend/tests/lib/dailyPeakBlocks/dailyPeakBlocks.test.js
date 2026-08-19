@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ATR_DAILY_PEAK_BLOCKS,
+  buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCol,
   computeDailyPeakBlockCols,
   DAILY_PEAK_BLOCKS,
@@ -104,5 +105,57 @@ describe("dailyPeakBlocks", () => {
     expect(note).not.toBe("7 – 9 AM");
     expect(cols.TOTAL.volume).toBeGreaterThan(0);
     expect(cols.TOTAL.phf).toBeGreaterThan(0);
+  });
+
+  it("buildDailyPeakLegendPeaks includes period and peak blocks", () => {
+    const arr = new Array(96).fill(0);
+    for (let s = 28; s < 32; s += 1) arr[s] = 10;
+    const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => {
+      if (blockDef.kind === "period") {
+        const col = computeDailyPeakBlockCol(arr, blockDef, { slotMinutes: 15, labels: [] });
+        return {
+          key: blockDef.key,
+          note: blockDef.note,
+          covered: true,
+          cols: { TOTAL: col },
+        };
+      }
+      const { cols, note } = computeDailyPeakBlockCols(
+        { TOTAL: arr },
+        ["TOTAL"],
+        blockDef,
+        { slotMinutes: 15, labels: [] },
+      );
+      return {
+        key: blockDef.key,
+        note,
+        covered: true,
+        cols,
+      };
+    });
+    const peaks = buildDailyPeakLegendPeaks(blocks, DAILY_PEAK_BLOCKS);
+    const amPeriodBlock = blocks.find((b) => b.key === "amPeriod");
+    const amPeakBlock = blocks.find((b) => b.key === "amPeak");
+    expect(peaks.amPeriod?.hour).toBe("12 AM – 10 AM");
+    expect(peaks.amPeriod?.vol).toBe(amPeriodBlock.cols.TOTAL.volume);
+    expect(peaks.amPeak?.hour).toBe(amPeakBlock.note);
+    expect(peaks.amPeak?.vol).toBe(amPeakBlock.cols.TOTAL.volume);
+    expect(peaks.pmPeriod?.hour).toBe("2 PM – 12 AM");
+  });
+
+  it("omits uncovered blocks and blocks without volume from legend peaks", () => {
+    const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => ({
+      key: blockDef.key,
+      note: blockDef.note,
+      covered: blockDef.key !== "noonPeak",
+      cols: {
+        TOTAL: blockDef.key === "noonPeak"
+          ? { volume: null, phf: null, peakHour: null }
+          : { volume: 12, phf: null, peakHour: null },
+      },
+    }));
+    const peaks = buildDailyPeakLegendPeaks(blocks, DAILY_PEAK_BLOCKS);
+    expect(peaks.noonPeak).toBeNull();
+    expect(peaks.amPeriod).toEqual({ hour: "12 AM – 10 AM", vol: 12 });
   });
 });

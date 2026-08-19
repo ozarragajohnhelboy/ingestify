@@ -28,7 +28,11 @@ from app.bt.bt_upload_validate import (
     upload_content_warnings,
     validate_manual_count_csv_bytes,
 )
-from app.bt.bt_validate import validate_job_trans_batch
+from app.bt.bt_validate import (
+    bt_db_check_issue_counts,
+    source_file_issues_from_bytes,
+    validate_job_trans_batch,
+)
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
     EXPORT_ALL_TYPE_CODE,
@@ -200,42 +204,6 @@ class RemoveOrphansRequest(BaseModel):
     project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
 
 
-class ValidateCsvItem(BaseModel):
-    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
-    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
-    truncated: bool = False
-
-
-class ValidateCsvResult(BaseModel):
-    object_name: str
-    ok: bool
-    errors: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Non-blocking findings for data the plot drops: invalid TIME rows, "
-            "special-character cells, non-numeric count cells"
-        ),
-    )
-    row_count: int = 0
-    truncated: bool = False
-
-
-class ValidateCsvsRequest(BaseModel):
-    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
-
-
-class ValidateCsvsResponse(BaseModel):
-    results: list[ValidateCsvResult]
-    request_id: str
-
-
-class ValidateJobTransRequest(BaseModel):
-    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
-    destination_prefix: str = Field(..., description="GCS prefix used for upload")
-    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
-
-
 class JobTransIssueItem(BaseModel):
     interval: str | None = None
     time: str | None = None
@@ -262,6 +230,47 @@ class JobTransFileIssues(BaseModel):
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)
     not_plotted_to_db: list[JobTransIssueItem] = Field(default_factory=list)
+
+
+class ValidateCsvItem(BaseModel):
+    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
+    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
+    truncated: bool = False
+
+
+class ValidateCsvResult(BaseModel):
+    object_name: str
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Legacy string warnings (mirrors issues). Prefer structured issues for "
+            "Data Quality parity with post-upload validation."
+        ),
+    )
+    issues: JobTransFileIssues = Field(
+        default_factory=JobTransFileIssues,
+        description="Structured data quality findings (same categories as validate-job-trans).",
+    )
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+    row_count: int = 0
+    truncated: bool = False
+
+
+class ValidateCsvsRequest(BaseModel):
+    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
+
+
+class ValidateCsvsResponse(BaseModel):
+    results: list[ValidateCsvResult]
+    request_id: str
+
+
+class ValidateJobTransRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
 
 
 class ValidateJobTransFileResult(BaseModel):
@@ -463,17 +472,35 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
             )
             continue
         ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
-        if item.truncated and ok:
-            errors = [
-                *errors,
-                "Only the first 5 MB was pre-checked; the full file is validated again during upload.",
-            ]
+        issues_raw: dict[str, list] = {}
+        if ok:
+            issues_raw = source_file_issues_from_bytes(raw, object_name=name)
+            if item.truncated:
+                issues_raw = {
+                    **issues_raw,
+                    "validation_incomplete": [
+                        *(issues_raw.get("validation_incomplete") or []),
+                        {
+                            "detail": (
+                                "Only the first 5 MB was pre-checked; run Data Quality "
+                                "again after upload to validate the full file."
+                            )
+                        },
+                    ],
+                }
+        issues = JobTransFileIssues(**{
+            key: issues_raw.get(key, [])
+            for key in JobTransFileIssues.model_fields
+        })
+        issue_counts = bt_db_check_issue_counts(issues_raw) if ok else {}
         results.append(
             ValidateCsvResult(
                 object_name=name,
                 ok=ok,
                 errors=errors,
                 warnings=upload_content_warnings(raw) if ok else [],
+                issues=issues,
+                issue_counts=issue_counts,
                 row_count=row_count,
                 truncated=item.truncated,
             )

@@ -40,6 +40,23 @@ export function dailyPeakBlocksForMode(mode = "tmc") {
   return mode === "atr" ? ATR_DAILY_PEAK_BLOCKS : DAILY_PEAK_BLOCKS;
 }
 
+/**
+ * Legend totals for Statistics-per-Day charts — period and peak blocks.
+ * Uses each block's note (time range) and TOTAL column volume from the table.
+ */
+export function buildDailyPeakLegendPeaks(blocks, blockDefs) {
+  const byKey = Object.fromEntries((blocks || []).map((b) => [b.key, b]));
+  const entryFor = (blk) => {
+    if (!blk?.covered) return null;
+    const total = blk?.cols?.TOTAL;
+    if (total?.volume == null) return null;
+    return { hour: blk.note, vol: total.volume };
+  };
+  return Object.fromEntries(
+    (blockDefs || []).map((def) => [def.key, entryFor(byKey[def.key])]),
+  );
+}
+
 /** Legend rows for Statistics-per-Day charts: [blockKey, label]. */
 export function dailyPeakLegendItems(mode = "tmc") {
   if (mode === "atr") {

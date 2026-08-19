@@ -1,4 +1,5 @@
 import {
+  buildDailyPeakLegendPeaks,
   dailyPeakBlocksForMode,
   dailyPeakWinsForMinute,
   focusPeakBlockKeyForPeriod,
@@ -682,14 +683,7 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     wins: dailyPeakWinsForMinute(row.minutes, byKey, windowMinutes),
   }));
 
-  const peakOf = (blk) => {
-    const t = blk?.cols?.TOTAL;
-    if (!blk?.covered || t?.volume == null) return null;
-    return { hour: blk.note, vol: t.volume };
-  };
-  const peaks = Object.fromEntries(
-    blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
-  );
+  const peaks = buildDailyPeakLegendPeaks(blocks, blockDefs);
 
   // Period-scoped summaries stay available for the Peak Stats table context.
   const periodRows = filterRowsByPeriod(intervalRows, periodId);

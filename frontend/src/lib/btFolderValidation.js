@@ -15,6 +15,7 @@ import { extractLocIndexForTree } from "./btFileTree.js";
 import { parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { buildBtDataQualityModel } from "./btDbValidationModel.js";
 
 /** Video extensions not allowed in BT Upload folder selection. */
 const BLOCKED_VIDEO_EXTENSIONS = new Set([
@@ -386,6 +387,48 @@ export function formatDuplicateContentAlert(groups) {
 }
 
 /**
+ * Stem one word so Bike/Bikes, Bus/Buses, and similar pairs share a key.
+ * @param {string} word
+ */
+function singularizeClassificationWord(word) {
+  const w = String(word || "").toLowerCase();
+  if (w.length <= 1) return w;
+  if (w.endsWith("ies") && w.length > 4) return `${w.slice(0, -3)}y`;
+  if (/(?:ses|xes|zes|ches|shes)$/.test(w) && w.length > 4) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && w.length > 3) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * Canonical key so singular/plural class names match (Bike ≈ Bikes, R Bike ≈ R Bikes).
+ * @param {string} type
+ */
+export function normalizeClassificationTypeKey(type) {
+  return String(type || "")
+    .trim()
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => singularizeClassificationWord(word))
+    .join(" ");
+}
+
+/**
+ * Prefer the most common original spelling; break ties alphabetically.
+ * @param {Map<string, number>} counts
+ */
+function preferredClassificationDisplayName(counts) {
+  let best = "";
+  let bestCount = -1;
+  for (const [type, count] of counts.entries()) {
+    if (count > bestCount || (count === bestCount && type.localeCompare(best) < 0)) {
+      best = type;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
  * Build location → classification map from plottable manual-count CSVs.
  * @returns {Map<string, Map<string, string>>} locIndex → (type → fileName)
  */
@@ -409,6 +452,7 @@ export function buildLocationClassificationMatrix(fileItems, options = {}) {
 
 /**
  * Find classification types that appear in the upload but are missing at one or more locations.
+ * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
  * @returns {{ loc: string; type: string; exampleFileName: string }[]}
  */
 export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
@@ -416,11 +460,29 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
   const locs = [...byLoc.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (locs.length < 2) return [];
 
-  const allTypes = new Set();
-  for (const typeMap of byLoc.values()) {
-    for (const type of typeMap.keys()) allTypes.add(type);
+  /** @type {Map<string, Map<string, number>>} */
+  const displayCountsByKey = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const presentKeysByLoc = new Map();
+
+  for (const loc of locs) {
+    const keys = new Set();
+    for (const type of byLoc.get(loc).keys()) {
+      const key = normalizeClassificationTypeKey(type);
+      if (!key) continue;
+      keys.add(key);
+      if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
+      const counts = displayCountsByKey.get(key);
+      counts.set(type, (counts.get(type) || 0) + 1);
+    }
+    presentKeysByLoc.set(loc, keys);
   }
-  if (allTypes.size === 0) return [];
+
+  const allKeys = [...displayCountsByKey.keys()];
+  if (allKeys.length === 0) return [];
+
+  const displayNameForKey = (key) => preferredClassificationDisplayName(displayCountsByKey.get(key));
+  const sortedKeys = [...allKeys].sort((a, b) => displayNameForKey(a).localeCompare(displayNameForKey(b)));
 
   const projectPrefix = (() => {
     for (const typeMap of byLoc.values()) {
@@ -434,9 +496,10 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 
   const gaps = [];
   for (const loc of locs) {
-    const present = byLoc.get(loc);
-    for (const type of [...allTypes].sort((a, b) => a.localeCompare(b))) {
-      if (present.has(type)) continue;
+    const present = presentKeysByLoc.get(loc);
+    for (const key of sortedKeys) {
+      if (present.has(key)) continue;
+      const type = displayNameForKey(key);
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
@@ -526,6 +589,75 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   }
 
   return { results: allResults };
+}
+
+/**
+ * Map validate-csvs API payload into the same shape as validate-job-trans for Data Quality UI.
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function preUploadDataQualityResultFromCsvValidation(data) {
+  const results = (data?.results || [])
+    .filter((r) => r.ok)
+    .map((r) => ({
+      object_name: r.object_name,
+      file_name: String(r.object_name || "").split("/").pop() || r.object_name,
+      ok: Object.values(r.issue_counts || {}).reduce((sum, count) => sum + (count || 0), 0) === 0,
+      issues: r.issues || {},
+      issue_counts: r.issue_counts || {},
+    }));
+  return {
+    files_checked: results.length,
+    results,
+  };
+}
+
+/**
+ * True when pre-upload validation returned structured Data Quality issues.
+ * Falls back to legacy string warnings when issues are absent (older API).
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function preUploadHasDataQualityIssues(data) {
+  const results = data?.results || [];
+  if (results.some((r) => r.issues || r.issue_counts)) {
+    return buildBtDataQualityModel(preUploadDataQualityResultFromCsvValidation(data)).totalIssues > 0;
+  }
+  return results.some((r) => r.ok && (r.warnings || []).length > 0);
+}
+
+/**
+ * Pre-upload alert using the same categories as post-upload Data Quality analytics.
+ * Informational only — upload is not blocked (same as duplicate/missing-class warnings).
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function formatBtPreUploadDataQualityAlert(data) {
+  const results = data?.results || [];
+  if (!results.some((r) => r.issues || r.issue_counts)) {
+    return formatCsvWarningsAlert(data);
+  }
+
+  const model = buildBtDataQualityModel(preUploadDataQualityResultFromCsvValidation(data));
+  if (!model.totalIssues) return null;
+
+  const breakdown = model.issueBreakdown.filter((item) => item.count > 0);
+  const filesWithIssues = model.filesWithIssues || 0;
+  const categoryLines = breakdown.map((item) => `${item.label}: ${item.count.toLocaleString()}`);
+  const sampleRows = breakdown
+    .flatMap((item) => (model.detailRowsByKey[item.key] || []).slice(0, 2))
+    .slice(0, 8)
+    .map((row) => {
+      const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
+      return `${row.fileName}: ${detail}`;
+    });
+
+  const moreCategories = breakdown.length > 6 ? `\n(+${breakdown.length - 6} more categories)` : "";
+  const moreSamples = sampleRows.length >= 8 ? `\n(+more issues)` : "";
+
+  return {
+    severity: "warning",
+    summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}. You can still upload — the same checks appear in Data Quality after upload.`,
+    findings: categoryLines.slice(0, 6),
+    technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
+  };
 }
 
 /**

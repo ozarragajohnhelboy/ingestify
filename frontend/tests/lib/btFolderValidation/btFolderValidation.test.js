@@ -6,10 +6,14 @@ import {
   findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
+  formatBtPreUploadDataQualityAlert,
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
+  preUploadHasDataQualityIssues,
+  preUploadDataQualityResultFromCsvValidation,
   findMissingClassificationsAcrossLocations,
+  normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
@@ -20,6 +24,7 @@ import {
   validateAllPlottableCsvs,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  normalizeClassificationTypeKey,
 } from "@/lib/btFolderValidation.js";
 
 vi.mock("@/api/upload.js", () => ({
@@ -655,6 +660,145 @@ describe("validateAllPlottableCsvs", () => {
   });
 });
 
+describe("pre-upload data quality parity", () => {
+  const structuredPayload = {
+    results: [
+      {
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues: {
+          empty_cells: [{ time: "01/01/2024 08:00", column: "NL", line: 4 }],
+          invalid_time_rows: [],
+        },
+        issue_counts: { empty_cells: 1, invalid_time_rows: 0 },
+      },
+    ],
+  };
+
+  it("builds the same model shape as post-upload Data Quality", () => {
+    const mapped = preUploadDataQualityResultFromCsvValidation(structuredPayload);
+    expect(mapped.results).toHaveLength(1);
+    expect(mapped.results[0].ok).toBe(false);
+  });
+
+  it("flags blocking issues and formats a non-blocking upload alert", () => {
+    expect(preUploadHasDataQualityIssues(structuredPayload)).toBe(true);
+    const alert = formatBtPreUploadDataQualityAlert(structuredPayload);
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/data quality issue/i);
+    expect(alert?.summary).toMatch(/still upload/i);
+    expect(alert?.findings?.some((line) => /Empty or missing count values/i.test(line))).toBe(true);
+  });
+
+  it("returns no alert when structured issues are clean", () => {
+    const clean = {
+      results: [
+        {
+          object_name: "Cars/26-430064 Cars-001.csv",
+          ok: true,
+          issues: {},
+          issue_counts: {},
+        },
+      ],
+    };
+    expect(preUploadHasDataQualityIssues(clean)).toBe(false);
+    expect(formatBtPreUploadDataQualityAlert(clean)).toBeNull();
+  });
+
+  it("falls back to legacy warnings when structured issues are absent", () => {
+    const legacy = {
+      results: [
+        {
+          object_name: "Cars/26-430064 Cars-001.csv",
+          ok: true,
+          warnings: ["1 count cell(s) are empty or missing and will be stored as null in the database."],
+        },
+      ],
+    };
+    expect(preUploadHasDataQualityIssues(legacy)).toBe(true);
+    expect(formatBtPreUploadDataQualityAlert(legacy)?.summary).toMatch(/manual-count CSV/);
+  });
+
+  it("skips failed validation rows when mapping pre-upload data quality", () => {
+    const payload = {
+      results: [
+        { object_name: "bad.csv", ok: false, errors: ["corrupt"] },
+        {
+          object_name: "Cars/26-430064 Cars-001.csv",
+          ok: true,
+          issues: {
+            empty_cells: [{ time: "01/01/2024 08:00", column: "NL", line: 4 }],
+          },
+          issue_counts: { empty_cells: 1 },
+        },
+      ],
+    };
+    expect(preUploadDataQualityResultFromCsvValidation(payload).results).toHaveLength(1);
+    expect(preUploadDataQualityResultFromCsvValidation(payload).files_checked).toBe(1);
+  });
+
+  it("formats plural issue counts and truncates long category lists", () => {
+    const issueTypes = [
+      "empty_cells",
+      "decimal_count_cells",
+      "negative_count_cells",
+      "invalid_numeric_cells",
+      "invalid_time_rows",
+      "unknown_columns",
+      "duplicate_time_rows",
+      "out_of_order_time_rows",
+    ];
+    const issues = Object.fromEntries(
+      issueTypes.map((key, index) => [
+        key,
+        [{ time: `01/01/2024 08:0${index}`, column: "NL", line: index + 2 }],
+      ]),
+    );
+    const issue_counts = Object.fromEntries(issueTypes.map((key) => [key, 1]));
+    const payload = {
+      results: [{
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues,
+        issue_counts,
+      }],
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    expect(alert?.summary).toMatch(/8 data quality issues across 1 file/i);
+    expect(alert?.findings).toHaveLength(6);
+    expect(alert?.technical).toMatch(/\+2 more categories/i);
+    expect(alert?.technical).toMatch(/26-430064 Cars-001\.csv:/);
+  });
+
+  it("uses singular wording for a single structured issue", () => {
+    const payload = {
+      results: [{
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues: {
+          empty_cells: [{ time: "01/01/2024 08:00", column: "NL", line: 4 }],
+        },
+        issue_counts: { empty_cells: 1 },
+      }],
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    expect(alert?.summary).toMatch(/1 data quality issue across 1 file/i);
+  });
+
+  it("returns false when structured issue counts are all zero", () => {
+    const clean = {
+      results: [{
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues: {},
+        issue_counts: { empty_cells: 0, invalid_time_rows: 0 },
+      }],
+    };
+    expect(preUploadHasDataQualityIssues(clean)).toBe(false);
+    expect(formatBtPreUploadDataQualityAlert(clean)).toBeNull();
+  });
+});
+
 describe("findMissingClassificationsAcrossLocations", () => {
   const csvFile = (name) => ({
     file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
@@ -689,5 +833,102 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
     expect(alert?.technical).toMatch(/Buses-002\.csv/);
+  });
+
+  it("treats singular and plural class names as the same type", () => {
+    const items = [
+      ...locFiles("001", ["R Bike", "S Bike", "Bus", "Car"]),
+      ...locFiles("002", ["R Bikes", "S Bikes", "Buses", "Cars"]),
+      ...locFiles("003", ["R Bike", "S Bikes", "Buses", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
+  it("still flags a class that is truly missing after singular/plural matching", () => {
+    const items = [
+      ...locFiles("001", ["R Bike", "S Bikes", "TTST"]),
+      ...locFiles("002", ["R Bikes", "S Bike"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "002", type: "TTST" });
+  });
+
+  it("prefers alphabetical spelling when singular and plural counts tie", () => {
+    const items = [
+      ...locFiles("001", ["Bike", "Cars"]),
+      ...locFiles("002", ["Bikes", "Cars"]),
+      ...locFiles("003", ["Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
+  });
+});
+
+describe("normalizeClassificationTypeKey", () => {
+  it("collapses Bike/Bikes, Bus/Buses, and prefixed variants", () => {
+    expect(normalizeClassificationTypeKey("Bike")).toBe(normalizeClassificationTypeKey("Bikes"));
+    expect(normalizeClassificationTypeKey("R Bike")).toBe(normalizeClassificationTypeKey("R Bikes"));
+    expect(normalizeClassificationTypeKey("Bus")).toBe(normalizeClassificationTypeKey("Buses"));
+    expect(normalizeClassificationTypeKey("Car")).toBe(normalizeClassificationTypeKey("Cars"));
+    expect(normalizeClassificationTypeKey("Truck")).toBe(normalizeClassificationTypeKey("Trucks"));
+    expect(normalizeClassificationTypeKey("Other")).toBe(normalizeClassificationTypeKey("Others"));
+  });
+
+  it("normalizes -ies and -ses endings and ignores empty input", () => {
+    expect(normalizeClassificationTypeKey("")).toBe("");
+    expect(normalizeClassificationTypeKey("  ")).toBe("");
+    expect(normalizeClassificationTypeKey("Box")).toBe(normalizeClassificationTypeKey("Boxes"));
+    expect(normalizeClassificationTypeKey("Class")).toBe(normalizeClassificationTypeKey("Classes"));
+    expect(normalizeClassificationTypeKey("Peds_Peds")).toBe("ped ped");
+  });
+});
+
+describe("case-insensitive classification matching", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  });
+
+  const locFiles = (loc, types, project = "26-340108") => types.map((type) => ({
+    relativePath: `${project}/${loc}/${project} ${type}-${loc}.csv`,
+    ...csvFile(`${project} ${type}-${loc}.csv`),
+  }));
+
+  it("treats case-only spelling differences as the same type", () => {
+    const items = [
+      ...locFiles("001", ["bikes", "Cars"]),
+      ...locFiles("002", ["BIkes", "Cars"]),
+      ...locFiles("003", ["bike", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
+  it("is case-insensitive for singular and plural spellings", () => {
+    for (const variant of ["bikes", "BIkes", "bike", "Bikes", "Bike", "BIKE"]) {
+      expect(normalizeClassificationTypeKey(variant)).toBe("bike");
+    }
+  });
+
+  it("still flags a class missing at one location despite case variants elsewhere", () => {
+    const items = [
+      ...locFiles("001", ["bikes", "Cars"]),
+      ...locFiles("002", ["BIKES", "Cars"]),
+      ...locFiles("003", ["Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "003" });
+    expect(normalizeClassificationTypeKey(gaps[0].type)).toBe("bike");
+  });
+
+  it("treats prefixed mixed-case spellings as the same type", () => {
+    const items = [
+      ...locFiles("001", ["R bike", "Cars"]),
+      ...locFiles("002", ["R BIKE", "Cars"]),
+      ...locFiles("003", ["r Bike", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+    expect(normalizeClassificationTypeKey("R BIKE")).toBe(normalizeClassificationTypeKey("r bike"));
   });
 });
