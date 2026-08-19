@@ -30,7 +30,6 @@ import {
   normalizeLocIndex,
   OUT_OF_SCOPE_PIN_MESSAGE,
   resolvePinLocDisplay,
-  iterateAdjDif,
   iterateLocHeader,
   locationDropdownLabel,
   hasKmzPinCoords,
@@ -1280,8 +1279,6 @@ function MapIterateSectionTable({
   locCodeB,
   labelA,
   labelB,
-  adjRows = {},
-  onLocChange,
   theme,
   d,
 }) {
@@ -1295,25 +1292,14 @@ function MapIterateSectionTable({
   const tdCls = `border px-2 py-0.5 text-right font-mono text-[10px] tabular-nums ${
     d ? "border-[#1e3052]/80 text-slate-200" : "border-slate-200/80 text-slate-800"
   }`;
-  const inputCls = `w-10 rounded border bg-transparent px-0.5 py-0 text-right font-mono text-[10px] tabular-nums outline-none ${
-    d ? "border-[#1e3052] text-slate-100 focus:border-blue-500" : "border-slate-300 text-slate-800 focus:border-blue-500"
-  }`;
-
-  const locRaw = (minutesKey, side) => {
-    const raw = adjRows?.[minutesKey]?.[side];
-    if (raw == null || raw === "") return "0";
-    return String(raw);
-  };
-  const locVal = (minutesKey, side) => {
-    const n = Number(locRaw(minutesKey, side));
-    return Number.isFinite(n) ? n : 0;
-  };
 
   let totalDif = 0;
-  let totalAdj = 0;
-  const tone = (v) => (v === 0
+  const tone = (v) => (v == null
     ? (d ? "text-slate-500" : "text-slate-400")
-    : v > 0 ? "text-emerald-500" : "text-red-400");
+    : v === 0
+      ? (d ? "text-slate-500" : "text-slate-400")
+      : v > 0 ? "text-emerald-500" : "text-red-400");
+  const fmt = (v) => (v == null ? "—" : v);
 
   return (
     <div>
@@ -1326,51 +1312,24 @@ function MapIterateSectionTable({
             <tr>
               <th className={`${thCls} text-left`}>Time</th>
               <th className={thCls}>Dif</th>
-              <th className={thCls}>Adj Dif</th>
               <th className={`${thCls} max-w-[4.5rem] truncate`} title={headA}>{headA}</th>
               <th className={`${thCls} max-w-[4.5rem] truncate`} title={headB}>{headB}</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => {
-              const a = r.aVals[slotA] ?? 0;
-              const b = r.bVals[slotB] ?? 0;
-              const dif = b - a;
-              const minutesKey = String(intervalMinutes(r.label) ?? r.label);
-              const adjA = locVal(minutesKey, "a");
-              const adjB = locVal(minutesKey, "b");
-              const adjDif = iterateAdjDif(title, dif, adjA, adjB);
-              totalDif += dif;
-              totalAdj += adjDif;
+              const loc1 = r.aVals[slotA];
+              const loc2 = r.bVals[slotB];
+              const dif = loc1 == null || loc2 == null ? null : loc1 - loc2;
+              if (dif != null) totalDif += dif;
               return (
                 <tr key={r.label}>
                   <td className={`${tdCls} text-left whitespace-nowrap`}>
                     {minutesToHHMM(intervalMinutes(r.label))}
                   </td>
-                  <td className={`${tdCls} ${tone(dif)}`}>{dif}</td>
-                  <td className={`${tdCls} ${tone(adjDif)}`}>{adjDif}</td>
-                  <td className={tdCls}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      className={inputCls}
-                      value={locRaw(minutesKey, "a")}
-                      onChange={(e) => onLocChange?.(minutesKey, "a", e.target.value)}
-                      aria-label={`${headA} adjust ${r.label}`}
-                      title="Manual Loc adjust for Adj Dif (saved with All Flow)"
-                    />
-                  </td>
-                  <td className={tdCls}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      className={inputCls}
-                      value={locRaw(minutesKey, "b")}
-                      onChange={(e) => onLocChange?.(minutesKey, "b", e.target.value)}
-                      aria-label={`${headB} adjust ${r.label}`}
-                      title="Manual Loc adjust for Adj Dif (saved with All Flow)"
-                    />
-                  </td>
+                  <td className={`${tdCls} ${tone(dif)}`}>{fmt(dif)}</td>
+                  <td className={tdCls}>{fmt(loc1)}</td>
+                  <td className={tdCls}>{fmt(loc2)}</td>
                 </tr>
               );
             })}
@@ -1379,7 +1338,6 @@ function MapIterateSectionTable({
             <tr>
               <td className={`${tdCls} text-left font-bold`}>Total</td>
               <td className={`${tdCls} font-bold ${tone(totalDif)}`}>{totalDif}</td>
-              <td className={`${tdCls} font-bold ${tone(totalAdj)}`}>{totalAdj}</td>
               <td className={tdCls} colSpan={2} />
             </tr>
           </tfoot>
@@ -1392,8 +1350,6 @@ function MapIterateSectionTable({
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
-  iterateAdjByPairKey = {},
-  onIterateLocChange,
   theme,
   d,
 }) {
@@ -1498,10 +1454,6 @@ function MapIteratePanel({
                   locCodeB={pair.locCodeB}
                   labelA={pair.labelA}
                   labelB={pair.labelB}
-                  adjRows={iterateAdjByPairKey?.[pair.adjPairKey]?.[sec.title] || {}}
-                  onLocChange={(minutesKey, side, raw) => {
-                    onIterateLocChange?.(pair.adjPairKey, sec.title, minutesKey, side, raw);
-                  }}
                   theme={theme}
                   d={d}
                 />
@@ -3666,8 +3618,6 @@ export default function BtFlowCompareMap({
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
-            iterateAdjByPairKey={iterateAdjByPairKey}
-            onIterateLocChange={onIterateLocChange}
             theme={theme}
             d={d}
           />
