@@ -10,7 +10,6 @@ import {
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   findMissingClassificationsAcrossLocations,
-  normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
@@ -21,6 +20,7 @@ import {
   validateAllPlottableCsvs,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  normalizeClassificationTypeKey,
 } from "@/lib/btFolderValidation.js";
 
 vi.mock("@/api/upload.js", () => ({
@@ -739,5 +739,53 @@ describe("normalizeClassificationTypeKey", () => {
     expect(normalizeClassificationTypeKey("Box")).toBe(normalizeClassificationTypeKey("Boxes"));
     expect(normalizeClassificationTypeKey("Class")).toBe(normalizeClassificationTypeKey("Classes"));
     expect(normalizeClassificationTypeKey("Peds_Peds")).toBe("ped ped");
+  });
+});
+
+describe("case-insensitive classification matching", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  });
+
+  const locFiles = (loc, types, project = "26-340108") => types.map((type) => ({
+    relativePath: `${project}/${loc}/${project} ${type}-${loc}.csv`,
+    ...csvFile(`${project} ${type}-${loc}.csv`),
+  }));
+
+  it("treats case-only spelling differences as the same type", () => {
+    const items = [
+      ...locFiles("001", ["bikes", "Cars"]),
+      ...locFiles("002", ["BIkes", "Cars"]),
+      ...locFiles("003", ["bike", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
+  it("is case-insensitive for singular and plural spellings", () => {
+    for (const variant of ["bikes", "BIkes", "bike", "Bikes", "Bike", "BIKE"]) {
+      expect(normalizeClassificationTypeKey(variant)).toBe("bike");
+    }
+  });
+
+  it("still flags a class missing at one location despite case variants elsewhere", () => {
+    const items = [
+      ...locFiles("001", ["bikes", "Cars"]),
+      ...locFiles("002", ["BIKES", "Cars"]),
+      ...locFiles("003", ["Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "003" });
+    expect(normalizeClassificationTypeKey(gaps[0].type)).toBe("bike");
+  });
+
+  it("treats prefixed mixed-case spellings as the same type", () => {
+    const items = [
+      ...locFiles("001", ["R bike", "Cars"]),
+      ...locFiles("002", ["R BIKE", "Cars"]),
+      ...locFiles("003", ["r Bike", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+    expect(normalizeClassificationTypeKey("R BIKE")).toBe(normalizeClassificationTypeKey("r bike"));
   });
 });
