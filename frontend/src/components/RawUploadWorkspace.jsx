@@ -1771,7 +1771,7 @@ export default function RawUploadWorkspace({
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.fileItems.length > 0 && u.csvValidating && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Checking manual-count CSV files for empty or corrupted data…
+                    Checking manual-count CSV files for corruption and data quality issues…
                   </p>
                 )}
                 {!u.isMetrocountUpload &&
@@ -1781,7 +1781,7 @@ export default function RawUploadWorkspace({
                   !u.csvValidating &&
                   !u.csvValidationOk && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Upload stays disabled until all manual-count CSV files contain valid count data.
+                      Upload stays disabled until all manual-count CSV files are readable and not corrupted (empty file, binary content, or missing TIME header).
                     </p>
                   )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
@@ -2053,7 +2053,6 @@ export default function RawUploadWorkspace({
                       id: "analytics",
                       label: "Analytics",
                       disabled: !showTrjAnalytics,
-                      badge: showTrjAnalytics ? trjAnalyticsRows.length : null,
                     },
                   ]}
                   activeId={trjResultTab}

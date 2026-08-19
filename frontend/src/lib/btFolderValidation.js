@@ -15,6 +15,7 @@ import { extractLocIndexForTree } from "./btFileTree.js";
 import { parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { buildBtDataQualityModel } from "./btDbValidationModel.js";
 
 /** Video extensions not allowed in BT Upload folder selection. */
 const BLOCKED_VIDEO_EXTENSIONS = new Set([
@@ -588,6 +589,75 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   }
 
   return { results: allResults };
+}
+
+/**
+ * Map validate-csvs API payload into the same shape as validate-job-trans for Data Quality UI.
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function preUploadDataQualityResultFromCsvValidation(data) {
+  const results = (data?.results || [])
+    .filter((r) => r.ok)
+    .map((r) => ({
+      object_name: r.object_name,
+      file_name: String(r.object_name || "").split("/").pop() || r.object_name,
+      ok: Object.values(r.issue_counts || {}).reduce((sum, count) => sum + (count || 0), 0) === 0,
+      issues: r.issues || {},
+      issue_counts: r.issue_counts || {},
+    }));
+  return {
+    files_checked: results.length,
+    results,
+  };
+}
+
+/**
+ * True when pre-upload validation returned structured Data Quality issues.
+ * Falls back to legacy string warnings when issues are absent (older API).
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function preUploadHasDataQualityIssues(data) {
+  const results = data?.results || [];
+  if (results.some((r) => r.issues || r.issue_counts)) {
+    return buildBtDataQualityModel(preUploadDataQualityResultFromCsvValidation(data)).totalIssues > 0;
+  }
+  return results.some((r) => r.ok && (r.warnings || []).length > 0);
+}
+
+/**
+ * Pre-upload alert using the same categories as post-upload Data Quality analytics.
+ * Informational only — upload is not blocked (same as duplicate/missing-class warnings).
+ * @param {{ results?: object[] } | null | undefined} data
+ */
+export function formatBtPreUploadDataQualityAlert(data) {
+  const results = data?.results || [];
+  if (!results.some((r) => r.issues || r.issue_counts)) {
+    return formatCsvWarningsAlert(data);
+  }
+
+  const model = buildBtDataQualityModel(preUploadDataQualityResultFromCsvValidation(data));
+  if (!model.totalIssues) return null;
+
+  const breakdown = model.issueBreakdown.filter((item) => item.count > 0);
+  const filesWithIssues = model.filesWithIssues || 0;
+  const categoryLines = breakdown.map((item) => `${item.label}: ${item.count.toLocaleString()}`);
+  const sampleRows = breakdown
+    .flatMap((item) => (model.detailRowsByKey[item.key] || []).slice(0, 2))
+    .slice(0, 8)
+    .map((row) => {
+      const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
+      return `${row.fileName}: ${detail}`;
+    });
+
+  const moreCategories = breakdown.length > 6 ? `\n(+${breakdown.length - 6} more categories)` : "";
+  const moreSamples = sampleRows.length >= 8 ? `\n(+more issues)` : "";
+
+  return {
+    severity: "warning",
+    summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}. You can still upload — the same checks appear in Data Quality after upload.`,
+    findings: categoryLines.slice(0, 6),
+    technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
+  };
 }
 
 /**
