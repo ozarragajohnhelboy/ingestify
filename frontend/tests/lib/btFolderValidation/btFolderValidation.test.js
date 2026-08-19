@@ -701,6 +701,15 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
   });
 
+  it("handles hyphenated and non-ASCII classification names", () => {
+    const items = [
+      ...locFiles("001", ["E-Bike", "Bicicletas", "Car"]),
+      ...locFiles("002", ["E-Bikes", "Bicicleta", "Cars"]),
+      ...locFiles("003", ["E-Bike", "Bicicleta", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
   it("still flags a class that is truly missing after singular/plural matching", () => {
     const items = [
       ...locFiles("001", ["R Bike", "S Bikes", "TTST"]),
@@ -739,5 +748,10 @@ describe("normalizeClassificationTypeKey", () => {
     expect(normalizeClassificationTypeKey("Box")).toBe(normalizeClassificationTypeKey("Boxes"));
     expect(normalizeClassificationTypeKey("Class")).toBe(normalizeClassificationTypeKey("Classes"));
     expect(normalizeClassificationTypeKey("Peds_Peds")).toBe("ped ped");
+  });
+
+  it("normalizes hyphenated and international (Latin) class names", () => {
+    expect(normalizeClassificationTypeKey("E-Bike")).toBe(normalizeClassificationTypeKey("E-Bikes"));
+    expect(normalizeClassificationTypeKey("Bicicletas")).toBe(normalizeClassificationTypeKey("Bicicleta"));
   });
 });
