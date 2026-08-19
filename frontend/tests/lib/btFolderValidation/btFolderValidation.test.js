@@ -10,6 +10,7 @@ import {
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   findMissingClassificationsAcrossLocations,
+  normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
@@ -689,5 +690,54 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
     expect(alert?.technical).toMatch(/Buses-002\.csv/);
+  });
+
+  it("treats singular and plural class names as the same type", () => {
+    const items = [
+      ...locFiles("001", ["R Bike", "S Bike", "Bus", "Car"]),
+      ...locFiles("002", ["R Bikes", "S Bikes", "Buses", "Cars"]),
+      ...locFiles("003", ["R Bike", "S Bikes", "Buses", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
+  it("still flags a class that is truly missing after singular/plural matching", () => {
+    const items = [
+      ...locFiles("001", ["R Bike", "S Bikes", "TTST"]),
+      ...locFiles("002", ["R Bikes", "S Bike"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "002", type: "TTST" });
+  });
+
+  it("prefers alphabetical spelling when singular and plural counts tie", () => {
+    const items = [
+      ...locFiles("001", ["Bike", "Cars"]),
+      ...locFiles("002", ["Bikes", "Cars"]),
+      ...locFiles("003", ["Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
+  });
+});
+
+describe("normalizeClassificationTypeKey", () => {
+  it("collapses Bike/Bikes, Bus/Buses, and prefixed variants", () => {
+    expect(normalizeClassificationTypeKey("Bike")).toBe(normalizeClassificationTypeKey("Bikes"));
+    expect(normalizeClassificationTypeKey("R Bike")).toBe(normalizeClassificationTypeKey("R Bikes"));
+    expect(normalizeClassificationTypeKey("Bus")).toBe(normalizeClassificationTypeKey("Buses"));
+    expect(normalizeClassificationTypeKey("Car")).toBe(normalizeClassificationTypeKey("Cars"));
+    expect(normalizeClassificationTypeKey("Truck")).toBe(normalizeClassificationTypeKey("Trucks"));
+    expect(normalizeClassificationTypeKey("Other")).toBe(normalizeClassificationTypeKey("Others"));
+  });
+
+  it("normalizes -ies and -ses endings and ignores empty input", () => {
+    expect(normalizeClassificationTypeKey("")).toBe("");
+    expect(normalizeClassificationTypeKey("  ")).toBe("");
+    expect(normalizeClassificationTypeKey("Box")).toBe(normalizeClassificationTypeKey("Boxes"));
+    expect(normalizeClassificationTypeKey("Class")).toBe(normalizeClassificationTypeKey("Classes"));
+    expect(normalizeClassificationTypeKey("Peds_Peds")).toBe("ped ped");
   });
 });

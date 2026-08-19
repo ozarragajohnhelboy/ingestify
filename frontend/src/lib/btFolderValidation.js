@@ -386,6 +386,48 @@ export function formatDuplicateContentAlert(groups) {
 }
 
 /**
+ * Stem one word so Bike/Bikes, Bus/Buses, and similar pairs share a key.
+ * @param {string} word
+ */
+function singularizeClassificationWord(word) {
+  const w = String(word || "").toLowerCase();
+  if (w.length <= 1) return w;
+  if (w.endsWith("ies") && w.length > 4) return `${w.slice(0, -3)}y`;
+  if (/(?:ses|xes|zes|ches|shes)$/.test(w) && w.length > 4) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && w.length > 3) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * Canonical key so singular/plural class names match (Bike ≈ Bikes, R Bike ≈ R Bikes).
+ * @param {string} type
+ */
+export function normalizeClassificationTypeKey(type) {
+  return String(type || "")
+    .trim()
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => singularizeClassificationWord(word))
+    .join(" ");
+}
+
+/**
+ * Prefer the most common original spelling; break ties alphabetically.
+ * @param {Map<string, number>} counts
+ */
+function preferredClassificationDisplayName(counts) {
+  let best = "";
+  let bestCount = -1;
+  for (const [type, count] of counts.entries()) {
+    if (count > bestCount || (count === bestCount && type.localeCompare(best) < 0)) {
+      best = type;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
  * Build location → classification map from plottable manual-count CSVs.
  * @returns {Map<string, Map<string, string>>} locIndex → (type → fileName)
  */
@@ -409,6 +451,7 @@ export function buildLocationClassificationMatrix(fileItems, options = {}) {
 
 /**
  * Find classification types that appear in the upload but are missing at one or more locations.
+ * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
  * @returns {{ loc: string; type: string; exampleFileName: string }[]}
  */
 export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
@@ -416,11 +459,29 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
   const locs = [...byLoc.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (locs.length < 2) return [];
 
-  const allTypes = new Set();
-  for (const typeMap of byLoc.values()) {
-    for (const type of typeMap.keys()) allTypes.add(type);
+  /** @type {Map<string, Map<string, number>>} */
+  const displayCountsByKey = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const presentKeysByLoc = new Map();
+
+  for (const loc of locs) {
+    const keys = new Set();
+    for (const type of byLoc.get(loc).keys()) {
+      const key = normalizeClassificationTypeKey(type);
+      if (!key) continue;
+      keys.add(key);
+      if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
+      const counts = displayCountsByKey.get(key);
+      counts.set(type, (counts.get(type) || 0) + 1);
+    }
+    presentKeysByLoc.set(loc, keys);
   }
-  if (allTypes.size === 0) return [];
+
+  const allKeys = [...displayCountsByKey.keys()];
+  if (allKeys.length === 0) return [];
+
+  const displayNameForKey = (key) => preferredClassificationDisplayName(displayCountsByKey.get(key));
+  const sortedKeys = [...allKeys].sort((a, b) => displayNameForKey(a).localeCompare(displayNameForKey(b)));
 
   const projectPrefix = (() => {
     for (const typeMap of byLoc.values()) {
@@ -434,9 +495,10 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 
   const gaps = [];
   for (const loc of locs) {
-    const present = byLoc.get(loc);
-    for (const type of [...allTypes].sort((a, b) => a.localeCompare(b))) {
-      if (present.has(type)) continue;
+    const present = presentKeysByLoc.get(loc);
+    for (const key of sortedKeys) {
+      if (present.has(key)) continue;
+      const type = displayNameForKey(key);
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
