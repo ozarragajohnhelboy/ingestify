@@ -67,6 +67,34 @@ function edgeComparePairs(edgeA, edgeB) {
 export const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 export const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
 
+/** Map shared-edge slot pairs to the bound label shown on comparison badges. */
+const COMPARE_BOUND_BY_SLOTS = {
+  "ET|WT": "EB",
+  "EL|WL": "WB",
+  "ST|NT": "NB",
+  "SL|NL": "SB",
+};
+
+/** NB / SB / EB / WB label for a map comparison badge (null when unknown). */
+export function comparisonBadgeBoundLabel(badge) {
+  if (badge?.boundLabel) return badge.boundLabel;
+  const aSlot = String(badge?.aSlot || "").trim().toUpperCase();
+  const bSlot = String(badge?.bSlot || "").trim().toUpperCase();
+  if (!aSlot || !bSlot) return null;
+  return COMPARE_BOUND_BY_SLOTS[`${aSlot}|${bSlot}`] || null;
+}
+
+const COMPARE_BOUND_SORT = { NB: 0, SB: 1, EB: 2, WB: 3 };
+
+/** Stable NB → SB → EB → WB ordering for badge lists in the info box. */
+export function sortComparisonBadgesByBound(badges) {
+  return [...(badges || [])].sort((a, b) => {
+    const ai = COMPARE_BOUND_SORT[comparisonBadgeBoundLabel(a)] ?? 9;
+    const bi = COMPARE_BOUND_SORT[comparisonBadgeBoundLabel(b)] ?? 9;
+    return ai - bi || String(a.id).localeCompare(String(b.id));
+  });
+}
+
 export const PERIOD_DEFAULTS = {
   // Ideal windows; From/To still snap to times present in the CSV.
   AM: { from: 0, to: 10 * 60 }, // 12:00 am – 10:00 am
@@ -1150,6 +1178,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
         lng: (west.lng + east.lng) / 2,
         cmp,
         direction: "h",
+        boundLabel: COMPARE_BOUND_BY_SLOTS[`${aKey}|${bKey}`] || null,
         aPinId: west.id,
         bPinId: east.id,
         aSlot: aKey,
@@ -1173,6 +1202,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
         lng: (north.lng + south.lng) / 2,
         cmp,
         direction: "v",
+        boundLabel: COMPARE_BOUND_BY_SLOTS[`${aKey}|${bKey}`] || null,
         aPinId: north.id,
         bPinId: south.id,
         aSlot: aKey,
@@ -1205,10 +1235,12 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
 export function comparisonBadgeTooltip(badge, labelFor) {
   const aLabel = labelFor?.(badge.aPinId) || badge.aPinId || "?";
   const bLabel = labelFor?.(badge.bPinId) || badge.bPinId || "?";
+  const bound = comparisonBadgeBoundLabel(badge);
   const arrow = badge.direction === "v" ? "↓" : "→";
   const signedDiff = badge.cmp.text.split(" | ")[1] ?? "";
+  const prefix = bound ? `${bound}: ` : "";
   return (
-    `${badge.aSlot} @ Loc ${aLabel}  ${arrow}  ${badge.bSlot} @ Loc ${bLabel}\n`
+    `${prefix}${badge.aSlot} @ Loc ${aLabel}  ${arrow}  ${badge.bSlot} @ Loc ${bLabel}\n`
     + `Diff = Loc ${bLabel} − Loc ${aLabel} = ${signedDiff}\n`
     + `Left % = change vs Loc ${aLabel}.\n`
     + `Right % = change vs Loc ${bLabel}.`
