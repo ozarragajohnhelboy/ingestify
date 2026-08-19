@@ -80,7 +80,7 @@ def _plot_csv_file_ingestify(
     return {
         "object_name": object_name,
         "plot_type": "csv",
-        **{k: v for k, v in outcome.items() if k != "trans_id"},
+        **outcome,
     }
 
 

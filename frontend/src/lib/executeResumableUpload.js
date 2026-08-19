@@ -77,15 +77,14 @@ export async function executeResumableUpload(
     failuresBeforeLost: 1,
   });
 
-  /** @type {object[]} */
-  const plotItems = [];
-
   const sortedRows = [...rows].sort(
     (a, b) =>
       plotJobSortKey(a.generatedPath, resolvedIsLocListFn) -
         plotJobSortKey(b.generatedPath, resolvedIsLocListFn) ||
       a.generatedPath.localeCompare(b.generatedPath)
   );
+
+  const plotItemPromises = [];
 
   try {
     const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
@@ -128,8 +127,13 @@ export async function executeResumableUpload(
           if (manualCountProject && resolvedIsLocListFn(objectName)) {
             body.plot_project_code = manualCountProject;
           }
-          body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
-          plotItems.push(body);
+          // Encode off the upload slot so the next file can start immediately.
+          plotItemPromises.push(
+            readFileBase64Limited(row.file, row.file.size).then((content_b64) => {
+              body.content_b64 = content_b64;
+              return body;
+            }),
+          );
         }
 
         return {
@@ -181,6 +185,10 @@ export async function executeResumableUpload(
         failedRows.push(o.row);
       }
     }
+    const plotSettled = await Promise.allSettled(plotItemPromises);
+    const plotItems = plotSettled
+      .filter((result) => result.status === "fulfilled")
+      .map((result) => result.value);
     return { uploaded, errorItems, failedRows, plotItems };
   } finally {
     stopConnectivityWatch();

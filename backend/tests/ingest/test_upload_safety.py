@@ -96,6 +96,39 @@ def test_is_infrastructure_error_covers_os_and_empty() -> None:
     assert safe_upload_error(ValueError("   ")) == "Could not read or parse this file."
 
 
+def test_is_infrastructure_error_covers_sqlalchemy_types() -> None:
+    from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+
+    class _Orig(Exception):
+        pass
+
+    assert is_infrastructure_error(OperationalError("stmt", {}, _Orig())) is True
+    assert is_infrastructure_error(InterfaceError("stmt", {}, _Orig())) is True
+
+    invalidated = DBAPIError("stmt", {}, _Orig())
+    invalidated.connection_invalidated = True
+    assert is_infrastructure_error(invalidated) is True
+
+    healthy = DBAPIError("stmt", {}, _Orig())
+    healthy.connection_invalidated = False
+    assert is_infrastructure_error(healthy) is False
+
+
+def test_is_infrastructure_error_without_sqlalchemy_import(monkeypatch) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _import(name, *args, **kwargs):
+        if name == "sqlalchemy.exc":
+            raise ImportError("no sqlalchemy")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+    assert is_infrastructure_error(ConnectionError("connection refused")) is True
+    assert is_infrastructure_error(RuntimeError("parse failure")) is False
+
+
 def test_cap_matrix_and_text_lines() -> None:
     small = [[1], [2]]
     assert cap_matrix_rows(small) is small

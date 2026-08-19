@@ -1077,7 +1077,7 @@ export function BtDataVisualPanel({
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = !loading && !error && files.length > 0 && !isQualityView;
+    const ready = !error && files.length > 0 && !isQualityView;
     if (!ready) {
       clearFileSidebar();
       return;
@@ -1262,7 +1262,9 @@ export function BtDataVisualPanel({
     nativeIntervalMinutes,
   );
 
-  const hasFiles = !loading && !error && files.length > 0;
+  const hasFiles = !error && files.length > 0;
+  const initialLoad = loading && !hasFiles;
+  const loadingMore = loading && hasFiles;
   const showChartWorkspace = !isQualityView && dataVisualEnabled;
   const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
@@ -1368,7 +1370,7 @@ export function BtDataVisualPanel({
       </div>
 
       {/* Loading */}
-      {loading && (
+      {initialLoad && (
         <div className={`flex items-center gap-3 text-sm ${theme.textSub}`}>
           <svg
             className="w-4 h-4 animate-spin flex-shrink-0"
@@ -1393,8 +1395,12 @@ export function BtDataVisualPanel({
         </div>
       )}
 
+      {loadingMore ? (
+        <p className={`text-xs ${theme.textSub}`}>Loading remaining files…</p>
+      ) : null}
+
       {/* Error */}
-      {!loading && error && (
+      {!initialLoad && error && (
         <div
           className={`text-sm px-3 py-2.5 rounded-lg border ${
             d
@@ -1407,7 +1413,7 @@ export function BtDataVisualPanel({
       )}
 
       {/* No chart data */}
-      {showChartWorkspace && !loading && !error && files.length === 0 && (
+      {showChartWorkspace && !initialLoad && !error && files.length === 0 && (
         <p className={`text-sm ${theme.textSub}`}>
           No chart data found in the database for the uploaded files yet.
         </p>

@@ -1,6 +1,6 @@
 import { api } from "./client.js";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
-import { isNetworkInterruptionError } from "../lib/networkRetry.js";
+import { isNetworkInterruptionError, withTransientStatusRetry } from "../lib/networkRetry.js";
 
 /** @param {string | undefined} requestId */
 function correlationHeaders(requestId) {
@@ -183,7 +183,7 @@ export async function fetchUploadDiff(payload, requestId) {
 
 /**
  * Fetch tbl_job_trans time-series data grouped by movement for the Data Visual chart.
- * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[]; trans_ids_by_object_name?: Record<string, string> }} payload
  * @param {string | undefined} requestId
  */
 export async function fetchDataVisual(payload, requestId) {
@@ -291,10 +291,15 @@ export async function removeUploadOrphans(payload, requestId) {
  */
 export async function initResumableUpload(payload, requestId, options = {}) {
   try {
-    const { data } = await api.post("/upload/resumable/init", payload, {
-      headers: correlationHeaders(requestId),
-    });
-    return data;
+    return await withTransientStatusRetry(
+      async () => {
+        const { data } = await api.post("/upload/resumable/init", payload, {
+          headers: correlationHeaders(requestId),
+        });
+        return data;
+      },
+      { onWaiting: options.onNetworkWait, maxAttempts: 6 },
+    );
   } catch (err) {
     if (isNetworkInterruptionError(err)) {
       const interrupted = new Error("Network interruption detected. Upload incomplete.");
@@ -346,7 +351,7 @@ export async function plotUploadedFilesBulk(payload, requestId, options = {}) {
  * @param {string} destinationPrefix
  * @param {string | null} plotProjectCode
  * @param {string | undefined} requestId
- * @param {{ onProgress?: Function; plotBulkMaxItems?: number; onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
+ * @param {{ onProgress?: Function; plotBulkMaxItems?: number; onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void; onPlotChunkComplete?: (chunk: { files: object[]; chunkIndex: number; totalChunks: number }) => void }} [options]
  */
 export async function settleBulkPlotItems(
   plotItems,
@@ -357,6 +362,7 @@ export async function settleBulkPlotItems(
 ) {
   const onProgress = options.onProgress;
   const onNetworkWait = options.onNetworkWait;
+  const onPlotChunkComplete = options.onPlotChunkComplete;
   if (!plotItems?.length) {
     return { plotted: 0, failed: 0, failures: [] };
   }
@@ -400,6 +406,8 @@ export async function settleBulkPlotItems(
         }
       }
     }
+
+    onPlotChunkComplete?.({ files, chunkIndex: i, totalChunks: chunks.length });
   }
 
   onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
@@ -472,20 +480,16 @@ export async function checkTrjExisting(payload, requestId) {
 }
 
 function trjConnectionLostError(err) {
+  if (!err) return false;
   const msg = String(err?.message || "").toLowerCase();
   const code = String(err?.code || "").toUpperCase();
+  if (code === "JOB_CONNECTION_LOST" || code === "ERR_NETWORK") return true;
   return (
-    code === "JOB_CONNECTION_LOST" ||
-    code === "ERR_NETWORK" ||
-    msg.includes("network error") ||
-    msg.includes("failed to fetch") ||
-    msg.includes("networkerror") ||
-    msg.includes("load failed") ||
-    // Fetch-layer failures (DNS/connection refused, LAN drop mid-stream) surface as
-    // bare TypeErrors with no HTTP response — treat as a connectivity drop, not a
-    // terminal failure, so the reconnect countdown gets a chance to run.
-    (err instanceof TypeError && !err?.response) ||
-    (typeof navigator !== "undefined" && navigator.onLine === false)
+    msg.includes("network error")
+    || msg.includes("failed to fetch")
+    || msg.includes("networkerror")
+    || msg.includes("load failed")
+    || msg.includes("no internet connection")
   );
 }
 
