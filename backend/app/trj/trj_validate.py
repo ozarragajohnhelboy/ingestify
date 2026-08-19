@@ -755,6 +755,7 @@ def _trj_analytics_rows_for_run(
     run_trans_id: str,
     location_id: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
+    speed_expr = sql_coalesce_speed()  # fixed table alias fragment; no user input
     rows = conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
@@ -766,7 +767,7 @@ def _trj_analytics_rows_for_run(
               o.exit_name,
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
-              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value,
+              AVG({speed_expr}) FILTER (WHERE {speed_expr} IS NOT NULL) AS speed_value,
               t.zone_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
@@ -816,6 +817,7 @@ def _trj_analytics_rows_aggregated_for_run(
     location_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate analytics rows across all source files in a run (large-upload mode)."""
+    speed_expr = sql_coalesce_speed()  # fixed table alias fragment; no user input
     rows = conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
@@ -826,7 +828,7 @@ def _trj_analytics_rows_aggregated_for_run(
               o.exit_name,
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
-              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value,
+              AVG({speed_expr}) FILTER (WHERE {speed_expr} IS NOT NULL) AS speed_value,
               t.zone_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
