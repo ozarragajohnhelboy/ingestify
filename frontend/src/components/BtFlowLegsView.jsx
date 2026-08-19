@@ -1135,7 +1135,21 @@ export function BtFlowLegsView({
   }, []);
 
   const onCanvasWheel = useCallback((e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    // Plain scroll only — Ctrl/Cmd+scroll must not zoom the grid.
+    if (e.ctrlKey || e.metaKey) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    // Side/top tool chrome keeps normal scroll (summary panels, buttons, etc.).
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
+
+    // Zoom only on the grid backdrop or intersection schematics — not overlay chrome.
+    const onGridSurface =
+      e.target === canvas
+      || Boolean(e.target?.closest?.("[data-grid-zoom-surface]"));
+    if (!onGridSurface) return;
+
     e.preventDefault();
     const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
     zoomAt(e.clientX, e.clientY, factor);
@@ -1144,7 +1158,7 @@ export function BtFlowLegsView({
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return undefined;
-    // Non-passive so preventDefault works for CTRL+scroll zoom.
+    // Non-passive so preventDefault blocks page scroll while zooming the grid.
     el.addEventListener("wheel", onCanvasWheel, { passive: false });
     return () => el.removeEventListener("wheel", onCanvasWheel);
   }, [onCanvasWheel]);
@@ -1574,6 +1588,7 @@ export function BtFlowLegsView({
 
       <div
         className="absolute inset-0"
+        data-grid-zoom-surface="1"
         style={{
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
           transformOrigin: "0 0",
@@ -1717,7 +1732,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(1)}
-          title="Zoom in (Ctrl + scroll)"
+          title="Zoom in (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
@@ -1729,7 +1744,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(-1)}
-          title="Zoom out (Ctrl + scroll)"
+          title="Zoom out (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
