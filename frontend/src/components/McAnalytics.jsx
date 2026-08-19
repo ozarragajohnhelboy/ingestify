@@ -245,6 +245,7 @@ function McAnalyticsBody({ analyticsRows, d }) {
               dailyStatistics={dailyStatistics}
               peakMode={peakMode}
               setPeakMode={setPeakMode}
+              dateFilter={dateFilter}
             />
           )}
 

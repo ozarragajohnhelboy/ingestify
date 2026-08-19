@@ -810,6 +810,65 @@ def _trj_analytics_rows_for_run(
     return by_file
 
 
+def _trj_analytics_rows_aggregated_for_run(
+    conn: Any,
+    run_trans_id: str,
+    location_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate analytics rows across all source files in a run (large-upload mode)."""
+    rows = conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            f"""
+            SELECT
+              t.interval_start,
+              o.movement,
+              o.entry_name,
+              o.exit_name,
+              o.types,
+              SUM(COALESCE(o.count_value, 0)) AS count_value,
+              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value,
+              t.zone_index
+            FROM dim_job_trans d
+            JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
+              AND d.trans_type = 'source_file'
+              AND d.source = 'trj'
+              AND t.interval_start IS NOT NULL
+              AND (
+                :location_id IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_loc l
+                  WHERE l.loc_id = t.loc_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                )
+              )
+            GROUP BY t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
+            ORDER BY t.interval_start, o.movement
+            """
+        ),
+        {"run_trans_id": run_trans_id, "location_id": location_id},
+    ).fetchall()
+
+    aggregated: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        aggregated.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": _type_tokens_from_value(row[4]),
+                "count_value": int(row[5] or 0),
+                "speed_value": float(row[6]) if row[6] is not None else None,
+                "zone_index": int(row[7]) if len(row) > 7 and row[7] is not None else None,
+            }
+        )
+    return aggregated
+
+
 def _invalid_type_code_summaries_for_run(
     conn: Any,
     run_trans_id: str,
@@ -902,21 +961,39 @@ def fetch_trj_analytics_rows(
 
         analytics_location_id = None if include_all_zones else location_id
         files = _trj_files_for_run(conn, run["trans_id"], analytics_location_id)
-        analytics_rows_by_file = _trj_analytics_rows_for_run(
-            conn,
-            run["trans_id"],
-            analytics_location_id,
-        )
+        include_per_file = _should_include_analytics_rows(files)
 
-    results = [
-        {
-            "object_name": file_row["object_name"],
-            "file_name": file_row["file_name"],
-            "trans_id": file_row["trans_id"],
-            "rows": analytics_rows_by_file.get(file_row["trans_id"], []),
-        }
-        for file_row in files
-    ]
+        if include_per_file:
+            analytics_rows_by_file = _trj_analytics_rows_for_run(
+                conn,
+                run["trans_id"],
+                analytics_location_id,
+            )
+            results = [
+                {
+                    "object_name": file_row["object_name"],
+                    "file_name": file_row["file_name"],
+                    "trans_id": file_row["trans_id"],
+                    "rows": analytics_rows_by_file.get(file_row["trans_id"], []),
+                }
+                for file_row in files
+            ]
+            analytics_mode = "per_file"
+        else:
+            aggregated_rows = _trj_analytics_rows_aggregated_for_run(
+                conn,
+                run["trans_id"],
+                analytics_location_id,
+            )
+            results = [
+                {
+                    "object_name": "",
+                    "file_name": "All TRJ files",
+                    "trans_id": run["trans_id"],
+                    "rows": aggregated_rows,
+                }
+            ]
+            analytics_mode = "aggregated"
 
     response = {
         "ok": True,
@@ -924,6 +1001,7 @@ def fetch_trj_analytics_rows(
         "location_id": location_id,
         "run_trans_id": run["trans_id"],
         "files_checked": len(files),
+        "analytics_mode": analytics_mode,
         "results": results,
     }
 
