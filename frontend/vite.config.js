@@ -24,6 +24,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/btAnalyticsTabs.js",
   "src/lib/analyticsIntervalFilter.js",
   "src/lib/analyticsDateFilter.js",
+  "src/lib/analyticsHeatmapLabels.js",
   "src/lib/trjAnalyticsRows.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",

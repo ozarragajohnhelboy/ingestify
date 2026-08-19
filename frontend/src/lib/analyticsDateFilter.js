@@ -137,6 +137,27 @@ export function formatSpeedStat(value) {
   });
 }
 
+/** Common speed-percentile ranks shown on the TRJ analytics card. */
+export const SPEED_PERCENTILE_PRESETS = [15, 50, 85, 95];
+export const DEFAULT_SPEED_PERCENTILE_RANK = 85;
+
+/**
+ * Dropdown value for the TRJ percentile card.
+ * Preset ranks map to themselves; anything else (including an empty custom field) is `"custom"`.
+ */
+export function speedPercentileSelectValue(rank, customMode = false) {
+  if (customMode) return "custom";
+  const n = Number(rank);
+  if (SPEED_PERCENTILE_PRESETS.includes(n)) return String(n);
+  return "custom";
+}
+
+/** Card title for the selected percentile rank. */
+export function formatPercentileCardLabel(rank) {
+  if (rank === "" || rank == null) return "Percentile";
+  return `${rank}th Percentile`;
+}
+
 /** Monday → Sunday (JS getUTCDay: 0=Sun … 6=Sat). */
 export const ANALYTICS_DAYS_OF_WEEK = [
   { label: "M", value: 1, full: "Monday" },

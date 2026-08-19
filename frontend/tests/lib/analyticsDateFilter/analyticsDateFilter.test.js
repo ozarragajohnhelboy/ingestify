@@ -6,15 +6,19 @@ import {
   btIntervalDateKey,
   clampBtDateScopedRange,
   computeSpeedPercentilesFromRows,
+  DEFAULT_SPEED_PERCENTILE_RANK,
   filterBtIntervalsByAnalyticsFilters,
   filterBtIntervalsByDate,
   filterRowsByAnalyticsFilters,
   filterRowsByDateFilter,
   formatAnalyticsDateLabel,
+  formatPercentileCardLabel,
   formatSpeedStat,
   intervalDateKey,
   isAllWeekdays,
   pruneSelectedWeekdays,
+  SPEED_PERCENTILE_PRESETS,
+  speedPercentileSelectValue,
   toggleAnalyticsWeekday,
   weekdayFromBtLabel,
   weekdayFromDateKey,
@@ -179,5 +183,15 @@ describe("analyticsDateFilter", () => {
       { interval_start: "2025-11-17T06:00:00.000Z" },
       { interval_start: "2025-11-17T07:00:00.000Z" },
     ])).toEqual(["2025-11-17"]);
+  });
+
+  it("maps TRJ speed percentile presets and custom ranks", () => {
+    expect(SPEED_PERCENTILE_PRESETS).toEqual([15, 50, 85, 95]);
+    expect(DEFAULT_SPEED_PERCENTILE_RANK).toBe(85);
+    expect(speedPercentileSelectValue(85)).toBe("85");
+    expect(speedPercentileSelectValue(42, true)).toBe("custom");
+    expect(speedPercentileSelectValue(42)).toBe("custom");
+    expect(formatPercentileCardLabel(85)).toBe("85th Percentile");
+    expect(formatPercentileCardLabel("")).toBe("Percentile");
   });
 });
