@@ -2,26 +2,49 @@
 import { isTransientHttpStatus, isNetworkInterruptionError } from "./networkRetry.js";
 
 const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024;
+const GCS_429_MAX_RETRIES = 5;
+const GCS_429_BASE_DELAY_MS = 400;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function putWithNetworkRetry(uploadUrl, init, options = {}) {
   const { signal } = options;
-  try {
-    const res = await fetch(uploadUrl, { ...init, signal });
-    if (isTransientHttpStatus(res.status)) {
-      const interrupted = new Error(`Network interruption detected (GCS HTTP ${res.status}).`);
-      interrupted.code = "NETWORK_INTERRUPTED";
-      throw interrupted;
+  let last429 = null;
+  for (let attempt = 0; attempt <= GCS_429_MAX_RETRIES; attempt += 1) {
+    try {
+      const res = await fetch(uploadUrl, { ...init, signal });
+      if (res.status === 429) {
+        last429 = res;
+        if (attempt === GCS_429_MAX_RETRIES) break;
+        const retryAfter = Number(res.headers.get("Retry-After"));
+        const waitMs = Number.isFinite(retryAfter) && retryAfter >= 0
+          ? Math.min(8000, retryAfter < 100 ? retryAfter * 1000 : retryAfter)
+          : Math.min(8000, GCS_429_BASE_DELAY_MS * 2 ** attempt);
+        await sleep(waitMs);
+        continue;
+      }
+      if (isTransientHttpStatus(res.status)) {
+        const interrupted = new Error(`Network interruption detected (GCS HTTP ${res.status}).`);
+        interrupted.code = "NETWORK_INTERRUPTED";
+        throw interrupted;
+      }
+      return res;
+    } catch (e) {
+      if (e?.name === "AbortError") throw e;
+      if (isNetworkInterruptionError(e)) {
+        const interrupted = new Error("Network interruption detected. Upload incomplete.");
+        interrupted.code = "NETWORK_INTERRUPTED";
+        throw interrupted;
+      }
+      throw e;
     }
-    return res;
-  } catch (e) {
-    if (e?.name === "AbortError") throw e;
-    if (isNetworkInterruptionError(e)) {
-      const interrupted = new Error("Network interruption detected. Upload incomplete.");
-      interrupted.code = "NETWORK_INTERRUPTED";
-      throw interrupted;
-    }
-    throw e;
   }
+  const bodyText = last429 ? await last429.text().catch(() => "") : "";
+  throw new Error(
+    `GCS upload failed (HTTP 429). ${bodyText ? bodyText.slice(0, 240) : "Too many requests"}`.trim()
+  );
 }
 
 /**

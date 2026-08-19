@@ -66,6 +66,70 @@ export function isTransientHttpStatus(status) {
 }
 
 /**
+ * Delay before retrying a 429/5xx response. Honors Retry-After when present.
+ * @param {unknown} err
+ * @param {number} attempt zero-based retry count
+ * @param {{ baseMs?: number; maxMs?: number }} [options]
+ */
+export function retryDelayMsFromError(err, attempt, options = {}) {
+  const baseMs = options.baseMs ?? 400;
+  const maxMs = options.maxMs ?? 8000;
+  const headers = err?.response?.headers;
+  const raw =
+    headers?.["retry-after"] ??
+    headers?.["Retry-After"] ??
+    (typeof headers?.get === "function" ? headers.get("Retry-After") : null);
+  if (raw == null || raw === "") {
+    return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
+  }
+  const fromHeader = Number(raw);
+  if (Number.isFinite(fromHeader) && fromHeader >= 0) {
+    return Math.min(maxMs, fromHeader < 100 ? fromHeader * 1000 : fromHeader);
+  }
+  return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
+}
+
+/**
+ * Retry an HTTP call that failed with a transient status (429 / 5xx).
+ * Unlike withNetworkRetryWindow this does not wait for a connectivity probe.
+ *
+ * @template T
+ * @param {() => Promise<T>} attemptFn
+ * @param {{
+ *   maxAttempts?: number;
+ *   isRetryable?: (err: unknown) => boolean;
+ *   onWaiting?: (state: { waiting: boolean; remainingMs: number }) => void;
+ *   signal?: AbortSignal;
+ * }} [options]
+ * @returns {Promise<T>}
+ */
+export async function withTransientStatusRetry(attemptFn, options = {}) {
+  const {
+    maxAttempts = 5,
+    isRetryable = (err) => isTransientHttpStatus(err?.response?.status),
+    onWaiting,
+    signal,
+  } = options;
+  let lastErr;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      const result = await attemptFn();
+      if (attempt > 0) onWaiting?.({ waiting: false, remainingMs: 0 });
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (err?.name === "AbortError") throw err;
+      if (!isRetryable(err) || attempt === maxAttempts - 1) throw err;
+      const waitMs = retryDelayMsFromError(err, attempt);
+      onWaiting?.({ waiting: true, remainingMs: waitMs });
+      await sleep(waitMs, signal);
+    }
+  }
+  throw lastErr;
+}
+
+/**
  * Detects network/service interruption conditions where the current upload run
  * should be stopped and surfaced as incomplete.
  * @param {unknown} err

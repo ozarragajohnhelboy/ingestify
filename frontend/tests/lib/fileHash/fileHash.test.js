@@ -54,5 +54,16 @@ describe("sha256HexOfFiles", () => {
   it("treats nullish file lists as empty", async () => {
     expect(await sha256HexOfFiles(null)).toEqual([]);
     expect(await sha256HexOfFiles(undefined)).toEqual([]);
+    expect(await sha256HexOfFiles([])).toEqual([]);
+  });
+
+  it("preserves order with bounded concurrency", async () => {
+    const files = ["a", "b", "c", "d", "e"].map(
+      (letter) => new File([new TextEncoder().encode(letter)], `${letter}.txt`),
+    );
+    const hashes = await sha256HexOfFiles(files, { concurrency: 2 });
+    const serial = [];
+    for (const file of files) serial.push(await sha256HexOfFile(file));
+    expect(hashes).toEqual(serial);
   });
 });

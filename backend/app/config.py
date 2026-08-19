@@ -98,21 +98,21 @@ class Settings(BaseSettings):
     # Multi-message chunk assembly for large inline exports.
     gcs_pubsub_chunk_enabled: bool = True
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
-    upload_max_file_mb: int = 50
-    upload_max_total_mb: int = 500
+    upload_max_file_mb: int = 256
+    upload_max_total_mb: int = 4096
     # When false, unmatched deliverables are rejected instead of stored as supporting files.
     deliverable_fallback_as_supporting_file: bool = False
-    upload_max_concurrent_resumable: int = 8
-    plot_bulk_max_items: int = 50
+    upload_max_concurrent_resumable: int = 16
+    plot_bulk_max_items: int = 100
 
-    # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
-    rate_limit_resumable_init_per_min: int = 300
-    rate_limit_limits_per_min: int = 120
-    rate_limit_multipart_per_min: int = 120
+    # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=2000
+    rate_limit_resumable_init_per_min: int = 1500
+    rate_limit_limits_per_min: int = 300
+    rate_limit_multipart_per_min: int = 300
     rate_limit_metrocount_existing_per_min: int = 300
     rate_limit_gcs_browse_per_min: int = 60
     rate_limit_gcs_resolve_per_min: int = 40
-    rate_limit_plot_per_min: int = 300
+    rate_limit_plot_per_min: int = 600
     # Set RATE_LIMIT_DISABLED=true to disable SlowAPI (stress testing). Default false = limits on.
     rate_limit_disabled: bool = False
 
