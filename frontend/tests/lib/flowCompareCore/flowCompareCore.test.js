@@ -30,6 +30,7 @@ import {
   comparisonBadgesForPin,
   groupPinComparisonsByPartner,
   findCorridorNeighborPairs,
+  CORRIDOR_FULL_VIA_MAX_PINS,
   findCardinalNeighborPairs,
 } from "@/lib/flowCompareCore.js";
 
@@ -382,5 +383,18 @@ describe("flowCompareCore", () => {
     const c = { id: "c", lat: 40.00, lng: -74.006 };
     const keys = findCorridorNeighborPairs([a, b, c]).map((e) => e.key).sort();
     expect(keys).toEqual(["a|b", "b|c"]);
+  });
+
+  it("guards huge pin sets by skipping via filtering above CORRIDOR_FULL_VIA_MAX_PINS", () => {
+    expect(CORRIDOR_FULL_VIA_MAX_PINS).toBe(500);
+    const n = CORRIDOR_FULL_VIA_MAX_PINS + 1;
+    const pins = Array.from({ length: n }, (_, i) => ({
+      id: String(i),
+      lat: 40 + (i % 50) * 0.00005,
+      lng: -74 - Math.floor(i / 50) * 0.00005,
+    }));
+    const pairs = findCorridorNeighborPairs(pins);
+    expect(Array.isArray(pairs)).toBe(true);
+    expect(pairs.length).toBeGreaterThan(0);
   });
 });

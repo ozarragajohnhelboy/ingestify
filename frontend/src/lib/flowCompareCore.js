@@ -1107,23 +1107,64 @@ export function turningAngleDeg(at, from, to) {
  * Cardinal nearest-east connected 005–008 (closer) instead of 005–006 (next
  * loc on the same road). Skip a hop when another plotted loc sits between
  * the two loc indexes, or when a via pin lies on a nearly straight street.
+ *
+ * Complexity note: a naive per-edge via scan is O(C·n) ≈ O(n³) worst case.
+ * We (1) cache haversine distances for repeated pairs, (2) limit via checks to
+ * pins already within MAX_NEIGHBOR_DISTANCE_M of either endpoint, and
+ * (3) above CORRIDOR_FULL_VIA_MAX_PINS skip the expensive via/loc-hop filter
+ * and return proximity candidates only (practical guard for huge pin sets).
  */
+export const CORRIDOR_FULL_VIA_MAX_PINS = 500;
+
+function corridorPairKey(idA, idB) {
+  const a = String(idA);
+  const b = String(idB);
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
 export function findCorridorNeighborPairs(pins) {
   const list = (pins || []).filter(
     (p) => p && p.id != null && Number.isFinite(p.lat) && Number.isFinite(p.lng),
   );
+  if (list.length < 2) return [];
+
+  /** @type {Map<string, number>} */
+  const distCache = new Map();
+  const distBetween = (a, b) => {
+    const key = corridorPairKey(a.id, b.id);
+    let d = distCache.get(key);
+    if (d == null) {
+      d = haversineMeters(a, b);
+      distCache.set(key, d);
+    }
+    return d;
+  };
+
+  /** @type {Map<string, object[]>} */
+  const nearById = new Map(list.map((p) => [p.id, []]));
   const candidates = [];
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
-      const dist = haversineMeters(list[i], list[j]);
-      if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
-      candidates.push({
-        a: list[i],
-        b: list[j],
-        dist,
-        key: neighborPairKey(list[i].id, list[j].id),
-      });
+      const a = list[i];
+      const b = list[j];
+      const dist = distBetween(a, b);
+      if (dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+      if (dist >= 8) {
+        nearById.get(a.id).push(b);
+        nearById.get(b.id).push(a);
+        candidates.push({
+          a,
+          b,
+          dist,
+          key: neighborPairKey(a.id, b.id),
+        });
+      }
     }
+  }
+
+  // Huge maps: keep proximity links, skip O(C·degree) via/loc filtering.
+  if (list.length > CORRIDOR_FULL_VIA_MAX_PINS) {
+    return candidates;
   }
 
   const locOf = new Map(list.map((p) => [p.id, pinLocNum(p)]));
@@ -1137,18 +1178,22 @@ export function findCorridorNeighborPairs(pins) {
       const skipped = list.some((p) => {
         const n = locOf.get(p.id);
         if (n == null || n <= lo || n >= hi) return false;
-        const dA = haversineMeters(p, edge.a);
-        const dC = haversineMeters(p, edge.b);
+        const dA = distBetween(p, edge.a);
+        const dC = distBetween(p, edge.b);
         return (dA <= MAX_NEIGHBOR_DISTANCE_M) || (dC <= MAX_NEIGHBOR_DISTANCE_M);
       });
       if (skipped) drop.add(edge.key);
     }
 
     const ac = edge.dist;
-    for (const via of list) {
+    const viaPool = nearById.get(edge.a.id).concat(nearById.get(edge.b.id));
+    const viaSeen = new Set();
+    for (const via of viaPool) {
       if (via.id === edge.a.id || via.id === edge.b.id) continue;
-      const dViaA = haversineMeters(via, edge.a);
-      const dViaB = haversineMeters(via, edge.b);
+      if (viaSeen.has(via.id)) continue;
+      viaSeen.add(via.id);
+      const dViaA = distBetween(via, edge.a);
+      const dViaB = distBetween(via, edge.b);
       if (dViaA < 8 || dViaB < 8) continue;
       if (dViaA >= ac || dViaB >= ac) continue;
       if (dViaA > MAX_NEIGHBOR_DISTANCE_M || dViaB > MAX_NEIGHBOR_DISTANCE_M) continue;
