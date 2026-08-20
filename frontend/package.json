@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "bench:corridor": "node benchmark/findCorridorBench.js 100 clustered 2"
   },
   "dependencies": {
     "@react-google-maps/api": "^2.20.6",
