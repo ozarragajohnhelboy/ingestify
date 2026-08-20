@@ -29,7 +29,6 @@ import {
   normalizeLocIndex,
   OUT_OF_SCOPE_PIN_MESSAGE,
   resolvePinLocDisplay,
-  iterateAdjDif,
   iterateLocHeader,
   locationDropdownLabel,
   hasKmzPinCoords,
@@ -1095,8 +1094,6 @@ function MapIterateSectionTable({
   locCodeB,
   labelA,
   labelB,
-  adjRows = {},
-  onLocChange,
   theme,
   d,
 }) {
@@ -1110,25 +1107,14 @@ function MapIterateSectionTable({
   const tdCls = `border px-2 py-0.5 text-right font-mono text-[10px] tabular-nums ${
     d ? "border-[#1e3052]/80 text-slate-200" : "border-slate-200/80 text-slate-800"
   }`;
-  const inputCls = `w-10 rounded border bg-transparent px-0.5 py-0 text-right font-mono text-[10px] tabular-nums outline-none ${
-    d ? "border-[#1e3052] text-slate-100 focus:border-blue-500" : "border-slate-300 text-slate-800 focus:border-blue-500"
-  }`;
-
-  const locRaw = (minutesKey, side) => {
-    const raw = adjRows?.[minutesKey]?.[side];
-    if (raw == null || raw === "") return "0";
-    return String(raw);
-  };
-  const locVal = (minutesKey, side) => {
-    const n = Number(locRaw(minutesKey, side));
-    return Number.isFinite(n) ? n : 0;
-  };
 
   let totalDif = 0;
-  let totalAdj = 0;
-  const tone = (v) => (v === 0
+  const tone = (v) => (v == null
     ? (d ? "text-slate-500" : "text-slate-400")
-    : v > 0 ? "text-emerald-500" : "text-red-400");
+    : v === 0
+      ? (d ? "text-slate-500" : "text-slate-400")
+      : v > 0 ? "text-emerald-500" : "text-red-400");
+  const fmt = (v) => (v == null ? "—" : v);
 
   return (
     <div>
@@ -1141,51 +1127,24 @@ function MapIterateSectionTable({
             <tr>
               <th className={`${thCls} text-left`}>Time</th>
               <th className={thCls}>Dif</th>
-              <th className={thCls}>Adj Dif</th>
               <th className={`${thCls} max-w-[4.5rem] truncate`} title={headA}>{headA}</th>
               <th className={`${thCls} max-w-[4.5rem] truncate`} title={headB}>{headB}</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => {
-              const a = r.aVals[slotA] ?? 0;
-              const b = r.bVals[slotB] ?? 0;
-              const dif = b - a;
-              const minutesKey = String(intervalMinutes(r.label) ?? r.label);
-              const adjA = locVal(minutesKey, "a");
-              const adjB = locVal(minutesKey, "b");
-              const adjDif = iterateAdjDif(title, dif, adjA, adjB);
-              totalDif += dif;
-              totalAdj += adjDif;
+              const loc1 = r.aVals[slotA];
+              const loc2 = r.bVals[slotB];
+              const dif = loc1 == null || loc2 == null ? null : loc1 - loc2;
+              if (dif != null) totalDif += dif;
               return (
                 <tr key={r.label}>
                   <td className={`${tdCls} text-left whitespace-nowrap`}>
                     {minutesToHHMM(intervalMinutes(r.label))}
                   </td>
-                  <td className={`${tdCls} ${tone(dif)}`}>{dif}</td>
-                  <td className={`${tdCls} ${tone(adjDif)}`}>{adjDif}</td>
-                  <td className={tdCls}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      className={inputCls}
-                      value={locRaw(minutesKey, "a")}
-                      onChange={(e) => onLocChange?.(minutesKey, "a", e.target.value)}
-                      aria-label={`${headA} adjust ${r.label}`}
-                      title="Manual Loc adjust for Adj Dif (saved with All Flow)"
-                    />
-                  </td>
-                  <td className={tdCls}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      className={inputCls}
-                      value={locRaw(minutesKey, "b")}
-                      onChange={(e) => onLocChange?.(minutesKey, "b", e.target.value)}
-                      aria-label={`${headB} adjust ${r.label}`}
-                      title="Manual Loc adjust for Adj Dif (saved with All Flow)"
-                    />
-                  </td>
+                  <td className={`${tdCls} ${tone(dif)}`}>{fmt(dif)}</td>
+                  <td className={tdCls}>{fmt(loc1)}</td>
+                  <td className={tdCls}>{fmt(loc2)}</td>
                 </tr>
               );
             })}
@@ -1194,7 +1153,6 @@ function MapIterateSectionTable({
             <tr>
               <td className={`${tdCls} text-left font-bold`}>Total</td>
               <td className={`${tdCls} font-bold ${tone(totalDif)}`}>{totalDif}</td>
-              <td className={`${tdCls} font-bold ${tone(totalAdj)}`}>{totalAdj}</td>
               <td className={tdCls} colSpan={2} />
             </tr>
           </tfoot>
@@ -1207,17 +1165,95 @@ function MapIterateSectionTable({
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
-  iterateAdjByPairKey = {},
-  onIterateLocChange,
   theme,
   d,
 }) {
   const [minimized, setMinimized] = useState(false);
+  const [fixedPos, setFixedPos] = useState(null);
+  const panelRef = useRef(null);
+  const dragRef = useRef(null);
 
   const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
   const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
     d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
   }`;
+
+  const clampPanelPosition = useCallback((left, top) => {
+    const el = panelRef.current;
+    const margin = 8;
+    const w = el?.offsetWidth || 320;
+    const h = el?.offsetHeight || 240;
+    return {
+      left: Math.min(Math.max(margin, left), window.innerWidth - w - margin),
+      top: Math.min(Math.max(margin, top), window.innerHeight - h - margin),
+    };
+  }, []);
+
+  const onHeaderPointerDown = useCallback((e) => {
+    if (e.button !== 0) return;
+    if (e.target?.closest?.("button")) return;
+    const el = panelRef.current;
+    if (!el) return;
+    e.preventDefault();
+
+    const rect = el.getBoundingClientRect();
+    const startLeft = fixedPos?.left ?? rect.left;
+    const startTop = fixedPos?.top ?? rect.top;
+    if (!fixedPos) {
+      setFixedPos(clampPanelPosition(startLeft, startTop));
+    }
+
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft,
+      startTop,
+    };
+
+    const onMove = (ev) => {
+      if (!dragRef.current) return;
+      const dx = ev.clientX - dragRef.current.startX;
+      const dy = ev.clientY - dragRef.current.startY;
+      setFixedPos(clampPanelPosition(
+        dragRef.current.startLeft + dx,
+        dragRef.current.startTop + dy,
+      ));
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }, [clampPanelPosition, fixedPos]);
+
+  const minimizePanel = useCallback(() => {
+    setFixedPos(null);
+    setMinimized(true);
+  }, []);
+
+  const panelPositionStyle = fixedPos && !minimized
+    ? { position: "fixed", left: fixedPos.left, top: fixedPos.top, zIndex: 50 }
+    : null;
+
+  const panelShellProps = {
+    style: {
+      pointerEvents: "auto",
+      background: panelBg,
+      ...panelPositionStyle,
+    },
+  };
+
+  const headerDragProps = {
+    onPointerDown: onHeaderPointerDown,
+    className: `flex shrink-0 cursor-grab items-start justify-between gap-2 border-b px-3 py-2 active:cursor-grabbing ${
+      d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
+    }`,
+    title: "Drag to move",
+  };
 
   if (selectedCount < 2) return null;
 
@@ -1250,12 +1286,13 @@ function MapIteratePanel({
   if (!iteratePairs.length) {
     return (
       <div
+        ref={panelRef}
+        {...panelShellProps}
         className={`${shellCls} w-[min(520px,92vw)]`}
-        style={{ pointerEvents: "auto", background: panelBg }}
       >
-        <div className={`flex items-center justify-between border-b px-3 py-2 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+        <div {...headerDragProps}>
           <span className={`text-xs font-semibold ${theme.text}`}>Iterate</span>
-          <button type="button" onClick={() => setMinimized(true)} className={headerBtnCls} title="Minimize">
+          <button type="button" onClick={minimizePanel} className={headerBtnCls} title="Minimize">
             ▼
           </button>
         </div>
@@ -1268,10 +1305,11 @@ function MapIteratePanel({
 
   return (
     <div
+      ref={panelRef}
+      {...panelShellProps}
       className={`${shellCls} max-h-[55vh] w-[min(560px,94vw)]`}
-      style={{ pointerEvents: "auto", background: panelBg }}
     >
-      <div className={`flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2 ${d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"}`}>
+      <div {...headerDragProps}>
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
@@ -1286,7 +1324,7 @@ function MapIteratePanel({
             <p className={`text-[10px] ${theme.textSub}`}>{iteratePairs.length} pair(s) · {selectedCount} checked</p>
           </div>
         </div>
-        <button type="button" onClick={() => setMinimized(true)} className={headerBtnCls} title="Minimize">
+        <button type="button" onClick={minimizePanel} className={headerBtnCls} title="Minimize">
           ▼
         </button>
       </div>
@@ -1313,10 +1351,6 @@ function MapIteratePanel({
                   locCodeB={pair.locCodeB}
                   labelA={pair.labelA}
                   labelB={pair.labelB}
-                  adjRows={iterateAdjByPairKey?.[pair.adjPairKey]?.[sec.title] || {}}
-                  onLocChange={(minutesKey, side, raw) => {
-                    onIterateLocChange?.(pair.adjPairKey, sec.title, minutesKey, side, raw);
-                  }}
                   theme={theme}
                   d={d}
                 />
@@ -3251,8 +3285,6 @@ export default function BtFlowCompareMap({
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
-            iterateAdjByPairKey={iterateAdjByPairKey}
-            onIterateLocChange={onIterateLocChange}
             theme={theme}
             d={d}
           />
