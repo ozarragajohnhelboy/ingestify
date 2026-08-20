@@ -45,7 +45,7 @@ export function filterBtIntervalsByDate(intervals, dateFilter) {
 
 /** Clamp From/To indices to a date-scoped interval list. */
 export function clampBtDateScopedRange(fromIdx, toIdx, dateEntries = []) {
-  if (!dateEntries.length) return { start: 0, end: 0 };
+  if (!dateEntries.length) return { start: 0, end: -1 };
   const first = dateEntries[0].index;
   const last = dateEntries[dateEntries.length - 1].index;
   if (fromIdx == null && toIdx == null) return { start: first, end: last };
@@ -241,6 +241,11 @@ export function isAllWeekdays(selectedDays) {
   return ALL_WEEKDAYS.every((d) => set.has(d));
 }
 
+/** True when the day-of-week multi-select is intentionally empty (show no data). */
+export function hasNoWeekdaysSelected(selectedDays) {
+  return Array.isArray(selectedDays) && selectedDays.length === 0;
+}
+
 export function weekdayFromDateKey(dayKey) {
   if (!dayKey || !/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return null;
   const [y, m, d] = dayKey.split("-").map(Number);
@@ -284,6 +289,7 @@ export function availableWeekdaysFromDateKeys(dateKeys) {
 
 /** Filter BT intervals by date + day-of-week multi-select. */
 export function filterBtIntervalsByAnalyticsFilters(intervals, dateFilter, selectedDays = ALL_WEEKDAYS) {
+  if (hasNoWeekdaysSelected(selectedDays)) return [];
   const allDays = isAllWeekdays(selectedDays);
   return (intervals || [])
     .map((label, index) => ({ label, index }))
@@ -301,6 +307,7 @@ export function filterBtIntervalsByAnalyticsFilters(intervals, dateFilter, selec
 
 /** Filter TRJ/MC-style rows by date + day-of-week multi-select. */
 export function filterRowsByAnalyticsFilters(rows, dateFilter, selectedDays = ALL_WEEKDAYS) {
+  if (hasNoWeekdaysSelected(selectedDays)) return [];
   const allDays = isAllWeekdays(selectedDays);
   return (rows || []).filter((row) => {
     const key = intervalDateKey(row.interval_start);
@@ -317,8 +324,7 @@ export function filterRowsByAnalyticsFilters(rows, dateFilter, selectedDays = AL
 export function toggleAnalyticsWeekday(selectedDays, dayValue) {
   const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
   if (current.includes(dayValue)) {
-    const next = current.filter((v) => v !== dayValue);
-    return next.length ? next : current;
+    return current.filter((v) => v !== dayValue);
   }
   return [...current, dayValue];
 }

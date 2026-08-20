@@ -9,10 +9,10 @@ describe("analyticsFilterActiveCount", () => {
     expect(analyticsFilterActiveCount("all", [0, 1, 2, 3, 4, 5, 6], null, "1h", 15)).toBe(1);
   });
 
-  it("does not double-count weekday when a specific date is scoped", () => {
+  it("treats unselect-all weekdays as an active filter when dates exist", () => {
     expect(analyticsFilterActiveCount(
-      "2024-03-15",
-      [5],
+      "all",
+      [],
       ["2024-03-15", "2024-03-16"],
       "15m",
       15,
