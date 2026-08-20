@@ -3,18 +3,28 @@ import {
   availableDatesFromBtIntervals,
   availableDatesFromRows,
   availableWeekdaysFromDateKeys,
+  ANALYTICS_DATE_PAGE_SIZE,
+  ANALYTICS_DATE_SEARCH_THRESHOLD,
   btIntervalDateKey,
+  buildAnalyticsDateOptions,
   clampBtDateScopedRange,
   computeSpeedPercentilesFromRows,
+  DEFAULT_SPEED_PERCENTILE_RANK,
+  filterAnalyticsDateOptions,
   filterBtIntervalsByAnalyticsFilters,
   filterBtIntervalsByDate,
   filterRowsByAnalyticsFilters,
   filterRowsByDateFilter,
+  formatAnalyticsAllDatesLabel,
   formatAnalyticsDateLabel,
+  formatPercentileCardLabel,
   formatSpeedStat,
   intervalDateKey,
   isAllWeekdays,
   pruneSelectedWeekdays,
+  SPEED_PERCENTILE_PRESETS,
+  speedPercentileSelectValue,
+  summarizeAnalyticsDates,
   toggleAnalyticsWeekday,
   weekdayFromBtLabel,
   weekdayFromDateKey,
@@ -110,6 +120,21 @@ describe("analyticsDateFilter", () => {
     expect(formatSpeedStat(null)).toBe("—");
   });
 
+  it("exposes preset percentile dropdown helpers", () => {
+    expect(SPEED_PERCENTILE_PRESETS).toEqual([15, 50, 85, 95]);
+    expect(DEFAULT_SPEED_PERCENTILE_RANK).toBe(85);
+    expect(speedPercentileSelectValue(85)).toBe("85");
+    expect(speedPercentileSelectValue("15")).toBe("15");
+    expect(speedPercentileSelectValue(50)).toBe("50");
+    expect(speedPercentileSelectValue(95)).toBe("95");
+    expect(speedPercentileSelectValue(85, true)).toBe("custom");
+    expect(speedPercentileSelectValue(42)).toBe("custom");
+    expect(speedPercentileSelectValue("")).toBe("custom");
+    expect(formatPercentileCardLabel("85")).toBe("85th Percentile");
+    expect(formatPercentileCardLabel("")).toBe("Percentile");
+    expect(formatPercentileCardLabel(null)).toBe("Percentile");
+  });
+
   it("derives available weekdays from date keys", () => {
     // 2024-03-15 = Friday, 2024-03-16 = Saturday
     const days = availableWeekdaysFromDateKeys(["2024-03-15", "2024-03-16", "2024-03-15"]);
@@ -179,5 +204,67 @@ describe("analyticsDateFilter", () => {
       { interval_start: "2025-11-17T06:00:00.000Z" },
       { interval_start: "2025-11-17T07:00:00.000Z" },
     ])).toEqual(["2025-11-17"]);
+  });
+
+  it("builds and filters scalable date options for large date lists", () => {
+    const dates = Array.from({ length: 15 }, (_, i) => `2025-10-${String(i + 1).padStart(2, "0")}`);
+    const options = buildAnalyticsDateOptions(dates);
+    expect(options).toHaveLength(15);
+    expect(options[0]).toEqual({
+      dayKey: "2025-10-01",
+      label: formatAnalyticsDateLabel("2025-10-01"),
+    });
+    expect(ANALYTICS_DATE_SEARCH_THRESHOLD).toBe(10);
+
+    const capped = filterAnalyticsDateOptions(options, "", { visibleCount: 5 });
+    expect(capped.items).toHaveLength(5);
+    expect(capped.total).toBe(15);
+    expect(capped.truncated).toBe(true);
+    expect(capped.hasMore).toBe(true);
+    expect(capped.loadedCount).toBe(5);
+
+    const nextPage = filterAnalyticsDateOptions(options, "", { visibleCount: 10 });
+    expect(nextPage.items).toHaveLength(10);
+    expect(nextPage.hasMore).toBe(true);
+
+    const allLoaded = filterAnalyticsDateOptions(options, "", { visibleCount: 50 });
+    expect(allLoaded.items).toHaveLength(15);
+    expect(allLoaded.hasMore).toBe(false);
+    expect(ANALYTICS_DATE_PAGE_SIZE).toBe(50);
+
+    const searched = filterAnalyticsDateOptions(options, "oct 12");
+    expect(searched.items).toHaveLength(1);
+    expect(searched.total).toBe(1);
+    expect(searched.truncated).toBe(false);
+
+    expect(filterAnalyticsDateOptions(options, "2025-10-01").items).toHaveLength(1);
+    expect(filterAnalyticsDateOptions(options, "2025-10-1").items.map((opt) => opt.dayKey)).toEqual([
+      "2025-10-10",
+      "2025-10-11",
+      "2025-10-12",
+      "2025-10-13",
+      "2025-10-14",
+      "2025-10-15",
+    ]);
+  });
+
+  it("summarizes date spans and all-dates labels", () => {
+    expect(summarizeAnalyticsDates([])).toEqual({
+      total: 0,
+      first: null,
+      last: null,
+      rangeLabel: null,
+    });
+    const summary = summarizeAnalyticsDates(["2025-10-01", "2025-10-15"]);
+    expect(summary.total).toBe(2);
+    expect(summary.first).toBe("2025-10-01");
+    expect(summary.last).toBe("2025-10-15");
+    expect(summary.rangeLabel).toContain("Oct 1");
+    expect(summary.rangeLabel).toContain("Oct 15");
+    expect(formatAnalyticsAllDatesLabel(1)).toBe("All dates");
+    expect(formatAnalyticsAllDatesLabel(12)).toBe("All dates (12)");
+    expect(summarizeAnalyticsDates(["2025-10-01"]).rangeLabel).toBe(
+      formatAnalyticsDateLabel("2025-10-01"),
+    );
   });
 });

@@ -61,4 +61,46 @@ describe("buildTrjAnalyticsRows", () => {
     expect(rows[1].fileName).toBe("2/3 files");
     expect(rows[1].rows).toHaveLength(1);
   });
+
+  it("uses aggregated analytics rows for large uploads without flat-mapping every file", () => {
+    const rows = buildTrjAnalyticsRows({
+      run_trans_id: "run-big",
+      files_checked: 2500,
+      analytics_mode: "aggregated",
+      results: [
+        {
+          file_name: "All TRJ files",
+          trans_id: "run-big",
+          rows: [
+            { interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 10 },
+            { interval_start: "2026-01-01T08:15:00", movement: "ST", count_value: 12 },
+          ],
+        },
+      ],
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe("trj-all-run-big");
+    expect(rows[0].largeUpload).toBe(true);
+    expect(rows[0].fileCount).toBe(2500);
+    expect(rows[0].rows).toHaveLength(2);
+  });
+
+  it("avoids flat-mapping when many per-file rows are present without aggregated mode", () => {
+    const results = Array.from({ length: 1200 }, (_, index) => ({
+      trans_id: `file-${index}`,
+      file_name: `file-${index}.trj`,
+      rows: [{ interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 1 }],
+    }));
+
+    const rows = buildTrjAnalyticsRows({
+      run_trans_id: "run-many",
+      files_checked: 1200,
+      results,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].largeUpload).toBe(true);
+    expect(rows[0].rows).toEqual([]);
+  });
 });
