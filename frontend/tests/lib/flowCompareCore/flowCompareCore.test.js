@@ -27,7 +27,9 @@ import {
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
+  comparisonBadgeBoundLabel,
   comparisonBadgesForPin,
+  sortComparisonBadgesByBound,
   groupPinComparisonsByPartner,
   findCorridorNeighborPairs,
   CORRIDOR_FULL_VIA_MAX_PINS,
@@ -284,6 +286,18 @@ describe("flowCompareCore", () => {
     // North IN keeps NU only; North OUT keeps NU + N2U2 (explicit list)
     expect(uValues.ST).toBe("1");
     expect(uValues.SL).toBe("6");
+  });
+
+  it("maps comparison badges to NB/SB/EB/WB bound labels", () => {
+    expect(comparisonBadgeBoundLabel({ aSlot: "ST", bSlot: "NT" })).toBe("NB");
+    expect(comparisonBadgeBoundLabel({ aSlot: "SL", bSlot: "NL" })).toBe("SB");
+    expect(comparisonBadgeBoundLabel({ aSlot: "ET", bSlot: "WT" })).toBe("EB");
+    expect(comparisonBadgeBoundLabel({ aSlot: "EL", bSlot: "WL" })).toBe("WB");
+    expect(sortComparisonBadgesByBound([
+      { id: "b", aSlot: "ET", bSlot: "WT" },
+      { id: "a", aSlot: "ST", bSlot: "NT" },
+      { id: "c", aSlot: "SL", bSlot: "NL" },
+    ]).map((b) => comparisonBadgeBoundLabel(b))).toEqual(["NB", "SB", "EB"]);
   });
 
   it("filters and groups comparison badges by pin partner (updates when adjacency changes)", () => {
