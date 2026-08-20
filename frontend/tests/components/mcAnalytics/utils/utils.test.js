@@ -371,6 +371,33 @@ describe("computeMcDailyStatistics", () => {
     expect(day?.intervals?.[28]?.total ?? 0).toBe(0);
     expect(day?.intervals?.[92]?.total).toBe(42);
   });
+
+  it("includes period blocks in daily legend peaks", () => {
+    const rows = [];
+    for (let h = 7; h <= 9; h += 1) {
+      for (let q = 0; q < 4; q += 1) {
+        rows.push({
+          interval_start: `2026-05-04T${String(h).padStart(2, "0")}:${String(q * 15).padStart(2, "0")}:00.000Z`,
+          count_value: 10 + q + (h === 8 && q === 2 ? 30 : 0),
+          movement: "NT",
+        });
+      }
+    }
+    const stats = computeMcDailyStatistics(rows, { intervalMinutes: 15, kind: "volume" });
+    const day = stats[0];
+
+    expect(day.peaks.amPeriod).toMatchObject({
+      hour: expect.any(String),
+      vol: expect.any(Number),
+    });
+    expect(day.peaks.amPeriod.vol).toBeGreaterThan(0);
+    expect(day.peaks.amPeak).toMatchObject({
+      hour: expect.any(String),
+      vol: expect.any(Number),
+    });
+    expect(day.peaks.amPeak.vol).toBeGreaterThan(0);
+    expect(day.peaks.pmPeriod).toBeNull();
+  });
 });
 
 describe("timeOfDaySlots", () => {

@@ -568,6 +568,51 @@ describe("suggestDeliverableStudyTypeId", () => {
     })).toBe("Supporting file");
     expect(suggestDeliverableStudyTypeId(null)).toBe("");
   });
+
+  it("maps shared parser aliases to the right study group", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Bikes and Peds",
+      extractor_id: "bikes_peds_modes",
+      confidence: 0.9,
+    })).toBe("Bikes");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "nds_class_bins",
+      confidence: 0.9,
+    })).toBe("Class");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "PRN",
+      extractor_id: "prn_volume",
+      confidence: 0.9,
+    })).toBe("Class PRN");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Traffix",
+      extractor_id: "traffix_tmc",
+      confidence: 0.9,
+    })).toBe("TMC");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "legacy_parse_adapter",
+      confidence: 0.9,
+    })).toBe("County volume");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Speed",
+      extractor_id: "nds_adt_speed",
+      confidence: 0.9,
+    })).toBe("Speed");
+  });
 });
 
 describe("deliverable queue helpers", () => {

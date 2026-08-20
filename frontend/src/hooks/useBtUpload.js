@@ -82,7 +82,7 @@ import {
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
-  formatCsvWarningsAlert,
+  formatBtPreUploadDataQualityAlert,
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   mergeUploadAlerts,
@@ -96,6 +96,57 @@ import {
 } from "../lib/btFolderValidation.js";
 import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
 
+function mergeDataVisualFiles(existing, incoming) {
+  const seen = new Set(existing.map((file) => `${file.object_name}::${file.trans_id || ""}`));
+  const merged = [...existing];
+  for (const file of incoming) {
+    const key = `${file.object_name}::${file.trans_id || ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(file);
+    }
+  }
+  return merged;
+}
+
+/** Backend /upload/data-visual accepts at most 60 object_names per request. */
+const DATA_VISUAL_BATCH_SIZE = 24;
+
+async function fetchDataVisualInBatches({
+  gen,
+  dataVisualGenRef,
+  projectCode,
+  destinationPrefix,
+  objectNames,
+  transIdsByObjectName = null,
+  requestId,
+  onBatch,
+}) {
+  let lastPayload = null;
+  for (let offset = 0; offset < objectNames.length; offset += DATA_VISUAL_BATCH_SIZE) {
+    if (gen !== dataVisualGenRef.current) return null;
+    const batch = objectNames.slice(offset, offset + DATA_VISUAL_BATCH_SIZE);
+    const payload = {
+      project_code: projectCode,
+      destination_prefix: destinationPrefix,
+      object_names: batch,
+    };
+    if (transIdsByObjectName) {
+      const batchTransIds = {};
+      for (const name of batch) {
+        if (transIdsByObjectName[name]) batchTransIds[name] = transIdsByObjectName[name];
+      }
+      if (Object.keys(batchTransIds).length === batch.length) {
+        payload.trans_ids_by_object_name = batchTransIds;
+      }
+    }
+    const data = await fetchDataVisual(payload, requestId);
+    lastPayload = data;
+    onBatch?.(data, batch);
+  }
+  return lastPayload;
+}
+
 async function runBtPlotSettlement({
   plotItems,
   destinationPrefix,
@@ -105,12 +156,14 @@ async function runBtPlotSettlement({
   onProgress,
   uploadLimits,
   onNetworkWait,
+  onPlotChunkComplete,
 }) {
   if (isBtUpload && plotItems?.length) {
     return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, {
       onProgress,
       plotBulkMaxItems: uploadLimits?.plot_bulk_max_items,
       onNetworkWait,
+      onPlotChunkComplete,
     });
   }
   return { plotted: 0, failed: 0, failures: [] };
@@ -162,6 +215,8 @@ export function useBtUpload(shell = {}) {
   const [dataVisualResult, setDataVisualResult] = useState(null);
   const [dataVisualError, setDataVisualError] = useState(null);
   const dataVisualGen = useRef(0);
+  const dataVisualDuringPlotTasksRef = useRef([]);
+  const dataVisualDuringPlotMergedRef = useRef([]);
 
   const METROCOUNT_PREVALIDATION_IDLE = {
     status: "idle",
@@ -792,13 +847,98 @@ export function useBtUpload(shell = {}) {
 
   const resetDataVisual = () => {
     dataVisualGen.current += 1;
+    dataVisualDuringPlotTasksRef.current = [];
+    dataVisualDuringPlotMergedRef.current = [];
     setDataVisualOpen(false);
     setDataVisualLoading(false);
     setDataVisualResult(null);
     setDataVisualError(null);
   };
 
-  const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
+  const publishDataVisualFiles = (gen, mergedFiles, lastPayload, projectCode) => {
+    if (gen !== dataVisualGen.current) return;
+    setDataVisualResult({
+      ...(lastPayload || {}),
+      ok: mergedFiles.length > 0,
+      project_code: projectCode,
+      files: mergedFiles,
+    });
+  };
+
+  const beginDataVisualDuringPlot = () => {
+    if (!BT_DATA_VISUAL_ENABLED) return false;
+    dataVisualGen.current += 1;
+    dataVisualDuringPlotTasksRef.current = [];
+    dataVisualDuringPlotMergedRef.current = [];
+    setDataVisualLoading(true);
+    setDataVisualError(null);
+    setDataVisualResult(null);
+    return true;
+  };
+
+  const ingestDataVisualFromPlotChunk = (plotFiles) => {
+    if (!BT_DATA_VISUAL_ENABLED || !destinationPrefix || !projectPathSegments?.length) return;
+    const gen = dataVisualGen.current;
+    if (!gen) return;
+
+    const csvPlotted = (plotFiles || []).filter(
+      (row) => row?.plotted && row?.plot_type === "csv" && row?.object_name,
+    );
+    if (!csvPlotted.length) return;
+
+    const objectNames = csvPlotted.map((row) => row.object_name);
+    const transIdsByObjectName = {};
+    for (const row of csvPlotted) {
+      if (row.trans_id) transIdsByObjectName[row.object_name] = row.trans_id;
+    }
+    const projectCode = projectPathSegments.join("-");
+    const requestId = newRequestId();
+
+    const task = (async () => {
+      try {
+        await fetchDataVisualInBatches({
+          gen,
+          dataVisualGenRef: dataVisualGen,
+          projectCode,
+          destinationPrefix,
+          objectNames,
+          transIdsByObjectName,
+          requestId,
+          onBatch: (data) => {
+            if (gen !== dataVisualGen.current) return;
+            const merged = mergeDataVisualFiles(
+              dataVisualDuringPlotMergedRef.current,
+              data?.files || [],
+            );
+            dataVisualDuringPlotMergedRef.current = merged;
+            publishDataVisualFiles(gen, merged, data, projectCode);
+          },
+        });
+      } catch (err) {
+        if (gen !== dataVisualGen.current) return;
+        if (!dataVisualDuringPlotMergedRef.current.length) {
+          setDataVisualError(friendlyTopLevelApiError(err, requestId));
+        }
+      }
+    })();
+
+    dataVisualDuringPlotTasksRef.current.push(task);
+  };
+
+  const finalizeDataVisualDuringPlot = async () => {
+    if (!dataVisualDuringPlotTasksRef.current.length) {
+      if (dataVisualGen.current) setDataVisualLoading(false);
+      return;
+    }
+    await Promise.all(dataVisualDuringPlotTasksRef.current);
+    dataVisualDuringPlotTasksRef.current = [];
+    if (dataVisualGen.current) setDataVisualLoading(false);
+  };
+
+  const runDataVisual = async (
+    uploadedList = plottableUploadedCsvs,
+    { keepExisting = false } = {},
+  ) => {
     if (!BT_DATA_VISUAL_ENABLED) return;
     const csvFiles = isBtUpload
       ? filterBtPlottableCsvUploads(uploadedList)
@@ -806,42 +946,46 @@ export function useBtUpload(shell = {}) {
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
     const gen = ++dataVisualGen.current;
+    dataVisualDuringPlotTasksRef.current = [];
+    if (!keepExisting) {
+      dataVisualDuringPlotMergedRef.current = [];
+    }
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
-    const BATCH_SIZE = 24;
 
     setDataVisualLoading(true);
     setDataVisualError(null);
-    setDataVisualResult(null);
+    if (!keepExisting) {
+      setDataVisualResult(null);
+    }
 
+    dataVisualDuringPlotMergedRef.current = keepExisting
+      ? [...(dataVisualDuringPlotMergedRef.current || [])]
+      : [];
     try {
-      const mergedFiles = [];
-      let lastPayload = null;
-      for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
-        if (gen !== dataVisualGen.current) return;
-        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
-        const data = await fetchDataVisual(
-          {
-            project_code: projectCode,
-            destination_prefix: destinationPrefix,
-            object_names: batch,
-          },
-          requestId
-        );
-        lastPayload = data;
-        mergedFiles.push(...(data?.files || []));
-      }
-      if (gen !== dataVisualGen.current) return;
-      setDataVisualResult({
-        ...(lastPayload || {}),
-        ok: mergedFiles.length > 0,
-        project_code: projectCode,
-        files: mergedFiles,
+      await fetchDataVisualInBatches({
+        gen,
+        dataVisualGenRef: dataVisualGen,
+        projectCode,
+        destinationPrefix,
+        objectNames,
+        requestId,
+        onBatch: (data) => {
+          if (gen !== dataVisualGen.current) return;
+          const merged = mergeDataVisualFiles(
+            dataVisualDuringPlotMergedRef.current,
+            data?.files || [],
+          );
+          dataVisualDuringPlotMergedRef.current = merged;
+          publishDataVisualFiles(gen, merged, data, projectCode);
+        },
       });
     } catch (err) {
       if (gen !== dataVisualGen.current) return;
-      setDataVisualError(friendlyTopLevelApiError(err, requestId));
+      if (!dataVisualDuringPlotMergedRef.current.length) {
+        setDataVisualError(friendlyTopLevelApiError(err, requestId));
+      }
     } finally {
       if (gen === dataVisualGen.current) setDataVisualLoading(false);
     }
@@ -864,7 +1008,7 @@ export function useBtUpload(shell = {}) {
 
   const onRefreshDataVisual = () => {
     if (dataVisualLoading) return;
-    void runDataVisual();
+    void runDataVisual(plottableUploadedCsvs, { keepExisting: true });
   };
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
@@ -1031,10 +1175,11 @@ export function useBtUpload(shell = {}) {
       });
       if (gen !== csvValidationGen.current) return;
       const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
+      const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
       setCsvValidationOk(true);
       setBannerAlert(
         mergeUploadAlerts([
-          formatCsvWarningsAlert(data),
+          dataQualityAlert,
           formatDuplicateContentAlert(duplicateGroups),
           formatMissingClassificationAlert(classificationGaps),
         ]),
@@ -2093,6 +2238,7 @@ export function useBtUpload(shell = {}) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
+        const preparingAnalytics = beginDataVisualDuringPlot();
         const plotStats = await runBtPlotSettlement({
           plotItems,
           destinationPrefix,
@@ -2102,7 +2248,13 @@ export function useBtUpload(shell = {}) {
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
           onNetworkWait,
+          onPlotChunkComplete: ({ files }) => {
+            ingestDataVisualFromPlotChunk(files);
+          },
         });
+        if (preparingAnalytics) {
+          await finalizeDataVisualDuringPlot();
+        }
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
         }
@@ -2158,6 +2310,7 @@ export function useBtUpload(shell = {}) {
           setDataVisualOpen(false);
           setDbValidationResult(null);
           setDbValidationError(null);
+          resetDataVisual();
         } else {
           void runDbValidation(uploaded, plotStats.failures || []);
         }
@@ -2173,6 +2326,7 @@ export function useBtUpload(shell = {}) {
           )
         ) {
           void runDbValidation(uploaded);
+          void runDataVisual(uploaded);
         }
       }
 
@@ -2365,6 +2519,7 @@ export function useBtUpload(shell = {}) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
+        const preparingAnalytics = beginDataVisualDuringPlot();
         await runBtPlotSettlement({
           plotItems,
           destinationPrefix,
@@ -2374,7 +2529,13 @@ export function useBtUpload(shell = {}) {
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
           onNetworkWait,
+          onPlotChunkComplete: ({ files }) => {
+            ingestDataVisualFromPlotChunk(files);
+          },
         });
+        if (preparingAnalytics) {
+          await finalizeDataVisualDuringPlot();
+        }
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
         }

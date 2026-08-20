@@ -1,5 +1,6 @@
 /** DB interval_start wall-clock is GMT+8; analytics charts/reports use UTC. */
 import {
+  buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
   dailyPeakBlocksForMode,
   dailyPeakWinsForSlot,
@@ -910,23 +911,7 @@ export function fmtClock(minutes) {
   return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
 }
 
-/** Contiguous missing-file spans for ReferenceArea bands on interval charts. */
-export function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
-  const spans = [];
-  let start = null;
-  for (let i = 0; i < data.length; i++) {
-    const miss = Boolean(data[i][missingKey]);
-    if (miss && start === null) start = i;
-    if (!miss && start !== null) {
-      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
-      start = null;
-    }
-  }
-  if (start !== null) {
-    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
-  }
-  return spans;
-}
+export { buildMissingFileSpans, isMissingFileGapPoint } from "../../lib/analyticsGapSpans.js";
 
 /** UTC clock parts from normalized analytics interval_start. */
 export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
@@ -945,7 +930,7 @@ export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
  * For hourly-or-coarser files (no sub-hour detail), PHF is null (not applicable).
  * Movement columns: NT, ST, ET, WT.
  */
-export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume", peakMode = "tmc" } = {}) {
+export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume", peakMode = "tmc", missingFileKeys = new Set() } = {}) {
   const blockDefs = dailyPeakBlocksForMode(peakMode);
   const nativeSlotMinutes = intervalMinutes >= 60 ? 60 : 15;
   const slotMinutes = nativeSlotMinutes;
@@ -999,6 +984,26 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     }
   }
 
+  for (const key of missingFileKeys) {
+    const clock = utcClockPartsFromInterval(key, { kind });
+    if (!clock) continue;
+    let day = days.get(clock.dayKey);
+    if (!day) {
+      day = {
+        slots: { TOTAL: new Array(slotsPerDay).fill(0) },
+        present: new Array(slotsPerDay).fill(false),
+        missing: new Array(slotsPerDay).fill(false),
+        bounds: new Set(),
+        labels: new Array(slotsPerDay).fill(null),
+        isos: new Array(slotsPerDay).fill(null),
+      };
+      days.set(clock.dayKey, day);
+    }
+    const slotRaw = Math.floor((clock.hour * 60 + clock.minute) / slotMinutes);
+    const slot = slotRaw >= slotsPerDay ? slotsPerDay - 1 : slotRaw;
+    if (slot >= 0 && slot < slotsPerDay && !day.present[slot]) day.missing[slot] = true;
+  }
+
   const startSlotOf = (minutes) => minutes / slotMinutes;
   const endSlotOf = (minutes) => minutes / slotMinutes;
 
@@ -1050,17 +1055,10 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
           label: day.labels[s] || fmtIntervalLabel(iso, { intervalMinutes: slotMinutes }),
           total: day.slots.TOTAL[s],
           wins: dailyPeakWinsForSlot(s, blocks, windowSlots),
-          missingFile: day.missing[s],
+          missingFile: day.missing[s] && !day.present[s],
         });
       }
-      const peakOf = (blk) => {
-        const t = blk.cols.TOTAL;
-        if (t?.volume == null || t.volume <= 0) return null;
-        return { hour: blk.note, vol: t.volume };
-      };
-      const peaks = Object.fromEntries(
-        blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
-      );
+      const peaks = buildDailyPeakLegendPeaks(blocks, blockDefs);
 
       const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
       const [y, mo, dd] = dayKey.split("-").map(Number);
@@ -1069,7 +1067,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
         weekday: "short", month: "short", day: "numeric", year: "numeric",
       });
       const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
-      const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+      const missingCount = day.missing.reduce((a, v, s) => a + (v && !day.present[s] ? 1 : 0), 0);
       return {
         dayKey,
         label,
