@@ -9,6 +9,7 @@ import {
   isAnalyticsDateFilterScoped,
   pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
+  shouldResetWeekdaysWhenDateFilterOpens,
   weekdayForAnalyticsDateFilter,
 } from "../../lib/analyticsDateFilter.js";
 import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
@@ -486,6 +487,16 @@ export function AnalyticsDateAndDayFilters({
     () => weekdayForAnalyticsDateFilter(dateFilter),
     [dateFilter],
   );
+  const prevDateFilterRef = useRef(dateFilter);
+
+  useEffect(() => {
+    const prevDateFilter = prevDateFilterRef.current;
+    prevDateFilterRef.current = dateFilter;
+    if (!onDaysChange) return;
+    if (shouldResetWeekdaysWhenDateFilterOpens(prevDateFilter, dateFilter)) {
+      onDaysChange(ALL_WEEKDAYS);
+    }
+  }, [dateFilter, onDaysChange]);
 
   useEffect(() => {
     if (!onDaysChange || lockedWeekday != null) return;

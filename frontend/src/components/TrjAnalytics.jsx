@@ -50,7 +50,7 @@ import {
   formatPeakHourRangeFromSlots,
   peakWindowSlots,
 } from "../lib/dailyPeakBlocks.js";
-import { buildMissingFileSpans } from "../lib/analyticsGapSpans.js";
+import { buildMissingFileSpans, buildMissingFileGapLineValues } from "../lib/analyticsGapSpans.js";
 import {
   filterAnalyticsRows,
   isTrjLargeUpload,
@@ -1316,6 +1316,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [overviewLayout, setOverviewLayout] = useState("vertical");
+  const volumeChartViewportRef = useRef(null);
+  const [volumeChartViewportSize, setVolumeChartViewportSize] = useState(null);
   const [timeInterval, setTimeInterval] = useState("15m");
   // Adjustable speed percentile card: presets (15/50/85/95) or custom 0–100.
   const [speedPercentileRank, setSpeedPercentileRank] = useState(String(DEFAULT_SPEED_PERCENTILE_RANK));
@@ -3177,6 +3179,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const volumeChartSpans = directionMissingFileSpans;
 
   const volumeChartRenderData = useMemo(() => volumeChart.data, [volumeChart.data]);
+  const volumeChartDisplayData = useMemo(() => {
+    const data = volumeChartRenderData;
+    if (!data.length) return data;
+    const seriesKeys = ["count", ...movements];
+    const lineByKey = Object.fromEntries(
+      seriesKeys.map((key) => [key, buildMissingFileGapLineValues(data, key)]),
+    );
+    return data.map((row, index) => {
+      const output = { ...row, lineCount: lineByKey.count[index] };
+      for (const dir of movements) {
+        output[`${dir}Line`] = lineByKey[dir][index];
+      }
+      return output;
+    });
+  }, [volumeChartRenderData, movements]);
   const volumeChartRenderSpans = useMemo(
     () => buildMissingFileSpans(volumeChartRenderData),
     [volumeChartRenderData],
@@ -3197,6 +3214,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     setShowVolumeAnomalyOverlays(true);
     setOverviewLayout(nextLayout);
   }, [overviewLayout]);
+
+  useEffect(() => {
+    const el = volumeChartViewportRef.current;
+    if (!el || chartTab !== "overview" || overviewTab !== "volume") return undefined;
+    const vertical = overviewLayout === "vertical";
+    const update = () => {
+      const size = vertical ? el.clientHeight : el.clientWidth;
+      if (size > 0) setVolumeChartViewportSize(size);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chartTab, overviewTab, overviewLayout, timeInterval, volumeChartRenderData.length]);
 
   useEffect(() => {
     setShowVolumeAnomalyOverlays(false);
@@ -4224,10 +4255,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     volumePoints,
                     intervalMinutes,
                     volumeVertical ? "vertical" : "horizontal",
+                    volumeChartViewportSize
+                      ? { viewportSpanPx: volumeChartViewportSize }
+                      : {},
                   );
                   const volumeScrollClass = `themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`;
                   const responsiveHeight = volumeScroll.needsScroll && volumeVertical
                     ? volumeScroll.scrollContentHeight
+                    : "100%";
+                  const responsiveWidth = !volumeVertical && volumeScroll.needsScroll
+                    ? volumeScroll.scrollContentWidth
                     : "100%";
                   const volumeTooltip = (props) => {
                     if (!props.active || !props.payload?.length) return null;
@@ -4252,6 +4289,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   };
                   return (
                 <div
+                  ref={volumeChartViewportRef}
                   className={`relative w-full min-h-0 flex-1 ${
                     volumeVertical
                       ? `overflow-y-auto overflow-x-hidden ${volumeScroll.needsScroll ? volumeScrollClass : ""}`
@@ -4273,12 +4311,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 >
                 <ResponsiveContainer
                   key={volumeVertical ? "vol-vertical" : "vol-horizontal"}
-                  width="100%"
+                  width={responsiveWidth}
                   height={responsiveHeight}
                 >
                   <ComposedChart
                     layout={volumeVertical ? "vertical" : "horizontal"}
-                    data={volumeChartRenderData}
+                    data={volumeChartDisplayData}
                     margin={volumeVertical
                       ? { top: 8, right: 12, bottom: 8, left: 0 }
                       : { top: 4, right: 12, bottom: 64, left: -10 }}
@@ -4366,13 +4404,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {showAllVolume && (
                     <Area
                         type="linear"
-                      dataKey="count"
+                      dataKey="lineCount"
                       name="vehicles"
                       stroke={accentStroke}
                       strokeWidth={2}
                       fill="url(#mcAreaGrad)"
                       dot={false}
                       activeDot={{ r: 4, fill: accentStroke }}
+                      connectNulls={false}
                       isAnimationActive={volumeAnimate}
                       animationDuration={VOLUME_ANIM_MS}
                       animationEasing="linear"
@@ -4383,7 +4422,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <Line
                           key={dir}
                           type="linear"
-                          dataKey={dir}
+                          dataKey={`${dir}Line`}
                           name={dir}
                           stroke={overviewVolumeDirectionColor(movements.indexOf(dir) + 1)}
                           strokeWidth={2}

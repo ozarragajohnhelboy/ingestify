@@ -2,8 +2,10 @@
 
 export const MAX_CHART_RENDER_POINTS = 600;
 export const MAX_VERTICAL_CHART_HEIGHT = 2400;
-/** Default hours of data visible in Volume Over Time before scrolling. */
-export const VOLUME_CHART_VISIBLE_HOURS = 12;
+/** Interval buckets visible in Volume Over Time before scrolling. */
+export const VOLUME_CHART_VISIBLE_INTERVALS = 12;
+/** Minimum pixel span for the Volume Over Time scroll viewport. */
+export const VOLUME_CHART_MIN_VIEWPORT_SPAN = 270;
 export const MAX_TRJ_DAY_FILE_ENTRIES = 31;
 /** TRJ-only perf guardrails kick in at this source-file count (thousands-scale uploads). */
 export const TRJ_LARGE_UPLOAD_FILE_THRESHOLD = 1000;
@@ -186,20 +188,26 @@ export function capVerticalChartHeight(
 /** Pixel size of one interval row/column on the Volume Over Time chart. */
 export function volumeChartIntervalPx(intervalMinutes, orientation = "vertical") {
   const minutes = Math.max(15, Number(intervalMinutes) || 15);
+  const minSlotForViewport = Math.ceil(
+    VOLUME_CHART_MIN_VIEWPORT_SPAN / VOLUME_CHART_VISIBLE_INTERVALS,
+  );
   if (orientation === "horizontal") {
-    if (minutes >= 1440) return 36;
-    return Math.max(22, Math.min(36, Math.round((24 * minutes) / 60) + 10));
+    if (minutes >= 1440) return Math.max(36, minSlotForViewport);
+    return Math.max(
+      minSlotForViewport,
+      Math.min(36, Math.round((24 * minutes) / 60) + 10),
+    );
   }
-  return Math.max(6, Math.min(28, (24 * minutes) / 60));
+  const scaled = (24 * minutes) / 60;
+  return Math.max(minSlotForViewport, Math.min(28, scaled));
 }
 
-/** Interval bucket count that spans the default visible hour window. */
+/** Fixed interval bucket count visible in the Volume Over Time viewport. */
 export function volumeChartVisibleIntervals(
-  intervalMinutes,
-  visibleHours = VOLUME_CHART_VISIBLE_HOURS,
+  _intervalMinutes,
+  visibleIntervals = VOLUME_CHART_VISIBLE_INTERVALS,
 ) {
-  const minutes = Math.max(15, Number(intervalMinutes) || 15);
-  return Math.max(1, Math.round((visibleHours * 60) / minutes));
+  return Math.max(1, Math.round(Number(visibleIntervals) || VOLUME_CHART_VISIBLE_INTERVALS));
 }
 
 /**
@@ -211,21 +219,33 @@ export function volumeChartScrollLayout(
   intervalMinutes,
   orientation = "vertical",
   {
-    visibleHours = VOLUME_CHART_VISIBLE_HOURS,
+    visibleIntervals = VOLUME_CHART_VISIBLE_INTERVALS,
     chartPadding = 16,
     horizontalMargin = 56,
+    minViewportSpan = VOLUME_CHART_MIN_VIEWPORT_SPAN,
+    viewportSpanPx = null,
   } = {},
 ) {
   const points = Math.max(Number(pointCount) || 0, 0);
-  const slotPx = volumeChartIntervalPx(intervalMinutes, orientation);
-  const visibleIntervals = volumeChartVisibleIntervals(intervalMinutes, visibleHours);
-  const needsScroll = points > visibleIntervals;
+  const intervalWindow = volumeChartVisibleIntervals(intervalMinutes, visibleIntervals);
+  const needsScroll = points > intervalWindow;
+  const baseSlotPx = volumeChartIntervalPx(intervalMinutes, orientation);
+  const fallbackViewportSpan = Math.max(
+    intervalWindow * baseSlotPx + chartPadding,
+    minViewportSpan,
+  );
+  const viewportSpan = viewportSpanPx != null && viewportSpanPx > 0
+    ? viewportSpanPx
+    : fallbackViewportSpan;
+  const slotPx = Math.max(6, (viewportSpan - chartPadding) / intervalWindow);
   const contentSpan = Math.max(points, 1) * slotPx + chartPadding;
 
   if (orientation === "horizontal") {
     return {
       slotPx,
+      visibleIntervals: intervalWindow,
       needsScroll,
+      viewportSpan,
       scrollContentWidth: needsScroll ? contentSpan + horizontalMargin : null,
       scrollContentHeight: null,
     };
@@ -233,7 +253,9 @@ export function volumeChartScrollLayout(
 
   return {
     slotPx,
+    visibleIntervals: intervalWindow,
     needsScroll,
+    viewportSpan,
     scrollContentWidth: null,
     scrollContentHeight: needsScroll ? contentSpan : null,
   };

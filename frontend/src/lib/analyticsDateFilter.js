@@ -195,7 +195,9 @@ export function computeSpeedPercentilesFromRows(rows) {
 /** Format speed stats for display (max 2 decimal places). */
 export function formatSpeedStat(value) {
   if (value == null || !Number.isFinite(Number(value))) return "—";
-  return Number(value).toLocaleString("en-US", {
+  const n = Number(value);
+  if (n < 0 || Object.is(n, -0)) return "—";
+  return n.toLocaleString("en-US", {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
@@ -261,6 +263,11 @@ export function isAnalyticsDateFilterScoped(dateFilter) {
 export function weekdayForAnalyticsDateFilter(dateFilter) {
   if (!isAnalyticsDateFilterScoped(dateFilter)) return null;
   return weekdayFromDateKey(dateFilter);
+}
+
+/** True when leaving a scoped date filter should restore all weekdays. */
+export function shouldResetWeekdaysWhenDateFilterOpens(prevDateFilter, nextDateFilter) {
+  return isAnalyticsDateFilterScoped(prevDateFilter) && !isAnalyticsDateFilterScoped(nextDateFilter);
 }
 
 /** Day-of-week selection implied by date + weekday filters (date wins when scoped). */

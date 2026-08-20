@@ -13,7 +13,7 @@ import {
   volumeChartIntervalPx,
   volumeChartScrollLayout,
   volumeChartVisibleIntervals,
-  VOLUME_CHART_VISIBLE_HOURS,
+  VOLUME_CHART_VISIBLE_INTERVALS,
 } from "@/lib/analyticsPerformance.js";
 
 describe("filterAnalyticsRows", () => {
@@ -230,39 +230,49 @@ describe("capVerticalChartHeight", () => {
 });
 
 describe("volumeChartIntervalPx", () => {
-  it("scales row/column size from interval minutes", () => {
-    expect(volumeChartIntervalPx(15, "vertical")).toBe(6);
+  it("scales row/column size from interval minutes with a 12-interval viewport floor", () => {
+    expect(volumeChartIntervalPx(15, "vertical")).toBe(23);
     expect(volumeChartIntervalPx(60, "vertical")).toBe(24);
-    expect(volumeChartIntervalPx(15, "horizontal")).toBeGreaterThan(20);
+    expect(volumeChartIntervalPx(15, "horizontal")).toBeGreaterThanOrEqual(23);
   });
 });
 
 describe("volumeChartVisibleIntervals", () => {
-  it("maps visible hours to interval counts", () => {
-    expect(volumeChartVisibleIntervals(15, 12)).toBe(48);
-    expect(volumeChartVisibleIntervals(60, 12)).toBe(12);
-    expect(volumeChartVisibleIntervals(1440, 12)).toBe(1);
+  it("returns a fixed 12-interval window regardless of bucket size", () => {
+    expect(volumeChartVisibleIntervals(15)).toBe(VOLUME_CHART_VISIBLE_INTERVALS);
+    expect(volumeChartVisibleIntervals(60)).toBe(VOLUME_CHART_VISIBLE_INTERVALS);
+    expect(volumeChartVisibleIntervals(1440)).toBe(VOLUME_CHART_VISIBLE_INTERVALS);
   });
 });
 
 describe("volumeChartScrollLayout", () => {
-  it("fills the viewport within the default 12-hour window", () => {
+  it("fills the viewport within the 12-interval window", () => {
     expect(volumeChartScrollLayout(12, 60, "vertical").needsScroll).toBe(false);
-    expect(volumeChartScrollLayout(48, 15, "horizontal").needsScroll).toBe(false);
+    expect(volumeChartScrollLayout(12, 15, "horizontal").needsScroll).toBe(false);
   });
 
-  it("extends content vertically after the 12-hour window", () => {
+  it("extends content vertically after 12 intervals", () => {
     const layout = volumeChartScrollLayout(13, 60, "vertical");
     expect(layout.needsScroll).toBe(true);
-    expect(layout.scrollContentHeight).toBeGreaterThan(13 * 20);
+    expect(layout.viewportSpan).toBe(12 * layout.slotPx + 16);
+    expect(layout.scrollContentHeight).toBeGreaterThan(layout.viewportSpan);
     expect(layout.scrollContentWidth).toBeNull();
   });
 
-  it("extends content horizontally after the 12-hour window", () => {
-    const layout = volumeChartScrollLayout(49, 15, "horizontal");
+  it("extends content horizontally after 12 intervals", () => {
+    const layout = volumeChartScrollLayout(13, 15, "horizontal");
     expect(layout.needsScroll).toBe(true);
-    expect(layout.scrollContentWidth).toBeGreaterThan(49 * 20);
+    expect(layout.viewportSpan).toBe(12 * layout.slotPx + 16);
+    expect(layout.scrollContentWidth).toBeGreaterThan(layout.viewportSpan);
     expect(layout.scrollContentHeight).toBeNull();
+  });
+
+  it("derives slot size from a measured viewport", () => {
+    const layout = volumeChartScrollLayout(24, 15, "vertical", { viewportSpanPx: 600 });
+    expect(layout.viewportSpan).toBe(600);
+    expect(layout.slotPx).toBeCloseTo((600 - 16) / 12, 5);
+    expect(layout.needsScroll).toBe(true);
+    expect(layout.scrollContentHeight).toBeGreaterThan(600);
   });
 });
 
