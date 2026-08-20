@@ -156,6 +156,12 @@ describe("peakStatsTable", () => {
     expect(table.grandTotal).toBeGreaterThan(0);
   });
 
+  it("returns no peak rows when all weekdays are unselected", () => {
+    const table = buildPeakStatsTable(sampleFile, "AM", "all", []);
+    expect(table.intervalRows).toEqual([]);
+    expect(table.grandTotal).toBe(0);
+  });
+
   it("computes approach percentages per direction", () => {
     const table = buildPeakStatsTable(sampleFile, "AM");
     const nbTotal = table.groupTotals.NB;

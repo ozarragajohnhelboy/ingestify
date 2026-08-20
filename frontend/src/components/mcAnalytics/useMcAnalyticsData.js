@@ -29,7 +29,7 @@ import {
   timeOfDaySlots,
 } from "./utils.js";
 
-import { availableDatesFromRows } from "../../lib/analyticsDateFilter.js";
+import { availableDatesFromRows, hasNoWeekdaysSelected } from "../../lib/analyticsDateFilter.js";
 import {
   intervalMinutesToPreset,
   nearestAllowedIntervalMinutes,
@@ -540,8 +540,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   const intervalMinutes = useMemo(() => parseIntervalMinutes(timeInterval, 60), [timeInterval]);
 
   const baseRows = useMemo(
-    () =>
-      rawRows.filter((r) => {
+    () => {
+      if (hasNoWeekdaysSelected(selectedDays)) return [];
+      return rawRows.filter((r) => {
         if (movement !== "all" && r.movement !== movement) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
@@ -560,7 +561,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
         if (volumeRange.min !== "" && volumeRange.min != null && count < Number(volumeRange.min)) return false;
         if (volumeRange.max !== "" && volumeRange.max != null && count > Number(volumeRange.max)) return false;
         return true;
-      }),
+      });
+    },
     [rawRows, movement, lane, classType, direction, dateFilter, hourRange, selectedDays, dateRangeStart, dateRangeEnd, volumeRange],
   );
 
