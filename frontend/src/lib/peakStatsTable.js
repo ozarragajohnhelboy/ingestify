@@ -6,7 +6,7 @@ import {
   formatDailyBlockNote,
   peakWindowSlots,
 } from "./dailyPeakBlocks.js";
-import { btIntervalDateKey, isAllWeekdays, weekdayFromDateKey } from "./analyticsDateFilter.js";
+import { btIntervalDateKey, hasNoWeekdaysSelected, isAllWeekdays, weekdayFromDateKey } from "./analyticsDateFilter.js";
 import { intervalMinutes, PERIOD_DEFAULTS } from "./flowCompareCore.js";
 
 /** Turning-movement layout matching ALG Locations List / Data-Totals sheets. */
@@ -346,17 +346,21 @@ export function buildPeakStatsTable(file, periodId, dateFilter = "all", selected
   const intervals = file?.intervals || [];
   const series = file?.series || {};
   let filtered = filterIntervalIndexesByPeriod(intervals, periodId);
-  const allDays = isAllWeekdays(selectedDays);
-  filtered = filtered.filter(({ label }) => {
-    const key = btIntervalDateKey(label);
-    if (!key) return false;
-    if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
-    if (!allDays) {
-      const dow = weekdayFromDateKey(key);
-      if (dow == null || !selectedDays.includes(dow)) return false;
-    }
-    return true;
-  });
+  if (hasNoWeekdaysSelected(selectedDays)) {
+    filtered = [];
+  } else {
+    const allDays = isAllWeekdays(selectedDays);
+    filtered = filtered.filter(({ label }) => {
+      const key = btIntervalDateKey(label);
+      if (!key) return false;
+      if (dateFilter && dateFilter !== "all" && key !== dateFilter) return false;
+      if (!allDays) {
+        const dow = weekdayFromDateKey(key);
+        if (dow == null || !selectedDays.includes(dow)) return false;
+      }
+      return true;
+    });
+  }
 
   const activeMovements = resolveActiveMovements(file);
   const groups = buildPeakStatsGroups(activeMovements);
