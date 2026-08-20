@@ -6,8 +6,10 @@ import {
   formatAnalyticsDateLabel,
   formatAnalyticsAllDatesLabel,
   isAllWeekdays,
+  isAnalyticsDateFilterScoped,
   pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
+  weekdayForAnalyticsDateFilter,
 } from "../../lib/analyticsDateFilter.js";
 import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
 import {
@@ -189,22 +191,29 @@ export function AnalyticsDayOfWeekFilterField({
   d = false,
   compact = true,
   availableWeekdays = null,
+  lockedWeekday = null,
 }) {
   const available = availableWeekdays instanceof Set
     ? availableWeekdays
     : availableWeekdays == null
       ? null
       : new Set(availableWeekdays);
-  const dayEnabled = (dayValue) => (available == null ? true : available.has(dayValue));
+  const dateLocked = lockedWeekday != null;
+  const dayEnabled = (dayValue) => {
+    if (dateLocked) return dayValue === lockedWeekday;
+    return available == null ? true : available.has(dayValue);
+  };
   const enabledSelected = (selectedDays || []).filter(dayEnabled);
   const allEnabledDays = available == null
     ? ALL_WEEKDAYS
     : ALL_WEEKDAYS.filter((day) => available.has(day));
-  const badge = available == null
-    ? (isAllWeekdays(selectedDays) ? "All" : `${selectedDays.length}/7`)
-    : (enabledSelected.length === allEnabledDays.length && allEnabledDays.length > 0
-      ? "All"
-      : `${enabledSelected.length}/${allEnabledDays.length || 7}`);
+  const badge = dateLocked
+    ? ANALYTICS_DAYS_OF_WEEK.find((day) => day.value === lockedWeekday)?.full ?? "1/1"
+    : available == null
+      ? (isAllWeekdays(selectedDays) ? "All" : `${selectedDays.length}/7`)
+      : (enabledSelected.length === allEnabledDays.length && allEnabledDays.length > 0
+        ? "All"
+        : `${enabledSelected.length}/${allEnabledDays.length || 7}`);
 
   const presetActive = (days) => {
     const next = days.filter(dayEnabled);
@@ -221,7 +230,7 @@ export function AnalyticsDayOfWeekFilterField({
         ].map(({ label, days }) => {
           const next = days.filter(dayEnabled);
           const active = presetActive(days);
-          const disabled = next.length === 0;
+          const disabled = dateLocked || next.length === 0;
           return (
             <button
               key={label}
@@ -246,9 +255,14 @@ export function AnalyticsDayOfWeekFilterField({
         })}
         <button
           type="button"
-          onClick={() => onChange?.([])}
+          disabled={dateLocked}
+          onClick={() => !dateLocked && onChange?.([])}
           className={`text-[9px] flex-1 min-w-[4.5rem] py-1 rounded-md border font-bold transition-all ${
-            enabledSelected.length === 0
+            dateLocked
+              ? d
+                ? "border-slate-800 text-slate-600 cursor-not-allowed opacity-50"
+                : "border-slate-200 text-slate-300 cursor-not-allowed opacity-50"
+              : enabledSelected.length === 0
               ? "bg-blue-600 border-blue-500 text-white"
               : d
                 ? "border-slate-700 text-slate-400 hover:text-slate-200"
@@ -261,14 +275,22 @@ export function AnalyticsDayOfWeekFilterField({
       <div className="flex gap-1">
         {ANALYTICS_DAYS_OF_WEEK.map((day) => {
           const enabled = dayEnabled(day.value);
-          const active = enabled && selectedDays.includes(day.value);
+          const active = dateLocked
+            ? day.value === lockedWeekday
+            : enabled && selectedDays.includes(day.value);
           return (
             <button
               key={day.value}
               type="button"
-              title={enabled ? day.full : `${day.full} (no data)`}
+              title={
+                dateLocked && day.value !== lockedWeekday
+                  ? `${day.full} (select All dates to change day of week)`
+                  : enabled
+                    ? day.full
+                    : `${day.full} (no data)`
+              }
               disabled={!enabled}
-              onClick={() => enabled && onChange?.(toggleAnalyticsWeekday(selectedDays, day.value))}
+              onClick={() => !dateLocked && enabled && onChange?.(toggleAnalyticsWeekday(selectedDays, day.value))}
               className={`flex-1 h-7 rounded border text-[9px] font-bold transition-all ${
                 !enabled
                   ? d
@@ -451,12 +473,23 @@ export function AnalyticsDateAndDayFilters({
     () => availableWeekdaysFromDateKeys(availableDates),
     [availableDates],
   );
+  const lockedWeekday = useMemo(
+    () => weekdayForAnalyticsDateFilter(dateFilter),
+    [dateFilter],
+  );
 
   useEffect(() => {
-    if (!onDaysChange) return;
+    if (!onDaysChange || lockedWeekday != null) return;
     const next = pruneSelectedWeekdays(selectedDays, availableWeekdays);
     if (next !== selectedDays) onDaysChange(next);
-  }, [availableWeekdays, selectedDays, onDaysChange]);
+  }, [availableWeekdays, selectedDays, onDaysChange, lockedWeekday]);
+
+  useEffect(() => {
+    if (!onDaysChange || lockedWeekday == null) return;
+    const locked = [lockedWeekday];
+    const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
+    if (current.length !== 1 || current[0] !== lockedWeekday) onDaysChange(locked);
+  }, [lockedWeekday, selectedDays, onDaysChange]);
 
   return (
     <>
@@ -482,6 +515,7 @@ export function AnalyticsDateAndDayFilters({
         d={d}
         compact
         availableWeekdays={availableWeekdays}
+        lockedWeekday={lockedWeekday}
       />
     </>
   );
@@ -497,8 +531,8 @@ export function analyticsFilterActiveCount(
   const available = availableDates == null
     ? null
     : availableWeekdaysFromDateKeys(availableDates);
-  let daysFiltered = !isAllWeekdays(selectedDays);
-  if (available) {
+  let daysFiltered = !isAnalyticsDateFilterScoped(dateFilter) && !isAllWeekdays(selectedDays);
+  if (available && !isAnalyticsDateFilterScoped(dateFilter)) {
     const enabled = ALL_WEEKDAYS.filter((d) => available.has(d));
     const selected = [...new Set((selectedDays || []).filter((d) => available.has(d)))].sort((a, b) => a - b);
     const allEnabled = [...enabled].sort((a, b) => a - b);
