@@ -1106,7 +1106,7 @@ export function BtFlowLegsView({
   /** Pan anywhere except chrome / buttons / arrows — works in close view too. */
   const onCanvasPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select")) return;
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
     // Dragging an arrow uses its own pointer handlers.
     if (e.target?.closest?.(".pointer-events-auto")) return;
     e.preventDefault();
@@ -1134,6 +1134,16 @@ export function BtFlowLegsView({
     window.addEventListener("pointercancel", onUp);
   }, []);
 
+  /**
+   * Grid zoom markup strategy:
+   * - Zoom ONLY on the canvas root or descendants of [data-grid-zoom-surface]
+   *   (paper backdrop / intersection schematics).
+   * - Any overlay chrome (close-view controls, data summary, +/- zoom, Iterate
+   *   checkbox, rotate tools, action stacks, tooltips) MUST set data-no-pan so
+   *   wheel scroll does not zoom and pointer drag does not pan the camera.
+   * - Left sidebar + top toolbar live outside this canvas, so they never hit
+   *   this handler. Ctrl/Cmd+scroll is intentionally ignored (plain scroll only).
+   */
   const onCanvasWheel = useCallback((e) => {
     // Plain scroll only — Ctrl/Cmd+scroll must not zoom the grid.
     if (e.ctrlKey || e.metaKey) return;
@@ -1141,7 +1151,7 @@ export function BtFlowLegsView({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    // Side/top tool chrome keeps normal scroll (summary panels, buttons, etc.).
+    // Overlay chrome / interactive controls — never zoom.
     if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
 
     // Zoom only on the grid backdrop or intersection schematics — not overlay chrome.
