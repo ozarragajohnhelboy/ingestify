@@ -3,6 +3,7 @@ import {
   buildGapLeadBridgeValues,
   buildGapSpans,
   buildCoverageIssueRows,
+  buildMissingFileSpans,
   buildMissingIntervalKeys,
   buildTrailingGapMarkers,
   getLastTrailingGapLabel,
@@ -15,6 +16,7 @@ import {
   expandTimeSeriesToIntervalGrid,
   formatCoverageSlotTooltip,
   formatMcQualityRowLabel,
+  isMissingFileGapPoint,
   mcFhwaClassFromRow,
   mcFhwaClassFromToken,
   normalizeMcAnalyticsRows,
@@ -397,6 +399,44 @@ describe("computeMcDailyStatistics", () => {
     });
     expect(day.peaks.amPeak.vol).toBeGreaterThan(0);
     expect(day.peaks.pmPeriod).toBeNull();
+  });
+
+  it("excludes present slots from missing-file indicators and counts", () => {
+    const rows = [
+      { interval_start: "2025-10-04T05:00:00.000Z", count_value: 42, movement: "NT" },
+    ];
+    const stats = computeMcDailyStatistics(rows, {
+      intervalMinutes: 15,
+      kind: "volume",
+      missingFileKeys: new Set([
+        "2025-10-04T05:00:00.000Z",
+        "2025-10-04T05:15:00.000Z",
+      ]),
+    });
+    const day = stats[0];
+    expect(day.intervals[20].missingFile).toBe(false);
+    expect(day.intervals[20].total).toBe(42);
+    expect(day.intervals[21].missingFile).toBe(true);
+    expect(day.missingCount).toBe(1);
+    expect(buildMissingFileSpans(day.intervals)).toEqual([
+      { x1: day.intervals[21].label, x2: day.intervals[21].label },
+    ]);
+  });
+});
+
+describe("missing-file gap spans", () => {
+  it("re-exports overlap-safe span builders from analyticsGapSpans", () => {
+    const data = [
+      { label: "4:30 AM", total: 18, missingFile: false },
+      { label: "4:45 AM", total: 0, missingFile: true },
+      { label: "5:00 AM", total: 0, missingFile: true },
+      { label: "5:15 AM", total: 12, missingFile: false },
+    ];
+    expect(buildMissingFileSpans(data)).toEqual([
+      { x1: "4:45 AM", x2: "5:00 AM" },
+    ]);
+    expect(isMissingFileGapPoint({ missingFile: true, total: 42 })).toBe(false);
+    expect(isMissingFileGapPoint({ missingFile: true, count: 0 })).toBe(true);
   });
 });
 

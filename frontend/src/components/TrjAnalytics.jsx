@@ -32,12 +32,17 @@ import {
   availableDatesFromRows,
   ALL_WEEKDAYS,
   computeSpeedPercentilesFromRows,
+  DEFAULT_SPEED_PERCENTILE_RANK,
+  formatPercentileCardLabel,
   formatSpeedStat,
   isAllWeekdays,
+  SPEED_PERCENTILE_PRESETS,
+  speedPercentileSelectValue,
   weekdayFromIso,
 } from "../lib/analyticsDateFilter.js";
 import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
 import {
+  buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
   dailyPeakBlocksForMode,
   dailyPeakLegendItems,
@@ -45,6 +50,20 @@ import {
   formatPeakHourRangeFromSlots,
   peakWindowSlots,
 } from "../lib/dailyPeakBlocks.js";
+import { buildMissingFileSpans } from "../lib/analyticsGapSpans.js";
+import {
+  capVerticalChartHeight,
+  downsampleChartSeries,
+  filterAnalyticsRows,
+  isTrjLargeUpload,
+  MAX_CHART_RENDER_POINTS,
+} from "../lib/analyticsPerformance.js";
+import { paginateDailyStatistics } from "../lib/analyticsDailyStatsPagination.js";
+import {
+  splitFhwaClassHeatmapLabel,
+  splitStackedHeatmapColumnLabel,
+} from "../lib/analyticsHeatmapLabels.js";
+import DailyStatsPaginationControls from "./analytics/DailyStatsPaginationControls.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
 
 const FHWA_NAMES = [
@@ -578,10 +597,10 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const hCell = hover && hRow && hCol ? gridGetCell(hover.r, hover.c) : null;
 
   const scrollerOverflow = fillHeight
-    ? "min-h-0 flex-1 overflow-x-auto overflow-y-auto"
+    ? "w-full min-w-0 min-h-0 flex-1 overflow-x-auto overflow-y-auto"
     : isVertical
-      ? `w-full overflow-x-auto overflow-y-auto ${verticalMaxHeightClass}`
-      : `overflow-x-auto ${scrollClass || ""}`;
+      ? `w-full min-w-0 overflow-x-auto overflow-y-auto ${verticalMaxHeightClass}`
+      : `w-full min-w-0 overflow-x-auto ${scrollClass || ""}`;
 
   const stretchCols = Boolean(fillWidth);
   const cellBoxClass = stretchCols
@@ -598,7 +617,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
     : `${rowLabelWidthClass} text-[11px] font-semibold text-right pr-1 whitespace-nowrap`;
 
   return (
-    <div className={`${card} p-3 sm:p-4 ${fillHeight ? "h-full min-h-0 flex flex-col" : ""}`}>
+    <div className={`${card} p-3 sm:p-4 min-w-0 ${fillHeight ? "h-full min-h-0 flex flex-col" : ""}`}>
       <div className="flex items-center justify-between gap-3 mb-2 flex-wrap shrink-0">
         <p className={`${secTitle} mb-0`}>{title}</p>
         <div className="flex items-center gap-3 min-w-0">
@@ -1076,28 +1095,6 @@ function fmtBucketLabel(ts, minutes, includeDate = false) {
   return fmtIntervalLabel(ts, includeDate);
 }
 
-/**
- * Contiguous missing-file spans → {x1,x2} label pairs for gray ReferenceArea
- * bands. `missingKey` selects which field flags a gap (default `missingFile`),
- * `labelKey` which field supplies the x-axis category value (default `label`).
- */
-function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
-  const spans = [];
-  let start = null;
-  for (let i = 0; i < data.length; i++) {
-    const miss = Boolean(data[i][missingKey]);
-    if (miss && start === null) start = i;
-    if (!miss && start !== null) {
-      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
-      start = null;
-    }
-  }
-  if (start !== null) {
-    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
-  }
-  return spans;
-}
-
 function median(values) {
   const nums = values.filter((value) => Number.isFinite(value));
   if (!nums.length) return 0;
@@ -1315,19 +1312,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [overviewLayout, setOverviewLayout] = useState("vertical");
   const [timeInterval, setTimeInterval] = useState("15m");
-  // Adjustable speed percentile card (0–100); empty clears the value display.
-  const [speedPercentileRank, setSpeedPercentileRank] = useState("85");
+  // Adjustable speed percentile card: presets (15/50/85/95) or custom 0–100.
+  const [speedPercentileRank, setSpeedPercentileRank] = useState(String(DEFAULT_SPEED_PERCENTILE_RANK));
+  const [speedPercentileCustom, setSpeedPercentileCustom] = useState(false);
   const bumpSpeedPercentile = (delta) => {
     const current = speedPercentileRank === "" ? 0 : Number(speedPercentileRank);
     const base = Number.isFinite(current) ? current : 0;
+    setSpeedPercentileCustom(true);
     setSpeedPercentileRank(String(Math.max(0, Math.min(100, base + delta))));
   };
+  const percentileSelectValue = speedPercentileSelectValue(speedPercentileRank, speedPercentileCustom);
   // Issue Breakdown rows with details expand into a File-Results-style drop-down.
   const [expandedIssues, setExpandedIssues] = useState(() => new Set());
   // Statistics-per-Day cross-highlight: hovering a period/peak block in the
   // table lights up its slot range on that day's bar chart (and vice-versa).
   // { dayKey, start, end, source: "table" | "chart" }
   const [statHover, setStatHover] = useState(null);
+  const [dailyStatsPage, setDailyStatsPage] = useState(0);
   const [peakMode, setPeakMode] = useState("tmc");
   useEffect(() => {
     setStatHover(null);
@@ -1372,6 +1373,28 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Linked hover + horizontal scroll for each pair of identical heatmaps
   // (count grid + its percentage twin).
   const classHeatmapSync = useSyncedHeatmapGroup();
+
+  const trjSourceFileCount = useMemo(() => {
+    if (Number(validationResult?.files_checked) > 0) {
+      return Number(validationResult.files_checked);
+    }
+    const largeEntry = analyticsRows.find((file) => file.largeUpload && file.fileCount);
+    if (largeEntry?.fileCount) return largeEntry.fileCount;
+    const results = validationResult?.results;
+    if (Array.isArray(results) && results.length) {
+      return results.filter((row) => Array.isArray(row.rows) && row.rows.length > 0).length;
+    }
+    return analyticsRows.filter(
+      (file) => !String(file.id).startsWith("trj-all-") && !String(file.id).startsWith("trj-day-"),
+    ).length;
+  }, [validationResult, analyticsRows]);
+  const trjLargeUpload = isTrjLargeUpload(trjSourceFileCount);
+
+  const volumeAnalyticsActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "volume");
+  const classHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "class");
+  const speedHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "speed");
+  const detailsAnalyticsActive = !trjLargeUpload || chartTab === "details";
+  const qualityAnalyticsActive = !trjLargeUpload || chartTab === "quality";
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -1580,45 +1603,35 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   // Same check across the whole run (every file): the Export covers the entire
   // run regardless of the selected file, so its bike option keys off this.
-  const runHasBikes = useMemo(
-    () => analyticsRows.some((f) => (f.rows || []).some(trjRowIsBike)),
-    [analyticsRows],
+  const runHasBikes = useMemo(() => {
+    if (trjLargeUpload) return combinedTrjRows.some(trjRowIsBike);
+    return analyticsRows.some((f) => (f.rows || []).some(trjRowIsBike));
+  }, [trjLargeUpload, combinedTrjRows, analyticsRows]);
+
+  const rowFilterOptions = useMemo(
+    () => ({
+      includeBikes,
+      movement,
+      lane,
+      classType,
+      direction,
+      dateFilter,
+      selectedDays,
+      isAllWeekdays,
+      weekdayFromIso,
+      rowIsBike: trjRowIsBike,
+    }),
+    [includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
   );
 
   const rows = useMemo(
-    () =>
-      zoneFilteredRows.filter((r) => {
-        if (!includeBikes && trjRowIsBike(r)) return false;
-        if (movement !== "all" && r.movement !== movement) return false;
-        if (lane !== "all" && String(r.lane) !== lane) return false;
-        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
-        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
-        if (dateFilter !== "all" && String(r.interval_start).slice(0, 10) !== dateFilter) return false;
-        if (!isAllWeekdays(selectedDays)) {
-          const dow = weekdayFromIso(r.interval_start);
-          if (dow == null || !selectedDays.includes(dow)) return false;
-        }
-        return true;
-      }),
-    [zoneFilteredRows, includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
+    () => filterAnalyticsRows(zoneFilteredRows, rowFilterOptions),
+    [zoneFilteredRows, rowFilterOptions],
   );
 
   const dailyStatsRows = useMemo(
-    () =>
-      combinedZoneFilteredRows.filter((r) => {
-        if (!includeBikes && trjRowIsBike(r)) return false;
-        if (movement !== "all" && r.movement !== movement) return false;
-        if (lane !== "all" && String(r.lane) !== lane) return false;
-        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
-        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
-        if (dateFilter !== "all" && String(r.interval_start).slice(0, 10) !== dateFilter) return false;
-        if (!isAllWeekdays(selectedDays)) {
-          const dow = weekdayFromIso(r.interval_start);
-          if (dow == null || !selectedDays.includes(dow)) return false;
-        }
-        return true;
-      }),
-    [combinedZoneFilteredRows, includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
+    () => filterAnalyticsRows(combinedZoneFilteredRows, rowFilterOptions),
+    [combinedZoneFilteredRows, rowFilterOptions],
   );
 
   const availableDates = useMemo(
@@ -1752,6 +1765,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   // ── Time Series ────────────────────────────────────────────────────
   const timeData = useMemo(() => {
+    if (!qualityAnalyticsActive) return [];
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -1805,7 +1819,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       hourNum: h,
       count,
     }));
-  }, [rows, kind, timeMode, missingFileKeys, intervalMinutes]);
+  }, [qualityAnalyticsActive, rows, kind, timeMode, missingFileKeys, intervalMinutes]);
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
@@ -1855,20 +1869,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // the other filters (lane/class/traffic-dir) but ignores `movement`; the
   // selected direction stays bold while the others fade.
   const rowsNoMovement = useMemo(
-    () =>
-      zoneFilteredRows.filter((r) => {
-        if (!includeBikes && trjRowIsBike(r)) return false;
-        if (lane !== "all" && String(r.lane) !== lane) return false;
-        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
-        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
-        if (dateFilter !== "all" && String(r.interval_start).slice(0, 10) !== dateFilter) return false;
-        if (!isAllWeekdays(selectedDays)) {
-          const dow = weekdayFromIso(r.interval_start);
-          if (dow == null || !selectedDays.includes(dow)) return false;
-        }
-        return true;
-      }),
-    [zoneFilteredRows, includeBikes, lane, classType, direction, dateFilter, selectedDays],
+    () => filterAnalyticsRows(zoneFilteredRows, { ...rowFilterOptions, movement: "all" }),
+    [zoneFilteredRows, rowFilterOptions],
   );
 
   const movementDistribution = useMemo(() => {
@@ -2124,34 +2126,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     );
   };
 
-  const classTimeData = useMemo(() => {
-    const byTs = new Map();
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      const ts = bucketTsToInterval(r.interval_start, intervalMinutes) || r.interval_start;
-      if (!byTs.has(ts)) byTs.set(ts, { ts });
-      const item = byTs.get(ts);
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key) continue;
-        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
-      }
-    }
-    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
-    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
-    const includeDate = firstDay !== lastDay || intervalMinutes >= 1440;
-    const labeled = sorted.map((item) => ({
-      ...item,
-      label: intervalMinutes >= 1440 ? fmtIntervalDate(item.ts, includeDate) : fmtIntervalLabel(item.ts, includeDate),
-    }));
-    return insertMissingFileMarkers(labeled, bucketMissingFileKeys(missingFileKeys, intervalMinutes), includeDate);
-  }, [rows, missingFileKeys, includeBikes, intervalMinutes]);
-
   // Volume series for the Volume Over Time chart: a `count` total (the whole
   // volume, like before) plus one key per movement (NT/NU/ST/SU…) so each
-  // direction can be drawn as its own line. Mirrors classTimeData.
+  // direction can be drawn as its own line.
   const directionTimeData = useMemo(() => {
+    if (!volumeAnalyticsActive) return [];
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -2170,9 +2149,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       label: intervalMinutes >= 1440 ? fmtIntervalDate(item.ts, includeDate) : fmtIntervalLabel(item.ts, includeDate),
     }));
     return insertMissingFileMarkers(labeled, bucketMissingFileKeys(missingFileKeys, intervalMinutes), includeDate);
-  }, [rows, missingFileKeys, intervalMinutes]);
+  }, [volumeAnalyticsActive, rows, missingFileKeys, intervalMinutes]);
 
   const classHeatmap = useMemo(() => {
+    if (!classHeatmapActive) return { rows: [], columns: [], max: 0 };
     const minutes = intervalMinutes;
     const byBucket = new Map();
     for (const r of rows) {
@@ -2222,11 +2202,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }));
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
+  }, [classHeatmapActive, rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
 
   // Column-normalized class share (%): each cell is the class's share of that
   // interval bucket.
   const classShareHeatmap = useMemo(() => {
+    if (!classHeatmapActive) return { columns: [], rows: [], colTotals: [], hasMissing: false };
     const minutes = intervalMinutes;
     const byBucket = new Map();
     for (const r of rows) {
@@ -2282,12 +2263,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       }),
     }));
     return { columns, rows: heatRows, colTotals, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
+  }, [classHeatmapActive, rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
 
   // Speed-distribution grid (ALG report style): rows are time intervals, columns
   // are speed bins (5-15 … 95+) plus a Total, and each cell is the vehicle count
   // whose recorded speed falls in that bin during that interval.
   const speedDistHeatmap = useMemo(() => {
+    if (!speedHeatmapActive) return { columns: [], rows: [], max: 0, hasMissing: false };
     const minutes = intervalMinutes;
     const byBucket = new Map(); // bucket ts -> counts[] per bin
     for (const r of rows) {
@@ -2337,7 +2319,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const max = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.counts)), 1);
     const maxPct = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.pcts)), 1);
     return { rows: heatRows, max, maxPct, hasMissing: timeRows.some((c) => c.missing) };
-  }, [rows, missingFileKeys, intervalMinutes]);
+  }, [speedHeatmapActive, rows, missingFileKeys, intervalMinutes]);
 
   // Speed Distribution line chart (x = speed bin, y = volume): one "All" series
   // summing every vehicle into its speed bin, plus one series per FHWA class so
@@ -2570,6 +2552,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Three periods (AM / Noon / PM) plus one clock-aligned peak hour in each.
   // PHF is computed for peak blocks only.
   const dailyStatistics = useMemo(() => {
+    if (!detailsAnalyticsActive) return [];
     const blockDefs = dailyPeakBlocksForMode(peakMode);
     const BOUND_OF = { N: "NB", S: "SB", E: "EB", W: "WB" };
     const ALL_BOUNDS = ["NB", "SB", "EB", "WB"];
@@ -2616,7 +2599,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const day = days.get(dayKey);
       if (!day) continue;
       const slot = dt.getUTCHours() * 4 + Math.floor(dt.getUTCMinutes() / 15);
-      if (slot >= 0 && slot <= 95) day.missing[slot] = true;
+      if (slot >= 0 && slot <= 95 && !day.present[slot]) day.missing[slot] = true;
     }
 
     return [...days.entries()]
@@ -2664,17 +2647,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             label: day.labels[s] || fmtClock(s * slotMinutes),
             total: day.slots.TOTAL[s],
             wins: dailyPeakWinsForSlot(s, blocks, windowSlots),
-            missingFile: day.missing[s],
+            missingFile: day.missing[s] && !day.present[s],
           });
         }
-        const peakOf = (blk) => {
-          const t = blk.cols.TOTAL;
-          if (t?.volume == null || t.volume <= 0) return null;
-          return { hour: blk.note, vol: t.volume };
-        };
-        const peaks = Object.fromEntries(
-          blockDefs.filter((b) => b.kind === "peak").map((b) => [b.key, peakOf(byKey[b.key])]),
-        );
+        const peaks = buildDailyPeakLegendPeaks(blocks, blockDefs);
 
         const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
         const [y, mo, dd] = dayKey.split("-").map(Number);
@@ -2683,7 +2659,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           weekday: "short", month: "short", day: "numeric", year: "numeric",
         });
         const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
-        const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+        const missingCount = day.missing.reduce((a, v, s) => a + (v && !day.present[s] ? 1 : 0), 0);
         return {
           dayKey,
           label,
@@ -2697,7 +2673,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           windowSlots,
         };
       });
-  }, [dailyStatsRows, kind, missingFileKeys, peakMode]);
+  }, [detailsAnalyticsActive, dailyStatsRows, kind, missingFileKeys, peakMode]);
+
+  const dailyStatsPagination = useMemo(
+    () => paginateDailyStatistics(dailyStatistics, { dateFilter, page: dailyStatsPage }),
+    [dailyStatistics, dateFilter, dailyStatsPage],
+  );
+
+  useEffect(() => {
+    setDailyStatsPage(0);
+    setStatHover(null);
+  }, [dateFilter, dailyStatistics]);
+
+  useEffect(() => {
+    if (dailyStatsPage !== dailyStatsPagination.page) setDailyStatsPage(dailyStatsPagination.page);
+  }, [dailyStatsPagination.page, dailyStatsPage]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -2752,6 +2742,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   // ── Interval Coverage Timeline (Data Quality) ──────────────────────
   const coverageTimeline = useMemo(() => {
+    if (!qualityAnalyticsActive) return null;
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -2806,7 +2797,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       missing,
       coverage: tracked ? Math.round((present / tracked) * 100) : 0,
     };
-  }, [rows, missingFileKeys]);
+  }, [qualityAnalyticsActive, rows, missingFileKeys]);
 
   // ── Data Quality Analysis ──────────────────────────────────────────
   const dataQuality = useMemo(() => {
@@ -3140,6 +3131,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     if (endIndex < startIndex) endIndex = startIndex;
     return { startIndex, endIndex };
   }, [volumeChart.data, volumeStartTs, volumeEndTs]);
+
+  const volumeChartRenderData = useMemo(() => {
+    const slice = volumeChart.data.slice(
+      volumeBrushRange.startIndex,
+      volumeBrushRange.endIndex + 1,
+    );
+    return trjLargeUpload
+      ? downsampleChartSeries(slice, MAX_CHART_RENDER_POINTS)
+      : slice;
+  }, [volumeChart.data, volumeBrushRange, trjLargeUpload]);
+
+  const volumeChartRenderSpans = useMemo(
+    () => buildMissingFileSpans(volumeChartRenderData),
+    [volumeChartRenderData],
+  );
 
   // Keep the Start/End dropdowns in sync when the user drags the Brush handles.
   // Snapping to "" at the extremes restores the "Earliest"/"Latest" labels.
@@ -4072,11 +4078,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               d={d}
             />
             <StatCard
-              label={
-                speedPercentileRank === ""
-                  ? "Percentile"
-                  : `${speedPercentileRank}th Percentile`
-              }
+              label={formatPercentileCardLabel(speedPercentileRank)}
               value={
                 speedPercentileRank === ""
                   ? ""
@@ -4084,56 +4086,86 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               }
               d={d}
               labelAside={(
-                <div className={`inline-flex items-center gap-0.5 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`} title="Choose percentile 0–100">
-                  <span className="sr-only">Percentile rank</span>
-                  <button
-                    type="button"
-                    aria-label="Decrease percentile"
-                    disabled={speedPercentileRank === "" || Number(speedPercentileRank) <= 0}
-                    onClick={() => bumpSpeedPercentile(-1)}
-                    className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
-                      d
-                        ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    −
-                  </button>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={3}
-                    value={speedPercentileRank}
+                <div className={`inline-flex items-center gap-0.5 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`} title="Choose a common percentile or enter a custom 0–100 value">
+                  <label className="sr-only" htmlFor="trj-speed-percentile-preset">Speed percentile</label>
+                  <select
+                    id="trj-speed-percentile-preset"
+                    aria-label="Speed percentile preset"
+                    value={percentileSelectValue}
                     onChange={(e) => {
-                      const raw = e.target.value.replace(/\D/g, "");
-                      if (raw === "") {
-                        setSpeedPercentileRank("");
+                      const next = e.target.value;
+                      if (next === "custom") {
+                        setSpeedPercentileCustom(true);
                         return;
                       }
-                      const n = Number(raw);
-                      if (!Number.isFinite(n) || n > 100) return;
-                      setSpeedPercentileRank(String(n));
+                      setSpeedPercentileCustom(false);
+                      setSpeedPercentileRank(next);
                     }}
-                    className={`w-10 rounded-md border px-1 py-0.5 text-center text-[11px] font-bold tabular-nums outline-none ${
+                    className={`h-6 max-w-[5.5rem] rounded-md border px-1 text-[11px] font-bold outline-none ${
                       d
                         ? "bg-slate-900/60 border-slate-600 text-slate-100"
                         : "bg-white border-slate-300 text-slate-800"
                     }`}
-                  />
-                  <button
-                    type="button"
-                    aria-label="Increase percentile"
-                    disabled={Number(speedPercentileRank) >= 100}
-                    onClick={() => bumpSpeedPercentile(1)}
-                    className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
-                      d
-                        ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
                   >
-                    +
-                  </button>
+                    {SPEED_PERCENTILE_PRESETS.map((n) => (
+                      <option key={n} value={String(n)}>{n}th</option>
+                    ))}
+                    <option value="custom">Custom</option>
+                  </select>
+                  {percentileSelectValue === "custom" ? (
+                    <>
+                      <span className="sr-only">Custom percentile rank</span>
+                      <button
+                        type="button"
+                        aria-label="Decrease percentile"
+                        disabled={speedPercentileRank === "" || Number(speedPercentileRank) <= 0}
+                        onClick={() => bumpSpeedPercentile(-1)}
+                        className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
+                          d
+                            ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
+                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        −
+                      </button>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={3}
+                        value={speedPercentileRank}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, "");
+                          setSpeedPercentileCustom(true);
+                          if (raw === "") {
+                            setSpeedPercentileRank("");
+                            return;
+                          }
+                          const n = Number(raw);
+                          if (!Number.isFinite(n) || n > 100) return;
+                          setSpeedPercentileRank(String(n));
+                        }}
+                        className={`w-10 rounded-md border px-1 py-0.5 text-center text-[11px] font-bold tabular-nums outline-none ${
+                          d
+                            ? "bg-slate-900/60 border-slate-600 text-slate-100"
+                            : "bg-white border-slate-300 text-slate-800"
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase percentile"
+                        disabled={Number(speedPercentileRank) >= 100}
+                        onClick={() => bumpSpeedPercentile(1)}
+                        className={`flex h-5 w-5 items-center justify-center rounded border text-[12px] font-bold leading-none disabled:opacity-40 ${
+                          d
+                            ? "border-slate-600 bg-slate-900/60 text-slate-200 hover:bg-slate-800"
+                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        +
+                      </button>
+                    </>
+                  ) : null}
                 </div>
               )}
             />
@@ -4220,11 +4252,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {renderDirectionVisibilityControls()}
                 {(() => {
                   const volumeVertical = overviewLayout === "vertical";
-                  const volumePoints = volumeChart.data?.length || 0;
+                  const volumePoints = volumeChartRenderData.length || 0;
                   // Keep 15m / 1h / custom intervals at the same time density (~24px per hour).
                   const volumeRowPx = Math.max(6, Math.min(28, (24 * intervalMinutes) / 60));
                   const volumeHeight = volumeVertical
-                    ? Math.max(420, Math.round(volumePoints * volumeRowPx))
+                    ? (trjLargeUpload
+                      ? capVerticalChartHeight(volumePoints, volumeRowPx)
+                      : Math.max(420, Math.round(volumePoints * volumeRowPx)))
                     : 270;
                   const volumeTickInterval = volumeVertical
                     ? Math.max(0, Math.round(120 / Math.max(intervalMinutes, 1)) - 1)
@@ -4258,7 +4292,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <ResponsiveContainer key={volumeVertical ? "vol-vertical" : "vol-horizontal"} width="100%" height={volumeHeight}>
                   <ComposedChart
                     layout={volumeVertical ? "vertical" : "horizontal"}
-                    data={volumeChart.data}
+                    data={volumeChartRenderData}
                     margin={volumeVertical
                       ? { top: 8, right: 12, bottom: 8, left: 0 }
                       : { top: 4, right: 12, bottom: 72, left: -10 }}
@@ -4270,7 +4304,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                    {volumeChartSpans.map((span, i) => (
+                    {volumeChartRenderSpans.map((span, i) => (
                       <ReferenceArea
                         key={`missing-file-${i}`}
                         {...(volumeVertical
@@ -4448,9 +4482,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 layout="horizontal"
-                fillWidth={overviewLayout === "vertical"}
+                fillWidth={false}
                 fillHeight={overviewLayout === "vertical"}
                 stickyHeader={overviewLayout === "vertical"}
+                scrollClass={overviewLayout === "vertical" ? "max-h-[min(720px,75vh)] overflow-y-auto" : undefined}
                 title="Traffic Pattern — Hour × Day of Week"
                 rowLabelWidthClass={overviewLayout === "vertical" ? "w-20" : (timeMode === "raw" ? "w-16" : "w-9")}
                 cellWidthClass="w-8"
@@ -4459,16 +4494,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 rowIntrinsicHeight={28}
                 legendPadClass={overviewLayout === "vertical" ? "pl-20" : (timeMode === "raw" ? "pl-16" : "pl-9")}
                 headerWrapClass={overviewLayout === "vertical"
-                  ? "h-11 flex flex-col items-center justify-end leading-tight text-[10px] font-semibold whitespace-nowrap"
-                  : (timeMode === "raw" ? "w-8 h-14 relative text-[10px] font-semibold" : "w-8 text-center text-[11px] font-semibold")}
+                  ? "w-8 shrink-0 h-11 flex flex-col items-center justify-end leading-tight text-[10px] font-semibold whitespace-nowrap"
+                  : (timeMode === "raw" ? "w-8 shrink-0 h-14 relative text-[10px] font-semibold" : "w-8 shrink-0 text-center text-[11px] font-semibold")}
                 renderHeaderLabel={(col) => {
                   if (overviewLayout === "vertical") {
-                    const parts = String(col.label || "").split(/\s+/).filter(Boolean);
-                    if (parts.length >= 2) {
+                    const stacked = splitStackedHeatmapColumnLabel(col.label);
+                    if (stacked) {
                       return (
                         <>
-                          <span>{parts[0]}</span>
-                          <span className="font-medium opacity-85">{parts.slice(1).join(" ")}</span>
+                          <span>{stacked.primary}</span>
+                          <span className="font-medium opacity-85">{stacked.secondary}</span>
                         </>
                       );
                     }
@@ -4518,11 +4553,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       : "w-8 h-14 relative text-[9px] font-semibold"}
                     renderHeaderLabel={(col) => {
                       if (overviewLayout === "vertical") {
-                        const num = parseInt(String(col.label || "").replace(/^FHWA/i, ""), 10);
-                        return Number.isFinite(num) ? (
+                        const fhwa = splitFhwaClassHeatmapLabel(col.label);
+                        return fhwa ? (
                           <>
-                            <span>FHWA</span>
-                            <span className="font-medium opacity-85">{num}</span>
+                            <span>{fhwa.prefix}</span>
+                            <span className="font-medium opacity-85">{fhwa.number}</span>
                           </>
                         ) : col.label;
                       }
@@ -4559,11 +4594,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       : "w-8 h-14 relative text-[9px] font-semibold"}
                     renderHeaderLabel={(col) => {
                       if (overviewLayout === "vertical") {
-                        const num = parseInt(String(col.label || "").replace(/^FHWA/i, ""), 10);
-                        return Number.isFinite(num) ? (
+                        const fhwa = splitFhwaClassHeatmapLabel(col.label);
+                        return fhwa ? (
                           <>
-                            <span>FHWA</span>
-                            <span className="font-medium opacity-85">{num}</span>
+                            <span>{fhwa.prefix}</span>
+                            <span className="font-medium opacity-85">{fhwa.number}</span>
                           </>
                         ) : col.label;
                       }
@@ -5201,14 +5236,28 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {/* ── Statistics per Day ──────────────────────────────── */}
               {dailyStatistics.length > 0 && (() => {
-                const visibleDays = dateFilter !== "all"
-                  ? dailyStatistics.filter((day) => day.dayKey === dateFilter)
-                  : dailyStatistics;
+                const {
+                  visibleDays,
+                  showPagination,
+                  page,
+                  totalPages,
+                  rangeLabel,
+                } = dailyStatsPagination;
                 return (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <p className={`${secTitle} mb-0`}>Statistics per Day</p>
-                    <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <DailyStatsPaginationControls
+                        d={d}
+                        showPagination={showPagination}
+                        page={page}
+                        totalPages={totalPages}
+                        rangeLabel={rangeLabel}
+                        onPageChange={setDailyStatsPage}
+                      />
+                      <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
+                    </div>
                   </div>
                   {visibleDays.map((day) => {
                     const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
