@@ -21,6 +21,7 @@ import {
   parseIntervalMinutes,
   sanitizeCustomIntervalInput,
 } from "../../lib/analyticsIntervalFilter.js";
+import ScrollableAnalyticsSelect from "./ScrollableAnalyticsSelect.jsx";
 
 export function AnalyticsFilterSection({ d, title, badge, children, compact = false }) {
   if (compact) {
@@ -446,6 +447,14 @@ export function AnalyticsDateAndDayFilters({
   timeInterval = null,
   onTimeIntervalChange,
   minIntervalMinutes = 15,
+  dateRangeFromOptions = null,
+  dateRangeToOptions = null,
+  dateRangeStartIndex = 0,
+  dateRangeEndIndex = 0,
+  onDateRangeFromChange = null,
+  onDateRangeToChange = null,
+  onDateRangeReset = null,
+  dateRangeActive = false,
 }) {
   const availableWeekdays = useMemo(
     () => availableWeekdaysFromDateKeys(availableDates),
@@ -476,6 +485,21 @@ export function AnalyticsDateAndDayFilters({
         d={d}
         compact
       />
+      {onDateRangeFromChange && onDateRangeToChange ? (
+        <AnalyticsDateRangeFilterFields
+          d={d}
+          compact
+          dateFilter={dateFilter}
+          fromOptions={dateRangeFromOptions ?? []}
+          toOptions={dateRangeToOptions ?? []}
+          startIndex={dateRangeStartIndex}
+          endIndex={dateRangeEndIndex}
+          onFromChange={onDateRangeFromChange}
+          onToChange={onDateRangeToChange}
+          onReset={onDateRangeReset}
+          rangeActive={dateRangeActive}
+        />
+      ) : null}
       <AnalyticsDayOfWeekFilterField
         selectedDays={selectedDays}
         onChange={onDaysChange}
@@ -487,12 +511,69 @@ export function AnalyticsDateAndDayFilters({
   );
 }
 
+/** Start/End date range — shared across TRJ analytics when Date is set to All. */
+export function AnalyticsDateRangeFilterFields({
+  d,
+  compact = false,
+  dateFilter = "all",
+  fromOptions = [],
+  toOptions = [],
+  startIndex = 0,
+  endIndex = 0,
+  onFromChange,
+  onToChange,
+  onReset,
+  rangeActive = false,
+}) {
+  if (dateFilter !== "all") return null;
+  if (!fromOptions.length || fromOptions.length + toOptions.length <= 1) return null;
+
+  return (
+    <AnalyticsFilterSection d={d} title="Date range" compact={compact}>
+      <div className="flex flex-wrap items-end gap-2">
+        <ScrollableAnalyticsSelect
+          label="Start"
+          value={startIndex}
+          options={fromOptions}
+          onChange={onFromChange}
+          d={d}
+          maxVisible={12}
+          className="w-full min-w-[9.5rem] flex-1"
+        />
+        <ScrollableAnalyticsSelect
+          label="End"
+          value={endIndex}
+          options={toOptions}
+          onChange={onToChange}
+          d={d}
+          maxVisible={12}
+          className="w-full min-w-[9.5rem] flex-1"
+        />
+        {rangeActive && onReset ? (
+          <button
+            type="button"
+            onClick={onReset}
+            className={`text-[10px] px-2 py-1.5 rounded-lg border font-medium ${
+              d
+                ? "border-slate-600 text-slate-300 hover:bg-slate-800/60"
+                : "border-slate-300 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            Full range
+          </button>
+        ) : null}
+      </div>
+    </AnalyticsFilterSection>
+  );
+}
+
 export function analyticsFilterActiveCount(
   dateFilter,
   selectedDays,
   availableDates = null,
   timeInterval = null,
   minIntervalMinutes = 15,
+  dateRangeActive = false,
 ) {
   const available = availableDates == null
     ? null
@@ -510,5 +591,9 @@ export function analyticsFilterActiveCount(
     dateFilter !== "all",
     daysFiltered,
     intervalFilterActive(timeInterval, minIntervalMinutes),
+    dateRangeActive,
   ].filter(Boolean).length;
 }
+
+/** @deprecated Use AnalyticsDateRangeFilterFields */
+export const AnalyticsTimeRangeFilterFields = AnalyticsDateRangeFilterFields;

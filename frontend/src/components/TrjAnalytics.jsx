@@ -52,12 +52,17 @@ import {
 } from "../lib/dailyPeakBlocks.js";
 import { buildMissingFileSpans } from "../lib/analyticsGapSpans.js";
 import {
-  capVerticalChartHeight,
-  downsampleChartSeries,
   filterAnalyticsRows,
   isTrjLargeUpload,
-  MAX_CHART_RENDER_POINTS,
+  volumeChartScrollLayout,
 } from "../lib/analyticsPerformance.js";
+import {
+  buildTrjDateRangeOptions,
+  trjDateFromOptions,
+  trjDateRangeAfterFromChange,
+  trjDateRangeAfterToChange,
+  trjDateToOptions,
+} from "../lib/trjVolumeTimeRange.js";
 import { paginateDailyStatistics } from "../lib/analyticsDailyStatsPagination.js";
 import {
   splitFhwaClassHeatmapLabel,
@@ -1355,11 +1360,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
   const [visibleDirections, setVisibleDirections] = useState(() => new Set());
-  // Date-range filter for the Volume Over Time chart. Each holds a 15-min
-  // interval timestamp (ts) chosen from the dropdowns; "" means unbounded, so
-  // the chart spans the full series by default.
-  const [volumeStartTs, setVolumeStartTs] = useState("");
-  const [volumeEndTs, setVolumeEndTs] = useState("");
+  // Shared Start/End date filter for all TRJ analytics charts (when Date = All).
+  const [analyticsRangeStartDate, setAnalyticsRangeStartDate] = useState("");
+  const [analyticsRangeEndDate, setAnalyticsRangeEndDate] = useState("");
   // Volume Over Time animation gate. The left-to-right reveal should play once
   // when the data loads or the interval filter changes, but NOT replay on every
   // brush tick or orientation switch. Sudden rise/drop overlays wait until that
@@ -1616,12 +1619,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       classType,
       direction,
       dateFilter,
+      startDate: analyticsRangeStartDate,
+      endDate: analyticsRangeEndDate,
       selectedDays,
       isAllWeekdays,
       weekdayFromIso,
       rowIsBike: trjRowIsBike,
     }),
-    [includeBikes, movement, lane, classType, direction, dateFilter, selectedDays],
+    [includeBikes, movement, lane, classType, direction, dateFilter, analyticsRangeStartDate, analyticsRangeEndDate, selectedDays],
   );
 
   const rows = useMemo(
@@ -1648,14 +1653,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     setDateFilter("all");
     setSelectedDays(ALL_WEEKDAYS);
     setTimeInterval("15m");
-    setVolumeStartTs("");
-    setVolumeEndTs("");
+    setAnalyticsRangeStartDate("");
+    setAnalyticsRangeEndDate("");
   }, [fileId, zoneFilter]);
 
   useEffect(() => {
-    setVolumeStartTs("");
-    setVolumeEndTs("");
-  }, [timeInterval]);
+    if (dateFilter !== "all") {
+      setAnalyticsRangeStartDate("");
+      setAnalyticsRangeEndDate("");
+    }
+  }, [dateFilter]);
 
   const speedPercentiles = useMemo(
     () => computeSpeedPercentilesFromRows(rows.filter((r) => Number.isFinite(Number(r.speed_value)))),
@@ -1668,11 +1675,65 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     availableDates,
     timeInterval,
     15,
+    Boolean(analyticsRangeStartDate || analyticsRangeEndDate),
   );
   const intervalMinutes = useMemo(
     () => Math.max(15, parseIntervalMinutes(timeInterval, 15)),
     [timeInterval],
   );
+
+  const analyticsDateRangeOptions = useMemo(
+    () => buildTrjDateRangeOptions(availableDates),
+    [availableDates],
+  );
+
+  const analyticsRangeIndices = useMemo(() => {
+    const lastIdx = Math.max(availableDates.length - 1, 0);
+    const findIdx = (dateKey) => availableDates.findIndex((day) => day === dateKey);
+    let startIndex = analyticsRangeStartDate ? findIdx(analyticsRangeStartDate) : 0;
+    let endIndex = analyticsRangeEndDate ? findIdx(analyticsRangeEndDate) : lastIdx;
+    if (startIndex < 0) startIndex = 0;
+    if (endIndex < 0) endIndex = lastIdx;
+    if (endIndex < startIndex) endIndex = startIndex;
+    return { startIndex, endIndex };
+  }, [availableDates, analyticsRangeStartDate, analyticsRangeEndDate]);
+
+  const analyticsFromDateOptions = useMemo(
+    () => trjDateFromOptions(analyticsDateRangeOptions),
+    [analyticsDateRangeOptions],
+  );
+  const analyticsToDateOptions = useMemo(
+    () => trjDateToOptions(analyticsDateRangeOptions, analyticsRangeIndices.startIndex),
+    [analyticsDateRangeOptions, analyticsRangeIndices.startIndex],
+  );
+
+  const handleAnalyticsRangeFromChange = useCallback((value) => {
+    setVolumeAnimate(false);
+    const next = trjDateRangeAfterFromChange(
+      value,
+      analyticsRangeIndices.endIndex,
+      availableDates,
+    );
+    setAnalyticsRangeStartDate(next.startDate);
+    setAnalyticsRangeEndDate(next.endDate);
+  }, [availableDates, analyticsRangeIndices.endIndex]);
+
+  const handleAnalyticsRangeToChange = useCallback((value) => {
+    setVolumeAnimate(false);
+    const next = trjDateRangeAfterToChange(
+      value,
+      analyticsRangeIndices.startIndex,
+      availableDates,
+    );
+    setAnalyticsRangeStartDate(next.startDate);
+    setAnalyticsRangeEndDate(next.endDate);
+  }, [availableDates, analyticsRangeIndices.startIndex]);
+
+  const handleAnalyticsRangeReset = useCallback(() => {
+    setVolumeAnimate(false);
+    setAnalyticsRangeStartDate("");
+    setAnalyticsRangeEndDate("");
+  }, []);
 
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
   // Sourced from the DB validation, NOT from absent rows — a present file with
@@ -3110,59 +3171,19 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [directionTimeData, movements]);
 
   // The Volume Over Time chart always uses the combined series (aggregate
-  // "count" + per-direction lines); pills control which are visible. The full
-  // series is always rendered — the Start/End date filter drives the Brush
-  // window (below), which zooms the chart instead of dropping data.
+  // "count" + per-direction lines); pills control which are visible. The shared
+  // Filters → Time range selection trims rows for every analytics view.
   const volumeChart = directionAnomalies;
   const volumeChartSpans = directionMissingFileSpans;
-  const volumeRangeActive = Boolean(volumeStartTs || volumeEndTs);
 
-  // Map the chosen Start/End timestamps to Brush start/end indices over the full
-  // data. Empty start/end clamp to the first/last point, so "Earliest…Latest"
-  // shows the whole series. Out-of-range or inverted picks fall back safely.
-  const volumeBrushRange = useMemo(() => {
-    const data = volumeChart.data;
-    const lastIdx = Math.max(data.length - 1, 0);
-    const findIdx = (ts) => data.findIndex((p) => p.ts === ts);
-    let startIndex = volumeStartTs ? findIdx(volumeStartTs) : 0;
-    let endIndex = volumeEndTs ? findIdx(volumeEndTs) : lastIdx;
-    if (startIndex < 0) startIndex = 0;
-    if (endIndex < 0) endIndex = lastIdx;
-    if (endIndex < startIndex) endIndex = startIndex;
-    return { startIndex, endIndex };
-  }, [volumeChart.data, volumeStartTs, volumeEndTs]);
-
-  const volumeChartRenderData = useMemo(() => {
-    const slice = volumeChart.data.slice(
-      volumeBrushRange.startIndex,
-      volumeBrushRange.endIndex + 1,
-    );
-    return trjLargeUpload
-      ? downsampleChartSeries(slice, MAX_CHART_RENDER_POINTS)
-      : slice;
-  }, [volumeChart.data, volumeBrushRange, trjLargeUpload]);
-
+  const volumeChartRenderData = useMemo(() => volumeChart.data, [volumeChart.data]);
   const volumeChartRenderSpans = useMemo(
     () => buildMissingFileSpans(volumeChartRenderData),
     [volumeChartRenderData],
   );
 
-  // Keep the Start/End dropdowns in sync when the user drags the Brush handles.
-  // Snapping to "" at the extremes restores the "Earliest"/"Latest" labels.
-  const handleVolumeBrushChange = useCallback((range) => {
-    if (!range) return;
-    // Snap (no animation) while the window changes so the line + overlays move
-    // together instead of replaying the reveal on every drag tick.
-    setVolumeAnimate(false);
-    const data = volumeChart.data;
-    const lastIdx = data.length - 1;
-    const { startIndex, endIndex } = range;
-    setVolumeStartTs(startIndex > 0 ? (data[startIndex]?.ts ?? "") : "");
-    setVolumeEndTs(endIndex < lastIdx ? (data[endIndex]?.ts ?? "") : "");
-  }, [volumeChart.data]);
-
   // Re-arm the one-shot reveal animation only when the underlying dataset
-  // changes (new upload / interval filter). Brushing, Start/End filtering, and
+  // changes (new upload / interval filter). Start/End filtering and
   // orientation switches leave volumeChart.data untouched, so those stay snappy.
   useEffect(() => {
     setVolumeAnimate(true);
@@ -3187,13 +3208,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return () => window.clearTimeout(timer);
   }, [volumeChart.data, timeInterval, chartTab, overviewTab]);
 
-  // Missing-file window count for the header badge: markers inside the selected
-  // window when a filter is active, else the full set of missing-file slots.
-  const volumeMissingCount = volumeRangeActive
-    ? volumeChart.data
-        .slice(volumeBrushRange.startIndex, volumeBrushRange.endIndex + 1)
-        .filter((p) => p.missingFile).length
-    : missingFileKeys.size;
+  const volumeMissingCount = volumeChart.data.filter((point) => point.missingFile).length;
   // Series currently visible on the chart: "All" (aggregate count) plus each
   // toggled-on direction. The amber overlays are scoped to these (so a
   // direction's flat-zero line only draws once that direction is toggled on).
@@ -3206,9 +3221,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // drops/spikes stay scoped to the visible series.
   const visibleVolumeAnomalies = volumeChart.anomalies.filter(
     (a) =>
-      (visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume)) &&
-      a.index >= volumeBrushRange.startIndex &&
-      a.index <= volumeBrushRange.endIndex,
+      (visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume)),
   );
 
   // ── Every Issue-Breakdown issue, mapped to its 15-min interval ─────
@@ -3302,62 +3315,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const peakRowBorder = d ? "border-slate-700/40" : "border-slate-100";
   const peakThClass = `pb-2 text-[10px] font-bold uppercase tracking-wider ${mutedLabel}`;
 
-  // Custom Brush traveller for the Volume Over Time chart. Recharts draws the
-  // start/end time labels outward from each handle, so they clip against the
-  // chart corners. We draw the label ourselves and flip it toward whichever side
-  // has more room, so it is never cut off. The native labels are hidden via CSS
-  // (.trj-volume-brush .recharts-brush-texts). Scoped to TRJ — BT/TXT brushes
-  // keep recharts' default behavior.
-  // Travellers are rendered start-then-end each pass, so parity tells us which
-  // handle this is; min/max of the x positions the handles reach give us the
-  // track edges without needing the chart's pixel width.
-  const volumeBrushOrderRef = useRef(0);
-  const volumeBrushBoundsRef = useRef({ min: Infinity, max: -Infinity });
-  const renderVolumeBrushTraveller = (props) => {
-    const { x, y, width, height } = props;
-    const isStart = volumeBrushOrderRef.current++ % 2 === 0;
-
-    const bounds = volumeBrushBoundsRef.current;
-    bounds.min = Math.min(bounds.min, x);
-    bounds.max = Math.max(bounds.max, x + width);
-
-    const data = volumeChart.data;
-    const idx = isStart ? volumeBrushRange.startIndex : volumeBrushRange.endIndex;
-    const label = data[Math.min(Math.max(idx, 0), data.length - 1)]?.label ?? "";
-
-    const pad = 4;
-    const leftRoom = x - bounds.min;
-    const rightRoom = bounds.max - (x + width);
-    const toRight = rightRoom >= leftRoom;
-
-    return (
-      <g>
-        <rect
-          x={x}
-          y={y}
-          width={width}
-          height={height}
-          rx={2}
-          fill={d ? "#0f172a" : "#f8fafc"}
-          stroke={accentStroke}
-          strokeWidth={1}
-        />
-        {label ? (
-          <text
-            x={toRight ? x + width + pad : x - pad}
-            y={y + height / 2}
-            textAnchor={toRight ? "start" : "end"}
-            dominantBaseline="central"
-            fontSize={10}
-            fill={accentStroke}
-            style={{ pointerEvents: "none" }}
-          >
-            {label}
-          </text>
-        ) : null}
-      </g>
-    );
-  };
   const chipBase = "text-[11px] px-2.5 py-0.5 rounded-full border font-medium cursor-pointer select-none transition-all duration-150";
   const chipOn = d ? "bg-sky-500/20 border-sky-400/60 text-sky-300" : "bg-blue-100 border-blue-300 text-blue-700";
   const chipOff = d ? "border-slate-600/50 text-slate-400 hover:border-slate-500 hover:text-slate-300" : "border-slate-200 text-slate-500 hover:border-slate-300";
@@ -3920,6 +3877,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               setDateFilter("all");
               setSelectedDays(ALL_WEEKDAYS);
               setTimeInterval("15m");
+              setAnalyticsRangeStartDate("");
+              setAnalyticsRangeEndDate("");
             }}
           >
             <AnalyticsDateAndDayFilters
@@ -3932,6 +3891,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               timeInterval={timeInterval}
               onTimeIntervalChange={setTimeInterval}
               minIntervalMinutes={15}
+              dateRangeFromOptions={analyticsFromDateOptions}
+              dateRangeToOptions={analyticsToDateOptions}
+              dateRangeStartIndex={analyticsRangeIndices.startIndex}
+              dateRangeEndIndex={analyticsRangeIndices.endIndex}
+              onDateRangeFromChange={handleAnalyticsRangeFromChange}
+              onDateRangeToChange={handleAnalyticsRangeToChange}
+              onDateRangeReset={handleAnalyticsRangeReset}
+              dateRangeActive={Boolean(analyticsRangeStartDate || analyticsRangeEndDate)}
             />
           </AnalyticsFiltersMenu>
 
@@ -4229,7 +4196,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   : "flex flex-col gap-4"
                 }>
               {/* Time Series with Anomaly Detection */}
-              <div className={`${card} p-4 min-w-0 ${overviewLayout === "vertical" ? "h-[min(720px,75vh)] flex flex-col" : ""}`}>
+              <div className={`${card} p-4 min-w-0 h-[min(720px,75vh)] flex flex-col`}>
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2 shrink-0">
                   <p className={secTitle}>Volume Over Time</p>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -4253,16 +4220,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {(() => {
                   const volumeVertical = overviewLayout === "vertical";
                   const volumePoints = volumeChartRenderData.length || 0;
-                  // Keep 15m / 1h / custom intervals at the same time density (~24px per hour).
-                  const volumeRowPx = Math.max(6, Math.min(28, (24 * intervalMinutes) / 60));
-                  const volumeHeight = volumeVertical
-                    ? (trjLargeUpload
-                      ? capVerticalChartHeight(volumePoints, volumeRowPx)
-                      : Math.max(420, Math.round(volumePoints * volumeRowPx)))
-                    : 270;
-                  const volumeTickInterval = volumeVertical
-                    ? Math.max(0, Math.round(120 / Math.max(intervalMinutes, 1)) - 1)
-                    : 0;
+                  const volumeScroll = volumeChartScrollLayout(
+                    volumePoints,
+                    intervalMinutes,
+                    volumeVertical ? "vertical" : "horizontal",
+                  );
+                  const volumeScrollClass = `themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`;
+                  const responsiveHeight = volumeScroll.needsScroll && volumeVertical
+                    ? volumeScroll.scrollContentHeight
+                    : "100%";
                   const volumeTooltip = (props) => {
                     if (!props.active || !props.payload?.length) return null;
                     const data = props.payload[0].payload;
@@ -4285,17 +4251,37 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     );
                   };
                   return (
-                <div className={volumeVertical
-                  ? `w-full min-h-0 flex-1 overflow-y-auto overflow-x-hidden themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
-                  : "w-full overflow-hidden"
-                }>
-                <ResponsiveContainer key={volumeVertical ? "vol-vertical" : "vol-horizontal"} width="100%" height={volumeHeight}>
+                <div
+                  className={`relative w-full min-h-0 flex-1 ${
+                    volumeVertical
+                      ? `overflow-y-auto overflow-x-hidden ${volumeScroll.needsScroll ? volumeScrollClass : ""}`
+                      : `overflow-x-auto overflow-y-hidden ${volumeScroll.needsScroll ? volumeScrollClass : ""}`
+                  }`}
+                >
+                <div
+                  className={volumeScroll.needsScroll ? undefined : "absolute inset-0"}
+                  style={{
+                    width: volumeScroll.needsScroll
+                      ? (volumeVertical ? "100%" : volumeScroll.scrollContentWidth)
+                      : "100%",
+                    minWidth: "100%",
+                    height: volumeScroll.needsScroll && volumeVertical
+                      ? volumeScroll.scrollContentHeight
+                      : "100%",
+                    minHeight: "100%",
+                  }}
+                >
+                <ResponsiveContainer
+                  key={volumeVertical ? "vol-vertical" : "vol-horizontal"}
+                  width="100%"
+                  height={responsiveHeight}
+                >
                   <ComposedChart
                     layout={volumeVertical ? "vertical" : "horizontal"}
                     data={volumeChartRenderData}
                     margin={volumeVertical
                       ? { top: 8, right: 12, bottom: 8, left: 0 }
-                      : { top: 4, right: 12, bottom: 72, left: -10 }}
+                      : { top: 4, right: 12, bottom: 64, left: -10 }}
                   >
                     <defs>
                       <linearGradient id="mcAreaGrad" x1="0" y1="0" x2={volumeVertical ? "1" : "0"} y2={volumeVertical ? "0" : "1"}>
@@ -4334,7 +4320,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           padding={{ top: 0, bottom: 0 }}
                           tickLine={false}
                           axisLine={false}
-                          interval={volumeTickInterval}
+                          interval={0}
                           minTickGap={12}
                           tick={(props) => {
                             const { x, y, payload } = props;
@@ -4366,7 +4352,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           angle={-90}
                           textAnchor="end"
                           height={64}
-                          interval="preserveStartEnd"
+                          interval={0}
+                          minTickGap={0}
                         />
                         <YAxis
                           tick={{ fill: axisColor, fontSize: 11, fontWeight: 600 }}
@@ -4454,23 +4441,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           legendType="none"
                         />
                       ))}
-                    {!volumeVertical && (
-                    <Brush
-                      className="trj-volume-brush"
-                      dataKey="label"
-                      height={22}
-                      y={232}
-                      stroke={accentStroke}
-                      travellerWidth={8}
-                      fill={d ? "#0f172a" : "#f8fafc"}
-                      startIndex={volumeBrushRange.startIndex}
-                      endIndex={volumeBrushRange.endIndex}
-                      onChange={handleVolumeBrushChange}
-                      traveller={renderVolumeBrushTraveller}
-                    />
-                    )}
                   </ComposedChart>
                 </ResponsiveContainer>
+                </div>
                 </div>
                   );
                 })()}
@@ -4640,7 +4613,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     <LineChart
                       layout="horizontal"
                       data={speedVolumeData}
-                      margin={{ top: 4, right: 12, bottom: 60, left: -10 }}
+                      margin={{ top: 4, right: 12, bottom: 60, left: 20 }}
                     >
                         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
                       {speedP85 && (
@@ -4681,10 +4654,19 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         label={{ value: "Speed (mph)", position: "insideBottom", offset: 2, fill: axisColor, fontSize: 10 }}
                       />
                       <YAxis
+                        width={52}
                         tick={{ fill: axisColor, fontSize: 10 }}
                         tickLine={false}
                         axisLine={false}
-                        label={{ value: "Volume", angle: -90, position: "insideLeft", offset: 18, fill: axisColor, fontSize: 10 }}
+                        label={{
+                          value: "Volume",
+                          angle: -90,
+                          position: "left",
+                          offset: 4,
+                          fill: axisColor,
+                          fontSize: 10,
+                          style: { textAnchor: "middle" },
+                        }}
                       />
                       <Tooltip isAnimationActive={false} content={(props) => {
                         if (!props.active || !props.payload?.length) return null;
