@@ -33,6 +33,7 @@ import {
   iterateAdjDif,
   iterateLocHeader,
   locationDropdownLabel,
+  hasKmzPinCoords,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import {
@@ -2052,6 +2053,8 @@ function FlowCompareMapSidebar({
   onKmzFile,
   onKmzClear,
   canClearKmz = false,
+  showKmzPanel = false,
+  onShowKmzPanelChange = null,
   /** When true, only Period / From-To / Flow Type filters are shown. */
   legsMode = false,
   canCloseUndo = false,
@@ -2059,7 +2062,7 @@ function FlowCompareMapSidebar({
   onCloseUndo = null,
   onCloseRedo = null,
 }) {
-  const [showKmzPanel, setShowKmzPanel] = useState(false);
+  const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
@@ -2299,6 +2302,8 @@ export default function BtFlowCompareMap({
   const [locationsError, setLocationsError] = useState("");
   const [kmzBusy, setKmzBusy] = useState(false);
   const [kmzStatus, setKmzStatus] = useState("");
+  const [showKmzPanel, setShowKmzPanel] = useState(false);
+  const [kmzSessionOverride, setKmzSessionOverride] = useState(false);
   const [showClearKmzConfirm, setShowClearKmzConfirm] = useState(false);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
@@ -3016,6 +3021,7 @@ export default function BtFlowCompareMap({
         if (key) matchedKeys.add(key);
       }
       kmzPinnedKeysRef.current = matchedKeys;
+      setKmzSessionOverride(true);
 
       rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
       setKmzStatus(summarizeKmzMatch(match, file.name));
@@ -3023,6 +3029,7 @@ export default function BtFlowCompareMap({
 
       setLocationsError("");
       setOverlapAutoPinPrompt(null);
+      setShowKmzPanel(true);
       setSelectedLocationKey(ALL_LOCATIONS_KEY);
       window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
     } catch (err) {
@@ -3036,6 +3043,7 @@ export default function BtFlowCompareMap({
     const keysToRemove = kmzPinnedKeysRef.current;
     kmzByCodeRef.current = {};
     kmzPinnedKeysRef.current = new Set();
+    setKmzSessionOverride(false);
     setKmzStatus("");
     setShowClearKmzConfirm(false);
     setOverlapAutoPinPrompt(null);
@@ -3080,6 +3088,8 @@ export default function BtFlowCompareMap({
     kmzByCodeRef.current = {};
     kmzPinnedKeysRef.current = new Set();
     pendingAutoPinAllRef.current = false;
+    setShowKmzPanel(false);
+    setKmzSessionOverride(false);
     setKmzStatus("");
     const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
 
@@ -3102,7 +3112,7 @@ export default function BtFlowCompareMap({
           pendingFitCoordsRef.current = null;
           onScopeUpdated?.(null);
           setSelectedLocationKey(PICK_LOCATION_KEY);
-          setLocationsError("No project locations found. Upload a Locations List for this project first.");
+          setLocationsError("No project locations found. Upload a Locations List or KMZ map for this project first.");
           return;
         }
 
@@ -3193,6 +3203,13 @@ export default function BtFlowCompareMap({
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
           pendingAutoPinAllRef.current = false;
           fitMapToCoordsRef.current?.(savedPinCoords);
+        } else if (hasKmzPinCoords(locations)) {
+          setShowKmzPanel(true);
+          setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
+          setSelectedLocationKey(ALL_LOCATIONS_KEY);
+          pendingAutoPinAllRef.current = true;
+          hydratedFitDoneRef.current = false;
+          fitMapToCoordsRef.current?.(scopeCoords);
         } else {
           setSelectedLocationKey(PICK_LOCATION_KEY);
           pendingAutoPinAllRef.current = false;
@@ -3468,7 +3485,9 @@ export default function BtFlowCompareMap({
         kmzStatus={kmzStatus}
         onKmzFile={handleKmzFile}
         onKmzClear={requestKmzClear}
-        canClearKmz={Boolean(kmzStatus)}
+        canClearKmz={kmzSessionOverride}
+        showKmzPanel={showKmzPanel}
+        onShowKmzPanelChange={setShowKmzPanel}
         legsMode={viewMode !== "map"}
         canCloseUndo={closeHistory.canUndo}
         canCloseRedo={closeHistory.canRedo}
