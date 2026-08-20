@@ -208,8 +208,6 @@ export const DEFAULT_SPEED_PERCENTILE_RANK = 85;
 /**
  * Dropdown value for the TRJ percentile card.
  * Preset ranks map to themselves; anything else (including an empty custom field) is `"custom"`.
- * @param {string|number} rank
- * @param {boolean} [customMode]
  */
 export function speedPercentileSelectValue(rank, customMode = false) {
   if (customMode) return "custom";
@@ -218,10 +216,7 @@ export function speedPercentileSelectValue(rank, customMode = false) {
   return "custom";
 }
 
-/**
- * Card title for the selected percentile rank.
- * @param {string|number} rank
- */
+/** Card title for the selected percentile rank. */
 export function formatPercentileCardLabel(rank) {
   if (rank === "" || rank == null) return "Percentile";
   return `${rank}th Percentile`;
