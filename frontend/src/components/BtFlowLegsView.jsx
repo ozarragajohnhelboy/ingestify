@@ -22,8 +22,7 @@ import {
   estimateIntersectionApproaches,
   estimateCorridorHeadingDeg,
   bearingDeg,
-  haversineMeters,
-  MAX_NEIGHBOR_DISTANCE_M,
+  findCorridorNeighborPairs,
 } from "../lib/flowCompareCore.js";
 import {
   FlowArrowsCanvas,
@@ -329,8 +328,7 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
 }
 
 /**
- * Dashed links between pins that are mutual nearest neighbors along a
- * compass direction (matches corridor topology better than one-way nearest).
+ * Dashed links between pins that share a corridor (not merely nearest-east).
  * Endpoints sit on rotated leg tips so lines follow the road tilt.
  */
 function NeighborLegConnectors({
@@ -345,8 +343,6 @@ function NeighborLegConnectors({
       (p) => p && positionsById?.[p.id] && Number.isFinite(p.lat) && Number.isFinite(p.lng),
     );
     if (list.length < 2) return [];
-
-    const CARDINALS = ["north", "south", "east", "west"];
 
     const cardinalOf = (br) => {
       const b = ((Number(br) % 360) + 360) % 360;
@@ -369,56 +365,14 @@ function NeighborLegConnectors({
       };
     };
 
-    // Nearest neighbor in each cardinal from every pin.
-    const bestByPin = new Map();
-    for (const a of list) {
-      const best = { north: null, south: null, east: null, west: null };
-      for (const b of list) {
-        if (a.id === b.id) continue;
-        const dist = haversineMeters(a, b);
-        if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
-        const card = cardinalOf(bearingDeg(a, b));
-        if (!best[card] || dist < best[card].dist) {
-          best[card] = { pin: b, dist };
-        }
-      }
-      bestByPin.set(a.id, best);
-    }
-
-    const out = [];
-    const seen = new Set();
-    for (const a of list) {
-      const best = bestByPin.get(a.id);
-      if (!best) continue;
-      for (const fromSide of CARDINALS) {
-        const hit = best[fromSide];
-        if (!hit) continue;
-        const b = hit.pin;
-        const toSide = cardinalOf(bearingDeg(b, a));
-        // Mutual: B must also see A as nearest in the return direction.
-        const back = bestByPin.get(b.id)?.[toSide];
-        if (!back || back.pin.id !== a.id) continue;
-
-        const key = [a.id, b.id].sort().join("|");
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        // Prefer the physical tip that faces the partner (fromSide / toSide).
-        // Fall back to opposite if that tip is missing from the schematic —
-        // tipAt still has coordinates for all four compass sides.
-        const p1 = tipAt(a.id, fromSide);
-        const p2 = tipAt(b.id, toSide);
-        if (!p1 || !p2) continue;
-        out.push({
-          key,
-          x1: p1.x,
-          y1: p1.y,
-          x2: p2.x,
-          y2: p2.y,
-        });
-      }
-    }
-    return out;
+    return findCorridorNeighborPairs(list).map(({ a, b, key }) => {
+      const fromSide = cardinalOf(bearingDeg(a, b));
+      const toSide = cardinalOf(bearingDeg(b, a));
+      const p1 = tipAt(a.id, fromSide);
+      const p2 = tipAt(b.id, toSide);
+      if (!p1 || !p2) return null;
+      return { key, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    }).filter(Boolean);
   }, [pins, positionsById, headingByPinId]);
 
   if (!segments.length || !width || !height) return null;
