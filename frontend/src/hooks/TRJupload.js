@@ -73,18 +73,18 @@ function browserOnline() {
 }
 
 function isTrjConnectionDropError(err) {
+  if (!err) return false;
   const msg = String(err?.message || "").toLowerCase();
   const code = String(err?.code || "").toUpperCase();
   return (
     code === "JOB_CONNECTION_LOST" ||
     code === "NETWORK_CONNECTION_LOST" ||
     code === "ERR_NETWORK" ||
-    msg.includes("internet connection lost") ||
+    msg.includes("no internet connection") ||
     msg.includes("network error") ||
     msg.includes("failed to fetch") ||
     msg.includes("networkerror") ||
-    msg.includes("load failed") ||
-    !browserOnline()
+    msg.includes("load failed")
   );
 }
 
@@ -924,6 +924,8 @@ export function useTrjUpload({
         run_trans_id: data.run_trans_id || runTransId,
         results: data.results || [],
         analytics_rows_included: true,
+        analytics_mode: data.analytics_mode || "per_file",
+        files_checked: data.files_checked ?? validationSnapshot?.files_checked ?? fileCount,
       });
     } catch (err) {
       if (gen !== dbAnalyticsGen.current) return;
@@ -1015,7 +1017,6 @@ export function useTrjUpload({
   };
 
   const handleTrjNetworkFailure = (err, requestId) => {
-    void err;
     setTrjConnectionOk(false);
     markNetworkInterruption();
     clearNetworkRetry();
@@ -1025,7 +1026,7 @@ export function useTrjUpload({
     setPostUploadMinimalUi(false);
     setBannerAlert({
       summary: "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).",
-      technical: `Request id: ${requestId}`,
+      technical: `Request id: ${requestId}${err?.message ? `\n${err.message}` : ""}`,
     });
   };
 
@@ -1044,8 +1045,9 @@ export function useTrjUpload({
     setCanceling(false);
   }, [isTrjUpload, loading, trjOnline, trjRetryContext, projectId, locationId, trjSourcePrefixes]);
 
-  // Fail-fast internet watch during TRJ ingest (including long sync streams).
-  // Do not wait for hung stream timeouts or local /api probes that stay green offline.
+  // Fail-fast connectivity watch during TRJ ingest (including long sync streams).
+  // Probe the app backend — TRJ reads GCS server-side, so public-internet checks
+  // falsely fail on intranet/VPN setups where gstatic/cloudflare are blocked.
   useEffect(() => {
     if (!isTrjUpload || !loading || trjRetryContext) return undefined;
 
@@ -1065,7 +1067,8 @@ export function useTrjUpload({
       },
       intervalMs: 700,
       probeTimeoutMs: 900,
-      failuresBeforeLost: 1,
+      failuresBeforeLost: 3,
+      probe: "app",
     });
   }, [isTrjUpload, loading, trjRetryContext]);
 

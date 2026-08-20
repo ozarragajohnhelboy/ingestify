@@ -24,6 +24,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/btAnalyticsTabs.js",
   "src/lib/analyticsIntervalFilter.js",
   "src/lib/analyticsDateFilter.js",
+  "src/lib/analyticsHeatmapLabels.js",
   "src/lib/trjAnalyticsRows.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
@@ -31,6 +32,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/deliverableUploadHelpers.js",
   "src/lib/deliverableExtensions.js",
   "src/lib/metrocountKind.js",
+  "src/lib/analyticsPerformance.js",
   "src/components/mcAnalytics/constants.js",
 ];
 

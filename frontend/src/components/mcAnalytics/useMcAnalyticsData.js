@@ -1082,19 +1082,27 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows, kind, intervalMinutes]);
 
   const [peakMode, setPeakMode] = useState("atr");
+  const missingFileKeys = useMemo(
+    () => buildMissingIntervalKeys(activeFile?.validation_report, qualityRows),
+    [activeFile?.validation_report, qualityRows],
+  );
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind, peakMode }),
-    [rows, minIntervalMinutes, kind, peakMode],
+    () => computeMcDailyStatistics(rows, {
+      intervalMinutes: minIntervalMinutes,
+      kind,
+      peakMode,
+      missingFileKeys,
+    }),
+    [rows, minIntervalMinutes, kind, peakMode, missingFileKeys],
   );
 
   const coverageTimeline = useMemo(() => {
-    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report, qualityRows);
-    return computeIntervalCoverageTimeline(qualityRows, missingKeys, {
+    return computeIntervalCoverageTimeline(qualityRows, missingFileKeys, {
       days: DAYS,
       slotMinutes: minIntervalMinutes >= 60 ? 60 : 15,
       kind,
     });
-  }, [qualityRows, activeFile?.validation_report, minIntervalMinutes, kind]);
+  }, [qualityRows, activeFile?.validation_report, minIntervalMinutes, kind, missingFileKeys]);
 
   const dataQuality = useMemo(() => {
     const sourceQuality = parseMcSourceQualityIssues(
