@@ -71,11 +71,9 @@ function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme,
 }
 
 /**
- * "All Flow" needs a KMZ map (TMC placemarks → loc_index + lat/lng) so pins
- * can be placed and persist in dim_loc. When a project has none yet, this
- * modal uploads the KMZ, plots it, then reveals "Open All Flow".
+ * KMZ upload form (no backdrop). Use inside All Flow modals or standalone.
  */
-export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
+export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -238,31 +236,27 @@ export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
         : "border-slate-300 hover:border-violet-400";
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
-    >
-      <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl ${theme.card}`}>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className={`text-base font-bold ${theme.text}`}>Add a KMZ map for All Flow</h3>
-            <p className={`mt-1 text-xs ${theme.textSub}`}>
-              Project <span className="font-mono">{projectId}</span> has no saved TMC pin coordinates
-              yet. Upload the project KMZ (TMC placemarks) to enable All Flow.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${btnGhost}`}
-          >
-            Close
-          </button>
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className={`text-base font-bold ${theme.text}`}>Add a KMZ map for All Flow</h3>
+          <p className={`mt-1 text-xs ${theme.textSub}`}>
+            Project <span className="font-mono">{projectId}</span> has no saved TMC pin coordinates
+            yet. Upload the project KMZ (TMC placemarks) to enable All Flow.
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${btnGhost}`}
+        >
+          Close
+        </button>
+      </div>
 
-        {!plotted ? (
-          <div className="mt-4 space-y-3">
-            <div
+      {!plotted ? (
+        <div className="mt-4 space-y-3">
+          <div
               role="button"
               tabIndex={0}
               onClick={() => !busy && inputRef.current?.click()}
@@ -304,31 +298,65 @@ export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
               d={d}
             />
 
+          <button
+            type="button"
+            onClick={onUpload}
+            disabled={!file || busy}
+            className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
+              !file || busy ? theme.btnDisabled : theme.btn
+            }`}
+          >
+            {busy ? "Uploading & plotting…" : "Upload & Plot"}
+          </button>
+
+          {onBack ? (
             <button
               type="button"
-              onClick={onUpload}
-              disabled={!file || busy}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-                !file || busy ? theme.btnDisabled : theme.btn
+              onClick={onBack}
+              disabled={busy}
+              className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${btnGhost} ${
+                busy ? "cursor-not-allowed opacity-50" : ""
               }`}
             >
-              {busy ? "Uploading & plotting…" : "Upload & Plot"}
+              Back to location list upload
             </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3">
+          <div className={`rounded-lg border px-3 py-2 text-xs ${theme.success}`}>
+            KMZ plotted successfully. All Flow is ready.
           </div>
-        ) : (
-          <div className="mt-4 space-y-3">
-            <div className={`rounded-lg border px-3 py-2 text-xs ${theme.success}`}>
-              KMZ plotted successfully. All Flow is ready.
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAllFlow}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
-            >
-              Open All Flow
-            </button>
-          </div>
-        )}
+          <button
+            type="button"
+            onClick={onOpenAllFlow}
+            className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
+          >
+            Open All Flow
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * Standalone KMZ upload modal with backdrop.
+ */
+export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
+    >
+      <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl ${theme.card}`}>
+        <KmzUploadPanel
+          projectId={projectId}
+          files={files}
+          onClose={onClose}
+          theme={theme}
+          d={d}
+        />
       </div>
     </div>
   );

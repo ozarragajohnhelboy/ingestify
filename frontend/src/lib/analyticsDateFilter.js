@@ -60,6 +60,70 @@ export function filterRowsByDateFilter(rows, dateFilter) {
   return (rows || []).filter((row) => intervalDateKey(row.interval_start) === dateFilter);
 }
 
+/** Switch to searchable date picker when this many unique dates are available. */
+export const ANALYTICS_DATE_SEARCH_THRESHOLD = 10;
+/** Initial / incremental batch size for searchable date lists. */
+export const ANALYTICS_DATE_PAGE_SIZE = 50;
+
+/** Pre-format date options for filter dropdowns (memoize in components). */
+export function buildAnalyticsDateOptions(availableDates) {
+  return (availableDates || []).map((dayKey) => ({
+    dayKey,
+    label: formatAnalyticsDateLabel(dayKey),
+  }));
+}
+
+/**
+ * Filter pre-built date options by query.
+ * `visibleCount` controls how many matching rows are returned (grows on scroll).
+ */
+export function filterAnalyticsDateOptions(
+  options,
+  query,
+  { visibleCount = ANALYTICS_DATE_PAGE_SIZE } = {},
+) {
+  const list = options || [];
+  const q = String(query || "").trim().toLowerCase();
+  const matches = !q
+    ? list
+    : list.filter((opt) => opt.label.toLowerCase().includes(q) || opt.dayKey.includes(q));
+  const total = matches.length;
+  const limit = Math.max(1, Number(visibleCount) || ANALYTICS_DATE_PAGE_SIZE);
+  const items = matches.slice(0, limit);
+  const loadedCount = items.length;
+  return {
+    items,
+    total,
+    shown: loadedCount,
+    loadedCount,
+    truncated: total > loadedCount,
+    hasMore: total > loadedCount,
+    hasQuery: Boolean(q),
+  };
+}
+
+/** Summary for date-filter UI copy (total count + span). */
+export function summarizeAnalyticsDates(availableDates) {
+  const dates = availableDates || [];
+  const total = dates.length;
+  if (!total) {
+    return { total: 0, first: null, last: null, rangeLabel: null };
+  }
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const rangeLabel = total === 1
+    ? formatAnalyticsDateLabel(first)
+    : `${formatAnalyticsDateLabel(first)} – ${formatAnalyticsDateLabel(last)}`;
+  return { total, first, last, rangeLabel };
+}
+
+/** Label for the global "all dates" filter value. */
+export function formatAnalyticsAllDatesLabel(totalDates) {
+  const total = Number(totalDates) || 0;
+  if (total <= 1) return "All dates";
+  return `All dates (${total})`;
+}
+
 /** Format YYYY-MM-DD for select labels. */
 export function formatAnalyticsDateLabel(dayKey) {
   if (!dayKey || dayKey === "all") return "All dates";

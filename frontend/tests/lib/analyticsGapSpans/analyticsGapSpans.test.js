@@ -17,6 +17,7 @@ describe("isMissingFileGapPoint", () => {
     expect(isMissingFileGapPoint({ missingFile: true, total: 0 })).toBe(true);
     expect(isMissingFileGapPoint({ missingFile: true, count: null })).toBe(true);
     expect(isMissingFileGapPoint({ missingFile: true })).toBe(true);
+    expect(isMissingFileGapPoint({ missingFile: true, count: 0 })).toBe(true);
   });
 
   it("honors a custom missing flag key", () => {

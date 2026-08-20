@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ANALYTICS_DATE_PAGE_SIZE,
+  ANALYTICS_DATE_SEARCH_THRESHOLD,
+  buildAnalyticsDateOptions,
+  filterAnalyticsDateOptions,
+  formatAnalyticsAllDatesLabel,
+  formatAnalyticsDateLabel,
+  summarizeAnalyticsDates,
+} from "../../lib/analyticsDateFilter.js";
+
+/**
+ * Date picker that stays responsive with large date lists (search + scroll to load more).
+ */
+export default function ScalableAnalyticsDateSelect({
+  availableDates = [],
+  value = "all",
+  onChange,
+  d = false,
+  className = "",
+  compact = false,
+  id,
+}) {
+  const useSearchable = availableDates.length >= ANALYTICS_DATE_SEARCH_THRESHOLD;
+  const dateOptions = useMemo(() => buildAnalyticsDateOptions(availableDates), [availableDates]);
+  const dateSummary = useMemo(() => summarizeAnalyticsDates(availableDates), [availableDates]);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(ANALYTICS_DATE_PAGE_SIZE);
+  const rootRef = useRef(null);
+  const listRef = useRef(null);
+  const loadMoreRef = useRef(null);
+
+  const filteredResult = useMemo(
+    () => filterAnalyticsDateOptions(dateOptions, query, { visibleCount }),
+    [dateOptions, query, visibleCount],
+  );
+
+  const resetListView = useCallback(() => {
+    setVisibleCount(ANALYTICS_DATE_PAGE_SIZE);
+    setQuery("");
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, []);
+
+  const closeDropdown = useCallback(() => {
+    setOpen(false);
+    resetListView();
+  }, [resetListView]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocClick = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) closeDropdown();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") closeDropdown();
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, closeDropdown]);
+
+  useEffect(() => {
+    setOpen(false);
+    resetListView();
+  }, [availableDates, value, resetListView]);
+
+  useEffect(() => {
+    setVisibleCount(ANALYTICS_DATE_PAGE_SIZE);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [query]);
+
+  useEffect(() => {
+    if (!open || !useSearchable || !filteredResult.hasMore) return undefined;
+
+    const root = listRef.current;
+    const sentinel = loadMoreRef.current;
+    if (!root || !sentinel) return undefined;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        setVisibleCount((current) => Math.min(current + ANALYTICS_DATE_PAGE_SIZE, filteredResult.total));
+      },
+      { root, rootMargin: "0px", threshold: 0.1 },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [open, useSearchable, filteredResult.hasMore, filteredResult.total, query, visibleCount]);
+
+  if (!availableDates.length) return null;
+
+  const selectCls = compact
+    ? `w-full text-[10px] rounded-md border px-2 py-1 font-medium outline-none ${
+        d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
+      }`
+    : `text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[220px] truncate outline-none ${
+        d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"
+      }`;
+
+  const allDatesLabel = formatAnalyticsAllDatesLabel(dateSummary.total);
+
+  if (!useSearchable) {
+    return (
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange?.(e.target.value)}
+        className={`${selectCls} ${className}`}
+      >
+        <option value="all">{allDatesLabel}</option>
+        {dateOptions.map(({ dayKey, label }) => (
+          <option key={dayKey} value={dayKey}>
+            {label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  const {
+    items: filteredOptions,
+    total,
+    loadedCount,
+    truncated,
+    hasMore,
+    hasQuery,
+  } = filteredResult;
+  const displayValue = value === "all" ? allDatesLabel : formatAnalyticsDateLabel(value);
+  const muted = d ? "text-slate-500" : "text-slate-400";
+
+  const pickDate = (dayKey) => {
+    onChange?.(dayKey);
+    closeDropdown();
+  };
+
+  const listFooter = (() => {
+    if (!filteredOptions.length) return null;
+    if (truncated) {
+      return (
+        <p className={`px-3 py-2 text-[10px] border-t ${d ? "border-slate-700 text-slate-400" : "border-slate-200 text-slate-500"}`}>
+          Showing {loadedCount} of {total} matching date{total === 1 ? "" : "s"}.
+          {hasMore ? " Scroll for more." : null}
+          {hasQuery && hasMore ? " Refine your search if needed." : null}
+          {!hasQuery && hasMore ? " Or search to jump to a date." : null}
+        </p>
+      );
+    }
+    if (hasQuery) {
+      return (
+        <p className={`px-3 py-2 text-[10px] border-t ${d ? "border-slate-700 text-slate-500" : "border-slate-200 text-slate-400"}`}>
+          {total} match{total === 1 ? "" : "es"}
+        </p>
+      );
+    }
+    return null;
+  })();
+
+  return (
+    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
+      <button
+        id={id}
+        type="button"
+        onClick={() => {
+          if (open) closeDropdown();
+          else setOpen(true);
+        }}
+        className={`${selectCls} text-left flex items-center justify-between gap-2`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={value === "all" ? dateSummary.rangeLabel : displayValue}
+      >
+        <span className="truncate">{displayValue}</span>
+        <span className={`shrink-0 text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>▾</span>
+      </button>
+      {open ? (
+        <div
+          className={`absolute left-0 right-0 top-full mt-1 z-40 rounded-lg border shadow-lg overflow-hidden ${
+            d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"
+          }`}
+          role="listbox"
+        >
+          <div className={`px-3 py-2 border-b space-y-0.5 ${d ? "border-slate-700 bg-slate-800/50" : "border-slate-200 bg-slate-50"}`}>
+            <p className={`text-[10px] font-semibold ${d ? "text-slate-200" : "text-slate-700"}`}>
+              {dateSummary.total} date{dateSummary.total === 1 ? "" : "s"} in file
+            </p>
+            {dateSummary.rangeLabel ? (
+              <p className={`text-[9px] ${muted}`}>{dateSummary.rangeLabel}</p>
+            ) : null}
+          </div>
+          <div className={`p-2 border-b ${d ? "border-slate-700" : "border-slate-200"}`}>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search all dates…"
+              autoFocus
+              className={`w-full text-[11px] rounded-md border px-2 py-1 outline-none ${
+                d ? "bg-slate-800 border-slate-600 text-slate-100 placeholder:text-slate-500" : "bg-white border-slate-300 text-slate-800"
+              }`}
+            />
+          </div>
+          <div
+            ref={listRef}
+            className={`max-h-48 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
+          >
+            <button
+              type="button"
+              onClick={() => pickDate("all")}
+              className={`w-full text-left px-3 py-1.5 text-[11px] font-medium ${
+                value === "all"
+                  ? d ? "bg-blue-600/30 text-blue-200" : "bg-blue-50 text-blue-700"
+                  : d ? "text-slate-200 hover:bg-slate-800" : "text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {allDatesLabel}
+            </button>
+            {filteredOptions.map(({ dayKey, label }) => (
+              <button
+                key={dayKey}
+                type="button"
+                onClick={() => pickDate(dayKey)}
+                className={`w-full text-left px-3 py-1.5 text-[11px] ${
+                  value === dayKey
+                    ? d ? "bg-blue-600/30 text-blue-200 font-semibold" : "bg-blue-50 text-blue-700 font-semibold"
+                    : d ? "text-slate-200 hover:bg-slate-800" : "text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            {hasMore ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
+            {!filteredOptions.length ? (
+              <p className={`px-3 py-2 text-[10px] ${muted}`}>
+                No matching dates in this file
+              </p>
+            ) : null}
+          </div>
+          {listFooter}
+        </div>
+      ) : null}
+    </div>
+  );
+}

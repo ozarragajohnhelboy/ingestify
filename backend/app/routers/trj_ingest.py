@@ -240,6 +240,7 @@ class TrjAnalyticsRowsResponse(BaseModel):
     location_id: str
     run_trans_id: str | None = None
     files_checked: int = 0
+    analytics_mode: str = "per_file"
     results: list[TrjAnalyticsRowsFileResult] = Field(default_factory=list)
     zone_results: dict[str, list[TrjAnalyticsRowsFileResult]] = Field(default_factory=dict)
 

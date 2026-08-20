@@ -19,6 +19,7 @@ export default function McPeakHoursTab({
   dailyStatistics,
   peakMode,
   setPeakMode,
+  dateFilter = "all",
 }) {
   const { card, secTitle, axisColor, gridColor, palette = [] } = theme;
   const [hoverClassKey, setHoverClassKey] = useState(null);
@@ -302,6 +303,7 @@ export default function McPeakHoursTab({
         dailyStatistics={dailyStatistics}
         peakMode={peakMode}
         setPeakMode={setPeakMode}
+        dateFilter={dateFilter}
       />
     </div>
   );

@@ -490,7 +490,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 }
         issues = JobTransFileIssues(**{
             key: issues_raw.get(key, [])
-            for key in JobTransFileIssues.model_fields
+            for key in JobTransFileIssues.model_fields.keys()
         })
         issue_counts = bt_db_check_issue_counts(issues_raw) if ok else {}
         results.append(
