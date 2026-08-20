@@ -22,8 +22,7 @@ import {
   estimateIntersectionApproaches,
   estimateCorridorHeadingDeg,
   bearingDeg,
-  haversineMeters,
-  MAX_NEIGHBOR_DISTANCE_M,
+  findCorridorNeighborPairs,
 } from "../lib/flowCompareCore.js";
 import {
   FlowArrowsCanvas,
@@ -329,8 +328,7 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
 }
 
 /**
- * Dashed links between pins that are mutual nearest neighbors along a
- * compass direction (matches corridor topology better than one-way nearest).
+ * Dashed links between pins that share a corridor (not merely nearest-east).
  * Endpoints sit on rotated leg tips so lines follow the road tilt.
  */
 function NeighborLegConnectors({
@@ -345,8 +343,6 @@ function NeighborLegConnectors({
       (p) => p && positionsById?.[p.id] && Number.isFinite(p.lat) && Number.isFinite(p.lng),
     );
     if (list.length < 2) return [];
-
-    const CARDINALS = ["north", "south", "east", "west"];
 
     const cardinalOf = (br) => {
       const b = ((Number(br) % 360) + 360) % 360;
@@ -369,56 +365,14 @@ function NeighborLegConnectors({
       };
     };
 
-    // Nearest neighbor in each cardinal from every pin.
-    const bestByPin = new Map();
-    for (const a of list) {
-      const best = { north: null, south: null, east: null, west: null };
-      for (const b of list) {
-        if (a.id === b.id) continue;
-        const dist = haversineMeters(a, b);
-        if (dist < 8 || dist > MAX_NEIGHBOR_DISTANCE_M) continue;
-        const card = cardinalOf(bearingDeg(a, b));
-        if (!best[card] || dist < best[card].dist) {
-          best[card] = { pin: b, dist };
-        }
-      }
-      bestByPin.set(a.id, best);
-    }
-
-    const out = [];
-    const seen = new Set();
-    for (const a of list) {
-      const best = bestByPin.get(a.id);
-      if (!best) continue;
-      for (const fromSide of CARDINALS) {
-        const hit = best[fromSide];
-        if (!hit) continue;
-        const b = hit.pin;
-        const toSide = cardinalOf(bearingDeg(b, a));
-        // Mutual: B must also see A as nearest in the return direction.
-        const back = bestByPin.get(b.id)?.[toSide];
-        if (!back || back.pin.id !== a.id) continue;
-
-        const key = [a.id, b.id].sort().join("|");
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        // Prefer the physical tip that faces the partner (fromSide / toSide).
-        // Fall back to opposite if that tip is missing from the schematic —
-        // tipAt still has coordinates for all four compass sides.
-        const p1 = tipAt(a.id, fromSide);
-        const p2 = tipAt(b.id, toSide);
-        if (!p1 || !p2) continue;
-        out.push({
-          key,
-          x1: p1.x,
-          y1: p1.y,
-          x2: p2.x,
-          y2: p2.y,
-        });
-      }
-    }
-    return out;
+    return findCorridorNeighborPairs(list).map(({ a, b, key }) => {
+      const fromSide = cardinalOf(bearingDeg(a, b));
+      const toSide = cardinalOf(bearingDeg(b, a));
+      const p1 = tipAt(a.id, fromSide);
+      const p2 = tipAt(b.id, toSide);
+      if (!p1 || !p2) return null;
+      return { key, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    }).filter(Boolean);
   }, [pins, positionsById, headingByPinId]);
 
   if (!segments.length || !width || !height) return null;
@@ -1106,7 +1060,7 @@ export function BtFlowLegsView({
   /** Pan anywhere except chrome / buttons / arrows — works in close view too. */
   const onCanvasPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select")) return;
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
     // Dragging an arrow uses its own pointer handlers.
     if (e.target?.closest?.(".pointer-events-auto")) return;
     e.preventDefault();
@@ -1134,8 +1088,32 @@ export function BtFlowLegsView({
     window.addEventListener("pointercancel", onUp);
   }, []);
 
+  /**
+   * Grid zoom markup strategy:
+   * - Zoom ONLY on the canvas root or descendants of [data-grid-zoom-surface]
+   *   (paper backdrop / intersection schematics).
+   * - Any overlay chrome (close-view controls, data summary, +/- zoom, Iterate
+   *   checkbox, rotate tools, action stacks, tooltips) MUST set data-no-pan so
+   *   wheel scroll does not zoom and pointer drag does not pan the camera.
+   * - Left sidebar + top toolbar live outside this canvas, so they never hit
+   *   this handler. Ctrl/Cmd+scroll is intentionally ignored (plain scroll only).
+   */
   const onCanvasWheel = useCallback((e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    // Plain scroll only — Ctrl/Cmd+scroll must not zoom the grid.
+    if (e.ctrlKey || e.metaKey) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    // Overlay chrome / interactive controls — never zoom.
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
+
+    // Zoom only on the grid backdrop or intersection schematics — not overlay chrome.
+    const onGridSurface =
+      e.target === canvas
+      || Boolean(e.target?.closest?.("[data-grid-zoom-surface]"));
+    if (!onGridSurface) return;
+
     e.preventDefault();
     const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
     zoomAt(e.clientX, e.clientY, factor);
@@ -1144,7 +1122,7 @@ export function BtFlowLegsView({
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return undefined;
-    // Non-passive so preventDefault works for CTRL+scroll zoom.
+    // Non-passive so preventDefault blocks page scroll while zooming the grid.
     el.addEventListener("wheel", onCanvasWheel, { passive: false });
     return () => el.removeEventListener("wheel", onCanvasWheel);
   }, [onCanvasWheel]);
@@ -1574,6 +1552,7 @@ export function BtFlowLegsView({
 
       <div
         className="absolute inset-0"
+        data-grid-zoom-surface="1"
         style={{
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
           transformOrigin: "0 0",
@@ -1717,7 +1696,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(1)}
-          title="Zoom in (Ctrl + scroll)"
+          title="Zoom in (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
@@ -1729,7 +1708,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(-1)}
-          title="Zoom out (Ctrl + scroll)"
+          title="Zoom out (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
