@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
-import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
+import { hasLocationsListStreetData, hasKmzPinCoords } from "../lib/flowCompareCore.js";
 import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
 import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
@@ -11,29 +11,32 @@ import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
  * - No Locations List yet → upload modal first, then same sync open.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
-  const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
+  const [allFlowReady, setAllFlowReady] = useState(null); // null = unknown/loading
   const [checking, setChecking] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
-  const refreshLocationsListStatus = useCallback(async () => {
+  const refreshAllFlowReadiness = useCallback(async () => {
     if (!projectId) {
-      setHasLocationsList(null);
+      setAllFlowReady(null);
       return;
     }
     setChecking(true);
     try {
       const payload = await fetchProjectLocations(projectId);
-      setHasLocationsList(hasLocationsListStreetData(payload?.locations));
+      const locations = payload?.locations;
+      setAllFlowReady(
+        hasLocationsListStreetData(locations) || hasKmzPinCoords(locations),
+      );
     } catch {
-      setHasLocationsList(null);
+      setAllFlowReady(null);
     } finally {
       setChecking(false);
     }
   }, [projectId]);
 
   useEffect(() => {
-    refreshLocationsListStatus();
-  }, [refreshLocationsListStatus]);
+    refreshAllFlowReadiness();
+  }, [refreshAllFlowReadiness]);
 
   const openAllFlow = useCallback(() => {
     // Synchronous — must not await before window.open (popup blockers).
@@ -47,16 +50,16 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const onClick = useCallback(() => {
     // Keep this path synchronous so window.open is not blocked.
     // Status is usually already known from the mount-time refresh.
-    if (hasLocationsList == null) {
-      refreshLocationsListStatus();
+    if (allFlowReady == null) {
+      refreshAllFlowReadiness();
       return;
     }
-    if (hasLocationsList) {
+    if (allFlowReady) {
       openAllFlow();
     } else {
       setUploadModalOpen(true);
     }
-  }, [hasLocationsList, openAllFlow, refreshLocationsListStatus]);
+  }, [allFlowReady, openAllFlow, refreshAllFlowReadiness]);
 
   return (
     <>
@@ -82,7 +85,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
           files={files}
           onClose={() => {
             setUploadModalOpen(false);
-            refreshLocationsListStatus();
+            refreshAllFlowReadiness();
           }}
           theme={theme}
           d={d}
