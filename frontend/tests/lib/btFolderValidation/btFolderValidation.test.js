@@ -24,7 +24,6 @@ import {
   validateAllPlottableCsvs,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
-  normalizeClassificationTypeKey,
 } from "@/lib/btFolderValidation.js";
 
 vi.mock("@/api/upload.js", () => ({

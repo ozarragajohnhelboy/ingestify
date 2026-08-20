@@ -2460,8 +2460,8 @@ export default function BtFlowCompareMap({
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots);
-  }, [pins, cells, nodeSlots]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels);
+  }, [pins, cells, nodeSlots, labels]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
