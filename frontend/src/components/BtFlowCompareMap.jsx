@@ -9,6 +9,8 @@ import {
 } from "@react-google-maps/api";
 import {
   centroidOfCoords,
+  comparisonBadgeBoundLabel,
+  sortComparisonBadgesByBound,
   comparisonBadgeTooltip,
   comparisonToneClass,
   computeMapComparisonBadges,
@@ -915,18 +917,30 @@ function PinMarker({
                             </p>
                           ) : null}
                           <div className="flex flex-col gap-1.5">
-                            {group.badges.map((badge) => (
+                            {sortComparisonBadgesByBound(group.badges).map((badge) => {
+                              const bound = comparisonBadgeBoundLabel(badge);
+                              return (
                               <span
                                 key={badge.id}
                                 title={comparisonBadgeTooltip(badge, (id) => {
                                   if (id === pin.id) return locLabel || pinCode || id;
                                   return group.partnerLabel;
                                 })}
-                                className={`inline-flex w-fit rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+                                className={`inline-flex w-fit items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
                               >
-                                {badge.cmp.text}
+                                {bound ? (
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase tracking-wide ${
+                                      d ? "bg-black/25 text-slate-100" : "bg-white/80 text-slate-800"
+                                    }`}
+                                  >
+                                    {bound}
+                                  </span>
+                                ) : null}
+                                <span>{badge.cmp.text}</span>
                               </span>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
