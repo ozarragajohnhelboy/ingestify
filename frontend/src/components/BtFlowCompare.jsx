@@ -316,20 +316,22 @@ function emptyCells(slots) {
 
 /* ─── Iterate helpers ───────────────────────────────────────────────── */
 /**
- * For horizontal pair (A left, B right):
- *   EB = eastbound boundary → EL(A) vs WL(B)
- *   WB = westbound boundary → ET(A) vs WT(B)
- * For vertical pair (A top, B bottom):
- *   NB = northbound boundary → SL(A) vs NL(B)
- *   SB = southbound boundary → ST(A) vs NT(B)
+ * Shared-edge slot pairs: L-column vs T-column. Titles follow travel
+ * direction on the link (same swap as NB/SB — through is the named bound).
+ * Horizontal (A west, B east):
+ *   EB = ET(A) vs WT(B)
+ *   WB = EL(A) vs WL(B)
+ * Vertical (A north, B south):
+ *   NB = ST(A) vs NT(B)
+ *   SB = SL(A) vs NL(B)
  */
 const H_ITER_SECTIONS = [
-  { title: "EB", slotA: "EL", slotB: "WL" },
-  { title: "WB", slotA: "ET", slotB: "WT" },
+  { title: "EB", slotA: "ET", slotB: "WT" },
+  { title: "WB", slotA: "EL", slotB: "WL" },
 ];
 const V_ITER_SECTIONS = [
-  { title: "NB", slotA: "SL", slotB: "NL" },
-  { title: "SB", slotA: "ST", slotB: "NT" },
+  { title: "NB", slotA: "ST", slotB: "NT" },
+  { title: "SB", slotA: "SL", slotB: "NL" },
 ];
 
 function buildIntervalMap(file) {
