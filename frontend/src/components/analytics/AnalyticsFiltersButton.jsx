@@ -4,10 +4,12 @@ import {
   ALL_WEEKDAYS,
   availableWeekdaysFromDateKeys,
   formatAnalyticsDateLabel,
+  formatAnalyticsAllDatesLabel,
   isAllWeekdays,
   pruneSelectedWeekdays,
   toggleAnalyticsWeekday,
 } from "../../lib/analyticsDateFilter.js";
+import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
 import {
   allowedIntervalPresets,
   clampCustomIntervalMinutes,
@@ -163,25 +165,20 @@ export function AnalyticsDateFilterField({
 }) {
   if (!availableDates.length) return null;
 
-  const badge = value === "all" ? "All" : formatAnalyticsDateLabel(value);
-  const selectCls = compact
-    ? `w-full text-[10px] rounded-md border px-2 py-1 font-medium outline-none ${
-        d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-      }`
-    : `w-full text-[11px] rounded-md border px-2 py-1.5 font-medium outline-none ${
-        d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-      }`;
+  const badge = value === "all"
+    ? formatAnalyticsAllDatesLabel(availableDates.length)
+    : formatAnalyticsDateLabel(value);
 
   return (
     <AnalyticsFilterSection d={d} title="Date" badge={badge} compact={compact}>
-      <select value={value} onChange={(e) => onChange(e.target.value)} className={selectCls}>
-        <option value="all">All dates</option>
-        {availableDates.map((dayKey) => (
-          <option key={dayKey} value={dayKey}>
-            {formatAnalyticsDateLabel(dayKey)}
-          </option>
-        ))}
-      </select>
+      <ScalableAnalyticsDateSelect
+        availableDates={availableDates}
+        value={value}
+        onChange={onChange}
+        d={d}
+        compact={compact}
+        className="w-full"
+      />
     </AnalyticsFilterSection>
   );
 }

@@ -13,6 +13,7 @@ import {
   openBtFlowCompareStandaloneTab,
   validateLocationsListPick,
 } from "../lib/btFlowCompareLaunch.js";
+import { KmzUploadPanel } from "./BtKmzUploadModal.jsx";
 
 function LocationsListPickError({ error, errorKind, fileProject, expectedProjectId, theme, d }) {
   if (!error) return null;
@@ -84,6 +85,7 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [plotted, setPlotted] = useState(false);
+  const [showKmz, setShowKmz] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef(null);
@@ -247,6 +249,17 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
       style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
     >
       <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl ${theme.card}`}>
+        {showKmz ? (
+          <KmzUploadPanel
+            projectId={projectId}
+            files={files}
+            onClose={onClose}
+            onBack={() => setShowKmz(false)}
+            theme={theme}
+            d={d}
+          />
+        ) : (
+          <>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className={`text-base font-bold ${theme.text}`}>Add a Locations List for All Flow</h3>
@@ -318,6 +331,29 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
             >
               {busy ? "Uploading & plotting…" : "Upload & Plot"}
             </button>
+
+            <div
+              className={`rounded-xl border px-3 py-2.5 text-xs ${
+                d ? "border-[#1e3052] bg-[#0a1525]/70 text-slate-200" : "border-slate-200 bg-slate-50 text-slate-700"
+              }`}
+            >
+              <p className="font-semibold">Do you want to upload a KMZ instead?</p>
+              <p className={`mt-0.5 ${theme.textSub}`}>
+                KMZ auto-plots pin coordinates for All Flow when available.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowKmz(true)}
+                disabled={busy}
+                className={`mt-2 w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  d
+                    ? "border-violet-500/50 text-violet-200 hover:bg-violet-950/40"
+                    : "border-violet-300 text-violet-700 hover:bg-violet-50"
+                } ${busy ? "cursor-not-allowed opacity-50" : ""}`}
+              >
+                Yes, upload KMZ instead
+              </button>
+            </div>
           </div>
         ) : (
           <div className="mt-4 space-y-3">
@@ -332,6 +368,8 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
               Open All Flow
             </button>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

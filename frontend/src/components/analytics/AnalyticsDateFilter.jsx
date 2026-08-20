@@ -1,4 +1,4 @@
-import { formatAnalyticsDateLabel } from "../../lib/analyticsDateFilter.js";
+import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
 
 /**
  * MetroCount-style date filter for analytics dashboards.
@@ -17,20 +17,12 @@ export default function AnalyticsDateFilter({
       <span className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
         Date
       </span>
-      <select
+      <ScalableAnalyticsDateSelect
+        availableDates={availableDates}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[220px] truncate outline-none ${
-          d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-        }`}
-      >
-        <option value="all">All dates</option>
-        {availableDates.map((dayKey) => (
-          <option key={dayKey} value={dayKey}>
-            {formatAnalyticsDateLabel(dayKey)}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        d={d}
+      />
     </div>
   );
 }
