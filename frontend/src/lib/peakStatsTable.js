@@ -79,6 +79,121 @@ export const PEAK_BOUND_COLORS = {
 
 const ALL_MOVEMENT_CODES = PEAK_STATS_DIRECTION_GROUPS.flatMap((g) => g.movements.map((m) => m.code));
 const KNOWN_MOVEMENT_CODES = new Set(ALL_MOVEMENT_CODES);
+const TMC_DIRECTION_GROUP_IDS = new Set(PEAK_STATS_DIRECTION_GROUPS.map((g) => g.id));
+
+/** Synchro / Traffix 3-letter turn codes → compact TMC base (NBL → NL). */
+const SYNCHRO_TO_BASE_TMC = {
+  NBL: "NL", NBT: "NT", NBR: "NR", NBU: "NU",
+  SBL: "SL", SBT: "ST", SBR: "SR", SBU: "SU",
+  EBL: "EL", EBT: "ET", EBR: "ER", EBU: "EU",
+  WBL: "WL", WBT: "WT", WBR: "WR", WBU: "WU",
+};
+
+const EXTRA_LEG_TMC_PATTERN = /^([NSEW]\d*)([LTRU])(\d*)$/;
+
+function baseTmcForMovement(code) {
+  if (KNOWN_MOVEMENT_CODES.has(code)) return code;
+  const synchroBase = SYNCHRO_TO_BASE_TMC[code];
+  if (synchroBase) return synchroBase;
+  const match = EXTRA_LEG_TMC_PATTERN.exec(code);
+  if (match) return `${match[1][0]}${match[2]}`;
+  return null;
+}
+
+function directionGroupIdForMovement(code) {
+  const base = baseTmcForMovement(code);
+  if (!base) return null;
+  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+  return group?.id ?? null;
+}
+
+function movementSubLabel(code) {
+  const base = baseTmcForMovement(code);
+  if (!base) return "";
+  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+  return group?.movements.find((m) => m.code === base)?.sub || code.slice(-1);
+}
+
+/** Movements with series data, preserving file.movements order (matches heat map). */
+export function resolveActiveMovements(file) {
+  const series = file?.series || {};
+  const ordered = file?.movements?.length
+    ? file.movements.map((m) => String(m).trim().toUpperCase())
+    : Object.keys(series).map((m) => String(m).trim().toUpperCase());
+  const seen = new Set();
+  const active = [];
+  for (const code of ordered) {
+    if (!code || seen.has(code)) continue;
+    if (series[code]?.values?.length) {
+      seen.add(code);
+      active.push(code);
+    }
+  }
+  for (const code of Object.keys(series)) {
+    const upper = String(code).trim().toUpperCase();
+    if (!seen.has(upper) && series[code]?.values?.length) {
+      seen.add(upper);
+      active.push(upper);
+    }
+  }
+  return active;
+}
+
+/** Table/chart groups: TMC directions + synchro/extra-leg mapping, else OTHER. */
+export function buildPeakStatsGroups(activeMovements) {
+  const byGroupId = Object.fromEntries(
+    PEAK_STATS_DIRECTION_GROUPS.map((group) => [group.id, { ...group, movements: [] }]),
+  );
+  const extras = [];
+
+  (activeMovements || []).forEach((code) => {
+    const groupId = directionGroupIdForMovement(code);
+    if (groupId && byGroupId[groupId]) {
+      byGroupId[groupId].movements.push({ code, sub: movementSubLabel(code) });
+      return;
+    }
+    extras.push(code);
+  });
+
+  const groups = PEAK_STATS_DIRECTION_GROUPS
+    .map((group) => byGroupId[group.id])
+    .filter((group) => group.movements.length > 0);
+
+  if (extras.length) {
+    groups.push({
+      id: "OTHER",
+      label: "OTHER",
+      movements: extras.map((code) => ({ code, sub: "" })),
+    });
+  }
+
+  return groups;
+}
+
+/** Peak-hours side table columns: direction totals when TMC-like, else one column per movement. */
+function buildPeakHoursColumnGroups(groups) {
+  const tmcGroups = groups.filter((group) => TMC_DIRECTION_GROUP_IDS.has(group.id));
+  if (tmcGroups.length) {
+    const other = groups.find((group) => group.id === "OTHER");
+    const columnGroups = other ? [...tmcGroups, other] : tmcGroups;
+    return {
+      columnGroups,
+      colIds: [...columnGroups.map((group) => group.id), "TOTAL"],
+    };
+  }
+
+  const columnGroups = groups.flatMap((group) => (
+    group.movements.map((movement) => ({
+      id: movement.code,
+      label: movement.code,
+      movements: [{ code: movement.code, sub: "" }],
+    }))
+  ));
+  return {
+    columnGroups,
+    colIds: [...columnGroups.map((group) => group.id), "TOTAL"],
+  };
+}
 
 /**
  * Group and order turning movements N → S → E → W for line-graph direction pickers.
@@ -243,12 +358,8 @@ export function buildPeakStatsTable(file, periodId, dateFilter = "all", selected
     return true;
   });
 
-  const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
-
-  const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => {
-    const movements = group.movements.filter((m) => activeMovements.includes(m.code));
-    return { ...group, movements };
-  }).filter((g) => g.movements.length > 0);
+  const activeMovements = resolveActiveMovements(file);
+  const groups = buildPeakStatsGroups(activeMovements);
 
   const intervalRows = filtered.map(({ label, index }) => {
     const cells = {};
@@ -609,11 +720,9 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
   const windowSlots = peakWindowSlots(fileIntervalMinutes);
   const windowMinutes = windowSlots * fileIntervalMinutes;
   const blockDefs = dailyPeakBlocksForMode(peakMode);
-  const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
-  const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
-    ...group,
-    movements: group.movements.filter((m) => activeMovements.includes(m.code)),
-  })).filter((g) => g.movements.length > 0);
+  const activeMovements = resolveActiveMovements(file);
+  const groups = buildPeakStatsGroups(activeMovements);
+  const { columnGroups, colIds } = buildPeakHoursColumnGroups(groups);
 
   const intervalRows = intervals
     .map((label, index) => {
@@ -650,11 +759,10 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
       return true;
     });
 
-  const colIds = [...groups.map((g) => g.id), "TOTAL"];
   const blocks = blockDefs.map((blockDef) => {
     const { covered, cols, note, peakStartMinutes } = computeBtPeakBlockCols(
       intervalRows,
-      groups,
+      columnGroups,
       colIds,
       blockDef,
       fileIntervalMinutes,
@@ -749,7 +857,11 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     windowSlots,
     cols: colIds,
     colLabels: Object.fromEntries(
-      colIds.map((id) => [id, id === "TOTAL" ? "Total" : id]),
+      colIds.map((id) => {
+        if (id === "TOTAL") return [id, "Total"];
+        if (id === "OTHER") return [id, "Other"];
+        return [id, PEAK_BOUND_LABELS[id] || id];
+      }),
     ),
     groups,
     blocks,

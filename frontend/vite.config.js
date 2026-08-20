@@ -26,6 +26,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/analyticsDateFilter.js",
   "src/lib/analyticsDailyStatsPagination.js",
   "src/lib/analyticsHeatmapLabels.js",
+  "src/lib/peakStatsTable.js",
   "src/lib/trjAnalyticsRows.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
