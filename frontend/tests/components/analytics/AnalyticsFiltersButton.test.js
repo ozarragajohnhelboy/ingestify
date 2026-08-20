@@ -18,6 +18,8 @@ describe("AnalyticsDateAndDayFilters layout", () => {
     expect(dateIdx).toBeGreaterThan(-1);
     expect(dayIdx).toBeGreaterThan(dateIdx);
     expect(intervalIdx).toBeGreaterThan(dayIdx);
+  });
+});
 
 describe("analyticsFilterActiveCount", () => {
   it("counts date, weekday, and interval filters independently", () => {
