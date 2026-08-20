@@ -252,6 +252,23 @@ export function weekdayFromDateKey(dayKey) {
   return new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay();
 }
 
+/** True when a single calendar day is selected (not "all"). */
+export function isAnalyticsDateFilterScoped(dateFilter) {
+  return Boolean(dateFilter && dateFilter !== "all");
+}
+
+/** Weekday locked by a scoped date filter, or null when date is "all". */
+export function weekdayForAnalyticsDateFilter(dateFilter) {
+  if (!isAnalyticsDateFilterScoped(dateFilter)) return null;
+  return weekdayFromDateKey(dateFilter);
+}
+
+/** Day-of-week selection implied by date + weekday filters (date wins when scoped). */
+export function selectedDaysForAnalyticsDateFilter(dateFilter, selectedDays = ALL_WEEKDAYS) {
+  const locked = weekdayForAnalyticsDateFilter(dateFilter);
+  return locked == null ? selectedDays : [locked];
+}
+
 export function weekdayFromIso(iso) {
   return weekdayFromDateKey(intervalDateKey(iso));
 }

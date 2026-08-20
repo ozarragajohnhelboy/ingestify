@@ -22,11 +22,14 @@ import {
   hasNoWeekdaysSelected,
   intervalDateKey,
   isAllWeekdays,
+  isAnalyticsDateFilterScoped,
   pruneSelectedWeekdays,
+  selectedDaysForAnalyticsDateFilter,
   SPEED_PERCENTILE_PRESETS,
   speedPercentileSelectValue,
   summarizeAnalyticsDates,
   toggleAnalyticsWeekday,
+  weekdayForAnalyticsDateFilter,
   weekdayFromBtLabel,
   weekdayFromDateKey,
   weekdayFromIso,
@@ -280,5 +283,13 @@ describe("analyticsDateFilter", () => {
     expect(summarizeAnalyticsDates(["2025-10-01"]).rangeLabel).toBe(
       formatAnalyticsDateLabel("2025-10-01"),
     );
+  });
+
+  it("locks weekday selection when a single date is scoped", () => {
+    expect(isAnalyticsDateFilterScoped("all")).toBe(false);
+    expect(isAnalyticsDateFilterScoped("2024-03-15")).toBe(true);
+    expect(weekdayForAnalyticsDateFilter("2024-03-15")).toBe(5);
+    expect(selectedDaysForAnalyticsDateFilter("all", [1, 2])).toEqual([1, 2]);
+    expect(selectedDaysForAnalyticsDateFilter("2024-03-15", [1, 2])).toEqual([5]);
   });
 });
