@@ -460,15 +460,6 @@ export function AnalyticsDateAndDayFilters({
 
   return (
     <>
-      {onTimeIntervalChange ? (
-        <AnalyticsIntervalFilterField
-          value={timeInterval ?? intervalMinutesToPreset(minIntervalMinutes)}
-          onChange={onTimeIntervalChange}
-          minIntervalMinutes={minIntervalMinutes}
-          d={d}
-          compact
-        />
-      ) : null}
       <AnalyticsDateFilterField
         availableDates={availableDates}
         value={dateFilter}
@@ -483,6 +474,15 @@ export function AnalyticsDateAndDayFilters({
         compact
         availableWeekdays={availableWeekdays}
       />
+      {onTimeIntervalChange ? (
+        <AnalyticsIntervalFilterField
+          value={timeInterval ?? intervalMinutesToPreset(minIntervalMinutes)}
+          onChange={onTimeIntervalChange}
+          minIntervalMinutes={minIntervalMinutes}
+          d={d}
+          compact
+        />
+      ) : null}
     </>
   );
 }
