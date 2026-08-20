@@ -1060,7 +1060,7 @@ export function BtFlowLegsView({
   /** Pan anywhere except chrome / buttons / arrows — works in close view too. */
   const onCanvasPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select")) return;
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
     // Dragging an arrow uses its own pointer handlers.
     if (e.target?.closest?.(".pointer-events-auto")) return;
     e.preventDefault();
@@ -1088,8 +1088,32 @@ export function BtFlowLegsView({
     window.addEventListener("pointercancel", onUp);
   }, []);
 
+  /**
+   * Grid zoom markup strategy:
+   * - Zoom ONLY on the canvas root or descendants of [data-grid-zoom-surface]
+   *   (paper backdrop / intersection schematics).
+   * - Any overlay chrome (close-view controls, data summary, +/- zoom, Iterate
+   *   checkbox, rotate tools, action stacks, tooltips) MUST set data-no-pan so
+   *   wheel scroll does not zoom and pointer drag does not pan the camera.
+   * - Left sidebar + top toolbar live outside this canvas, so they never hit
+   *   this handler. Ctrl/Cmd+scroll is intentionally ignored (plain scroll only).
+   */
   const onCanvasWheel = useCallback((e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    // Plain scroll only — Ctrl/Cmd+scroll must not zoom the grid.
+    if (e.ctrlKey || e.metaKey) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    // Overlay chrome / interactive controls — never zoom.
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
+
+    // Zoom only on the grid backdrop or intersection schematics — not overlay chrome.
+    const onGridSurface =
+      e.target === canvas
+      || Boolean(e.target?.closest?.("[data-grid-zoom-surface]"));
+    if (!onGridSurface) return;
+
     e.preventDefault();
     const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
     zoomAt(e.clientX, e.clientY, factor);
@@ -1098,7 +1122,7 @@ export function BtFlowLegsView({
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return undefined;
-    // Non-passive so preventDefault works for CTRL+scroll zoom.
+    // Non-passive so preventDefault blocks page scroll while zooming the grid.
     el.addEventListener("wheel", onCanvasWheel, { passive: false });
     return () => el.removeEventListener("wheel", onCanvasWheel);
   }, [onCanvasWheel]);
@@ -1528,6 +1552,7 @@ export function BtFlowLegsView({
 
       <div
         className="absolute inset-0"
+        data-grid-zoom-surface="1"
         style={{
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
           transformOrigin: "0 0",
@@ -1671,7 +1696,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(1)}
-          title="Zoom in (Ctrl + scroll)"
+          title="Zoom in (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
@@ -1683,7 +1708,7 @@ export function BtFlowLegsView({
         <button
           type="button"
           onClick={() => zoomByButton(-1)}
-          title="Zoom out (Ctrl + scroll)"
+          title="Zoom out (scroll)"
           className={`flex h-8 w-8 items-center justify-center rounded-md border text-lg font-bold shadow-md ${
             d
               ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
