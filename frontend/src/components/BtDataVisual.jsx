@@ -1016,7 +1016,7 @@ export function BtDataVisualPanel({
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [timeInterval, setTimeInterval] = useState("15m");
-  const [peakPeriod, setPeakPeriod] = useState("AM");
+  const [peakPeriod, setPeakPeriod] = useState("ALL");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
 
@@ -1040,7 +1040,7 @@ export function BtDataVisualPanel({
     setSelectedDays(ALL_WEEKDAYS);
     setTimeInterval("15m");
     setFiltersOpen(false);
-    setPeakPeriod("AM");
+    setPeakPeriod("ALL");
     setSidebarOpen(true);
   }, [result, dataVisualEnabled]);
 
@@ -1483,7 +1483,7 @@ export function BtDataVisualPanel({
                 onChange={(val) => setPeakPeriod(val)}
                 d={d}
                 theme={theme}
-                className="w-full max-w-[100px] sm:w-auto"
+                className="w-full min-w-[5.5rem] max-w-[7.5rem] sm:w-auto"
               />
             ) : null}
 

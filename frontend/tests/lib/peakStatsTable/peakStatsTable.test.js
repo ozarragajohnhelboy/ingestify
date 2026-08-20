@@ -5,7 +5,10 @@ import {
   buildBtPeakHoursModel,
   computePeakHourWindow,
   filterIntervalIndexesByPeriod,
+  filterRowsByPeakChartPeriod,
   groupMovementsNsew,
+  PEAK_PERIOD_DEFAULTS,
+  PEAK_CHART_PERIOD_DEFAULTS,
 } from "@/lib/peakStatsTable.js";
 
 const sampleFile = {
@@ -39,6 +42,56 @@ describe("peakStatsTable", () => {
     expect(idx.length).toBe(12);
     expect(idx[0].label).toContain("06:00");
     expect(idx[idx.length - 1].label).toContain("08:45");
+  });
+
+  it("returns all intervals when ALL period is selected", () => {
+    const idx = filterIntervalIndexesByPeriod(sampleFile.intervals, "ALL");
+    expect(idx.length).toBe(sampleFile.intervals.length);
+    expect(idx.map(({ label }) => label)).toEqual(sampleFile.intervals);
+  });
+
+  it("builds peak stats table for all time ranges when ALL is selected", () => {
+    const table = buildPeakStatsTable(sampleFile, "ALL");
+    expect(table.periodId).toBe("ALL");
+    expect(table.intervalRows.length).toBe(sampleFile.intervals.length);
+    expect(table.grandTotal).toBeGreaterThan(
+      buildPeakStatsTable(sampleFile, "AM").grandTotal,
+    );
+  });
+
+  it("uses shared peak period windows for tables and charts only", () => {
+    expect(PEAK_PERIOD_DEFAULTS).toBe(PEAK_CHART_PERIOD_DEFAULTS);
+    expect(PEAK_PERIOD_DEFAULTS.AM).toEqual({ from: 0, to: 585 });
+    expect(PEAK_PERIOD_DEFAULTS.NOON).toEqual({ from: 600, to: 825 });
+    expect(PEAK_PERIOD_DEFAULTS.PM).toEqual({ from: 840, to: 1425 });
+
+    const rows = [
+      { label: "01/01/2024 09:45", minutes: 585, rowTotal: 1 },
+      { label: "01/01/2024 10:00", minutes: 600, rowTotal: 2 },
+      { label: "01/01/2024 10:15", minutes: 615, rowTotal: 3 },
+      { label: "01/01/2024 13:45", minutes: 825, rowTotal: 4 },
+      { label: "01/01/2024 14:00", minutes: 840, rowTotal: 5 },
+      { label: "01/01/2024 23:45", minutes: 1425, rowTotal: 6 },
+      { label: "01/02/2024 00:00", minutes: 0, rowTotal: 7 },
+    ];
+
+    expect(filterRowsByPeakChartPeriod(rows, "AM").map((r) => r.minutes)).toEqual([585, 0]);
+    expect(filterRowsByPeakChartPeriod(rows, "NOON").map((r) => r.minutes)).toEqual([600, 615, 825]);
+    expect(filterRowsByPeakChartPeriod(rows, "PM").map((r) => r.minutes)).toEqual([840, 1425]);
+
+    const fileWithTenAm = {
+      ...sampleFile,
+      intervals: [...sampleFile.intervals, "01/01/2024 10:00"],
+      series: Object.fromEntries(
+        Object.entries(sampleFile.series).map(([code, s]) => ({
+          [code]: { values: [...s.values, 99] },
+        })),
+      ),
+    };
+    const amTable = buildPeakStatsTable(fileWithTenAm, "AM");
+    const amModel = buildBtPeakHoursModel(fileWithTenAm, "AM");
+    expect(amTable.intervalRows.length).toBe(12);
+    expect(amModel.chartIntervals.length).toBe(12);
   });
 
   it("computes peak hour as best 4-interval running total", () => {
@@ -107,6 +160,23 @@ describe("peakStatsTable", () => {
   });
 
   it("builds full-day peak hours model with AM/Noon/PM blocks and PHF on peaks only", () => {
+    const allModel = buildBtPeakHoursModel(sampleFile, "ALL");
+    expect(allModel.hasIntervals).toBe(true);
+    expect(allModel.focusBlockKey).toBeNull();
+    expect(allModel.chartIntervals.length).toBe(14);
+    expect(allModel.periodIntervalCount).toBe(14);
+    expect(allModel.periodTotal).toBe(allModel.dailyTotal);
+    expect(allModel.visibleBlocks.map((b) => b.key)).toEqual([
+      "amPeriod",
+      "amPeak",
+      "noonPeriod",
+      "noonPeak",
+      "pmPeriod",
+      "pmPeak",
+    ]);
+    expect(allModel.legendItems).toHaveLength(6);
+    expect(allModel.displayTotal).toBe(allModel.dailyTotal);
+
     const amModel = buildBtPeakHoursModel(sampleFile, "AM");
     expect(amModel.hasIntervals).toBe(true);
     expect(amModel.blocks.map((b) => b.key)).toEqual([
@@ -117,8 +187,11 @@ describe("peakStatsTable", () => {
       "pmPeriod",
       "pmPeak",
     ]);
-    expect(amModel.chartIntervals.length).toBe(14);
+    expect(amModel.chartIntervals.length).toBe(12);
     expect(amModel.focusBlockKey).toBe("amPeak");
+    expect(amModel.visibleBlocks.map((b) => b.key)).toEqual(["amPeriod", "amPeak"]);
+    expect(amModel.legendItems.map(([key]) => key)).toEqual(["amPeriod", "amPeak"]);
+    expect(amModel.displayTotal).toBe(amModel.periodTotal);
 
     const amPeriod = amModel.blocks.find((b) => b.key === "amPeriod");
     expect(amPeriod?.cols?.TOTAL?.phf).toBeNull();
@@ -144,8 +217,12 @@ describe("peakStatsTable", () => {
 
     const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
     expect(pmModel.focusBlockKey).toBe("pmPeak");
+    expect(pmModel.visibleBlocks.map((b) => b.key)).toEqual(["pmPeriod", "pmPeak"]);
+    expect(pmModel.legendItems.map(([key]) => key)).toEqual(["pmPeriod", "pmPeak"]);
+    expect(pmModel.displayTotal).toBe(pmModel.periodTotal);
     expect(pmModel.blocks.find((b) => b.key === "pmPeak")?.cols?.SB?.peakHour).toBeNull();
-    expect(pmModel.chartIntervals.length).toBe(14);
+    expect(pmModel.chartIntervals.length).toBe(2);
+    expect(pmModel.chartIntervals.every((it) => it.wins.every((w) => w.startsWith("pm")))).toBe(true);
   });
 
   it("builds ATR peak hours model with fixed periods and sliding peaks", () => {

@@ -6,7 +6,9 @@ import {
   computeDailyPeakBlockCols,
   DAILY_PEAK_BLOCKS,
   dailyPeakBlocksForMode,
+  dailyPeakLegendItemsForPeriod,
   dailyPeakWinsForSlot,
+  filterPeakBlocksByPeriod,
 } from "@/lib/dailyPeakBlocks.js";
 
 describe("dailyPeakBlocks", () => {
@@ -157,5 +159,31 @@ describe("dailyPeakBlocks", () => {
     const peaks = buildDailyPeakLegendPeaks(blocks, DAILY_PEAK_BLOCKS);
     expect(peaks.noonPeak).toBeNull();
     expect(peaks.amPeriod).toEqual({ hour: "12 AM – 10 AM", vol: 12 });
+  });
+
+  it("filters peak blocks and legend items by period", () => {
+    const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => ({ key: blockDef.key }));
+    expect(filterPeakBlocksByPeriod(blocks, "ALL").map((b) => b.key)).toEqual(
+      DAILY_PEAK_BLOCKS.map((b) => b.key),
+    );
+    expect(filterPeakBlocksByPeriod(blocks, "AM").map((b) => b.key)).toEqual([
+      "amPeriod",
+      "amPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "NOON").map((b) => b.key)).toEqual([
+      "noonPeriod",
+      "noonPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "PM").map((b) => b.key)).toEqual([
+      "pmPeriod",
+      "pmPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "NOON", "atr")).toEqual([]);
+
+    expect(dailyPeakLegendItemsForPeriod("AM").map(([key]) => key)).toEqual([
+      "amPeriod",
+      "amPeak",
+    ]);
+    expect(dailyPeakLegendItemsForPeriod("ALL")).toHaveLength(6);
   });
 });
