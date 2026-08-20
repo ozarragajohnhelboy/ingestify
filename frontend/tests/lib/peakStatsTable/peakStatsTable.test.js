@@ -3,13 +3,16 @@ import {
   buildPeakStatsTable,
   buildPeakBoundSeries,
   buildBtPeakHoursModel,
+  computeBtPeakBlockCols,
   computePeakHourWindow,
   filterIntervalIndexesByPeriod,
   filterRowsByPeakChartPeriod,
   groupMovementsNsew,
   PEAK_PERIOD_DEFAULTS,
   PEAK_CHART_PERIOD_DEFAULTS,
+  PEAK_STATS_PERIOD_OPTIONS,
 } from "@/lib/peakStatsTable.js";
+import { DAILY_PEAK_BLOCKS } from "@/lib/dailyPeakBlocks.js";
 
 const sampleFile = {
   intervals: [
@@ -37,6 +40,11 @@ const sampleFile = {
 };
 
 describe("peakStatsTable", () => {
+  it("exposes ALL as the first peak-hours time filter option", () => {
+    expect(PEAK_STATS_PERIOD_OPTIONS[0]).toEqual({ id: "ALL", label: "All" });
+    expect(PEAK_STATS_PERIOD_OPTIONS.map((o) => o.id)).toEqual(["ALL", "AM", "NOON", "PM"]);
+  });
+
   it("filters AM intervals from CSV times", () => {
     const idx = filterIntervalIndexesByPeriod(sampleFile.intervals, "AM");
     expect(idx.length).toBe(12);
@@ -92,6 +100,52 @@ describe("peakStatsTable", () => {
     const amModel = buildBtPeakHoursModel(fileWithTenAm, "AM");
     expect(amTable.intervalRows.length).toBe(12);
     expect(amModel.chartIntervals.length).toBe(12);
+  });
+
+  it("keeps user-facing block labels while tables use precise interval cutoffs", () => {
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeriod")?.note).toBe("12 AM – 10 AM");
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "noonPeriod")?.note).toBe("10 AM – 2 PM");
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeriod")?.note).toBe("2 PM – 12 AM");
+
+    const fileWithTenAm = {
+      ...sampleFile,
+      intervals: [...sampleFile.intervals, "01/01/2024 10:00"],
+      series: Object.fromEntries(
+        Object.entries(sampleFile.series).map(([code, s]) => ({
+          [code]: { values: [...s.values, 99] },
+        })),
+      ),
+    };
+    const amModel = buildBtPeakHoursModel(fileWithTenAm, "AM");
+    expect(amModel.blocks.find((b) => b.key === "amPeriod")?.note).toBe("12 AM – 10 AM");
+    expect(amModel.chartIntervals.some((it) => String(it.fullLabel).includes("10:00"))).toBe(false);
+    expect(amModel.visibleBlocks.map((b) => b.key)).toEqual(["amPeriod", "amPeak"]);
+  });
+
+  it("filters NOON and PM chart intervals to precise period windows", () => {
+    const noonFile = {
+      intervals: [
+        "01/01/2024 09:45",
+        "01/01/2024 10:00",
+        "01/01/2024 13:45",
+        "01/01/2024 14:00",
+      ],
+      series: {
+        NL: { values: [1, 2, 3, 4] },
+      },
+    };
+    const noonModel = buildBtPeakHoursModel(noonFile, "NOON");
+    expect(noonModel.chartIntervals.map((it) => it.fullLabel)).toEqual([
+      "01/01/2024 10:00",
+      "01/01/2024 13:45",
+    ]);
+    expect(noonModel.visibleBlocks.map((b) => b.key)).toEqual(["noonPeriod", "noonPeak"]);
+
+    const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
+    expect(pmModel.chartIntervals.map((it) => it.fullLabel)).toEqual([
+      "01/01/2024 16:00",
+      "01/01/2024 16:15",
+    ]);
   });
 
   it("computes peak hour as best 4-interval running total", () => {
@@ -251,5 +305,63 @@ describe("peakStatsTable", () => {
     // Quietest 3h must also be fully covered (no empty overnight zeros).
     expect(model.insights.quietest3h).toBeTruthy();
     expect(model.insights.quietest3h.count).toBeLessThanOrEqual(model.insights.busiest3h.count);
+  });
+
+  it("filters peak hours model by weekday selection", () => {
+    const multiDayFile = {
+      intervals: ["01/01/2024 06:00", "01/07/2024 06:00"],
+      series: { NL: { values: [10, 20] } },
+    };
+    const mondayOnly = buildBtPeakHoursModel(multiDayFile, "ALL", "all", [1]);
+    expect(mondayOnly.chartIntervals).toHaveLength(1);
+    expect(mondayOnly.chartIntervals[0].total).toBe(10);
+  });
+
+  it("computes fixed-window peak block columns separately from sliding TMC peaks", () => {
+    const intervalRows = [
+      { label: "01/01/2024 07:00", index: 0, minutes: 420, rowTotal: 10, cells: { NL: 10 } },
+      { label: "01/01/2024 07:15", index: 1, minutes: 435, rowTotal: 20, cells: { NL: 20 } },
+      { label: "01/01/2024 07:30", index: 2, minutes: 450, rowTotal: 30, cells: { NL: 30 } },
+      { label: "01/01/2024 07:45", index: 3, minutes: 465, rowTotal: 40, cells: { NL: 40 } },
+    ];
+    const groups = [{
+      id: "NB",
+      movements: [{ code: "NL" }],
+    }];
+    const fixed = computeBtPeakBlockCols(
+      intervalRows,
+      groups,
+      ["NB", "TOTAL"],
+      {
+        key: "amPeak",
+        kind: "peak",
+        fixedWindow: true,
+        start: 0,
+        end: 10 * 60,
+        note: "12 AM – 10 AM",
+      },
+      15,
+    );
+    expect(fixed.covered).toBe(true);
+    expect(fixed.cols.TOTAL.volume).toBe(100);
+    expect(fixed.cols.TOTAL.peakVolume).toBeGreaterThan(0);
+    expect(fixed.cols.TOTAL.phf).toBeGreaterThan(0);
+    expect(fixed.note).toBe("12 AM – 10 AM");
+
+    const empty = computeBtPeakBlockCols(
+      intervalRows,
+      groups,
+      ["TOTAL"],
+      {
+        key: "noonPeak",
+        kind: "peak",
+        fixedWindow: true,
+        start: 10 * 60,
+        end: 14 * 60,
+        note: "10 AM – 2 PM",
+      },
+      15,
+    );
+    expect(empty.covered).toBe(false);
   });
 });

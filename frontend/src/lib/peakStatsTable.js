@@ -62,7 +62,7 @@ export const PEAK_STATS_PERIOD_OPTIONS = [
   { id: "PM", label: "PM" },
 ];
 
-/** Peak-hours period windows for tables, bar charts, and TMC block stats. */
+/** Peak-hours interval filters for Data-Totals tables and bar charts. */
 export const PEAK_PERIOD_DEFAULTS = {
   AM: { from: 0, to: 9 * 60 + 45 }, // 12:00 am – 9:45 am (last interval starts 9:45)
   NOON: { from: 10 * 60, to: 13 * 60 + 45 }, // 10:00 am – 1:45 pm
@@ -406,7 +406,7 @@ function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowS
   return { sum, peakSubHour };
 }
 
-function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
+export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
   const { start: startMin, end: endMin, kind } = blockDef;
   const windowSlots = peakWindowSlots(intervalMinutes);
   const windowMinutes = windowSlots * intervalMinutes;
