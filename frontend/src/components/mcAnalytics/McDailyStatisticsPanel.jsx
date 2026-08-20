@@ -1,34 +1,71 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ResponsiveContainer,
 } from "recharts";
 import { ChartTip, instantTooltipProps } from "./McChartPrimitives.jsx";
 import { buildMissingFileSpans } from "./utils.js";
 import { dailyPeakLegendItems } from "../../lib/dailyPeakBlocks.js";
+import { paginateDailyStatistics } from "../../lib/analyticsDailyStatsPagination.js";
+import DailyStatsPaginationControls from "../analytics/DailyStatsPaginationControls.jsx";
 import PeakModeToggle from "../analytics/PeakModeToggle.jsx";
 
-export default function McDailyStatisticsPanel({ d, theme, dailyStatistics, peakMode, setPeakMode }) {
+export default function McDailyStatisticsPanel({
+  d,
+  theme,
+  dailyStatistics,
+  peakMode,
+  setPeakMode,
+  dateFilter = "all",
+}) {
   const { card, secTitle, axisColor, gridColor } = theme;
   const [statHover, setStatHover] = useState(null);
   const [statPinned, setStatPinned] = useState(null);
+  const [statsPage, setStatsPage] = useState(0);
+
+  const pagination = useMemo(
+    () => paginateDailyStatistics(dailyStatistics, { dateFilter, page: statsPage }),
+    [dailyStatistics, dateFilter, statsPage],
+  );
 
   useEffect(() => {
     setStatHover(null);
     setStatPinned(null);
   }, [peakMode]);
 
+  useEffect(() => {
+    setStatsPage(0);
+    setStatHover(null);
+    setStatPinned(null);
+  }, [dateFilter, dailyStatistics]);
+
+  useEffect(() => {
+    if (statsPage !== pagination.page) setStatsPage(pagination.page);
+  }, [pagination.page, statsPage]);
+
   if (!dailyStatistics.length) return null;
+
+  const { visibleDays, showPagination, page, totalPages, rangeLabel } = pagination;
 
   return (
     <div className="space-y-4" data-mc-chart-export="Statistics per Day">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <p className={`${secTitle} mb-0`}>Statistics per Day</p>
-        {setPeakMode ? (
-          <PeakModeToggle peakMode={peakMode || "tmc"} onChange={setPeakMode} d={d} />
-        ) : null}
+        <div className="flex items-center gap-3 flex-wrap">
+          <DailyStatsPaginationControls
+            d={d}
+            showPagination={showPagination}
+            page={page}
+            totalPages={totalPages}
+            rangeLabel={rangeLabel}
+            onPageChange={setStatsPage}
+          />
+          {setPeakMode ? (
+            <PeakModeToggle peakMode={peakMode || "tmc"} onChange={setPeakMode} d={d} />
+          ) : null}
+        </div>
       </div>
 
-      {dailyStatistics.map((day) => {
+      {visibleDays.map((day) => {
         const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
         const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
         const barBase = d ? "rgba(125,211,252,0.55)" : "rgba(59,130,246,0.35)";

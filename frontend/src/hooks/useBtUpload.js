@@ -27,8 +27,7 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload } from "../lib/executeResumableUpload.js";
-import { newRequestId } from "../lib/executeResumableUpload.js";
+import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -930,9 +929,13 @@ export function useBtUpload(shell = {}) {
       if (dataVisualGen.current) setDataVisualLoading(false);
       return;
     }
-    await Promise.all(dataVisualDuringPlotTasksRef.current);
+    const pending = dataVisualDuringPlotTasksRef.current;
     dataVisualDuringPlotTasksRef.current = [];
-    if (dataVisualGen.current) setDataVisualLoading(false);
+    try {
+      await Promise.all(pending);
+    } finally {
+      if (dataVisualGen.current) setDataVisualLoading(false);
+    }
   };
 
   const runDataVisual = async (
