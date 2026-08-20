@@ -159,6 +159,21 @@ describe("btVolumeAnomalies", () => {
     expect(trailing).toEqual([{ x1: "a", x2: "c" }]);
   });
 
+  it("keeps back-to-back null runs as separate BT gap spans", () => {
+    expect(buildGapSpans([
+      { label: "1 AM", count: 10 },
+      { label: "2 AM", count: null },
+      { label: "3 AM", count: null },
+      { label: "4 AM", count: 8 },
+      { label: "5 AM", count: null },
+      { label: "6 AM", count: null },
+      { label: "7 AM", count: 12 },
+    ])).toEqual([
+      { x1: "1 AM", x2: "4 AM" },
+      { x1: "4 AM", x2: "7 AM" },
+    ]);
+  });
+
   it("builds all-null multi-series gap spans", () => {
     expect(buildGapSpansForAllNull([{ label: "a", x: 1 }], [])).toEqual([]);
     const spans = buildGapSpansForAllNull(
