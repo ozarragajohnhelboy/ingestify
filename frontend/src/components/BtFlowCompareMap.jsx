@@ -9,6 +9,8 @@ import {
 } from "@react-google-maps/api";
 import {
   centroidOfCoords,
+  comparisonBadgeBoundLabel,
+  sortComparisonBadgesByBound,
   comparisonBadgeTooltip,
   comparisonToneClass,
   computeMapComparisonBadges,
@@ -914,18 +916,30 @@ function PinMarker({
                             </p>
                           ) : null}
                           <div className="flex flex-col gap-1.5">
-                            {group.badges.map((badge) => (
+                            {sortComparisonBadgesByBound(group.badges).map((badge) => {
+                              const bound = comparisonBadgeBoundLabel(badge);
+                              return (
                               <span
                                 key={badge.id}
                                 title={comparisonBadgeTooltip(badge, (id) => {
                                   if (id === pin.id) return locLabel || pinCode || id;
                                   return group.partnerLabel;
                                 })}
-                                className={`inline-flex w-fit rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+                                className={`inline-flex w-fit items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
                               >
-                                {badge.cmp.text}
+                                {bound ? (
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase tracking-wide ${
+                                      d ? "bg-black/25 text-slate-100" : "bg-white/80 text-slate-800"
+                                    }`}
+                                  >
+                                    {bound}
+                                  </span>
+                                ) : null}
+                                <span>{badge.cmp.text}</span>
                               </span>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -1354,11 +1368,91 @@ function MapIteratePanel({
   d,
 }) {
   const [minimized, setMinimized] = useState(false);
+  const [fixedPos, setFixedPos] = useState(null);
+  const panelRef = useRef(null);
+  const dragRef = useRef(null);
 
   const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
   const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
     d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
   }`;
+
+  const clampPanelPosition = useCallback((left, top) => {
+    const el = panelRef.current;
+    const margin = 8;
+    const w = el?.offsetWidth || 320;
+    const h = el?.offsetHeight || 240;
+    return {
+      left: Math.min(Math.max(margin, left), window.innerWidth - w - margin),
+      top: Math.min(Math.max(margin, top), window.innerHeight - h - margin),
+    };
+  }, []);
+
+  const onHeaderPointerDown = useCallback((e) => {
+    if (e.button !== 0) return;
+    if (e.target?.closest?.("button")) return;
+    const el = panelRef.current;
+    if (!el) return;
+    e.preventDefault();
+
+    const rect = el.getBoundingClientRect();
+    const startLeft = fixedPos?.left ?? rect.left;
+    const startTop = fixedPos?.top ?? rect.top;
+    if (!fixedPos) {
+      setFixedPos(clampPanelPosition(startLeft, startTop));
+    }
+
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft,
+      startTop,
+    };
+
+    const onMove = (ev) => {
+      if (!dragRef.current) return;
+      const dx = ev.clientX - dragRef.current.startX;
+      const dy = ev.clientY - dragRef.current.startY;
+      setFixedPos(clampPanelPosition(
+        dragRef.current.startLeft + dx,
+        dragRef.current.startTop + dy,
+      ));
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }, [clampPanelPosition, fixedPos]);
+
+  const minimizePanel = useCallback(() => {
+    setFixedPos(null);
+    setMinimized(true);
+  }, []);
+
+  const panelPositionStyle = fixedPos && !minimized
+    ? { position: "fixed", left: fixedPos.left, top: fixedPos.top, zIndex: 50 }
+    : null;
+
+  const panelShellProps = {
+    style: {
+      pointerEvents: "auto",
+      background: panelBg,
+      ...panelPositionStyle,
+    },
+  };
+
+  const headerDragProps = {
+    onPointerDown: onHeaderPointerDown,
+    className: `flex shrink-0 cursor-grab items-start justify-between gap-2 border-b px-3 py-2 active:cursor-grabbing ${
+      d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
+    }`,
+    title: "Drag to move",
+  };
 
   if (selectedCount < 2) return null;
 
@@ -1391,12 +1485,13 @@ function MapIteratePanel({
   if (!iteratePairs.length) {
     return (
       <div
+        ref={panelRef}
+        {...panelShellProps}
         className={`${shellCls} w-[min(520px,92vw)]`}
-        style={{ pointerEvents: "auto", background: panelBg }}
       >
-        <div className={`flex items-center justify-between border-b px-3 py-2 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+        <div {...headerDragProps}>
           <span className={`text-xs font-semibold ${theme.text}`}>Iterate</span>
-          <button type="button" onClick={() => setMinimized(true)} className={headerBtnCls} title="Minimize">
+          <button type="button" onClick={minimizePanel} className={headerBtnCls} title="Minimize">
             ▼
           </button>
         </div>
@@ -1409,10 +1504,11 @@ function MapIteratePanel({
 
   return (
     <div
+      ref={panelRef}
+      {...panelShellProps}
       className={`${shellCls} max-h-[55vh] w-[min(560px,94vw)]`}
-      style={{ pointerEvents: "auto", background: panelBg }}
     >
-      <div className={`flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2 ${d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"}`}>
+      <div {...headerDragProps}>
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
@@ -1427,7 +1523,7 @@ function MapIteratePanel({
             <p className={`text-[10px] ${theme.textSub}`}>{iteratePairs.length} pair(s) · {selectedCount} checked</p>
           </div>
         </div>
-        <button type="button" onClick={() => setMinimized(true)} className={headerBtnCls} title="Minimize">
+        <button type="button" onClick={minimizePanel} className={headerBtnCls} title="Minimize">
           ▼
         </button>
       </div>
