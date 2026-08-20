@@ -8,6 +8,7 @@ from app.trj.trj_validate import (
     _invalid_type_code_summary,
     _latest_trj_run,
     _should_include_analytics_rows,
+    _trj_analytics_rows_aggregated_for_run,
     _trj_analytics_rows_for_run,
     _trj_files_for_run,
 )
@@ -232,3 +233,30 @@ def test_trj_analytics_rows_use_trans_object_values() -> None:
     assert "JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id" in conn.sql
     assert "t.interval_start" in conn.sql
     assert "o.types" in conn.sql
+
+
+def test_trj_analytics_rows_aggregated_for_run_groups_across_files() -> None:
+    interval = datetime(2024, 1, 1, 8, 0)
+
+    class _Result:
+        def fetchall(self):
+            return [(interval, "ST", "N", "S", "FHWA1", 5, 40.0, 0)]
+
+    class _Conn:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, statement, params):
+            self.sql = str(statement)
+            return _Result()
+
+    conn = _Conn()
+    rows = _trj_analytics_rows_aggregated_for_run(conn, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+    assert rows[0]["movement"] == "ST"
+    assert rows[0]["count_value"] == 5
+    assert "SUM(COALESCE(o.count_value, 0))" in conn.sql
+    group_by_clause = conn.sql.split("GROUP BY", 1)[1]
+    assert "t.interval_start" in group_by_clause
+    assert "o.movement" in group_by_clause
+    assert "d.trans_id" not in group_by_clause
