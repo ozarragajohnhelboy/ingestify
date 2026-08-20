@@ -33,6 +33,8 @@ describe("clampDailyStatsPage", () => {
     expect(clampDailyStatsPage(-1, 3)).toBe(0);
     expect(clampDailyStatsPage(99, 3)).toBe(2);
     expect(clampDailyStatsPage(1, 3)).toBe(1);
+    expect(clampDailyStatsPage(Number.NaN, 3)).toBe(0);
+    expect(clampDailyStatsPage(1, 0)).toBe(0);
   });
 });
 
@@ -71,5 +73,13 @@ describe("paginateDailyStatistics", () => {
     const result = paginateDailyStatistics(days, { dateFilter: "all", page: 99 });
     expect(result.page).toBe(1);
     expect(result.visibleDays).toHaveLength(2);
+  });
+
+  it("returns empty range labels when no days match", () => {
+    const result = paginateDailyStatistics([], { dateFilter: "all", page: 0 });
+    expect(result.visibleDays).toEqual([]);
+    expect(result.rangeStart).toBe(0);
+    expect(result.rangeEnd).toBe(0);
+    expect(result.rangeLabel).toBeNull();
   });
 });

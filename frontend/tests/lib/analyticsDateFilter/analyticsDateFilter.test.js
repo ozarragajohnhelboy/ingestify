@@ -214,6 +214,8 @@ describe("analyticsDateFilter", () => {
     expect(speedPercentileSelectValue(42)).toBe("custom");
     expect(formatPercentileCardLabel(85)).toBe("85th Percentile");
     expect(formatPercentileCardLabel("")).toBe("Percentile");
+  });
+
   it("builds and filters scalable date options for large date lists", () => {
     const dates = Array.from({ length: 15 }, (_, i) => `2025-10-${String(i + 1).padStart(2, "0")}`);
     const options = buildAnalyticsDateOptions(dates);
