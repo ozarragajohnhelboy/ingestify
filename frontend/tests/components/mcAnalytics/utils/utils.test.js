@@ -793,6 +793,33 @@ describe("buildGapSpans", () => {
       { x1: "12 AM", x2: "1 AM" },
     ]);
   });
+
+  it("keeps back-to-back null runs as separate shaded spans", () => {
+    const data = [
+      { label: "1 AM", count: 10 },
+      { label: "2 AM", count: null },
+      { label: "3 AM", count: null },
+      { label: "4 AM", count: 8 },
+      { label: "5 AM", count: null },
+      { label: "6 AM", count: null },
+      { label: "7 AM", count: 12 },
+    ];
+    expect(buildGapSpans(data)).toEqual([
+      { x1: "2 AM", x2: "4 AM" },
+      { x1: "5 AM", x2: "7 AM" },
+    ]);
+  });
+
+  it("builds spans for dense and large null-gap series within budget", () => {
+    const data = Array.from({ length: 3000 }, (_, i) => ({
+      label: `t-${i}`,
+      count: i % 19 === 0 ? null : 5 + (i % 9),
+    }));
+    const start = performance.now();
+    const spans = buildGapSpans(data);
+    expect(spans.length).toBeGreaterThan(50);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
 });
 
 describe("buildTrailingGapMarkers", () => {
