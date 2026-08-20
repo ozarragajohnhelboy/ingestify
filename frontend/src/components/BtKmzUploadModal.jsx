@@ -1,15 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { fetchProjectLocations } from "../api/ops.js";
-import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
-import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
-import { hasKmzPinCoords } from "../lib/flowCompareCore.js";
-import {
-  buildBtDestinationPrefix,
-  dbPlotType,
-  isBtKmzPath,
-  parseProjectInput,
-} from "../lib/uploadClassification.js";
-import { openBtFlowCompareStandaloneTab, validateKmzPick } from "../lib/btFlowCompareLaunch.js";
+import { openBtFlowCompareStandaloneTab, uploadAndPlotKmz, validateKmzPick } from "../lib/btFlowCompareLaunch.js";
 
 function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme, d }) {
   if (!error) return null;
@@ -72,8 +62,20 @@ function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme,
 
 /**
  * KMZ upload form (no backdrop). Use inside All Flow modals or standalone.
+ * Plots TMC placemarks to dim_loc (loc_index + lat/lng in payload).
+ *
+ * @param {() => void} [onSwitchToLocationsList] — show "upload a location list instead?" prompt
+ * @param {() => void} [onBack] — optional back control (e.g. return to another panel)
  */
-export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) {
+export function KmzUploadPanel({
+  projectId,
+  files,
+  onClose,
+  onBack = null,
+  onSwitchToLocationsList = null,
+  theme,
+  d,
+}) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -140,66 +142,12 @@ export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) 
 
   const onUpload = useCallback(async () => {
     if (!file || busy) return;
-    const recheck = validateKmzPick(file, projectId);
-    if (recheck.error || !recheck.file) {
-      setFile(null);
-      setError(recheck.error ? recheck : { error: "File rejected.", errorKind: "not_kmz" });
-      return;
-    }
-    const projectPathSegments = parseProjectInput(String(projectId || "").trim());
-    const destinationPrefix = buildBtDestinationPrefix(projectPathSegments);
-    if (!destinationPrefix) {
-      setError({
-        error: `Could not resolve a GCS destination for project "${projectId}".`,
-        errorKind: "not_kmz",
-      });
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
-      const requestId = newRequestId();
-      const limits = await fetchUploadLimits(requestId);
-      const row = { file, generatedPath: file.name, relativePath: file.name };
-      const { errorItems, plotItems } = await executeResumableUpload(
-        [row],
-        limits,
-        requestId,
-        destinationPrefix,
-        () => {},
-        projectId,
-        // Reuse Locations-List hook to inject plot_project_code for this single-file KMZ upload.
-        { plotTypeFn: dbPlotType, isLocationsListFn: isBtKmzPath },
-      );
-      if (errorItems.length) {
-        setError({
-          error: errorItems[0]?.summary || "Failed to upload the KMZ file.",
-          errorKind: "not_kmz",
-        });
-        return;
-      }
-      if (!plotItems.length) {
-        setError({
-          error: "That file was not recognized as a plottable KMZ/KML map.",
-          errorKind: "not_kmz",
-        });
-        return;
-      }
-      const plotResult = await settleBulkPlotItems(plotItems, destinationPrefix, projectId, requestId);
-      if (!plotResult.plotted) {
-        setError({
-          error: plotResult.failures?.[0]?.reason || "The KMZ could not be plotted to the database.",
-          errorKind: "not_kmz",
-        });
-        return;
-      }
-      const payload = await fetchProjectLocations(projectId);
-      if (!hasKmzPinCoords(payload?.locations)) {
-        setError({
-          error:
-            "The file uploaded, but no TMC pin coordinates were found for this project. Check that the KMZ has TMC-### placemarks.",
-          errorKind: "not_kmz",
-        });
+      const result = await uploadAndPlotKmz(file, projectId);
+      if (!result.ok) {
+        setError({ error: result.error, errorKind: "not_kmz" });
         return;
       }
       setPlotted(true);
@@ -242,7 +190,8 @@ export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) 
           <h3 className={`text-base font-bold ${theme.text}`}>Add a KMZ map for All Flow</h3>
           <p className={`mt-1 text-xs ${theme.textSub}`}>
             Project <span className="font-mono">{projectId}</span> has no saved TMC pin coordinates
-            yet. Upload the project KMZ (TMC placemarks) to enable All Flow.
+            yet. Upload the project KMZ (TMC placemarks) to enable All Flow. Pins are saved to the
+            database (location index + coordinates).
           </p>
         </div>
         <button
@@ -257,46 +206,46 @@ export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) 
       {!plotted ? (
         <div className="mt-4 space-y-3">
           <div
-              role="button"
-              tabIndex={0}
-              onClick={() => !busy && inputRef.current?.click()}
-              onKeyDown={(event) => {
-                if (busy) return;
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  inputRef.current?.click();
-                }
-              }}
-              onDragEnter={onDragEnter}
-              onDragLeave={onDragLeave}
-              onDragOver={onDragOver}
-              onDrop={onDrop}
-              className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${dropTone}`}
-            >
-              <span className={`text-sm font-semibold ${theme.text}`}>
-                {file ? file.name : "Drop KMZ here, or click to browse"}
-              </span>
-              <span className={`text-xs ${theme.textSub}`}>
-                .kmz / .kml · same project ID required — {projectId}
-              </span>
-              <input
-                ref={inputRef}
-                type="file"
-                accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml"
-                className="hidden"
-                onChange={onPickFile}
-                disabled={busy}
-              />
-            </div>
-
-            <KmzPickError
-              error={error?.error}
-              errorKind={error?.errorKind}
-              fileProject={error?.fileProject}
-              expectedProjectId={error?.expectedProjectId || projectId}
-              theme={theme}
-              d={d}
+            role="button"
+            tabIndex={0}
+            onClick={() => !busy && inputRef.current?.click()}
+            onKeyDown={(event) => {
+              if (busy) return;
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                inputRef.current?.click();
+              }
+            }}
+            onDragEnter={onDragEnter}
+            onDragLeave={onDragLeave}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${dropTone}`}
+          >
+            <span className={`text-sm font-semibold ${theme.text}`}>
+              {file ? file.name : "Drop KMZ here, or click to browse"}
+            </span>
+            <span className={`text-xs ${theme.textSub}`}>
+              .kmz / .kml · same project ID required — {projectId}
+            </span>
+            <input
+              ref={inputRef}
+              type="file"
+              accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml"
+              className="hidden"
+              onChange={onPickFile}
+              disabled={busy}
             />
+          </div>
+
+          <KmzPickError
+            error={error?.error}
+            errorKind={error?.errorKind}
+            fileProject={error?.fileProject}
+            expectedProjectId={error?.expectedProjectId || projectId}
+            theme={theme}
+            d={d}
+          />
 
           <button
             type="button"
@@ -309,6 +258,31 @@ export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) 
             {busy ? "Uploading & plotting…" : "Upload & Plot"}
           </button>
 
+          {onSwitchToLocationsList ? (
+            <div
+              className={`rounded-xl border px-3 py-2.5 text-xs ${
+                d ? "border-[#1e3052] bg-[#0a1525]/70 text-slate-200" : "border-slate-200 bg-slate-50 text-slate-700"
+              }`}
+            >
+              <p className="font-semibold">Do you want to upload a location list file instead?</p>
+              <p className={`mt-0.5 ${theme.textSub}`}>
+                Use a Locations List Excel when you have street/intersection data for geocoding.
+              </p>
+              <button
+                type="button"
+                onClick={onSwitchToLocationsList}
+                disabled={busy}
+                className={`mt-2 w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  d
+                    ? "border-violet-500/50 text-violet-200 hover:bg-violet-950/40"
+                    : "border-violet-300 text-violet-700 hover:bg-violet-50"
+                } ${busy ? "cursor-not-allowed opacity-50" : ""}`}
+              >
+                Yes, upload location list instead
+              </button>
+            </div>
+          ) : null}
+
           {onBack ? (
             <button
               type="button"
@@ -318,7 +292,7 @@ export function KmzUploadPanel({ projectId, files, onClose, onBack, theme, d }) 
                 busy ? "cursor-not-allowed opacity-50" : ""
               }`}
             >
-              Back to location list upload
+              Back
             </button>
           ) : null}
         </div>

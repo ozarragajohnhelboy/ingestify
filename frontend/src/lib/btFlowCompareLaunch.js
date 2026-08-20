@@ -1,5 +1,17 @@
-import { extractProjectCodeFromFileName, getExtension, isKmzFile, isLocationsListExcel } from "./uploadClassification.js";
-import { fetchBtAllFlow } from "../api/ops.js";
+import {
+  buildBtDestinationPrefix,
+  dbPlotType,
+  extractProjectCodeFromFileName,
+  getExtension,
+  isBtKmzPath,
+  isKmzFile,
+  isLocationsListExcel,
+  parseProjectInput,
+} from "./uploadClassification.js";
+import { fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
+import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
+import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
+import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 
 /**
@@ -76,6 +88,75 @@ export function validateKmzPick(picked, expectedProjectId) {
     };
   }
   return { file: picked };
+}
+
+/**
+ * Upload a KMZ/KML and plot TMC placemarks into dim_loc (loc_index + lat/lng payload).
+ * @param {File} file
+ * @param {string} projectId
+ * @returns {Promise<{ ok: true, locations: object[] } | { ok: false, error: string }>}
+ */
+export async function uploadAndPlotKmz(file, projectId) {
+  const recheck = validateKmzPick(file, projectId);
+  if (recheck.error || !recheck.file) {
+    return { ok: false, error: recheck.error || "File rejected." };
+  }
+  const projectPathSegments = parseProjectInput(String(projectId || "").trim());
+  const destinationPrefix = buildBtDestinationPrefix(projectPathSegments);
+  if (!destinationPrefix) {
+    return {
+      ok: false,
+      error: `Could not resolve a GCS destination for project "${projectId}".`,
+    };
+  }
+  try {
+    const requestId = newRequestId();
+    const limits = await fetchUploadLimits(requestId);
+    const row = { file, generatedPath: file.name, relativePath: file.name };
+    const { errorItems, plotItems } = await executeResumableUpload(
+      [row],
+      limits,
+      requestId,
+      destinationPrefix,
+      () => {},
+      projectId,
+      { plotTypeFn: dbPlotType, isLocationsListFn: isBtKmzPath },
+    );
+    if (errorItems.length) {
+      return {
+        ok: false,
+        error: errorItems[0]?.summary || "Failed to upload the KMZ file.",
+      };
+    }
+    if (!plotItems.length) {
+      return {
+        ok: false,
+        error: "That file was not recognized as a plottable KMZ/KML map.",
+      };
+    }
+    const plotResult = await settleBulkPlotItems(plotItems, destinationPrefix, projectId, requestId);
+    if (!plotResult.plotted) {
+      return {
+        ok: false,
+        error: plotResult.failures?.[0]?.reason || "The KMZ could not be plotted to the database.",
+      };
+    }
+    const payload = await fetchProjectLocations(projectId);
+    const locations = Array.isArray(payload?.locations) ? payload.locations : [];
+    if (!hasKmzPinCoords(locations)) {
+      return {
+        ok: false,
+        error:
+          "The file uploaded, but no TMC pin coordinates were found for this project. Check that the KMZ has TMC-### placemarks.",
+      };
+    }
+    return { ok: true, locations };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.response?.data?.detail || err?.message || "Failed to upload and plot the KMZ.",
+    };
+  }
 }
 
 /**
