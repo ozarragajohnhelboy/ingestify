@@ -292,6 +292,10 @@ export function BtVolumeLineChart({
   const dataLen = volumeChart.data.length;
   const brushStart = rangeStart ?? 0;
   const brushEnd = rangeEnd ?? Math.max(dataLen - 1, 0);
+  const chartRenderData = useMemo(
+    () => volumeChart.data.slice(brushStart, brushEnd + 1),
+    [volumeChart.data, brushStart, brushEnd],
+  );
   const visibleAnomalies = useMemo(
     () =>
       volumeChart.anomalies.filter(
@@ -366,7 +370,7 @@ export function BtVolumeLineChart({
       </div>
 
       <ResponsiveContainer width="100%" height={BT_LINE_CHART_LAYOUT.height}>
-        <ComposedChart data={volumeChart.data} margin={BT_LINE_CHART_LAYOUT.margin}>
+        <ComposedChart data={chartRenderData} margin={BT_LINE_CHART_LAYOUT.margin}>
           <defs>
             <linearGradient id="btVolumeAreaGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="5%" stopColor={colors.accentColor} stopOpacity={0.3} />

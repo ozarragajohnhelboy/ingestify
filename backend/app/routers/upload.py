@@ -28,7 +28,11 @@ from app.bt.bt_upload_validate import (
     upload_content_warnings,
     validate_manual_count_csv_bytes,
 )
-from app.bt.bt_validate import validate_job_trans_batch
+from app.bt.bt_validate import (
+    bt_db_check_issue_counts,
+    source_file_issues_from_bytes,
+    validate_job_trans_batch,
+)
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
     EXPORT_ALL_TYPE_CODE,
@@ -59,6 +63,14 @@ def _max_file_bytes() -> int:
 
 def _max_total_bytes() -> int:
     return int(settings.upload_max_total_mb) * 1024 * 1024
+
+
+def plot_bulk_too_large_message(item_count: int, max_items: int | None = None) -> str | None:
+    """Return an error message when a plot/bulk payload exceeds the batch cap, else None."""
+    limit = max(1, int(max_items if max_items is not None else settings.plot_bulk_max_items))
+    if item_count > limit:
+        return f"At most {limit} files per plot batch (received {item_count})."
+    return None
 
 
 def _cid(request: Request) -> str:
@@ -145,6 +157,7 @@ class PlotBulkFileResult(BaseModel):
     rows_inserted: int = 0
     skipped_reason: str | None = None
     plot_type: str | None = None
+    trans_id: str | None = None
 
 
 class PlotBulkResponse(BaseModel):
@@ -191,42 +204,6 @@ class RemoveOrphansRequest(BaseModel):
     project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
 
 
-class ValidateCsvItem(BaseModel):
-    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
-    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
-    truncated: bool = False
-
-
-class ValidateCsvResult(BaseModel):
-    object_name: str
-    ok: bool
-    errors: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Non-blocking findings for data the plot drops: invalid TIME rows, "
-            "special-character cells, non-numeric count cells"
-        ),
-    )
-    row_count: int = 0
-    truncated: bool = False
-
-
-class ValidateCsvsRequest(BaseModel):
-    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
-
-
-class ValidateCsvsResponse(BaseModel):
-    results: list[ValidateCsvResult]
-    request_id: str
-
-
-class ValidateJobTransRequest(BaseModel):
-    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
-    destination_prefix: str = Field(..., description="GCS prefix used for upload")
-    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
-
-
 class JobTransIssueItem(BaseModel):
     interval: str | None = None
     time: str | None = None
@@ -255,6 +232,47 @@ class JobTransFileIssues(BaseModel):
     not_plotted_to_db: list[JobTransIssueItem] = Field(default_factory=list)
 
 
+class ValidateCsvItem(BaseModel):
+    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
+    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
+    truncated: bool = False
+
+
+class ValidateCsvResult(BaseModel):
+    object_name: str
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Legacy string warnings (mirrors issues). Prefer structured issues for "
+            "Data Quality parity with post-upload validation."
+        ),
+    )
+    issues: JobTransFileIssues = Field(
+        default_factory=JobTransFileIssues,
+        description="Structured data quality findings (same categories as validate-job-trans).",
+    )
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+    row_count: int = 0
+    truncated: bool = False
+
+
+class ValidateCsvsRequest(BaseModel):
+    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
+
+
+class ValidateCsvsResponse(BaseModel):
+    results: list[ValidateCsvResult]
+    request_id: str
+
+
+class ValidateJobTransRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+
+
 class ValidateJobTransFileResult(BaseModel):
     object_name: str
     file_name: str
@@ -280,6 +298,10 @@ class DataVisualRequest(BaseModel):
     project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
     destination_prefix: str = Field(..., description="GCS prefix used for upload")
     object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+    trans_ids_by_object_name: dict[str, str] | None = Field(
+        None,
+        description="Optional object_name → trans_id map to skip lookup after plot",
+    )
 
 
 class DataVisualMovementSeries(BaseModel):
@@ -450,17 +472,35 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
             )
             continue
         ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
-        if item.truncated and ok:
-            errors = [
-                *errors,
-                "Only the first 5 MB was pre-checked; the full file is validated again during upload.",
-            ]
+        issues_raw: dict[str, list] = {}
+        if ok:
+            issues_raw = source_file_issues_from_bytes(raw, object_name=name)
+            if item.truncated:
+                issues_raw = {
+                    **issues_raw,
+                    "validation_incomplete": [
+                        *(issues_raw.get("validation_incomplete") or []),
+                        {
+                            "detail": (
+                                "Only the first 5 MB was pre-checked; run Data Quality "
+                                "again after upload to validate the full file."
+                            )
+                        },
+                    ],
+                }
+        issues = JobTransFileIssues(**{
+            key: issues_raw.get(key, [])
+            for key in JobTransFileIssues.model_fields
+        })
+        issue_counts = bt_db_check_issue_counts(issues_raw) if ok else {}
         results.append(
             ValidateCsvResult(
                 object_name=name,
                 ok=ok,
                 errors=errors,
                 warnings=upload_content_warnings(raw) if ok else [],
+                issues=issues,
+                issue_counts=issue_counts,
                 row_count=row_count,
                 truncated=item.truncated,
             )
@@ -532,10 +572,20 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
     if not object_names:
         raise _err(400, "NO_CSV_FILES", "No plottable manual-count CSV paths to visualise.", request)
 
+    trans_ids_by_object_name = None
+    if body.trans_ids_by_object_name:
+        trans_ids_by_object_name = {
+            norm: str(trans_id)
+            for path, trans_id in body.trans_ids_by_object_name.items()
+            if trans_id
+            and (norm := normalize_plottable_object_path(path)) in object_names
+        } or None
+
     result = get_data_visual_series(
         project_code=project_code,
         destination_prefix=prefix,
         object_names=object_names,
+        trans_ids_by_object_name=trans_ids_by_object_name,
     )
 
     files_out = []
@@ -835,12 +885,12 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
     if startup_error:
         raise _err(503, "INGEST_UNAVAILABLE", f"BT plot unavailable: {startup_error}", request)
     runtime = getattr(request.app.state, "ingestify_runtime", None)
-    max_items = max(1, int(settings.plot_bulk_max_items))
-    if len(body.items) > max_items:
+    too_large = plot_bulk_too_large_message(len(body.items))
+    if too_large:
         raise _err(
             400,
             "PLOT_BULK_TOO_LARGE",
-            f"At most {max_items} files per plot batch (received {len(body.items)}).",
+            too_large,
             request,
         )
     outcome = await execute_bt_plot_bulk_async(

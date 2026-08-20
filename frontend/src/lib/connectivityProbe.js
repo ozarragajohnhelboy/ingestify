@@ -106,7 +106,13 @@ export function startUploadConnectivityWatch(options = {}) {
     intervalMs = 700,
     probeTimeoutMs = 900,
     failuresBeforeLost = 1,
+    /** "internet" = public endpoints; "app" = /api/health (backend reachability). */
+    probe = "internet",
   } = options;
+
+  const runProbe = probe === "app"
+    ? () => probeUploadConnectivity(probeTimeoutMs)
+    : () => probeInternetConnectivity(probeTimeoutMs);
 
   let stopped = false;
   let probing = false;
@@ -131,7 +137,7 @@ export function startUploadConnectivityWatch(options = {}) {
     }
     probing = true;
     try {
-      const ok = await probeInternetConnectivity(probeTimeoutMs);
+      const ok = await runProbe();
       if (stopped || fired) return;
       if (ok) {
         failures = 0;

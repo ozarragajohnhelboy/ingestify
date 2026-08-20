@@ -50,6 +50,18 @@ describe("connectivityProbe", () => {
     );
   });
 
+  it("probeUploadConnectivity sends the bearer token when present", async () => {
+    sessionStorage.getItem.mockReturnValue("jwt-token");
+    fetch.mockResolvedValue({ status: 401 });
+    await expect(probeUploadConnectivity()).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer jwt-token" }),
+      }),
+    );
+  });
+
   it("probeUploadConnectivity returns false when fetch throws", async () => {
     fetch.mockRejectedValue(new Error("network down"));
     await expect(probeUploadConnectivity()).resolves.toBe(false);
@@ -79,7 +91,7 @@ describe("connectivityProbe", () => {
     stop();
   });
 
-  it("startUploadConnectivityWatch fires onLost after failed internet probe", async () => {
+  it("startUploadConnectivityWatch can probe /api/health instead of the public internet", async () => {
     fetch.mockRejectedValue(new Error("offline"));
     const onLost = vi.fn();
     const stop = startUploadConnectivityWatch({
@@ -87,12 +99,29 @@ describe("connectivityProbe", () => {
       intervalMs: 10_000,
       probeTimeoutMs: 50,
       failuresBeforeLost: 1,
+      probe: "app",
     });
     await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.any(Object),
+    );
     stop();
-    onLost.mockClear();
-    fetch.mockResolvedValue({});
-    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+
+  it("startUploadConnectivityWatch resets failure count after a successful probe", async () => {
+    fetch
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ status: 204 });
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 10_000,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 2,
+    });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(onLost).not.toHaveBeenCalled();
+    stop();
   });
 });

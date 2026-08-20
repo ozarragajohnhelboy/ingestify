@@ -1,0 +1,232 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const initResumableUpload = vi.fn();
+const uploadFileResumable = vi.fn();
+const readFileBase64Limited = vi.fn();
+
+vi.mock("@/api/upload.js", () => ({
+  initResumableUpload: (...args) => initResumableUpload(...args),
+}));
+
+vi.mock("@/lib/gcsResumable.js", async () => {
+  const actual = await vi.importActual("@/lib/gcsResumable.js");
+  return {
+    ...actual,
+    uploadFileResumable: (...args) => uploadFileResumable(...args),
+  };
+});
+
+vi.mock("@/lib/btFolderValidation.js", () => ({
+  readFileBase64Limited: (...args) => readFileBase64Limited(...args),
+}));
+
+vi.mock("@/lib/connectivityProbe.js", () => ({
+  startUploadConnectivityWatch: ({ onLost }) => {
+    connectivityWatchOnLost = onLost;
+    return () => {
+      connectivityWatchOnLost = null;
+    };
+  },
+}));
+
+let connectivityWatchOnLost = null;
+
+import { executeResumableUpload, newRequestId, plotJobSortKey } from "@/lib/executeResumableUpload.js";
+
+function csvRow(name) {
+  return {
+    generatedPath: name,
+    relativePath: name,
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  };
+}
+
+describe("executeResumableUpload", () => {
+  beforeEach(() => {
+    initResumableUpload.mockReset();
+    uploadFileResumable.mockReset();
+    readFileBase64Limited.mockReset();
+    initResumableUpload.mockImplementation(async ({ object_name }) => ({
+      upload_url: `https://example.test/${object_name}`,
+      gcs_uri: `gs://bucket/${object_name}`,
+    }));
+    uploadFileResumable.mockResolvedValue(undefined);
+    readFileBase64Limited.mockResolvedValue("Y3N2");
+  });
+
+  it("uploads files and still builds plot payloads after GCS transfer", async () => {
+    const rows = [csvRow("Cars/a.csv"), csvRow("notes.txt")];
+    const { uploaded, errorItems, plotItems } = await executeResumableUpload(
+      rows,
+      { max_concurrent_resumable: 4 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      {
+        plotTypeFn: (path) => (path.endsWith(".csv") ? "csv" : null),
+        isLocationsListFn: () => false,
+      },
+    );
+
+    expect(errorItems).toEqual([]);
+    expect(uploaded).toHaveLength(2);
+    expect(plotItems).toHaveLength(1);
+    expect(plotItems[0]).toMatchObject({
+      object_name: "Cars/a.csv",
+      content_b64: "Y3N2",
+      gcs_uri: "gs://bucket/Cars/a.csv",
+    });
+    expect(initResumableUpload).toHaveBeenCalledTimes(2);
+    expect(uploadFileResumable).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps GCS successes when a file hits a 429 that is not recovered", async () => {
+    initResumableUpload.mockImplementation(async ({ object_name }) => {
+      if (object_name.includes("fail")) {
+        const err = new Error("Request failed with status code 429");
+        err.response = { status: 429 };
+        throw err;
+      }
+      return {
+        upload_url: `https://example.test/${object_name}`,
+        gcs_uri: `gs://bucket/${object_name}`,
+      };
+    });
+
+    const { uploaded, errorItems } = await executeResumableUpload(
+      [csvRow("ok.bin"), csvRow("fail.zip")],
+      { max_concurrent_resumable: 2 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      { plotTypeFn: () => null, isLocationsListFn: () => false },
+    );
+
+    expect(uploaded).toHaveLength(1);
+    expect(errorItems).toHaveLength(1);
+    expect(errorItems[0].summary).toMatch(/too many requests/i);
+  });
+
+  it("returns empty collections when there is nothing to upload", async () => {
+    const onProgress = vi.fn();
+    const result = await executeResumableUpload([], { max_concurrent_resumable: 2 }, "req-1", "dest", onProgress);
+    expect(result).toEqual({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it("adds plot_project_code for locations-list plot rows", async () => {
+    const rows = [{
+      generatedPath: "Locations List/26-430064 Locations List-001.xlsx",
+      relativePath: "Locations List/26-430064 Locations List-001.xlsx",
+      file: new File(["TIME\n08:00,1"], "26-430064 Locations List-001.xlsx", { type: "application/vnd.ms-excel" }),
+    }];
+    const { plotItems } = await executeResumableUpload(
+      rows,
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      "26-430064",
+      {
+        plotTypeFn: () => "excel",
+        isLocationsListFn: (path) => path.includes("Locations List"),
+      },
+    );
+    expect(plotItems[0]).toMatchObject({
+      plot_project_code: "26-430064",
+      object_name: "Locations List/26-430064 Locations List-001.xlsx",
+    });
+  });
+
+  it("stops the batch when connectivity watch reports a lost network", async () => {
+    initResumableUpload.mockImplementation(async () => {
+      connectivityWatchOnLost?.();
+      return {
+        upload_url: "https://example.test/slow",
+        gcs_uri: "gs://bucket/slow.bin",
+      };
+    });
+
+    await expect(
+      executeResumableUpload(
+        [csvRow("slow.bin")],
+        { max_concurrent_resumable: 1 },
+        "req-1",
+        "dest",
+        () => {},
+        null,
+        { plotTypeFn: () => null, isLocationsListFn: () => false },
+      ),
+    ).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
+  });
+
+  it("reports upload progress while chunks are transferred", async () => {
+    uploadFileResumable.mockImplementation(async (_url, _file, options) => {
+      options?.onProgress?.(4, 8);
+    });
+
+    const onProgress = vi.fn();
+    await executeResumableUpload(
+      [csvRow("Cars/a.csv")],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      onProgress,
+      null,
+      { plotTypeFn: () => null, isLocationsListFn: () => false },
+    );
+
+    expect(onProgress).toHaveBeenLastCalledWith({ done: 4, total: 12 });
+  });
+
+  it("uses the upload path when it differs from the generated path", async () => {
+    const row = {
+      generatedPath: "Cars/original.csv",
+      relativePath: "Cars/original.csv",
+      uploadPath: "Cars/renamed.csv",
+      file: new File(["TIME\n08:00,1"], "original.csv", { type: "text/csv" }),
+    };
+    const { uploaded } = await executeResumableUpload(
+      [row],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      { plotTypeFn: () => null, isLocationsListFn: () => false },
+    );
+    expect(initResumableUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ object_name: "Cars/renamed.csv" }),
+      "req-1",
+      expect.any(Object),
+    );
+    expect(uploaded[0]).toMatchObject({
+      filename: "Cars/renamed.csv",
+      relativePath: "Cars/original.csv",
+    });
+  });
+});
+
+describe("plotJobSortKey", () => {
+  it("prioritises locations list, then csv, then other files", () => {
+    expect(plotJobSortKey("Locations List/a.xlsx", () => true)).toBe(0);
+    expect(plotJobSortKey("Cars/a.csv")).toBe(1);
+    expect(plotJobSortKey("notes.txt")).toBe(2);
+  });
+});
+
+describe("newRequestId", () => {
+  it("uses crypto.randomUUID when available", () => {
+    vi.stubGlobal("crypto", { randomUUID: () => "uuid-test" });
+    expect(newRequestId()).toBe("uuid-test");
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to a timestamped id when crypto is unavailable", () => {
+    vi.stubGlobal("crypto", undefined);
+    expect(newRequestId()).toMatch(/^cid-\d+-[0-9a-f]+$/);
+    vi.unstubAllGlobals();
+  });
+});

@@ -798,6 +798,51 @@ def _nonstandard_time_format_from_bytes(file_bytes: bytes) -> list[dict[str, str
     return out
 
 
+def bt_db_check_issue_counts(issues: dict[str, list]) -> dict[str, int]:
+    """Public wrapper for BT Data Quality issue tallies."""
+    return _bt_db_check_issue_counts(issues)
+
+
+def source_file_issues_from_bytes(
+    file_bytes: bytes,
+    *,
+    object_name: str | None = None,
+) -> dict[str, list[dict[str, str]]]:
+    """Source-level CSV issues — same categories as post-upload DB Check."""
+    name = object_name or ""
+    try:
+        (
+            empty_cells,
+            decimal_count_cells,
+            negative_count_cells,
+            invalid_numeric_cells,
+        ) = _cell_issues_from_csv_bytes(file_bytes, object_name=name)
+        return {
+            "empty_cells": empty_cells,
+            "decimal_count_cells": decimal_count_cells,
+            "negative_count_cells": negative_count_cells,
+            "invalid_numeric_cells": invalid_numeric_cells,
+            "invalid_time_rows": _invalid_time_rows_from_bytes(file_bytes),
+            "unknown_columns": _unknown_columns_from_bytes(file_bytes),
+            "duplicate_time_rows": _duplicate_time_rows_from_bytes(file_bytes),
+            "duplicate_column_headers": _duplicate_column_headers_from_bytes(file_bytes),
+            "blank_column_headers": _blank_column_headers_from_bytes(file_bytes),
+            "out_of_order_time_rows": _out_of_order_time_rows_from_bytes(file_bytes),
+            "nonstandard_time_format": _nonstandard_time_format_from_bytes(file_bytes),
+        }
+    except Exception:
+        return {
+            "validation_incomplete": [
+                {
+                    "detail": (
+                        "Could not parse the CSV for data quality checks "
+                        "(fix format and try again)."
+                    )
+                }
+            ]
+        }
+
+
 def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> tuple[bytes | None, str | None]:
     """Return (csv_bytes, error_code). error_code is set when a read was attempted and failed."""
     from app.services.gcs_client import download_blob_bytes
@@ -840,25 +885,7 @@ def _source_file_issues(
             }
         return None
     try:
-        (
-            empty_cells,
-            decimal_count_cells,
-            negative_count_cells,
-            invalid_numeric_cells,
-        ) = _cell_issues_from_csv_bytes(file_bytes, object_name=object_name)
-        return {
-            "empty_cells": empty_cells,
-            "decimal_count_cells": decimal_count_cells,
-            "negative_count_cells": negative_count_cells,
-            "invalid_numeric_cells": invalid_numeric_cells,
-            "invalid_time_rows": _invalid_time_rows_from_bytes(file_bytes),
-            "unknown_columns": _unknown_columns_from_bytes(file_bytes),
-            "duplicate_time_rows": _duplicate_time_rows_from_bytes(file_bytes),
-            "duplicate_column_headers": _duplicate_column_headers_from_bytes(file_bytes),
-            "blank_column_headers": _blank_column_headers_from_bytes(file_bytes),
-            "out_of_order_time_rows": _out_of_order_time_rows_from_bytes(file_bytes),
-            "nonstandard_time_format": _nonstandard_time_format_from_bytes(file_bytes),
-        }
+        return source_file_issues_from_bytes(file_bytes, object_name=object_name)
     except Exception:
         return {
             "validation_incomplete": [

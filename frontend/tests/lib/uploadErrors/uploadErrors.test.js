@@ -7,6 +7,14 @@ describe("friendlyUploadFailure", () => {
     expect(out.summary).toMatch(/temporarily unavailable/i);
   });
 
+  it("maps 429 to a retryable rate-limit message", () => {
+    const out = friendlyUploadFailure("Request failed with status code 429", {
+      response: { status: 429 },
+    });
+    expect(out.summary).toMatch(/too many requests/i);
+    expect(out.technical).toMatch(/429/);
+  });
+
   it("maps network errors", () => {
     const out = friendlyUploadFailure("Network Error", { code: "ERR_NETWORK" });
     expect(out.summary).toMatch(/network/i);

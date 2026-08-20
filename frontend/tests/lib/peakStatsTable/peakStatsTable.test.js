@@ -136,6 +136,11 @@ describe("peakStatsTable", () => {
     const amPeakBars = amModel.chartIntervals.filter((it) => it.wins.includes("amPeak"));
     expect(amPeakBars.length).toBe(4);
     expect(amModel.peaks.amPeak?.vol).toBe(114);
+    expect(amModel.peaks.amPeriod?.vol).toBe(amPeriod?.cols?.TOTAL?.volume);
+    expect(amModel.peaks.amPeriod?.hour).toBe(amPeriod?.note);
+    expect(amModel.peaks.pmPeriod?.vol).toBe(
+      amModel.blocks.find((b) => b.key === "pmPeriod")?.cols?.TOTAL?.volume,
+    );
 
     const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
     expect(pmModel.focusBlockKey).toBe("pmPeak");
