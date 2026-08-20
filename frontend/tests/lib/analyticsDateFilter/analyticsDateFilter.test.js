@@ -19,6 +19,7 @@ import {
   formatAnalyticsDateLabel,
   formatPercentileCardLabel,
   formatSpeedStat,
+  hasNoWeekdaysSelected,
   intervalDateKey,
   isAllWeekdays,
   pruneSelectedWeekdays,
@@ -82,6 +83,9 @@ describe("analyticsDateFilter", () => {
       { interval_start: "2024-03-16T07:00:00" },
     ];
     expect(filterRowsByAnalyticsFilters(rows, "all", [6])).toHaveLength(1);
+    expect(filterRowsByAnalyticsFilters(rows, "all", [])).toEqual([]);
+    expect(hasNoWeekdaysSelected([])).toBe(true);
+    expect(hasNoWeekdaysSelected([0, 1, 2, 3, 4, 5, 6])).toBe(false);
   });
 
   it("clamps BT ranges to a date-scoped interval list", () => {
@@ -92,7 +96,7 @@ describe("analyticsDateFilter", () => {
     expect(clampBtDateScopedRange(null, null, entries)).toEqual({ start: 4, end: 8 });
     expect(clampBtDateScopedRange(5, 7, entries)).toEqual({ start: 5, end: 7 });
     expect(clampBtDateScopedRange(9, 9, entries)).toEqual({ start: 4, end: 8 });
-    expect(clampBtDateScopedRange(0, 1, [])).toEqual({ start: 0, end: 0 });
+    expect(clampBtDateScopedRange(0, 1, [])).toEqual({ start: 0, end: -1 });
   });
 
   it("computes weighted speed percentiles", () => {
@@ -158,7 +162,7 @@ describe("analyticsDateFilter", () => {
     expect(isAllWeekdays([1, 2, 3])).toBe(false);
     expect(toggleAnalyticsWeekday([1, 2, 3], 4).sort()).toEqual([1, 2, 3, 4]);
     expect(toggleAnalyticsWeekday([1, 2, 3], 2)).toEqual([1, 3]);
-    expect(toggleAnalyticsWeekday([5], 5)).toEqual([5]);
+    expect(toggleAnalyticsWeekday([5], 5)).toEqual([]);
     expect(toggleAnalyticsWeekday([], 1)).toEqual([1]);
     expect(toggleAnalyticsWeekday(null, 1)).not.toContain(1);
     expect(filterRowsByAnalyticsFilters([{ interval_start: "nope" }], "all", [5])).toHaveLength(0);
