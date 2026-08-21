@@ -12,10 +12,16 @@ import {
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { extractLocIndexForTree } from "./btFileTree.js";
-import { parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
+import {
+  normalizeClassificationTypeKey,
+  parseVehicleTypeTokenFromFileName,
+  preferredClassificationDisplayName,
+} from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 import { buildBtDataQualityModel } from "./btDbValidationModel.js";
+
+export { normalizeClassificationTypeKey };
 
 /** Video extensions not allowed in BT Upload folder selection. */
 const BLOCKED_VIDEO_EXTENSIONS = new Set([
@@ -384,48 +390,6 @@ export function formatDuplicateContentAlert(groups) {
     summary: `${fileCount} manual-count CSV file(s) in ${groupLabel} share the same data under different filenames.`,
     technical: `${lines.join("\n")}${more}`,
   };
-}
-
-/**
- * Stem one word so Bike/Bikes, Bus/Buses, and similar pairs share a key.
- * @param {string} word
- */
-function singularizeClassificationWord(word) {
-  const w = String(word || "").toLowerCase();
-  if (w.length <= 1) return w;
-  if (w.endsWith("ies") && w.length > 4) return `${w.slice(0, -3)}y`;
-  if (/(?:ses|xes|zes|ches|shes)$/.test(w) && w.length > 4) return w.slice(0, -2);
-  if (w.endsWith("s") && !w.endsWith("ss") && w.length > 3) return w.slice(0, -1);
-  return w;
-}
-
-/**
- * Canonical key so singular/plural class names match (Bike ≈ Bikes, R Bike ≈ R Bikes).
- * @param {string} type
- */
-export function normalizeClassificationTypeKey(type) {
-  return String(type || "")
-    .trim()
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((word) => singularizeClassificationWord(word))
-    .join(" ");
-}
-
-/**
- * Prefer the most common original spelling; break ties alphabetically.
- * @param {Map<string, number>} counts
- */
-function preferredClassificationDisplayName(counts) {
-  let best = "";
-  let bestCount = -1;
-  for (const [type, count] of counts.entries()) {
-    if (count > bestCount || (count === bestCount && type.localeCompare(best) < 0)) {
-      best = type;
-      bestCount = count;
-    }
-  }
-  return best;
 }
 
 /**

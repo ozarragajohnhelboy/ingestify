@@ -1,7 +1,9 @@
 import {
   buildDailyPeakLegendPeaks,
   dailyPeakBlocksForMode,
+  dailyPeakLegendItemsForPeriod,
   dailyPeakWinsForMinute,
+  filterPeakBlocksByPeriod,
   focusPeakBlockKeyForPeriod,
   formatDailyBlockNote,
   peakWindowSlots,
@@ -54,10 +56,21 @@ export const PEAK_STATS_DIRECTION_GROUPS = [
 ];
 
 export const PEAK_STATS_PERIOD_OPTIONS = [
+  { id: "ALL", label: "All" },
   { id: "AM", label: "AM" },
   { id: "NOON", label: "Noon" },
   { id: "PM", label: "PM" },
 ];
+
+/** Peak-hours interval filters for Data-Totals tables and bar charts. */
+export const PEAK_PERIOD_DEFAULTS = {
+  AM: { from: 0, to: 9 * 60 + 45 }, // 12:00 am – 9:45 am (last interval starts 9:45)
+  NOON: { from: 10 * 60, to: 13 * 60 + 45 }, // 10:00 am – 1:45 pm
+  PM: { from: 14 * 60, to: 23 * 60 + 45 }, // 2:00 pm – 11:45 pm
+};
+
+/** @deprecated Use PEAK_PERIOD_DEFAULTS */
+export const PEAK_CHART_PERIOD_DEFAULTS = PEAK_PERIOD_DEFAULTS;
 
 export const PEAK_BOUND_IDS = ["NB", "SB", "EB", "WB", "TOTAL"];
 
@@ -79,6 +92,121 @@ export const PEAK_BOUND_COLORS = {
 
 const ALL_MOVEMENT_CODES = PEAK_STATS_DIRECTION_GROUPS.flatMap((g) => g.movements.map((m) => m.code));
 const KNOWN_MOVEMENT_CODES = new Set(ALL_MOVEMENT_CODES);
+const TMC_DIRECTION_GROUP_IDS = new Set(PEAK_STATS_DIRECTION_GROUPS.map((g) => g.id));
+
+/** Synchro / Traffix 3-letter turn codes → compact TMC base (NBL → NL). */
+const SYNCHRO_TO_BASE_TMC = {
+  NBL: "NL", NBT: "NT", NBR: "NR", NBU: "NU",
+  SBL: "SL", SBT: "ST", SBR: "SR", SBU: "SU",
+  EBL: "EL", EBT: "ET", EBR: "ER", EBU: "EU",
+  WBL: "WL", WBT: "WT", WBR: "WR", WBU: "WU",
+};
+
+const EXTRA_LEG_TMC_PATTERN = /^([NSEW]\d*)([LTRU])(\d*)$/;
+
+function baseTmcForMovement(code) {
+  if (KNOWN_MOVEMENT_CODES.has(code)) return code;
+  const synchroBase = SYNCHRO_TO_BASE_TMC[code];
+  if (synchroBase) return synchroBase;
+  const match = EXTRA_LEG_TMC_PATTERN.exec(code);
+  if (match) return `${match[1][0]}${match[2]}`;
+  return null;
+}
+
+function directionGroupIdForMovement(code) {
+  const base = baseTmcForMovement(code);
+  if (!base) return null;
+  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+  return group?.id ?? null;
+}
+
+function movementSubLabel(code) {
+  const base = baseTmcForMovement(code);
+  if (!base) return "";
+  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+  return group?.movements.find((m) => m.code === base)?.sub || code.slice(-1);
+}
+
+/** Movements with series data, preserving file.movements order (matches heat map). */
+export function resolveActiveMovements(file) {
+  const series = file?.series || {};
+  const ordered = file?.movements?.length
+    ? file.movements.map((m) => String(m).trim().toUpperCase())
+    : Object.keys(series).map((m) => String(m).trim().toUpperCase());
+  const seen = new Set();
+  const active = [];
+  for (const code of ordered) {
+    if (!code || seen.has(code)) continue;
+    if (series[code]?.values?.length) {
+      seen.add(code);
+      active.push(code);
+    }
+  }
+  for (const code of Object.keys(series)) {
+    const upper = String(code).trim().toUpperCase();
+    if (!seen.has(upper) && series[code]?.values?.length) {
+      seen.add(upper);
+      active.push(upper);
+    }
+  }
+  return active;
+}
+
+/** Table/chart groups: TMC directions + synchro/extra-leg mapping, else OTHER. */
+export function buildPeakStatsGroups(activeMovements) {
+  const byGroupId = Object.fromEntries(
+    PEAK_STATS_DIRECTION_GROUPS.map((group) => [group.id, { ...group, movements: [] }]),
+  );
+  const extras = [];
+
+  (activeMovements || []).forEach((code) => {
+    const groupId = directionGroupIdForMovement(code);
+    if (groupId && byGroupId[groupId]) {
+      byGroupId[groupId].movements.push({ code, sub: movementSubLabel(code) });
+      return;
+    }
+    extras.push(code);
+  });
+
+  const groups = PEAK_STATS_DIRECTION_GROUPS
+    .map((group) => byGroupId[group.id])
+    .filter((group) => group.movements.length > 0);
+
+  if (extras.length) {
+    groups.push({
+      id: "OTHER",
+      label: "OTHER",
+      movements: extras.map((code) => ({ code, sub: "" })),
+    });
+  }
+
+  return groups;
+}
+
+/** Peak-hours side table columns: direction totals when TMC-like, else one column per movement. */
+function buildPeakHoursColumnGroups(groups) {
+  const tmcGroups = groups.filter((group) => TMC_DIRECTION_GROUP_IDS.has(group.id));
+  if (tmcGroups.length) {
+    const other = groups.find((group) => group.id === "OTHER");
+    const columnGroups = other ? [...tmcGroups, other] : tmcGroups;
+    return {
+      columnGroups,
+      colIds: [...columnGroups.map((group) => group.id), "TOTAL"],
+    };
+  }
+
+  const columnGroups = groups.flatMap((group) => (
+    group.movements.map((movement) => ({
+      id: movement.code,
+      label: movement.code,
+      movements: [{ code: movement.code, sub: "" }],
+    }))
+  ));
+  return {
+    columnGroups,
+    colIds: [...columnGroups.map((group) => group.id), "TOTAL"],
+  };
+}
 
 /**
  * Group and order turning movements N → S → E → W for line-graph direction pickers.
@@ -147,11 +275,13 @@ export function formatPeakHourWindowLabel(startRow, _endRow, windowSlots, slotMi
 }
 
 export function filterIntervalIndexesByPeriod(intervals, periodId) {
-  const preset = PERIOD_DEFAULTS[periodId];
+  if (periodId === "ALL") {
+    return (intervals || []).map((label, index) => ({ label, index }));
+  }
+  const preset = PEAK_PERIOD_DEFAULTS[periodId];
   if (!preset || !Array.isArray(intervals)) return [];
-  const { from, to } = preset;
-  const start = Math.min(from, to);
-  const end = Math.max(from, to);
+  const start = Math.min(preset.from, preset.to);
+  const end = Math.max(preset.from, preset.to);
   return intervals
     .map((label, index) => ({ label, index }))
     .filter(({ label }) => {
@@ -223,7 +353,7 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
 /**
  * Build Data-Totals table model for one file and period (AM / NOON / PM).
  * @param {object} file — data-visual file payload
- * @param {"AM"|"NOON"|"PM"} periodId
+ * @param {"ALL"|"AM"|"NOON"|"PM"} periodId
  * @param {string} [dateFilter] — "all" or YYYY-MM-DD
  * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
@@ -247,12 +377,8 @@ export function buildPeakStatsTable(file, periodId, dateFilter = "all", selected
     });
   }
 
-  const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
-
-  const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => {
-    const movements = group.movements.filter((m) => activeMovements.includes(m.code));
-    return { ...group, movements };
-  }).filter((g) => g.movements.length > 0);
+  const activeMovements = resolveActiveMovements(file);
+  const groups = buildPeakStatsGroups(activeMovements);
 
   const intervalRows = filtered.map(({ label, index }) => {
     const cells = {};
@@ -340,13 +466,19 @@ export function buildPeakBoundSeries(table) {
 
 
 function filterRowsByPeriod(intervalRows, periodId) {
-  const preset = PERIOD_DEFAULTS[periodId];
+  if (periodId === "ALL") return intervalRows || [];
+  const preset = PEAK_PERIOD_DEFAULTS[periodId];
   if (!preset || !intervalRows?.length) return [];
   const start = Math.min(preset.from, preset.to);
   const end = Math.max(preset.from, preset.to);
   return intervalRows.filter(
     (row) => row.minutes != null && row.minutes >= start && row.minutes <= end,
   );
+}
+
+/** @deprecated Use filterRowsByPeriod */
+export function filterRowsByPeakChartPeriod(intervalRows, periodId) {
+  return filterRowsByPeriod(intervalRows, periodId);
 }
 
 function boundTotalAtRow(row, group) {
@@ -389,7 +521,7 @@ function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowS
   return { sum, peakSubHour };
 }
 
-function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
+export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
   const { start: startMin, end: endMin, kind } = blockDef;
   const windowSlots = peakWindowSlots(intervalMinutes);
   const windowMinutes = windowSlots * intervalMinutes;
@@ -602,7 +734,7 @@ export function buildBtPeakInsights(intervalRows) {
  * Peak-hours model for BT Data Visual — full-day Statistics-per-Day layout
  * (AM/PM period + AM/PM peak), same peak-window math as before.
  * @param {object} file — data-visual file payload
- * @param {"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
+ * @param {"ALL"|"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
  * @param {string} [dateFilter] — "all" or YYYY-MM-DD
  * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
@@ -613,11 +745,9 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
   const windowSlots = peakWindowSlots(fileIntervalMinutes);
   const windowMinutes = windowSlots * fileIntervalMinutes;
   const blockDefs = dailyPeakBlocksForMode(peakMode);
-  const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
-  const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
-    ...group,
-    movements: group.movements.filter((m) => activeMovements.includes(m.code)),
-  })).filter((g) => g.movements.length > 0);
+  const activeMovements = resolveActiveMovements(file);
+  const groups = buildPeakStatsGroups(activeMovements);
+  const { columnGroups, colIds } = buildPeakHoursColumnGroups(groups);
 
   const intervalRows = intervals
     .map((label, index) => {
@@ -654,11 +784,10 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
       return true;
     });
 
-  const colIds = [...groups.map((g) => g.id), "TOTAL"];
   const blocks = blockDefs.map((blockDef) => {
     const { covered, cols, note, peakStartMinutes } = computeBtPeakBlockCols(
       intervalRows,
-      groups,
+      columnGroups,
       colIds,
       blockDef,
       fileIntervalMinutes,
@@ -676,21 +805,22 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     };
   });
 
-  const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-  const chartIntervals = intervalRows.map((row) => ({
+  const periodRows = filterRowsByPeriod(intervalRows, periodId);
+  const visibleBlocks = filterPeakBlocksByPeriod(blocks, periodId, peakMode);
+  const visibleBlockByKey = Object.fromEntries(visibleBlocks.map((b) => [b.key, b]));
+  const chartSourceRows = periodId === "ALL" ? intervalRows : periodRows;
+  const chartIntervals = chartSourceRows.map((row) => ({
     label: formatIntervalClock12(row.label),
     fullLabel: row.label,
     total: row.rowTotal ?? 0,
     missing: row.rowTotal == null,
     minutes: row.minutes,
     index: row.index,
-    wins: dailyPeakWinsForMinute(row.minutes, byKey, windowMinutes),
+    wins: dailyPeakWinsForMinute(row.minutes, visibleBlockByKey, windowMinutes),
   }));
 
   const peaks = buildDailyPeakLegendPeaks(blocks, blockDefs);
 
-  // Period-scoped summaries stay available for the Peak Stats table context.
-  const periodRows = filterRowsByPeriod(intervalRows, periodId);
   const peakWindow = computePeakHourWindow(
     periodRows.map((row) => ({
       label: row.label,
@@ -739,8 +869,10 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     .filter((share) => share.volume > 0)
     .sort((a, b) => b.volume - a.volume);
 
-  const insights = buildBtPeakInsights(intervalRows);
+  const insights = buildBtPeakInsights(periodId === "ALL" ? intervalRows : periodRows);
   const focusBlockKey = focusPeakBlockKeyForPeriod(periodId, peakMode);
+  const legendItems = dailyPeakLegendItemsForPeriod(periodId, peakMode);
+  const displayTotal = periodId === "ALL" ? dailyTotal : periodTotal;
 
   return {
     fileName: file?.file_name || "Survey",
@@ -753,15 +885,22 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     windowSlots,
     cols: colIds,
     colLabels: Object.fromEntries(
-      colIds.map((id) => [id, id === "TOTAL" ? "Total" : id]),
+      colIds.map((id) => {
+        if (id === "TOTAL") return [id, "Total"];
+        if (id === "OTHER") return [id, "Other"];
+        return [id, PEAK_BOUND_LABELS[id] || id];
+      }),
     ),
     groups,
     blocks,
+    visibleBlocks,
+    legendItems,
     peaks,
     peakSummary,
     peakFifteenSummary,
     chartIntervals,
     dailyTotal,
+    displayTotal,
     periodTotal,
     periodIntervalCount: periodRows.length,
     presentIntervals,

@@ -7,6 +7,7 @@ import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
   activePeriodsForRange,
   bearingDeg,
+  collectFlowCompareTypes,
   detectFlowType,
   expandFlowMovementAllowlist,
   FLOW_COMPARE_PERIOD_OPTIONS,
@@ -22,6 +23,7 @@ import {
   normalizeLocIndex,
   PERIOD_DEFAULTS,
   recyclePinCode,
+  remapSelectedFlowTypes,
   resolveAllFilesForPin,
   resolveFilesForPin,
   snapPeriodToAvailableTimes,
@@ -679,15 +681,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return [...set].sort((a, b) => a - b);
   }, [files]);
 
-  const types = useMemo(() => {
-    const set = new Set();
-    for (const f of files) {
-      if (!isFlowCompareFile(f)) continue;
-      const t = detectFlowType(f.file_name);
-      if (t && !isFlowCompareSkipType(t)) set.add(t);
-    }
-    return [...set].sort();
-  }, [files]);
+  const types = useMemo(() => collectFlowCompareTypes(files), [files]);
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -857,7 +851,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       }
       setMapPins((prev) => [
         ...prev,
-        { id, lat, lng, inScope: inScope !== false, locationKey: locKey },
+        {
+          id,
+          lat,
+          lng,
+          inScope: inScope !== false,
+          locationKey: locKey,
+          locIndex: code,
+        },
       ]);
       return { ...prevLabels, [id]: code };
     });
@@ -956,13 +957,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
 
   // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
+  // Remap by canonical key so hydrated "Car" becomes preferred "Cars".
   useEffect(() => {
     if (!open || !types.length) return;
-    setSelectedTypes((prev) => {
-      const kept = prev.filter((t) => types.includes(t));
-      // Do not auto-pick the first type (e.g. Bikes) — user chooses Flow Type.
-      return kept;
-    });
+    setSelectedTypes((prev) => remapSelectedFlowTypes(prev, types));
   }, [open, types]);
 
   // Load saved All Flow layout once the session opens (project-scoped).
@@ -984,7 +982,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         skipNextSaveRef.current = true;
         // Keep CSV reload from overwriting saved slot / arrow badge edits.
         skipApplyPinDataRef.current = true;
-        setMapPins(hydrated.mapPins);
+        setMapPins(
+          (hydrated.mapPins || []).map((p) => ({
+            ...p,
+            locIndex: p.locIndex ?? hydrated.labels?.[p.id] ?? p.locationKey ?? null,
+          })),
+        );
         setLabels(hydrated.labels);
         setPinNameEdits(hydrated.pinNameEdits);
         setCells(hydrated.cells);
@@ -1012,9 +1015,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         }
         syncReleasedPinCodes([]);
         if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
-          const kept = hydrated.ui.selected_types.filter((t) => !types.length || types.includes(t));
-          if (kept.length) setSelectedTypes(kept);
-          else if (hydrated.ui.selected_types.length) setSelectedTypes(hydrated.ui.selected_types);
+          const remapped = remapSelectedFlowTypes(hydrated.ui.selected_types, types);
+          if (remapped.length) setSelectedTypes(remapped);
+          else if (hydrated.ui.selected_types.length && !types.length) {
+            setSelectedTypes(hydrated.ui.selected_types);
+          }
         }
         if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
           setFromMin(hydrated.ui.from_min);
