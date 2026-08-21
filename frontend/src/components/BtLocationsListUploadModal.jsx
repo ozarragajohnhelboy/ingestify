@@ -75,17 +75,16 @@ function LocationsListPickError({ error, errorKind, fileProject, expectedProject
 }
 
 /**
- * "All Flow" needs a Locations List (intersection streets/city/county) to plot
- * accurate map pins. When a project has none yet, this modal lets the user
- * upload just that one Excel file — same project ID, plotted straight to
- * dim_loc — then reveals the "Open All Flow" button.
+ * All Flow gate when the project has neither KMZ pins nor a Locations List.
+ * KMZ is the primary path (saved to dim_loc); Locations List is the optional alternative.
  */
 export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [plotted, setPlotted] = useState(false);
-  const [showKmz, setShowKmz] = useState(false);
+  /** false = KMZ (default); true = Locations List alternative */
+  const [showLocationsList, setShowLocationsList] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef(null);
@@ -221,7 +220,6 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
   }, [file, busy, projectId]);
 
   const onOpenAllFlow = useCallback(() => {
-    // Sync open — new tab loads full-project data itself (avoids popup blockers).
     openBtFlowCompareStandaloneTab({
       projectId,
       files,
@@ -249,126 +247,119 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
       style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
     >
       <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl ${theme.card}`}>
-        {showKmz ? (
+        {!showLocationsList ? (
           <KmzUploadPanel
             projectId={projectId}
             files={files}
             onClose={onClose}
-            onBack={() => setShowKmz(false)}
+            onSwitchToLocationsList={() => setShowLocationsList(true)}
             theme={theme}
             d={d}
           />
         ) : (
           <>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className={`text-base font-bold ${theme.text}`}>Add a Locations List for All Flow</h3>
-            <p className={`mt-1 text-xs ${theme.textSub}`}>
-              Project <span className="font-mono">{projectId}</span> has no Locations List yet, so map
-              pins can't be placed accurately. Upload the Locations List Excel file to enable All Flow.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${btnGhost}`}
-          >
-            Close
-          </button>
-        </div>
-
-        {!plotted ? (
-          <div className="mt-4 space-y-3">
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => !busy && inputRef.current?.click()}
-              onKeyDown={(event) => {
-                if (busy) return;
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  inputRef.current?.click();
-                }
-              }}
-              onDragEnter={onDragEnter}
-              onDragLeave={onDragLeave}
-              onDragOver={onDragOver}
-              onDrop={onDrop}
-              className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${dropTone}`}
-            >
-              <span className={`text-sm font-semibold ${theme.text}`}>
-                {file ? file.name : "Drop Locations List here, or click to browse"}
-              </span>
-              <span className={`text-xs ${theme.textSub}`}>
-                .xls / .xlsx · same project ID required — {projectId}
-              </span>
-              <input
-                ref={inputRef}
-                type="file"
-                accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                className="hidden"
-                onChange={onPickFile}
-                disabled={busy}
-              />
-            </div>
-
-            <LocationsListPickError
-              error={error?.error}
-              errorKind={error?.errorKind}
-              fileProject={error?.fileProject}
-              expectedProjectId={error?.expectedProjectId || projectId}
-              theme={theme}
-              d={d}
-            />
-
-            <button
-              type="button"
-              onClick={onUpload}
-              disabled={!file || busy}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-                !file || busy ? theme.btnDisabled : theme.btn
-              }`}
-            >
-              {busy ? "Uploading & plotting…" : "Upload & Plot"}
-            </button>
-
-            <div
-              className={`rounded-xl border px-3 py-2.5 text-xs ${
-                d ? "border-[#1e3052] bg-[#0a1525]/70 text-slate-200" : "border-slate-200 bg-slate-50 text-slate-700"
-              }`}
-            >
-              <p className="font-semibold">Do you want to upload a KMZ instead?</p>
-              <p className={`mt-0.5 ${theme.textSub}`}>
-                KMZ auto-plots pin coordinates for All Flow when available.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className={`text-base font-bold ${theme.text}`}>Add a Locations List for All Flow</h3>
+                <p className={`mt-1 text-xs ${theme.textSub}`}>
+                  Project <span className="font-mono">{projectId}</span> — upload the Locations List
+                  Excel file to plot intersection streets for All Flow.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowKmz(true)}
-                disabled={busy}
-                className={`mt-2 w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  d
-                    ? "border-violet-500/50 text-violet-200 hover:bg-violet-950/40"
-                    : "border-violet-300 text-violet-700 hover:bg-violet-50"
-                } ${busy ? "cursor-not-allowed opacity-50" : ""}`}
+                onClick={onClose}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${btnGhost}`}
               >
-                Yes, upload KMZ instead
+                Close
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="mt-4 space-y-3">
-            <div className={`rounded-lg border px-3 py-2 text-xs ${theme.success}`}>
-              Locations List plotted successfully. All Flow is ready.
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAllFlow}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
-            >
-              Open All Flow
-            </button>
-          </div>
-        )}
+
+            {!plotted ? (
+              <div className="mt-4 space-y-3">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => !busy && inputRef.current?.click()}
+                  onKeyDown={(event) => {
+                    if (busy) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      inputRef.current?.click();
+                    }
+                  }}
+                  onDragEnter={onDragEnter}
+                  onDragLeave={onDragLeave}
+                  onDragOver={onDragOver}
+                  onDrop={onDrop}
+                  className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${dropTone}`}
+                >
+                  <span className={`text-sm font-semibold ${theme.text}`}>
+                    {file ? file.name : "Drop Locations List here, or click to browse"}
+                  </span>
+                  <span className={`text-xs ${theme.textSub}`}>
+                    .xls / .xlsx · same project ID required — {projectId}
+                  </span>
+                  <input
+                    ref={inputRef}
+                    type="file"
+                    accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    className="hidden"
+                    onChange={onPickFile}
+                    disabled={busy}
+                  />
+                </div>
+
+                <LocationsListPickError
+                  error={error?.error}
+                  errorKind={error?.errorKind}
+                  fileProject={error?.fileProject}
+                  expectedProjectId={error?.expectedProjectId || projectId}
+                  theme={theme}
+                  d={d}
+                />
+
+                <button
+                  type="button"
+                  onClick={onUpload}
+                  disabled={!file || busy}
+                  className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
+                    !file || busy ? theme.btnDisabled : theme.btn
+                  }`}
+                >
+                  {busy ? "Uploading & plotting…" : "Upload & Plot"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLocationsList(false);
+                    setFile(null);
+                    setError(null);
+                    setPlotted(false);
+                  }}
+                  disabled={busy}
+                  className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${btnGhost} ${
+                    busy ? "cursor-not-allowed opacity-50" : ""
+                  }`}
+                >
+                  Back to KMZ upload
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <div className={`rounded-lg border px-3 py-2 text-xs ${theme.success}`}>
+                  Locations List plotted successfully. All Flow is ready.
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenAllFlow}
+                  className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
+                >
+                  Open All Flow
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
