@@ -1639,17 +1639,63 @@ function hideSidebarStreetPreview() {
   }
 }
 
+function readPanoramaPose(panorama, fallbackLat, fallbackLng) {
+  const pos = panorama?.getPosition?.();
+  const pov = panorama?.getPov?.() || {};
+  const zoom = panorama?.getZoom?.();
+  const lat = typeof pos?.lat === "function" ? pos.lat() : fallbackLat;
+  const lng = typeof pos?.lng === "function" ? pos.lng() : fallbackLng;
+  return {
+    lat: Number.isFinite(lat) ? lat : fallbackLat,
+    lng: Number.isFinite(lng) ? lng : fallbackLng,
+    heading: Number.isFinite(pov.heading) ? pov.heading : 34,
+    pitch: Number.isFinite(pov.pitch) ? pov.pitch : 0,
+    zoom: Number.isFinite(zoom) ? zoom : 0,
+  };
+}
+
+function streetPreviewMarkerIcon() {
+  if (!window.google?.maps?.SymbolPath) return undefined;
+  return {
+    path: window.google.maps.SymbolPath.CIRCLE,
+    scale: 8,
+    fillColor: "#facc15",
+    fillOpacity: 1,
+    strokeColor: "#ca8a04",
+    strokeWeight: 2,
+  };
+}
+
 /**
- * Compact live Street View for one pin (Maps JS only — no Street View Static API).
+ * Street View panorama for one pin (Maps JS only).
+ * Compact (sidebar) is locked; interactive (expanded) allows pan / zoom / click-to-go.
  * Unmounted while main pegman Street View is open so the two never run together.
  */
-function PinStreetPreview({ lat, lng, d }) {
+function PinStreetPreview({
+  lat,
+  lng,
+  d,
+  interactive = false,
+  initialPose = null,
+  onPoseChange = null,
+  onStatusChange = null,
+  className = "",
+  ariaLabel = "Street View preview",
+}) {
   const containerRef = useRef(null);
   const [status, setStatus] = useState("loading");
+  const onPoseChangeRef = useRef(onPoseChange);
+  onPoseChangeRef.current = onPoseChange;
+  const initialPoseRef = useRef(initialPose);
+  initialPoseRef.current = initialPose;
 
   useEffect(() => {
     ensureSidebarMapChromeHidden();
   }, []);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1657,9 +1703,14 @@ function PinStreetPreview({ lat, lng, d }) {
 
     let cancelled = false;
     let panorama = null;
+    const listeners = [];
     setStatus("loading");
 
-    const request = { location: { lat, lng }, radius: STREET_PREVIEW_RADIUS_M };
+    const seed = initialPoseRef.current;
+    const seedLat = Number.isFinite(seed?.lat) ? seed.lat : lat;
+    const seedLng = Number.isFinite(seed?.lng) ? seed.lng : lng;
+
+    const request = { location: { lat: seedLat, lng: seedLng }, radius: STREET_PREVIEW_RADIUS_M };
     const outdoor = window.google.maps.StreetViewSource?.OUTDOOR;
     if (outdoor) request.source = outdoor;
 
@@ -1671,25 +1722,51 @@ function PinStreetPreview({ lat, lng, d }) {
         return;
       }
 
-      const pos = data.location.latLng;
+      const found = data.location.latLng;
+      const useSeed =
+        Number.isFinite(seed?.lat)
+        && Number.isFinite(seed?.lng)
+        && Math.abs(seed.lat - found.lat()) < 0.002
+        && Math.abs(seed.lng - found.lng()) < 0.002;
+      const position = useSeed
+        ? { lat: seed.lat, lng: seed.lng }
+        : { lat: found.lat(), lng: found.lng() };
+      const pov = {
+        heading: Number.isFinite(seed?.heading) ? seed.heading : 34,
+        pitch: Number.isFinite(seed?.pitch) ? seed.pitch : 0,
+      };
+      const zoom = Number.isFinite(seed?.zoom) ? seed.zoom : 0;
+
       panorama = new window.google.maps.StreetViewPanorama(containerRef.current, {
-        position: pos,
-        pov: { heading: 34, pitch: 0 },
-        zoom: 0,
+        position,
+        pov,
+        zoom,
         visible: true,
-        disableDefaultUI: true,
-        linksControl: false,
-        panControl: false,
-        zoomControl: false,
+        disableDefaultUI: !interactive,
+        linksControl: interactive,
+        panControl: interactive,
+        zoomControl: interactive,
         addressControl: false,
         fullscreenControl: false,
         motionTracking: false,
         motionTrackingControl: false,
         enableCloseButton: false,
-        clickToGo: false,
-        scrollwheel: false,
+        clickToGo: interactive,
+        scrollwheel: interactive,
       });
       sidebarStreetPreviewRef.current = panorama;
+
+      const emitPose = () => {
+        const next = readPanoramaPose(panorama, position.lat, position.lng);
+        onPoseChangeRef.current?.(next);
+      };
+      emitPose();
+      listeners.push(
+        panorama.addListener("position_changed", emitPose),
+        panorama.addListener("pov_changed", emitPose),
+        panorama.addListener("zoom_changed", emitPose),
+      );
+
       setStatus("ok");
       window.requestAnimationFrame(() => {
         try {
@@ -1698,10 +1775,24 @@ function PinStreetPreview({ lat, lng, d }) {
           // ignore
         }
       });
+      window.setTimeout(() => {
+        try {
+          window.google?.maps?.event?.trigger(panorama, "resize");
+        } catch {
+          // ignore
+        }
+      }, 80);
     });
 
     return () => {
       cancelled = true;
+      listeners.forEach((l) => {
+        try {
+          l.remove?.();
+        } catch {
+          // ignore
+        }
+      });
       if (sidebarStreetPreviewRef.current === panorama) {
         sidebarStreetPreviewRef.current = null;
       }
@@ -1713,11 +1804,11 @@ function PinStreetPreview({ lat, lng, d }) {
       panorama = null;
       if (el) el.innerHTML = "";
     };
-  }, [lat, lng]);
+  }, [lat, lng, interactive]);
 
   return (
-    <div className="bt-sidebar-map-chrome relative h-full w-full overflow-hidden rounded-lg">
-      <div ref={containerRef} className="h-full w-full" aria-label="Street View preview" />
+    <div className={`bt-sidebar-map-chrome relative h-full w-full overflow-hidden ${className}`}>
+      <div ref={containerRef} className="h-full w-full" aria-label={ariaLabel} />
       {status === "loading" ? (
         <div
           className={`pointer-events-none absolute inset-0 flex items-center justify-center text-xs ${
@@ -1737,6 +1828,82 @@ function PinStreetPreview({ lat, lng, d }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function StreetPreviewExpandOverlay({
+  open,
+  lat,
+  lng,
+  pose,
+  onPoseChange,
+  onMinimize,
+  theme,
+  d,
+}) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onMinimize?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onMinimize]);
+
+  if (!open || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const btnGhost = `rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+    d
+      ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/80"
+      : "border-slate-300 text-slate-700 hover:bg-slate-50"
+  }`;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[120] flex flex-col"
+      style={{ background: "rgba(0,0,0,0.72)", backdropFilter: "blur(3px)" }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="street-preview-expand-title"
+    >
+      <div
+        className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5 ${
+          d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
+        }`}
+      >
+        <div className="min-w-0">
+          <h2 id="street-preview-expand-title" className={`truncate text-sm font-bold ${theme.text}`}>
+            Street View
+          </h2>
+          <p className={`text-[11px] ${theme.textSub}`}>Pan, zoom, and move along the road — Esc to minimize</p>
+        </div>
+        <button type="button" onClick={onMinimize} className={btnGhost} title="Minimize Street View">
+          Minimize
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 p-3 sm:p-4">
+        <div
+          className={`h-full w-full overflow-hidden rounded-xl border shadow-2xl ${
+            d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
+          }`}
+        >
+          <PinStreetPreview
+            lat={lat}
+            lng={lng}
+            d={d}
+            interactive
+            initialPose={pose}
+            onPoseChange={onPoseChange}
+            className="rounded-xl"
+            ariaLabel="Expanded Street View"
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1776,18 +1943,7 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
       >
         <Marker
           position={position}
-          icon={
-            window.google?.maps?.SymbolPath
-              ? {
-                  path: window.google.maps.SymbolPath.CIRCLE,
-                  scale: 8,
-                  fillColor: "#facc15",
-                  fillOpacity: 1,
-                  strokeColor: "#ca8a04",
-                  strokeWeight: 2,
-                }
-              : undefined
-          }
+          icon={streetPreviewMarkerIcon()}
           title="Street View location"
         />
       </GoogleMap>
@@ -1804,15 +1960,27 @@ function SidebarContextPreview({
   streetViewOpen,
   streetViewPos,
   mapsReady,
+  streetPreviewExpanded = false,
+  streetPreviewPose = null,
+  onStreetPreviewPoseChange = null,
+  onExpandStreetPreview = null,
   theme,
   d,
 }) {
   const selectCls = `w-full max-w-[4.75rem] rounded-lg border px-2 py-1 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
+  const expandBtnCls = `shrink-0 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+    d
+      ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]"
+      : "border-slate-300 text-slate-700 hover:bg-slate-50"
+  }`;
   const previewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
   const pinCodeLabel = (pin) => {
     if (!pin) return "";
     return resolvePinLocDisplay(pinDisplayNames?.[pin.id], labels?.[pin.id]) || labels?.[pin.id] || "—";
   };
+  const canExpand = Boolean(
+    !streetViewOpen && previewPin && mapsReady && !streetPreviewExpanded && onExpandStreetPreview,
+  );
 
   return (
     <section className="flex h-full min-h-0 flex-col gap-2">
@@ -1830,20 +1998,33 @@ function SidebarContextPreview({
             {streetViewOpen ? "Your location" : "Street preview"}
           </span>
         </div>
-        {!streetViewOpen && pins.length > 1 ? (
-          <select
-            className={selectCls}
-            value={previewPin?.id || ""}
-            onChange={(e) => onPreviewPinChange(e.target.value)}
-            aria-label="Pin for Street View preview"
-          >
-            {pins.map((pin) => (
-              <option key={pin.id} value={pin.id}>
-                {pinCodeLabel(pin)}
-              </option>
-            ))}
-          </select>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!streetViewOpen && pins.length > 1 ? (
+            <select
+              className={selectCls}
+              value={previewPin?.id || ""}
+              onChange={(e) => onPreviewPinChange(e.target.value)}
+              aria-label="Pin for Street View preview"
+            >
+              {pins.map((pin) => (
+                <option key={pin.id} value={pin.id}>
+                  {pinCodeLabel(pin)}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {canExpand ? (
+            <button
+              type="button"
+              onClick={onExpandStreetPreview}
+              className={expandBtnCls}
+              title="Expand Street View"
+              aria-label="Expand Street View"
+            >
+              Expand
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div
@@ -1858,8 +2039,21 @@ function SidebarContextPreview({
           </div>
         ) : streetViewOpen ? (
           <StreetViewLocatorMiniMap position={streetViewPos} theme={theme} d={d} />
-        ) : previewPin ? (
-          <PinStreetPreview lat={previewPin.lat} lng={previewPin.lng} d={d} />
+        ) : previewPin && !streetPreviewExpanded ? (
+          <PinStreetPreview
+            lat={previewPin.lat}
+            lng={previewPin.lng}
+            d={d}
+            interactive={false}
+            initialPose={streetPreviewPose}
+            onPoseChange={onStreetPreviewPoseChange}
+            className="rounded-lg"
+          />
+        ) : previewPin && streetPreviewExpanded ? (
+          <div className={`flex h-full flex-col items-center justify-center gap-1 px-4 text-center ${theme.textSub}`}>
+            <p className="text-xs font-medium leading-snug">Street View expanded</p>
+            <p className="text-[11px] leading-snug opacity-80">Use Minimize or Esc to return here</p>
+          </div>
         ) : (
           <div className={`flex h-full flex-col items-center justify-center gap-1 px-4 text-center ${theme.textSub}`}>
             <p className="text-xs font-medium leading-snug">Place a pin to preview Street View</p>
@@ -1893,6 +2087,10 @@ function FlowCompareMapSidebar({
   streetViewOpen = false,
   streetViewPos = null,
   mapsReady = false,
+  streetPreviewExpanded = false,
+  streetPreviewPose = null,
+  onStreetPreviewPoseChange = null,
+  onExpandStreetPreview = null,
   kmzBusy = false,
   kmzStatus = "",
   onKmzFile,
@@ -2039,6 +2237,10 @@ function FlowCompareMapSidebar({
             streetViewOpen={streetViewOpen}
             streetViewPos={streetViewPos}
             mapsReady={mapsReady}
+            streetPreviewExpanded={streetPreviewExpanded}
+            streetPreviewPose={streetPreviewPose}
+            onStreetPreviewPoseChange={onStreetPreviewPoseChange}
+            onExpandStreetPreview={onExpandStreetPreview}
             theme={theme}
             d={d}
           />
@@ -2117,6 +2319,8 @@ export default function BtFlowCompareMap({
   const [streetViewOpen, setStreetViewOpen] = useState(false);
   const [streetViewPos, setStreetViewPos] = useState(null);
   const [previewPinId, setPreviewPinId] = useState("");
+  const [streetPreviewExpanded, setStreetPreviewExpanded] = useState(false);
+  const [streetPreviewPose, setStreetPreviewPose] = useState(null);
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(PICK_LOCATION_KEY);
   const [locationsError, setLocationsError] = useState("");
@@ -3013,11 +3217,39 @@ export default function BtFlowCompareMap({
   useEffect(() => {
     if (!pins.length) {
       setPreviewPinId("");
+      setStreetPreviewExpanded(false);
+      setStreetPreviewPose(null);
       return;
     }
     if (previewPinId && pins.some((p) => p.id === previewPinId)) return;
     setPreviewPinId(pins[pins.length - 1].id);
   }, [pins, previewPinId]);
+
+  // Changing the preview pin resets saved pose so we load Street View near that pin.
+  const handlePreviewPinChange = useCallback((nextId) => {
+    setPreviewPinId(nextId);
+    setStreetPreviewPose(null);
+  }, []);
+
+  const handleStreetPreviewPoseChange = useCallback((pose) => {
+    if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lng)) return;
+    setStreetPreviewPose(pose);
+  }, []);
+
+  const handleExpandStreetPreview = useCallback(() => {
+    if (streetViewOpen) return;
+    setStreetPreviewExpanded(true);
+  }, [streetViewOpen]);
+
+  const handleMinimizeStreetPreview = useCallback(() => {
+    setStreetPreviewExpanded(false);
+  }, []);
+
+  // Pegman Street View takes over — collapse expanded preview to avoid dual panoramas.
+  useEffect(() => {
+    if (!streetViewOpen) return;
+    setStreetPreviewExpanded(false);
+  }, [streetViewOpen]);
 
   useEffect(() => () => {
     mapListenersRef.current.forEach((l) => l.remove());
@@ -3025,6 +3257,7 @@ export default function BtFlowCompareMap({
     mapRef.current = null;
     setStreetViewOpen(false);
     setStreetViewPos(null);
+    setStreetPreviewExpanded(false);
   }, []);
 
   useEffect(() => {
@@ -3096,6 +3329,8 @@ export default function BtFlowCompareMap({
     );
   }
 
+  const streetPreviewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
       <FlowCompareMapSidebar
@@ -3114,10 +3349,14 @@ export default function BtFlowCompareMap({
         labels={labels}
         pinDisplayNames={pinDisplayNames}
         previewPinId={previewPinId}
-        onPreviewPinChange={setPreviewPinId}
+        onPreviewPinChange={handlePreviewPinChange}
         streetViewOpen={streetViewOpen}
         streetViewPos={streetViewPos}
         mapsReady={isLoaded}
+        streetPreviewExpanded={streetPreviewExpanded}
+        streetPreviewPose={streetPreviewPose}
+        onStreetPreviewPoseChange={handleStreetPreviewPoseChange}
+        onExpandStreetPreview={handleExpandStreetPreview}
         kmzBusy={kmzBusy}
         kmzStatus={kmzStatus}
         onKmzFile={handleKmzFile}
@@ -3180,6 +3419,19 @@ export default function BtFlowCompareMap({
                   clickable: false,
                   zIndex: 1,
                 }}
+              />
+            ) : null}
+
+            {streetPreviewExpanded
+              && streetPreviewPose
+              && Number.isFinite(streetPreviewPose.lat)
+              && Number.isFinite(streetPreviewPose.lng) ? (
+              <Marker
+                position={{ lat: streetPreviewPose.lat, lng: streetPreviewPose.lng }}
+                icon={streetPreviewMarkerIcon()}
+                title="Street preview location"
+                zIndex={500}
+                clickable={false}
               />
             ) : null}
 
@@ -3372,6 +3624,19 @@ export default function BtFlowCompareMap({
           onCancel={dismissKmzClearConfirm}
           d={d}
           theme={theme}
+        />
+      ) : null}
+
+      {streetPreviewExpanded && streetPreviewPin ? (
+        <StreetPreviewExpandOverlay
+          open
+          lat={streetPreviewPin.lat}
+          lng={streetPreviewPin.lng}
+          pose={streetPreviewPose}
+          onPoseChange={handleStreetPreviewPoseChange}
+          onMinimize={handleMinimizeStreetPreview}
+          theme={theme}
+          d={d}
         />
       ) : null}
     </div>
