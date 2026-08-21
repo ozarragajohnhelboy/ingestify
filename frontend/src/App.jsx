@@ -365,7 +365,7 @@ export default function App() {
     [u.isTrjUpload, u.dbAnalyticsResult, u.dbValidationResult],
   );
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && (
-    trjAnalyticsRows.length > 0 || u.dbAnalyticsLoading
+    trjAnalyticsRows.length > 0 || u.dbAnalyticsLoading || u.dbValidationLoading
   );
 
   return (

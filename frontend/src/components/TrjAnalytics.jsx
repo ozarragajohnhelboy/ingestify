@@ -1295,7 +1295,7 @@ function ShareTip({ active, payload, d }) {
  * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
  * @param {object|null} validationResult  Optional TRJ DB validation result used to match File Results quality checks.
  */
-export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", validationResult = null }) {
+export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", validationResult = null, analyticsLoading = false }) {
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -3762,6 +3762,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }
 
   if (!analyticsRows.length) {
+    if (analyticsLoading) {
+      return (
+        <div className={`${card} px-4 py-10 text-center`}>
+          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+            Loading analytics data...
+          </p>
+        </div>
+      );
+    }
     return (
       <div className={`${card} px-4 py-10 text-center`}>
         <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>

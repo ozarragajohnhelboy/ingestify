@@ -2120,16 +2120,17 @@ export default function RawUploadWorkspace({
                       />
                     ) : null}
                   </div>
-                ) : u.dbAnalyticsLoading ? (
-                  <div className={`rounded-xl border p-6 text-sm ${u.theme.cardInner} ${u.theme.textSub}`}>
-                    Loading analytics data...
-                  </div>
                 ) : u.dbAnalyticsError ? (
                   <div className={`rounded-xl border p-4 text-sm ${u.theme.error}`}>
                     {u.dbAnalyticsError}
                   </div>
                 ) : (
-                  <TrjAnalytics analyticsRows={trjAnalyticsRows} d={u.d} validationResult={u.dbValidationResult} />
+                  <TrjAnalytics
+                    analyticsRows={trjAnalyticsRows}
+                    d={u.d}
+                    validationResult={u.dbValidationResult}
+                    analyticsLoading={u.dbAnalyticsLoading}
+                  />
                 )}
               </div>
             ) : null}

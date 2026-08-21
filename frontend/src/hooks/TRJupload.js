@@ -19,6 +19,7 @@ import {
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
+import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
 
@@ -852,22 +853,40 @@ export function useTrjUpload({
     }
   };
 
-  const runTrjDbValidation = async (runTransId = result?.ingest_summary?.run_trans_id || null) => {
+  const runTrjDbValidation = async (
+    runTransId = result?.ingest_summary?.run_trans_id || null,
+    options = {},
+  ) => {
     if (!projectId.trim() || !locationId.trim()) return;
 
     const gen = ++dbValidationGen.current;
-    dbAnalyticsGen.current += 1;
     setDbValidationLoading(true);
     setDbValidationError(null);
-    setDbAnalyticsLoading(false);
-    setDbAnalyticsResult(null);
-    setDbAnalyticsError(null);
     setDbValidationAck({});
+
+    const fileCount = options.fileCount
+      ?? result?.ingest_summary?.trj_file_count
+      ?? result?.total_files
+      ?? result?.ingest_summary?.total_detected_trj_file_count
+      ?? 0;
+    const trajectoryCount = options.trajectoryCount
+      ?? result?.ingest_summary?.trajectory_count
+      ?? 0;
+    const splitAnalytics = trjExpectsSplitAnalytics(fileCount, trajectoryCount);
+    const includeAllZones = options.includeAllZones ?? false;
+
+    if (!splitAnalytics && !options.keepAnalytics) {
+      dbAnalyticsGen.current += 1;
+      setDbAnalyticsLoading(false);
+      setDbAnalyticsResult(null);
+      setDbAnalyticsError(null);
+    }
+
+    if (splitAnalytics && !options.keepAnalytics) {
+      void runTrjAnalyticsFetch(runTransId, fileCount, null, { includeAllZones });
+    }
+
     const requestId = newRequestId();
-    const fileCount = result?.ingest_summary?.trj_file_count
-      || result?.total_files
-      || result?.ingest_summary?.total_detected_trj_file_count
-      || 0;
     try {
       const data = await validateTrjJobTransData(
         {
@@ -875,17 +894,29 @@ export function useTrjUpload({
           location_id: locationId.trim(),
           location_ids: [...locationIds],
           run_trans_id: runTransId,
-          include_all_zones: locationIds.length > 1,
+          include_all_zones: includeAllZones,
+          include_analytics_rows: splitAnalytics ? false : undefined,
           file_count: fileCount,
         },
-        requestId
+        requestId,
       );
       if (gen !== dbValidationGen.current) return;
       setDbValidationResult(data);
       if (data.analytics_rows_included) {
         setDbAnalyticsResult(data);
+      } else if (splitAnalytics) {
+        setDbAnalyticsResult((prev) =>
+          prev?.analytics_rows_included
+            ? {
+              ...data,
+              results: prev.results,
+              analytics_rows_included: true,
+              analytics_mode: prev.analytics_mode || data.analytics_mode || "per_file",
+            }
+            : prev,
+        );
       } else {
-        void runTrjAnalyticsFetch(data.run_trans_id || runTransId, fileCount, data);
+        void runTrjAnalyticsFetch(data.run_trans_id || runTransId, fileCount, data, { includeAllZones });
       }
     } catch (err) {
       if (gen !== dbValidationGen.current) return;
@@ -898,7 +929,8 @@ export function useTrjUpload({
   const runTrjAnalyticsFetch = async (
     runTransId = result?.ingest_summary?.run_trans_id || null,
     fileCount = 0,
-    validationSnapshot = null
+    validationSnapshot = null,
+    options = {},
   ) => {
     if (!projectId.trim() || !locationId.trim()) return;
 
@@ -906,6 +938,7 @@ export function useTrjUpload({
     setDbAnalyticsLoading(true);
     setDbAnalyticsError(null);
     const requestId = newRequestId();
+    const includeAllZones = options.includeAllZones ?? locationIds.length > 1;
     try {
       const data = await fetchTrjAnalyticsRows(
         {
@@ -913,10 +946,10 @@ export function useTrjUpload({
           location_id: locationId.trim(),
           location_ids: [...locationIds],
           run_trans_id: runTransId,
-          include_all_zones: locationIds.length > 1,
+          include_all_zones: includeAllZones,
           file_count: fileCount,
         },
-        requestId
+        requestId,
       );
       if (gen !== dbAnalyticsGen.current) return;
       setDbAnalyticsResult({
@@ -944,7 +977,12 @@ export function useTrjUpload({
   const onCloseDbValidation = () => setDbValidationOpen(false);
 
   const onRecheckDbValidation = () => {
-    if (!dbValidationLoading) void runTrjDbValidation(null);
+    if (!dbValidationLoading) {
+      void runTrjDbValidation(null, {
+        includeAllZones: locationIds.length > 1,
+        keepAnalytics: true,
+      });
+    }
   };
 
   const onToggleDbValidationAck = (objectName, checked) => {
@@ -1013,7 +1051,11 @@ export function useTrjUpload({
     });
     setPostUploadMinimalUi(true);
     setTrjProgress(100);
-    void runTrjDbValidation(data.run_trans_id || null);
+    void runTrjDbValidation(data.run_trans_id || null, {
+      fileCount: data.trj_file_count || data.total_detected_trj_file_count || 0,
+      trajectoryCount: data.trajectory_count || 0,
+      includeAllZones: false,
+    });
   };
 
   const handleTrjNetworkFailure = (err, requestId) => {

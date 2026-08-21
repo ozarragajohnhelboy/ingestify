@@ -6,6 +6,9 @@ import {
   isTrjLargeUpload,
   MAX_CHART_RENDER_POINTS,
   TRJ_LARGE_UPLOAD_FILE_THRESHOLD,
+  TRJ_SPLIT_ANALYTICS_FILE_THRESHOLD,
+  TRJ_SPLIT_ANALYTICS_ROW_THRESHOLD,
+  trjExpectsSplitAnalytics,
 } from "@/lib/analyticsPerformance.js";
 
 describe("filterAnalyticsRows", () => {
@@ -110,5 +113,17 @@ describe("isTrjLargeUpload", () => {
   it("treats uploads at or above the threshold as large", () => {
     expect(isTrjLargeUpload(TRJ_LARGE_UPLOAD_FILE_THRESHOLD)).toBe(true);
     expect(isTrjLargeUpload(TRJ_LARGE_UPLOAD_FILE_THRESHOLD + 500)).toBe(true);
+  });
+});
+
+describe("trjExpectsSplitAnalytics", () => {
+  it("splits when file count exceeds backend inline limit", () => {
+    expect(trjExpectsSplitAnalytics(TRJ_SPLIT_ANALYTICS_FILE_THRESHOLD)).toBe(false);
+    expect(trjExpectsSplitAnalytics(TRJ_SPLIT_ANALYTICS_FILE_THRESHOLD + 1)).toBe(true);
+  });
+
+  it("splits when trajectory rows exceed backend inline limit", () => {
+    expect(trjExpectsSplitAnalytics(10, TRJ_SPLIT_ANALYTICS_ROW_THRESHOLD)).toBe(false);
+    expect(trjExpectsSplitAnalytics(10, TRJ_SPLIT_ANALYTICS_ROW_THRESHOLD + 1)).toBe(true);
   });
 });
