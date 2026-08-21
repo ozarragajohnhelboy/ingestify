@@ -85,13 +85,17 @@ export function ApproachSummaryTable({
   const btnPad = compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
   const cellPad = compact ? "px-1.5 py-1 text-[11px]" : "px-2 py-1.5 text-xs";
 
-  const pickBound = (row) => {
+  const pickBound = (row, e) => {
+    e?.stopPropagation?.();
+    e?.preventDefault?.();
     setBound(row.bound);
+    // Only notify parent when it opts in (e.g. legs figure highlight).
+    // Pin info box does not pass onBoundSelect — tabs switch the table only.
     onBoundSelect?.(row.approach, row.bound);
   };
 
   return (
-    <div className={className}>
+    <div className={className} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <div className="mb-2 flex flex-wrap gap-1">
         {summary.map((row) => {
           const on = row.bound === active.bound;
@@ -99,7 +103,13 @@ export function ApproachSummaryTable({
             <button
               key={row.bound}
               type="button"
-              onClick={() => pickBound(row)}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+              }}
+              onClick={(e) => pickBound(row, e)}
               className={`rounded-md border font-bold ${btnPad} ${
                 on
                   ? d
