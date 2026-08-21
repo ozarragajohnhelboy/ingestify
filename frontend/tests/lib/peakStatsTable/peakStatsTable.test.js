@@ -227,8 +227,7 @@ describe("peakStatsTable", () => {
     expect(amModel.blocks.map((b) => b.key)).toEqual([
       "amPeriod", "amPeak", "noonPeriod", "noonPeak", "pmPeriod", "pmPeak",
     ]);
-    expect(amModel.chartIntervals).toHaveLength(14);
-    expect(amModel.chartIntervals.length).toBe(12);
+    expect(amModel.chartIntervals).toHaveLength(12);
     expect(amModel.focusBlockKey).toBe("amPeak");
     expect(amModel.visibleBlocks.map((b) => b.key)).toEqual(["amPeriod", "amPeak"]);
     expect(amModel.legendItems.map(([key]) => key)).toEqual(["amPeriod", "amPeak"]);
@@ -323,6 +322,8 @@ describe("peakStatsTable", () => {
     expect(resolveActiveMovements({ movements: ["NL", "NL", ""], series: { NL: { values: [1] } } })).toEqual(["NL"]);
     expect(formatIntervalGranularityLabel(1)).toBe("1-min");
     expect(formatIntervalGranularityLabel(30)).toBe("30-min");
+  });
+
   it("filters peak hours model by weekday selection", () => {
     const multiDayFile = {
       intervals: ["01/01/2024 06:00", "01/07/2024 06:00"],
