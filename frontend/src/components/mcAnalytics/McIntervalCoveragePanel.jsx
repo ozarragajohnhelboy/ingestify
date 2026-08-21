@@ -1,4 +1,6 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { paginateCoverageRows } from "../../lib/analyticsDailyStatsPagination.js";
+import DailyStatsPaginationControls from "../analytics/DailyStatsPaginationControls.jsx";
 import { coverageSlotColor, formatCoverageSlotTooltip } from "./utils.js";
 
 function CoverageCellTip({ d, tip }) {
@@ -25,6 +27,7 @@ function CoverageCellTip({ d, tip }) {
 export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) {
   const { card } = theme;
   const [tip, setTip] = useState(null);
+  const [coveragePage, setCoveragePage] = useState(0);
 
   const showTip = useCallback((event, payload) => {
     setTip({ x: event.clientX, y: event.clientY, ...payload });
@@ -32,8 +35,23 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
 
   const hideTip = useCallback(() => setTip(null), []);
 
+  const pagination = useMemo(
+    () => paginateCoverageRows(coverageTimeline?.rows, { page: coveragePage }),
+    [coverageTimeline, coveragePage],
+  );
+
+  useEffect(() => {
+    setCoveragePage(0);
+    setTip(null);
+  }, [coverageTimeline]);
+
+  useEffect(() => {
+    if (coveragePage !== pagination.page) setCoveragePage(pagination.page);
+  }, [pagination.page, coveragePage]);
+
   if (!coverageTimeline) return null;
 
+  const { visibleRows, showPagination, page, totalPages, rangeLabel } = pagination;
   const coveragePct = coverageTimeline.coverage;
   const slotMinutes = coverageTimeline.slotMinutes ?? 15;
   const slotsPerDay = coverageTimeline.slotsPerDay ?? Math.round(1440 / slotMinutes);
@@ -58,16 +76,26 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
 
   return (
     <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Interval Coverage">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
         <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>
           Interval Coverage
           <span className={`ml-2 font-medium normal-case tracking-normal ${d ? "text-slate-500" : "text-slate-400"}`}>
             ({slotMinutes >= 60 ? "hourly" : "15-min"} · {slotsPerDay}/day)
           </span>
         </p>
-        <span className={`text-[11px] font-semibold ${coverageTone}`}>
-          {coveragePct}% covered
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <DailyStatsPaginationControls
+            d={d}
+            showPagination={showPagination}
+            page={page}
+            totalPages={totalPages}
+            rangeLabel={rangeLabel}
+            onPageChange={setCoveragePage}
+          />
+          <span className={`text-[11px] font-semibold ${coverageTone}`}>
+            {coveragePct}% covered
+          </span>
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3 text-[11px]">
         {legendItems.map((item) => (
@@ -82,7 +110,7 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
         onMouseLeave={hideTip}
       >
         <div className="flex flex-col gap-[3px] min-w-[600px]">
-          {coverageTimeline.rows.map((day) => (
+          {visibleRows.map((day) => (
             <div key={day.key} className="flex gap-[2px] items-center">
               <div className={`w-20 text-[10px] font-medium text-right pr-2 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
                 {day.label}

@@ -58,7 +58,7 @@ import {
   isTrjLargeUpload,
   MAX_CHART_RENDER_POINTS,
 } from "../lib/analyticsPerformance.js";
-import { paginateDailyStatistics } from "../lib/analyticsDailyStatsPagination.js";
+import { paginateDailyStatistics, paginateCoverageRows } from "../lib/analyticsDailyStatsPagination.js";
 import {
   splitFhwaClassHeatmapLabel,
   splitStackedHeatmapColumnLabel,
@@ -1340,6 +1340,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // status, volume, and the validation issues (with source files) for that slot.
   // { day, slotIdx, slot, x, y }
   const [coverageHover, setCoverageHover] = useState(null);
+  const [coveragePage, setCoveragePage] = useState(0);
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
@@ -3280,6 +3281,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     });
     return { ...coverageTimeline, rows: rowsOut, issues, issueCounts };
   }, [coverageTimeline, coverageIssuesByTs]);
+
+  const coveragePagination = useMemo(
+    () => paginateCoverageRows(coverageWithIssues?.rows, { page: coveragePage }),
+    [coverageWithIssues, coveragePage],
+  );
+
+  useEffect(() => {
+    setCoveragePage(0);
+    setCoverageHover(null);
+  }, [coverageWithIssues, dateFilter]);
+
+  useEffect(() => {
+    if (coveragePage !== coveragePagination.page) setCoveragePage(coveragePagination.page);
+  }, [coveragePagination.page, coveragePage]);
 
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
   const accentColor = d ? "#38bdf8" : "#3b82f6";
@@ -5555,17 +5570,27 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Interval Coverage Timeline */}
               {coverageWithIssues && (
                 <div className={`${card} p-4`}>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                     <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                       Interval Coverage
                     </p>
-                    <span className={`text-[11px] font-semibold ${
-                      coverageWithIssues.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
-                      coverageWithIssues.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
-                      (d ? "text-red-400" : "text-red-600")
-                    }`}>
-                      {coverageWithIssues.coverage}% covered
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <DailyStatsPaginationControls
+                        d={d}
+                        showPagination={coveragePagination.showPagination}
+                        page={coveragePagination.page}
+                        totalPages={coveragePagination.totalPages}
+                        rangeLabel={coveragePagination.rangeLabel}
+                        onPageChange={setCoveragePage}
+                      />
+                      <span className={`text-[11px] font-semibold ${
+                        coverageWithIssues.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
+                        coverageWithIssues.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
+                        (d ? "text-red-400" : "text-red-600")
+                      }`}>
+                        {coverageWithIssues.coverage}% covered
+                      </span>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3 text-[11px]">
                     <span className="inline-flex items-center gap-1.5">
@@ -5597,7 +5622,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   </div>
                   <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
                     <div className="flex flex-col gap-[3px] min-w-[600px]">
-                      {coverageWithIssues.rows.map((day, dayIdx) => (
+                      {coveragePagination.visibleRows.map((day, dayIdx) => (
                         <div key={day.key} className="flex gap-[2px] items-center dq-rise" style={{ animationDelay: `${dayIdx * 45}ms` }}>
                           <div className={`w-20 text-[10px] font-medium text-right pr-2 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
                             {day.label}
