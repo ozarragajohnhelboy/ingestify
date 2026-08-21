@@ -6,9 +6,10 @@ import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - Locations List already plotted → open a new tab immediately (sync window.open
- *   to avoid popup blockers). The new tab fetches full-project BT series itself.
- * - No Locations List yet → upload modal first, then same sync open.
+ * - KMZ pins or Locations List already plotted → open a new tab immediately
+ *   (sync window.open to avoid popup blockers). The new tab fetches full-project
+ *   BT series itself.
+ * - Neither yet → upload modal first (KMZ preferred), then same sync open.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const [allFlowReady, setAllFlowReady] = useState(null); // null = unknown/loading
@@ -25,7 +26,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       const payload = await fetchProjectLocations(projectId);
       const locations = payload?.locations;
       setAllFlowReady(
-        hasLocationsListStreetData(locations) || hasKmzPinCoords(locations),
+        hasKmzPinCoords(locations) || hasLocationsListStreetData(locations),
       );
     } catch {
       setAllFlowReady(null);

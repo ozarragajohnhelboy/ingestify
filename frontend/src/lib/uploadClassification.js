@@ -320,8 +320,8 @@ export function createBtDbPlotTypeFn(uploadItems) {
     const norm = generatedPath.replace(/\\/g, "/");
     const fileName = getBaseName(norm);
     const ext = getExtension(fileName);
-    if (isLocationsListExcel(fileName, ext)) return "excel";
     if (isKmzFile(fileName, ext)) return "kmz";
+    if (isLocationsListExcel(fileName, ext)) return "excel";
     if (isBtManualCountCsvInScope(generatedPath, csvScope)) return "csv";
     return null;
   };
