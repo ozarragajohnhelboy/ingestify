@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  collectFlowCompareTypes,
   detectFlowType,
   findDuplicateCoordGroups,
   fileMatchesPinName,
@@ -14,6 +15,7 @@ import {
   mergeProjectLocations,
   locationLabel,
   locationRowKey,
+  normalizeClassificationTypeKey,
   normalizeLocIndex,
   boundsFromCoords,
   isPointInBounds,
@@ -23,7 +25,9 @@ import {
   iterateLocHeader,
   nextPinCode,
   recyclePinCode,
+  remapSelectedFlowTypes,
   resolveFileForPin,
+  resolveFilesForPin,
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
@@ -34,6 +38,10 @@ import {
   findCorridorNeighborPairs,
   CORRIDOR_FULL_VIA_MAX_PINS,
   findCardinalNeighborPairs,
+  computeMapComparisonBadges,
+  haversineMeters,
+  MAX_NEIGHBOR_DISTANCE_M,
+  MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
@@ -108,6 +116,46 @@ describe("flowCompareCore", () => {
       { file_name: "26-450017 Bikes-001(3).csv", movements: ["NL"] },
     ];
     expect(resolveFileForPin("001", "Cars", files)).toBe("26-450017 Cars-001(3).csv");
+  });
+
+  it("normalizes classification keys across case and plural", () => {
+    expect(normalizeClassificationTypeKey("Car")).toBe(normalizeClassificationTypeKey("Cars"));
+    expect(normalizeClassificationTypeKey("car")).toBe(normalizeClassificationTypeKey("Cars"));
+    expect(normalizeClassificationTypeKey("Bike")).toBe(normalizeClassificationTypeKey("Bikes"));
+  });
+
+  it("collects one Flow Type entry for mixed Car/Cars/car spellings", () => {
+    const files = [
+      { file_name: "26-450017 Car-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Cars-002.csv", movements: ["NL"] },
+      { file_name: "26-450017 Cars-003.csv", movements: ["NL"] },
+      { file_name: "26-450017 car-004.csv", movements: ["NL"] },
+      { file_name: "26-450017 Bikes-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Peds-001.csv", movements: ["NL"] },
+    ];
+    expect(collectFlowCompareTypes(files)).toEqual(["Bikes", "Cars"]);
+  });
+
+  it("remaps selected Flow Types onto preferred display names by key", () => {
+    expect(remapSelectedFlowTypes(["Car", "Bikes"], ["Cars", "Bikes"])).toEqual(["Cars", "Bikes"]);
+    expect(remapSelectedFlowTypes(["car"], ["Cars"])).toEqual(["Cars"]);
+    expect(remapSelectedFlowTypes(["Trucks"], ["Cars"])).toEqual([]);
+  });
+
+  it("resolves all spelling variants for a pin when type is selected by key", () => {
+    const files = [
+      { file_name: "26-450017 Car-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Cars-001.csv", movements: ["NT"] },
+      { file_name: "26-450017 car-001.csv", movements: ["NR"] },
+      { file_name: "26-450017 Bikes-001.csv", movements: ["NL"] },
+    ];
+    const matches = resolveFilesForPin("001", ["Cars"], files);
+    expect(matches.map((f) => f.file_name).sort()).toEqual([
+      "26-450017 Car-001.csv",
+      "26-450017 Cars-001.csv",
+      "26-450017 car-001.csv",
+    ]);
+    expect(resolveFileForPin("001", "Car", files)).toBeTruthy();
   });
 
   it("computes flow comparison text with a signed, directional diff (b minus a)", () => {
@@ -397,6 +445,53 @@ describe("flowCompareCore", () => {
     const c = { id: "c", lat: 40.00, lng: -74.006 };
     const keys = findCorridorNeighborPairs([a, b, c]).map((e) => e.key).sort();
     expect(keys).toEqual(["a|b", "b|c"]);
+  });
+
+  it("links consecutive loc indexes beyond the default 1200m neighbor cap", () => {
+    // ~1.45 km apart at this latitude — over MAX_NEIGHBOR_DISTANCE_M, under consecutive cap.
+    const loc001 = { id: "p1", locIndex: "001", lat: 29.96, lng: -95.290 };
+    const loc002 = { id: "p2", locIndex: "002", lat: 29.96, lng: -95.275 };
+    const loc003 = { id: "p3", locIndex: "003", lat: 29.96, lng: -95.260 };
+    const d12 = haversineMeters(loc001, loc002);
+    const d23 = haversineMeters(loc002, loc003);
+    expect(d12).toBeGreaterThan(MAX_NEIGHBOR_DISTANCE_M);
+    expect(d23).toBeGreaterThan(MAX_NEIGHBOR_DISTANCE_M);
+    expect(d12).toBeLessThan(MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M);
+    expect(d23).toBeLessThan(MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M);
+
+    const keys = findCorridorNeighborPairs([loc001, loc002, loc003])
+      .map((e) => e.key)
+      .sort();
+    expect(keys).toEqual(["p1|p2", "p2|p3"]);
+  });
+
+  it("uses labels map to detect consecutive locs when pin.locIndex is missing", () => {
+    const loc001 = { id: "p1", lat: 29.96, lng: -95.290 };
+    const loc002 = { id: "p2", lat: 29.96, lng: -95.275 };
+    const loc003 = { id: "p3", lat: 29.96, lng: -95.260 };
+    const cell = { ET: "10", WT: "10", EL: "0", WL: "0" };
+    const badges = computeMapComparisonBadges(
+      [loc001, loc002, loc003],
+      { p1: cell, p2: cell, p3: cell },
+      {},
+      { p1: "001", p2: "002", p3: "003" },
+    );
+    const partnersFor = (pinId) => [
+      ...new Set(
+        badges
+          .filter((b) => b.aPinId === pinId || b.bPinId === pinId)
+          .map((b) => (b.aPinId === pinId ? b.bPinId : b.aPinId)),
+      ),
+    ].sort();
+    expect(partnersFor("p2")).toEqual(["p1", "p3"]);
+    expect(partnersFor("p3")).toEqual(["p2"]);
+  });
+
+  it("still rejects non-consecutive pairs beyond the default 1200m cap", () => {
+    const loc001 = { id: "p1", locIndex: "001", lat: 29.96, lng: -95.290 };
+    const loc003 = { id: "p3", locIndex: "003", lat: 29.96, lng: -95.275 };
+    expect(haversineMeters(loc001, loc003)).toBeGreaterThan(MAX_NEIGHBOR_DISTANCE_M);
+    expect(findCorridorNeighborPairs([loc001, loc003])).toEqual([]);
   });
 
   it("guards huge pin sets by skipping via filtering above CORRIDOR_FULL_VIA_MAX_PINS", () => {

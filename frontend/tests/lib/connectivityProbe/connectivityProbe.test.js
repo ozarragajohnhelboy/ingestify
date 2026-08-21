@@ -67,6 +67,23 @@ describe("connectivityProbe", () => {
     await expect(probeUploadConnectivity()).resolves.toBe(false);
   });
 
+  it("probeUploadConnectivity falls back to navigator state when fetch is unavailable", async () => {
+    vi.stubGlobal("fetch", undefined);
+    await expect(probeUploadConnectivity()).resolves.toBe(true);
+    navigator.onLine = false;
+    await expect(probeUploadConnectivity()).resolves.toBe(false);
+  });
+
+  it("probeUploadConnectivity works without AbortController support", async () => {
+    vi.stubGlobal("AbortController", undefined);
+    fetch.mockResolvedValue({ status: 204 });
+    await expect(probeUploadConnectivity(5)).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.objectContaining({ signal: undefined }),
+    );
+  });
+
   it("probeInternetConnectivity returns true when any public endpoint succeeds", async () => {
     fetch.mockResolvedValue({});
     await expect(probeInternetConnectivity()).resolves.toBe(true);
@@ -80,6 +97,11 @@ describe("connectivityProbe", () => {
     fetch.mockRejectedValue(new Error("offline"));
     await expect(probeInternetConnectivity()).resolves.toBe(false);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("probeInternetConnectivity returns false when fetch is unavailable", async () => {
+    vi.stubGlobal("fetch", undefined);
+    await expect(probeInternetConnectivity()).resolves.toBe(false);
   });
 
   it("startUploadConnectivityWatch fires onLost when browser goes offline", async () => {
@@ -122,6 +144,42 @@ describe("connectivityProbe", () => {
     });
     await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(onLost).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("startUploadConnectivityWatch invokes periodic checks and clears them on stop", async () => {
+    let intervalFn = null;
+    window.setInterval = vi.fn((fn) => {
+      intervalFn = fn;
+      return 123;
+    });
+    window.clearInterval = vi.fn();
+    fetch.mockResolvedValue({ status: 204 });
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({ onLost, probeTimeoutMs: 50, probe: "app" });
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    intervalFn();
+    expect(onLost).not.toHaveBeenCalled();
+
+    stop();
+    expect(window.clearInterval).toHaveBeenCalledWith(123);
+  });
+
+  it("startUploadConnectivityWatch fires onLost once even if callback throws", async () => {
+    const onLost = vi.fn(() => {
+      throw new Error("listener crash");
+    });
+    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 10_000 });
+
+    navigator.onLine = false;
+    const offlineListener = window.addEventListener.mock.calls.find(
+      ([event]) => event === "offline",
+    )?.[1];
+    offlineListener?.();
+    offlineListener?.();
+
+    expect(onLost).toHaveBeenCalledTimes(1);
     stop();
   });
 });

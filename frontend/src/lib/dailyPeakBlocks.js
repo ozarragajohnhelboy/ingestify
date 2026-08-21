@@ -12,6 +12,7 @@
 
  */
 
+/** User-facing period labels (12–10, 10–2, 2–12). Bounds use exclusive end at 10 AM / 2 PM / midnight. */
 export const DAILY_PEAK_BLOCKS = [
 
   { key: "amPeriod", label: "AM Period", note: "12 AM – 10 AM", start: 0, end: 10 * 60, kind: "period" },
@@ -97,6 +98,30 @@ export function focusPeakBlockKeyForPeriod(periodId, mode = "tmc") {
 
   return null;
 
+}
+
+/** Block keys shown for a peak-hours period filter (null = all blocks). */
+export function peakBlockKeysForPeriod(periodId, mode = "tmc") {
+  if (!periodId || periodId === "ALL") return null;
+  if (periodId === "AM") return ["amPeriod", "amPeak"];
+  if (periodId === "NOON") return mode === "atr" ? [] : ["noonPeriod", "noonPeak"];
+  if (periodId === "PM") return ["pmPeriod", "pmPeak"];
+  return null;
+}
+
+export function filterPeakBlocksByPeriod(blocks, periodId, mode = "tmc") {
+  const keys = peakBlockKeysForPeriod(periodId, mode);
+  if (!keys) return blocks || [];
+  const allowed = new Set(keys);
+  return (blocks || []).filter((block) => allowed.has(block.key));
+}
+
+export function dailyPeakLegendItemsForPeriod(periodId, mode = "tmc") {
+  const items = dailyPeakLegendItems(mode);
+  const keys = peakBlockKeysForPeriod(periodId, mode);
+  if (!keys) return items;
+  const allowed = new Set(keys);
+  return items.filter(([key]) => allowed.has(key));
 }
 
 

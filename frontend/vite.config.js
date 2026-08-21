@@ -35,6 +35,8 @@ const COVERAGE_INCLUDE = [
   "src/lib/deliverableExtensions.js",
   "src/lib/metrocountKind.js",
   "src/lib/analyticsPerformance.js",
+  "src/lib/peakStatsTable.js",
+  "src/lib/dailyPeakBlocks.js",
   "src/components/mcAnalytics/constants.js",
 ];
 
