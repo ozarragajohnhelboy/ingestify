@@ -11,7 +11,6 @@ import {
 } from "recharts";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { buildBtPeakHoursModel } from "../lib/peakStatsTable.js";
-import { dailyPeakLegendItems } from "../lib/dailyPeakBlocks.js";
 import { ChartTip, instantTooltipProps } from "./mcAnalytics/McChartPrimitives.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
 
@@ -98,7 +97,8 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
   });
 
   const insights = model.insights || {};
-  const peakLegendItems = dailyPeakLegendItems(peakMode);
+  const peakLegendItems = model.legendItems || [];
+  const tableBlocks = model.visibleBlocks || model.blocks || [];
   const showBothLegend = model.chartIntervals.some((it) => it.wins.length > 1);
   const riseDropCards = [
     {
@@ -221,7 +221,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
               {model.fileName}
             </p>
             <span className={`text-[10px] font-medium shrink-0 tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
-              {model.dailyTotal.toLocaleString()} veh
+              {(model.displayTotal ?? model.dailyTotal).toLocaleString()} veh
             </span>
           </div>
           <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
@@ -242,7 +242,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                   ))}
                 </tr>
               </thead>
-              {model.blocks.map((blk) => {
+              {tableBlocks.map((blk) => {
                 const accent = winColor[blk.key];
                 const blkActive = range && range.key === blk.key;
                 return (

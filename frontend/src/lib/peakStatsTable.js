@@ -1,7 +1,9 @@
 import {
   buildDailyPeakLegendPeaks,
   dailyPeakBlocksForMode,
+  dailyPeakLegendItemsForPeriod,
   dailyPeakWinsForMinute,
+  filterPeakBlocksByPeriod,
   focusPeakBlockKeyForPeriod,
   formatDailyBlockNote,
   peakWindowSlots,
@@ -54,10 +56,21 @@ export const PEAK_STATS_DIRECTION_GROUPS = [
 ];
 
 export const PEAK_STATS_PERIOD_OPTIONS = [
+  { id: "ALL", label: "All" },
   { id: "AM", label: "AM" },
   { id: "NOON", label: "Noon" },
   { id: "PM", label: "PM" },
 ];
+
+/** Peak-hours interval filters for Data-Totals tables and bar charts. */
+export const PEAK_PERIOD_DEFAULTS = {
+  AM: { from: 0, to: 9 * 60 + 45 }, // 12:00 am – 9:45 am (last interval starts 9:45)
+  NOON: { from: 10 * 60, to: 13 * 60 + 45 }, // 10:00 am – 1:45 pm
+  PM: { from: 14 * 60, to: 23 * 60 + 45 }, // 2:00 pm – 11:45 pm
+};
+
+/** @deprecated Use PEAK_PERIOD_DEFAULTS */
+export const PEAK_CHART_PERIOD_DEFAULTS = PEAK_PERIOD_DEFAULTS;
 
 export const PEAK_BOUND_IDS = ["NB", "SB", "EB", "WB", "TOTAL"];
 
@@ -147,11 +160,13 @@ export function formatPeakHourWindowLabel(startRow, _endRow, windowSlots, slotMi
 }
 
 export function filterIntervalIndexesByPeriod(intervals, periodId) {
-  const preset = PERIOD_DEFAULTS[periodId];
+  if (periodId === "ALL") {
+    return (intervals || []).map((label, index) => ({ label, index }));
+  }
+  const preset = PEAK_PERIOD_DEFAULTS[periodId];
   if (!preset || !Array.isArray(intervals)) return [];
-  const { from, to } = preset;
-  const start = Math.min(from, to);
-  const end = Math.max(from, to);
+  const start = Math.min(preset.from, preset.to);
+  const end = Math.max(preset.from, preset.to);
   return intervals
     .map((label, index) => ({ label, index }))
     .filter(({ label }) => {
@@ -223,7 +238,7 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
 /**
  * Build Data-Totals table model for one file and period (AM / NOON / PM).
  * @param {object} file — data-visual file payload
- * @param {"AM"|"NOON"|"PM"} periodId
+ * @param {"ALL"|"AM"|"NOON"|"PM"} periodId
  * @param {string} [dateFilter] — "all" or YYYY-MM-DD
  * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
@@ -340,13 +355,19 @@ export function buildPeakBoundSeries(table) {
 
 
 function filterRowsByPeriod(intervalRows, periodId) {
-  const preset = PERIOD_DEFAULTS[periodId];
+  if (periodId === "ALL") return intervalRows || [];
+  const preset = PEAK_PERIOD_DEFAULTS[periodId];
   if (!preset || !intervalRows?.length) return [];
   const start = Math.min(preset.from, preset.to);
   const end = Math.max(preset.from, preset.to);
   return intervalRows.filter(
     (row) => row.minutes != null && row.minutes >= start && row.minutes <= end,
   );
+}
+
+/** @deprecated Use filterRowsByPeriod */
+export function filterRowsByPeakChartPeriod(intervalRows, periodId) {
+  return filterRowsByPeriod(intervalRows, periodId);
 }
 
 function boundTotalAtRow(row, group) {
@@ -389,7 +410,7 @@ function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowS
   return { sum, peakSubHour };
 }
 
-function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
+export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
   const { start: startMin, end: endMin, kind } = blockDef;
   const windowSlots = peakWindowSlots(intervalMinutes);
   const windowMinutes = windowSlots * intervalMinutes;
@@ -602,7 +623,7 @@ export function buildBtPeakInsights(intervalRows) {
  * Peak-hours model for BT Data Visual — full-day Statistics-per-Day layout
  * (AM/PM period + AM/PM peak), same peak-window math as before.
  * @param {object} file — data-visual file payload
- * @param {"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
+ * @param {"ALL"|"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
  * @param {string} [dateFilter] — "all" or YYYY-MM-DD
  * @param {number[]} [selectedDays] — JS weekday multi-select (0=Sun … 6=Sat)
  */
@@ -676,21 +697,22 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     };
   });
 
-  const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-  const chartIntervals = intervalRows.map((row) => ({
+  const periodRows = filterRowsByPeriod(intervalRows, periodId);
+  const visibleBlocks = filterPeakBlocksByPeriod(blocks, periodId, peakMode);
+  const visibleBlockByKey = Object.fromEntries(visibleBlocks.map((b) => [b.key, b]));
+  const chartSourceRows = periodId === "ALL" ? intervalRows : periodRows;
+  const chartIntervals = chartSourceRows.map((row) => ({
     label: formatIntervalClock12(row.label),
     fullLabel: row.label,
     total: row.rowTotal ?? 0,
     missing: row.rowTotal == null,
     minutes: row.minutes,
     index: row.index,
-    wins: dailyPeakWinsForMinute(row.minutes, byKey, windowMinutes),
+    wins: dailyPeakWinsForMinute(row.minutes, visibleBlockByKey, windowMinutes),
   }));
 
   const peaks = buildDailyPeakLegendPeaks(blocks, blockDefs);
 
-  // Period-scoped summaries stay available for the Peak Stats table context.
-  const periodRows = filterRowsByPeriod(intervalRows, periodId);
   const peakWindow = computePeakHourWindow(
     periodRows.map((row) => ({
       label: row.label,
@@ -739,8 +761,10 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     .filter((share) => share.volume > 0)
     .sort((a, b) => b.volume - a.volume);
 
-  const insights = buildBtPeakInsights(intervalRows);
+  const insights = buildBtPeakInsights(periodId === "ALL" ? intervalRows : periodRows);
   const focusBlockKey = focusPeakBlockKeyForPeriod(periodId, peakMode);
+  const legendItems = dailyPeakLegendItemsForPeriod(periodId, peakMode);
+  const displayTotal = periodId === "ALL" ? dailyTotal : periodTotal;
 
   return {
     fileName: file?.file_name || "Survey",
@@ -757,11 +781,14 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     ),
     groups,
     blocks,
+    visibleBlocks,
+    legendItems,
     peaks,
     peakSummary,
     peakFifteenSummary,
     chartIntervals,
     dailyTotal,
+    displayTotal,
     periodTotal,
     periodIntervalCount: periodRows.length,
     presentIntervals,
