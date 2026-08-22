@@ -70,6 +70,11 @@ import {
 } from "../lib/analyticsHeatmapLabels.js";
 import DailyStatsPaginationControls from "./analytics/DailyStatsPaginationControls.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
+import {
+  DATE_DISTRIBUTION_SCROLL_THRESHOLD,
+  DATE_DISTRIBUTION_SLOT_WIDTH,
+  getDateDistributionScrollConfig,
+} from "../lib/dateDistributionScroll.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -3335,6 +3340,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const secTitle = `text-[11px] font-extrabold uppercase tracking-wider mb-3 ${d ? "text-slate-400" : "text-slate-900"}`;
   const peakTop10 = peakHoursData.slice(0, 10);
   const peakTop10Total = peakTop10.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+  const { needsScroll: dateDistributionNeedsScroll, chartWidth: dateDistributionChartWidth } = getDateDistributionScrollConfig(timeMode, dayOfWeekData.length);
   const peakRankColor = (idx) => {
     if (idx === 0) return { bg: "#EEEDFE", color: "#3C3489" };
     if (idx === 1) return { bg: "#E6F1FB", color: "#0C447C" };
@@ -4909,7 +4915,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Day of Week / Date Distribution */}
                 <div className={`${card} p-4`}>
                 <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
-                  <ResponsiveContainer width="100%" height={240}>
+                  <div
+                    className={
+                      dateDistributionNeedsScroll
+                        ? `overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`
+                        : undefined
+                    }
+                  >
+                    <div style={dateDistributionNeedsScroll ? { width: dateDistributionChartWidth, height: 240 } : undefined}>
+                      <ResponsiveContainer
+                        width={dateDistributionNeedsScroll ? dateDistributionChartWidth : "100%"}
+                        height={240}
+                      >
                   <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: timeMode === "raw" ? 28 : 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis
@@ -4935,7 +4952,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       />
                     </Bar>
                     </BarChart>
-                  </ResponsiveContainer>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
                 </div>
 
               {/* Time of Day Distribution (24-hour volume profile) */}
