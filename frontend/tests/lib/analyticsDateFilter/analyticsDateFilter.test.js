@@ -25,6 +25,7 @@ import {
   isAnalyticsDateFilterScoped,
   pruneSelectedWeekdays,
   selectedDaysForAnalyticsDateFilter,
+  shouldResetWeekdaysWhenDateFilterOpens,
   SPEED_PERCENTILE_PRESETS,
   speedPercentileSelectValue,
   summarizeAnalyticsDates,
@@ -125,6 +126,8 @@ describe("analyticsDateFilter", () => {
     expect(computeSpeedPercentilesFromRows([]).valueAt(50)).toBeNull();
     expect(formatSpeedStat(27.125)).toBe("27.13");
     expect(formatSpeedStat(null)).toBe("—");
+    expect(formatSpeedStat(-0)).toBe("—");
+    expect(formatSpeedStat(-3)).toBe("—");
   });
 
   it("exposes preset percentile dropdown helpers", () => {
@@ -291,5 +294,12 @@ describe("analyticsDateFilter", () => {
     expect(weekdayForAnalyticsDateFilter("2024-03-15")).toBe(5);
     expect(selectedDaysForAnalyticsDateFilter("all", [1, 2])).toEqual([1, 2]);
     expect(selectedDaysForAnalyticsDateFilter("2024-03-15", [1, 2])).toEqual([5]);
+  });
+
+  it("detects when weekday filters should reset after returning to all dates", () => {
+    expect(shouldResetWeekdaysWhenDateFilterOpens("all", "all")).toBe(false);
+    expect(shouldResetWeekdaysWhenDateFilterOpens("all", "2024-03-15")).toBe(false);
+    expect(shouldResetWeekdaysWhenDateFilterOpens("2024-03-15", "2024-03-16")).toBe(false);
+    expect(shouldResetWeekdaysWhenDateFilterOpens("2024-03-15", "all")).toBe(true);
   });
 });
