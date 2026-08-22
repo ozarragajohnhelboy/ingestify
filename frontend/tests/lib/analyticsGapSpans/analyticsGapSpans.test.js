@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMissingFileSpans, isMissingFileGapPoint } from "@/lib/analyticsGapSpans.js";
+import { buildMissingFileSpans, buildMissingFileGapLineValues, isMissingFileGapPoint } from "@/lib/analyticsGapSpans.js";
 import { computeMcDailyStatistics } from "@/components/mcAnalytics/utils.js";
 
 /** Every shaded span must cover only missing-file slots (no overlap into present bars). */
@@ -41,6 +41,54 @@ describe("isMissingFileGapPoint", () => {
   it("honors a custom missing flag key", () => {
     expect(isMissingFileGapPoint({ gap: true, count: 0 }, "gap")).toBe(true);
     expect(isMissingFileGapPoint({ gap: true, count: 5 }, "gap")).toBe(false);
+  });
+});
+
+describe("buildMissingFileGapLineValues", () => {
+  it("extends the previous interval one step into the first gray slot", () => {
+    const data = [
+      { label: "7:30 PM", count: 191, missingFile: false },
+      { label: "7:45 PM", missingFile: true },
+      { label: "8:00 PM", count: 150, missingFile: false },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([191, 191, 150]);
+  });
+
+  it("extends the next interval one step back into the last gray slot of a run", () => {
+    const data = [
+      { label: "8:00 PM", count: 120, missingFile: false },
+      { label: "8:15 PM", missingFile: true },
+      { label: "8:30 PM", missingFile: true },
+      { label: "8:45 PM", count: 95, missingFile: false },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([120, 120, 95, 95]);
+  });
+
+  it("uses the previous value for a single-interval gray band when both neighbors exist", () => {
+    const data = [
+      { label: "8:00 PM", count: 120, missingFile: false },
+      { label: "8:15 PM", missingFile: true },
+      { label: "8:30 PM", count: 80, missingFile: false },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([120, 120, 80]);
+  });
+
+  it("extends from the next interval for a leading gray band", () => {
+    const data = [
+      { label: "12:00 AM", missingFile: true },
+      { label: "12:15 AM", missingFile: true },
+      { label: "12:30 AM", count: 42, missingFile: false },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([null, 42, 42]);
+  });
+
+  it("extends from the previous interval for a trailing gray band", () => {
+    const data = [
+      { label: "10:30 PM", count: 18, missingFile: false },
+      { label: "10:45 PM", missingFile: true },
+      { label: "11:00 PM", missingFile: true },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([18, 18, null]);
   });
 });
 

@@ -206,6 +206,48 @@ const FLOW_TYPE_RULES = [
   { type: "Others", pattern: /\bothers?\b/ },
 ];
 
+/**
+ * Stem one word so Bike/Bikes, Bus/Buses, and similar pairs share a key.
+ * @param {string} word
+ */
+function singularizeClassificationWord(word) {
+  const w = String(word || "").toLowerCase();
+  if (w.length <= 1) return w;
+  if (w.endsWith("ies") && w.length > 4) return `${w.slice(0, -3)}y`;
+  if (/(?:ses|xes|zes|ches|shes)$/.test(w) && w.length > 4) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && w.length > 3) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * Canonical key so singular/plural/case variants match (Car ≈ Cars ≈ car).
+ * @param {string} type
+ */
+export function normalizeClassificationTypeKey(type) {
+  return String(type || "")
+    .trim()
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => singularizeClassificationWord(word))
+    .join(" ");
+}
+
+/**
+ * Prefer the most common original spelling; break ties alphabetically.
+ * @param {Map<string, number>} counts
+ */
+export function preferredClassificationDisplayName(counts) {
+  let best = "";
+  let bestCount = -1;
+  for (const [type, count] of counts.entries()) {
+    if (count > bestCount || (count === bestCount && type.localeCompare(best) < 0)) {
+      best = type;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
 /** Strip GCS append from a basename stem: `Bobtail-001(2)` → `Bobtail-001`. */
 function stripGcsAppendStem(stem) {
   return String(stem || "").replace(/\(\d+\)$/i, "").trim();
@@ -592,7 +634,13 @@ export function summarizeProjectLocations(locations) {
 }
 
 export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
+/** Default corridor / neighbor search radius. */
 export const MAX_NEIGHBOR_DISTANCE_M = 1200;
+/**
+ * Consecutive loc indexes (001–002) on large interchanges often sit farther
+ * apart than the default cap — still treat them as corridor neighbors.
+ */
+export const MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M = 3000;
 
 export function detectFlowType(fileName) {
   // Prefer the exact vehicle-type token from the BT CSV basename so Flow Type
@@ -608,6 +656,58 @@ export function detectFlowType(fileName) {
   }
   const match = FLOW_TYPE_RULES.find((rule) => rule.pattern.test(searchable));
   return match?.type ?? null;
+}
+
+/**
+ * Distinct All Flow Flow Type labels from uploaded files.
+ * Collapses case / singular / plural variants to one display name
+ * (most common spelling; alphabetical tie-break).
+ * @param {object[]} files
+ * @returns {string[]}
+ */
+export function collectFlowCompareTypes(files) {
+  /** @type {Map<string, Map<string, number>>} */
+  const countsByKey = new Map();
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    const t = detectFlowType(file.file_name);
+    if (!t || isFlowCompareSkipType(t)) continue;
+    const key = normalizeClassificationTypeKey(t);
+    if (!key) continue;
+    if (!countsByKey.has(key)) countsByKey.set(key, new Map());
+    const counts = countsByKey.get(key);
+    counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  return [...countsByKey.values()]
+    .map((counts) => preferredClassificationDisplayName(counts))
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Remap previously selected Flow Type labels onto the current display list by
+ * canonical key (e.g. hydrated "Car" → "Cars").
+ * @param {string[]} selected
+ * @param {string[]} availableDisplayTypes
+ * @returns {string[]}
+ */
+export function remapSelectedFlowTypes(selected, availableDisplayTypes) {
+  const list = Array.isArray(availableDisplayTypes) ? availableDisplayTypes : [];
+  const byKey = new Map();
+  for (const t of list) {
+    const key = normalizeClassificationTypeKey(t);
+    if (key && !byKey.has(key)) byKey.set(key, t);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const t of Array.isArray(selected) ? selected : []) {
+    const key = normalizeClassificationTypeKey(t);
+    const mapped = key ? byKey.get(key) : null;
+    if (!mapped || seen.has(mapped)) continue;
+    seen.add(mapped);
+    out.push(mapped);
+  }
+  return out;
 }
 
 /** Next auto pin code: 001, 002, … (highest used + 1) */
@@ -707,12 +807,15 @@ export function fileMatchesPinName(fileName, pinName) {
 export function resolveFileForPin(name, selectedType, files) {
   const token = String(name || "").trim();
   if (!token || !selectedType) return null;
-  const match = files.find(
-    (file) =>
-      isFlowCompareFile(file)
-      && detectFlowType(file.file_name) === selectedType
-      && fileMatchesPinName(file.file_name, token),
-  );
+  const selectedKey = normalizeClassificationTypeKey(selectedType);
+  if (!selectedKey) return null;
+  const match = files.find((file) => {
+    if (!isFlowCompareFile(file)) return false;
+    if (!fileMatchesPinName(file.file_name, token)) return false;
+    const t = detectFlowType(file.file_name);
+    if (!t) return false;
+    return normalizeClassificationTypeKey(t) === selectedKey;
+  });
   return match?.file_name || null;
 }
 
@@ -721,15 +824,23 @@ export function resolveFilesForPin(name, selectedTypes, files) {
   const token = String(name || "").trim();
   const typeList = Array.isArray(selectedTypes) ? selectedTypes : [];
   if (!token || !typeList.length) return [];
+  const selectedKeys = new Set(
+    typeList.map((t) => normalizeClassificationTypeKey(t)).filter(Boolean),
+  );
+  if (!selectedKeys.size) return [];
+  const seen = new Set();
   const matches = [];
-  for (const type of typeList) {
-    const match = files.find(
-      (file) =>
-        isFlowCompareFile(file)
-        && detectFlowType(file.file_name) === type
-        && fileMatchesPinName(file.file_name, token),
-    );
-    if (match) matches.push(match);
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    if (!fileMatchesPinName(file.file_name, token)) continue;
+    const t = detectFlowType(file.file_name);
+    if (!t || isFlowCompareSkipType(t)) continue;
+    const key = normalizeClassificationTypeKey(t);
+    if (!key || !selectedKeys.has(key)) continue;
+    const fileKey = String(file.file_name || "");
+    if (seen.has(fileKey)) continue;
+    seen.add(fileKey);
+    matches.push(file);
   }
   return matches;
 }
@@ -1117,8 +1228,25 @@ function neighborPairKey(aId, bId) {
 function pinLocNum(pin) {
   const raw = pin?.locIndex ?? pin?.loc_index ?? pin?.label ?? pin?.locationKey ?? pin?.id;
   const code = normalizeLocIndex(String(raw || ""));
-  const n = parseInt(code, 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
+  if (/^\d+$/.test(code)) {
+    const n = parseInt(code, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  // locationKey / display stems like "26-450017-002" or "HT-002"
+  const matches = [...String(raw || "").matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+  if (matches.length) {
+    const n = parseInt(matches[matches.length - 1][1], 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+/** Search radius for a pin pair — consecutive loc indexes get a longer reach. */
+function neighborDistanceCap(locA, locB) {
+  if (locA != null && locB != null && Math.abs(locA - locB) === 1) {
+    return MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M;
+  }
+  return MAX_NEIGHBOR_DISTANCE_M;
 }
 
 /** Interior angle at `at` between points `from` and `to`, in 0..180°. */
@@ -1168,6 +1296,8 @@ export function findCorridorNeighborPairs(pins) {
     return d;
   };
 
+  const locOf = new Map(list.map((p) => [p.id, pinLocNum(p)]));
+
   /** @type {Map<string, object[]>} */
   const nearById = new Map(list.map((p) => [p.id, []]));
   const candidates = [];
@@ -1176,7 +1306,8 @@ export function findCorridorNeighborPairs(pins) {
       const a = list[i];
       const b = list[j];
       const dist = distBetween(a, b);
-      if (dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+      const cap = neighborDistanceCap(locOf.get(a.id), locOf.get(b.id));
+      if (dist > cap) continue;
       if (dist >= 8) {
         nearById.get(a.id).push(b);
         nearById.get(b.id).push(a);
@@ -1195,7 +1326,6 @@ export function findCorridorNeighborPairs(pins) {
     return candidates;
   }
 
-  const locOf = new Map(list.map((p) => [p.id, pinLocNum(p)]));
   const drop = new Set();
   for (const edge of candidates) {
     const locA = locOf.get(edge.a.id);
@@ -1208,7 +1338,10 @@ export function findCorridorNeighborPairs(pins) {
         if (n == null || n <= lo || n >= hi) return false;
         const dA = distBetween(p, edge.a);
         const dC = distBetween(p, edge.b);
-        return (dA <= MAX_NEIGHBOR_DISTANCE_M) || (dC <= MAX_NEIGHBOR_DISTANCE_M);
+        return (
+          dA <= neighborDistanceCap(n, locA)
+          || dC <= neighborDistanceCap(n, locB)
+        );
       });
       if (skipped) drop.add(edge.key);
     }
@@ -1220,11 +1353,15 @@ export function findCorridorNeighborPairs(pins) {
       if (via.id === edge.a.id || via.id === edge.b.id) continue;
       if (viaSeen.has(via.id)) continue;
       viaSeen.add(via.id);
+      const viaLoc = locOf.get(via.id);
       const dViaA = distBetween(via, edge.a);
       const dViaB = distBetween(via, edge.b);
       if (dViaA < 8 || dViaB < 8) continue;
       if (dViaA >= ac || dViaB >= ac) continue;
-      if (dViaA > MAX_NEIGHBOR_DISTANCE_M || dViaB > MAX_NEIGHBOR_DISTANCE_M) continue;
+      if (
+        dViaA > neighborDistanceCap(viaLoc, locA)
+        || dViaB > neighborDistanceCap(viaLoc, locB)
+      ) continue;
       if (turningAngleDeg(via, edge.a, edge.b) > 145) drop.add(edge.key);
     }
   }
@@ -1263,9 +1400,15 @@ export function findCardinalNeighborPairs(pins) {
   return { horizontal, vertical };
 }
 
-export function computeMapComparisonBadges(pins, cells, nodeSlots) {
+export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}) {
+  const enriched = (pins || []).map((pin) => {
+    if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+    const fromLabel = labels?.[pin.id];
+    if (fromLabel == null || fromLabel === "") return pin;
+    return { ...pin, locIndex: fromLabel };
+  });
   const badges = [];
-  const { horizontal, vertical } = findCardinalNeighborPairs(pins);
+  const { horizontal, vertical } = findCardinalNeighborPairs(enriched);
 
   for (const { west, east } of horizontal) {
     const slotsA = nodeSlots[west.id] || [];

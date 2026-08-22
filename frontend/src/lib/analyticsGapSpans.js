@@ -33,3 +33,58 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
   }
   return spans;
 }
+
+function isGapPoint(row, dataKey = "count", missingKey = "missingFile") {
+  if (isMissingFileGapPoint(row, missingKey)) return true;
+  return row?.[dataKey] == null;
+}
+
+/**
+ * Volume line values across missing-file bands: extend one interval into the gray
+ * area from the previous present bucket at the band start and from the next present
+ * bucket at the band end. Interior missing slots stay null so the line never spans
+ * the whole shaded region.
+ */
+export function buildMissingFileGapLineValues(
+  data,
+  dataKey = "count",
+  missingKey = "missingFile",
+) {
+  if (!Array.isArray(data) || !data.length) return [];
+
+  const lineValues = data.map((row) => (
+    isGapPoint(row, dataKey, missingKey) ? null : row[dataKey] ?? null
+  ));
+
+  let i = 0;
+  while (i < data.length) {
+    if (!isGapPoint(data[i], dataKey, missingKey)) {
+      i += 1;
+      continue;
+    }
+
+    const runStart = i;
+    while (i < data.length && isGapPoint(data[i], dataKey, missingKey)) i += 1;
+    const runEnd = i - 1;
+
+    const prevIdx = runStart - 1;
+    if (prevIdx >= 0 && !isGapPoint(data[prevIdx], dataKey, missingKey)) {
+      const prevValue = Number(data[prevIdx][dataKey]);
+      if (Number.isFinite(prevValue)) lineValues[runStart] = prevValue;
+    }
+
+    const nextIdx = i;
+    if (nextIdx < data.length && !isGapPoint(data[nextIdx], dataKey, missingKey)) {
+      const nextValue = Number(data[nextIdx][dataKey]);
+      if (Number.isFinite(nextValue)) {
+        if (runStart === runEnd) {
+          if (lineValues[runStart] == null) lineValues[runStart] = nextValue;
+        } else {
+          lineValues[runEnd] = nextValue;
+        }
+      }
+    }
+  }
+
+  return lineValues;
+}

@@ -14,10 +14,7 @@ import {
   comparisonBadgeTooltip,
   comparisonToneClass,
   computeMapComparisonBadges,
-  findDuplicateCoordGroups,
   groupPinComparisonsByPartner,
-  haversineMeters,
-  LOCATION_COORD_OVERLAP_M,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -38,12 +35,9 @@ import {
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import {
-  matchKmzPlacemarksToLocations,
   mergeKmzOverridesIntoCoords,
-  parseKmzOrKmlFile,
-  summarizeKmzMatch,
 } from "../lib/kmzPinCoords.js";
-import {
+import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
   GRID_MAP_VIEW_PX,
@@ -75,7 +69,7 @@ import {
 const EMPTY_CONFIRMED_SIDES = [];
 
 const FLOW_COMPARE_MAP_HELP = [
-  "Click the map to add pins; drag a pin to move it.",
+  "Pan and zoom to navigate the map.",
   "Pins outside the blue data radius have no data.",
   "Set Period and Flow Type in Filters to load traffic.",
   "Click a pin for details; select pins to use Iterate.",
@@ -250,7 +244,6 @@ function PinDirectionValueList({
   values,
   visibleSlots,
   d,
-  onBoundSelect = null,
 }) {
   if (file && fromMin != null && toMin != null) {
     return (
@@ -260,7 +253,6 @@ function PinDirectionValueList({
         toMin={toMin}
         d={d}
         compact
-        onBoundSelect={onBoundSelect}
       />
     );
   }
@@ -294,8 +286,6 @@ function PinDirectionValueList({
   );
 }
 
-/** Ignore tiny pointer jitter so a click still toggles the info box. */
-const PIN_DRAG_THRESHOLD_PX = 6;
 /** Alternate bounce duration for overlapping pins (matches CSS keyframes). */
 const PIN_STACK_BOUNCE_MS = 750;
 const PIN_BOUNCE_STYLE_ID = "bt-flow-pin-bounce-style";
@@ -318,27 +308,6 @@ function ensurePinBounceStyles() {
 // Offset: container is POPUP_W wide, centered; pin tip (bottom of SVG) at lat/lng
 function getPinOffset() {
   return { x: -(POPUP_W / 2), y: -PIN_H };
-}
-
-/** Map container pixel → lat/lng (viewport linear approx; fine for pin drag). */
-function clientPointToLatLng(map, clientX, clientY) {
-  if (!map?.getBounds || !map?.getDiv) return null;
-  const bounds = map.getBounds();
-  const div = map.getDiv();
-  if (!bounds || !div) return null;
-  const ne = bounds.getNorthEast();
-  const sw = bounds.getSouthWest();
-  const rect = div.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
-  const x = (clientX - rect.left) / rect.width;
-  const y = (clientY - rect.top) / rect.height;
-  if (x < 0 || x > 1 || y < 0 || y > 1) {
-    // Still allow drag slightly outside the map edge
-  }
-  return {
-    lat: ne.lat() - y * (ne.lat() - sw.lat()),
-    lng: sw.lng() + x * (ne.lng() - sw.lng()),
-  };
 }
 
 
@@ -605,7 +574,6 @@ function PinFlowArrows({
 
 function PinMarker({
   pin,
-  map,
   values,
   visibleSlots,
   file = null,
@@ -614,18 +582,11 @@ function PinMarker({
   displayName,
   pinCode,
   inScope = true,
-  onNameChange,
-  onValueChange,
-  onMove,
-  onMoveStart,
-  onMoveEnd,
   checked,
   onCheckedChange,
-  onRemove,
   isOpen,
   onToggleOpen,
   onViewGridMap,
-  onBoundSelect = null,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -640,10 +601,8 @@ function PinMarker({
   zIndex,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
-  const [pinDragging, setPinDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [compareOpen, setCompareOpen] = useState(true);
-  const pinDragRef = useRef(null);
   const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
 
   useEffect(() => {
@@ -658,7 +617,7 @@ function PinMarker({
     if (isOpen) setHovered(false);
   }, [isOpen]);
 
-  // New / changed partners after a drag — expand so the updated compare is visible.
+  // New / changed partners — expand so the updated compare is visible.
   useEffect(() => {
     if (comparePartnerKey) setCompareOpen(true);
   }, [comparePartnerKey]);
@@ -672,7 +631,7 @@ function PinMarker({
         ? "#2563eb"
         : "#eab308";
   // Solo pins bounce on local hover; stacks alternate bounce via parent.
-  const showHoverFx = !isOpen && !pinDragging && (
+  const showHoverFx = !isOpen && (
     isStackBounceActive || (hovered && !isInStack)
   );
 
@@ -701,60 +660,7 @@ function PinMarker({
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
-    if (pinDragRef.current?.moved) return;
     onToggleOpen?.();
-  };
-
-  const onPinBodyPointerDown = (e) => {
-    if (e.button != null && e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
-    setHovered(false);
-    onInteractionStart?.();
-    pinDragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false,
-    };
-    setPinDragging(true);
-    onMoveStart?.();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-  };
-
-  const onPinBodyPointerMove = (e) => {
-    const session = pinDragRef.current;
-    if (!session || session.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    const dx = e.clientX - session.startX;
-    const dy = e.clientY - session.startY;
-    if (!session.moved && (Math.abs(dx) > PIN_DRAG_THRESHOLD_PX || Math.abs(dy) > PIN_DRAG_THRESHOLD_PX)) {
-      session.moved = true;
-    }
-    if (!session.moved) return;
-    const next = clientPointToLatLng(map, e.clientX, e.clientY);
-    if (next) onMove?.(next.lat, next.lng);
-  };
-
-  const onPinBodyPointerUp = (e) => {
-    const session = pinDragRef.current;
-    if (!session || session.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    const wasDrag = session.moved;
-    pinDragRef.current = wasDrag ? { ...session, pointerId: null } : null;
-    setPinDragging(false);
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-      // ignore
-    }
-    onInteractionEnd?.();
-    if (wasDrag) {
-      onMoveEnd?.();
-      window.setTimeout(() => {
-        if (pinDragRef.current && !pinDragRef.current.pointerId) pinDragRef.current = null;
-      }, 0);
-    }
   };
 
   return (
@@ -762,8 +668,8 @@ function PinMarker({
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
       zIndex={
-        isOpen || pinDragging || showHoverFx
-          ? zIndex + (pinDragging || showHoverFx ? 800 : 500)
+        isOpen || showHoverFx
+          ? zIndex + (showHoverFx ? 800 : 500)
           : zIndex
       }
       getPixelPositionOffset={getPinOffset}
@@ -802,28 +708,14 @@ function PinMarker({
                 }`}
               >
                 <div className="min-w-0 flex-1">
-                  <input
-                    type="text"
-                    value={editName}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setEditName(next);
-                      onNameChange(next, false);
-                    }}
-                    onMouseDown={stopMapClick}
-                    onPointerDown={stopMapClick}
-                    onClick={stopMapClick}
-                    onFocus={startPinInteraction}
-                    onBlur={() => {
-                      onNameChange(editName, true);
-                      endPinInteraction();
-                    }}
-                    placeholder="001 or file name"
-                    className={`w-full cursor-text rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
-                      d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-100 focus:ring-blue-500" : "border-slate-200 bg-white text-slate-900 focus:ring-blue-400"
+                  <p
+                    className={`truncate text-xs font-bold leading-snug ${
+                      d ? "text-slate-100" : "text-slate-900"
                     }`}
-                    aria-label="File name"
-                  />
+                    title={editName || displayName || pinCode || ""}
+                  >
+                    {editName || displayName || pinCode || "—"}
+                  </p>
                   {locLabel ? (
                     <p className={`mt-0.5 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
                       Loc {locLabel}
@@ -831,19 +723,6 @@ function PinMarker({
                   ) : null}
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
-                  <button
-                    type="button"
-                    onMouseDown={stopMapClick}
-                    onPointerDown={stopMapClick}
-                    onClick={(e) => { stopMapClick(e); onRemove(); }}
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                      d
-                        ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
-                        : "text-red-500 hover:bg-red-50 hover:text-red-700"
-                    }`}
-                  >
-                    Remove pin
-                  </button>
                   <button
                     type="button"
                     onMouseDown={stopMapClick}
@@ -961,7 +840,6 @@ function PinMarker({
                     values={values}
                     visibleSlots={visibleSlots}
                     d={d}
-                    onBoundSelect={onBoundSelect}
                   />
                   <button
                     type="button"
@@ -986,7 +864,7 @@ function PinMarker({
                   <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
                     {locLabel || pinCode
                       ? `No matching file for "${editName || locLabel || pinCode}"`
-                      : "Add pin to load file"}
+                      : "No matching file"}
                   </p>
                   <button
                     type="button"
@@ -1033,13 +911,9 @@ function PinMarker({
             top: 0,
             transform: "translateX(-50%)",
             lineHeight: 0,
-            cursor: pinDragging ? "grabbing" : "grab",
+            cursor: "pointer",
             animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
           }}
-          onPointerDown={onPinBodyPointerDown}
-          onPointerMove={onPinBodyPointerMove}
-          onPointerUp={onPinBodyPointerUp}
-          onPointerCancel={onPinBodyPointerUp}
           onClick={handlePinToggle}
           onMouseEnter={() => {
             if (!isOpen) setHovered(true);
@@ -1057,9 +931,9 @@ function PinMarker({
               ? `Open pin info — ${stackCount} markers overlap`
               : isOpen
                 ? "Close pin info"
-                : "Open pin info — drag pin to move"
+                : "Open pin info"
           }
-          title={isInStack ? `${stackCount} markers overlap` : "Drag to move pin"}
+          title={isInStack ? `${stackCount} markers overlap` : "Open pin info"}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -1120,79 +994,6 @@ function PinMarker({
         )}
       </div>
     </OverlayView>
-  );
-}
-
-function OverlapAutoPinModal({ overlapCount, locationLabels, onManual, onProceed, d, theme }) {
-  const sample = (locationLabels || []).slice(0, 4).join(", ");
-  const more = (locationLabels || []).length > 4
-    ? ` +${locationLabels.length - 4} more`
-    : "";
-
-  return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center px-4"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
-      onClick={onManual}
-      role="presentation"
-    >
-      <div
-        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="flow-overlap-autopin-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start gap-3">
-          <span
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
-              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
-            }`}
-            aria-hidden
-          >
-            !
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 id="flow-overlap-autopin-title" className={`text-base font-bold ${theme.text}`}>
-              Overlapping pins detected
-            </h2>
-            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              {overlapCount} location{overlapCount === 1 ? "" : "s"} share the same (or nearly the same)
-              map position
-              {sample ? <> ({sample}{more})</> : null}. Auto-pin will stack markers on top of each other.
-            </p>
-            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              Choose <strong className={theme.text}>Manual pin</strong> to place pins yourself, or{" "}
-              <strong className={theme.text}>Proceed to auto pin</strong> to continue anyway.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-col-reverse sm:flex-row gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onManual}
-            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
-              d
-                ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
-                : "border-slate-300 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            Manual pin
-          </button>
-          <button
-            type="button"
-            onClick={onProceed}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-              d
-                ? "bg-blue-600 hover:bg-blue-500 text-white"
-                : "bg-blue-600 hover:bg-blue-700 text-white"
-            }`}
-          >
-            Proceed to auto pin
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -1640,7 +1441,7 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   );
 }
 
-/** Optional last-resort KMZ/KML upload — session coords only, never saved. */
+/** KMZ/KML upload — plots TMC placemarks to dim_loc, then applies pin coords. */
 function KmzExactPinsUpload({
   disabled,
   busy,
@@ -1678,9 +1479,9 @@ function KmzExactPinsUpload({
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
           className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Upload KMZ/KML for exact map pins this session only (match Loc 001/002). Not saved to the database."
+          title="Upload KMZ/KML — saves TMC loc_index pins to the database and plots them on the map"
         >
-          {busy ? "Reading…" : "Upload KMZ"}
+          {busy ? "Uploading…" : "Upload KMZ"}
         </button>
         <button
           type="button"
@@ -1698,21 +1499,21 @@ function KmzExactPinsUpload({
         </p>
       ) : (
         <p className={`text-[10px] leading-snug ${theme.textSub}`}>
-          Session only — match placemarks by Loc 001/002.
+          Saved to database — match placemarks by Loc 001/002.
         </p>
       )}
     </div>
   );
 }
 
-function FiltersSectionToggle({ on, onChange, d }) {
+function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn = "On", titleOff = "Off" }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
-      aria-label="Show KMZ upload instead of location picker"
-      title={on ? "Show location picker" : "Show KMZ exact pins"}
+      aria-label={ariaLabel}
+      title={on ? titleOn : titleOff}
       onClick={() => onChange(!on)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
         on
@@ -1838,17 +1639,63 @@ function hideSidebarStreetPreview() {
   }
 }
 
+function readPanoramaPose(panorama, fallbackLat, fallbackLng) {
+  const pos = panorama?.getPosition?.();
+  const pov = panorama?.getPov?.() || {};
+  const zoom = panorama?.getZoom?.();
+  const lat = typeof pos?.lat === "function" ? pos.lat() : fallbackLat;
+  const lng = typeof pos?.lng === "function" ? pos.lng() : fallbackLng;
+  return {
+    lat: Number.isFinite(lat) ? lat : fallbackLat,
+    lng: Number.isFinite(lng) ? lng : fallbackLng,
+    heading: Number.isFinite(pov.heading) ? pov.heading : 34,
+    pitch: Number.isFinite(pov.pitch) ? pov.pitch : 0,
+    zoom: Number.isFinite(zoom) ? zoom : 0,
+  };
+}
+
+function streetPreviewMarkerIcon() {
+  if (!window.google?.maps?.SymbolPath) return undefined;
+  return {
+    path: window.google.maps.SymbolPath.CIRCLE,
+    scale: 8,
+    fillColor: "#facc15",
+    fillOpacity: 1,
+    strokeColor: "#ca8a04",
+    strokeWeight: 2,
+  };
+}
+
 /**
- * Compact live Street View for one pin (Maps JS only — no Street View Static API).
+ * Street View panorama for one pin (Maps JS only).
+ * Compact (sidebar) is locked; interactive (expanded) allows pan / zoom / click-to-go.
  * Unmounted while main pegman Street View is open so the two never run together.
  */
-function PinStreetPreview({ lat, lng, d }) {
+function PinStreetPreview({
+  lat,
+  lng,
+  d,
+  interactive = false,
+  initialPose = null,
+  onPoseChange = null,
+  onStatusChange = null,
+  className = "",
+  ariaLabel = "Street View preview",
+}) {
   const containerRef = useRef(null);
   const [status, setStatus] = useState("loading");
+  const onPoseChangeRef = useRef(onPoseChange);
+  onPoseChangeRef.current = onPoseChange;
+  const initialPoseRef = useRef(initialPose);
+  initialPoseRef.current = initialPose;
 
   useEffect(() => {
     ensureSidebarMapChromeHidden();
   }, []);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1856,9 +1703,14 @@ function PinStreetPreview({ lat, lng, d }) {
 
     let cancelled = false;
     let panorama = null;
+    const listeners = [];
     setStatus("loading");
 
-    const request = { location: { lat, lng }, radius: STREET_PREVIEW_RADIUS_M };
+    const seed = initialPoseRef.current;
+    const seedLat = Number.isFinite(seed?.lat) ? seed.lat : lat;
+    const seedLng = Number.isFinite(seed?.lng) ? seed.lng : lng;
+
+    const request = { location: { lat: seedLat, lng: seedLng }, radius: STREET_PREVIEW_RADIUS_M };
     const outdoor = window.google.maps.StreetViewSource?.OUTDOOR;
     if (outdoor) request.source = outdoor;
 
@@ -1870,25 +1722,51 @@ function PinStreetPreview({ lat, lng, d }) {
         return;
       }
 
-      const pos = data.location.latLng;
+      const found = data.location.latLng;
+      const useSeed =
+        Number.isFinite(seed?.lat)
+        && Number.isFinite(seed?.lng)
+        && Math.abs(seed.lat - found.lat()) < 0.002
+        && Math.abs(seed.lng - found.lng()) < 0.002;
+      const position = useSeed
+        ? { lat: seed.lat, lng: seed.lng }
+        : { lat: found.lat(), lng: found.lng() };
+      const pov = {
+        heading: Number.isFinite(seed?.heading) ? seed.heading : 34,
+        pitch: Number.isFinite(seed?.pitch) ? seed.pitch : 0,
+      };
+      const zoom = Number.isFinite(seed?.zoom) ? seed.zoom : 0;
+
       panorama = new window.google.maps.StreetViewPanorama(containerRef.current, {
-        position: pos,
-        pov: { heading: 34, pitch: 0 },
-        zoom: 0,
+        position,
+        pov,
+        zoom,
         visible: true,
-        disableDefaultUI: true,
-        linksControl: false,
-        panControl: false,
-        zoomControl: false,
+        disableDefaultUI: !interactive,
+        linksControl: interactive,
+        panControl: interactive,
+        zoomControl: interactive,
         addressControl: false,
         fullscreenControl: false,
         motionTracking: false,
         motionTrackingControl: false,
         enableCloseButton: false,
-        clickToGo: false,
-        scrollwheel: false,
+        clickToGo: interactive,
+        scrollwheel: interactive,
       });
       sidebarStreetPreviewRef.current = panorama;
+
+      const emitPose = () => {
+        const next = readPanoramaPose(panorama, position.lat, position.lng);
+        onPoseChangeRef.current?.(next);
+      };
+      emitPose();
+      listeners.push(
+        panorama.addListener("position_changed", emitPose),
+        panorama.addListener("pov_changed", emitPose),
+        panorama.addListener("zoom_changed", emitPose),
+      );
+
       setStatus("ok");
       window.requestAnimationFrame(() => {
         try {
@@ -1897,10 +1775,24 @@ function PinStreetPreview({ lat, lng, d }) {
           // ignore
         }
       });
+      window.setTimeout(() => {
+        try {
+          window.google?.maps?.event?.trigger(panorama, "resize");
+        } catch {
+          // ignore
+        }
+      }, 80);
     });
 
     return () => {
       cancelled = true;
+      listeners.forEach((l) => {
+        try {
+          l.remove?.();
+        } catch {
+          // ignore
+        }
+      });
       if (sidebarStreetPreviewRef.current === panorama) {
         sidebarStreetPreviewRef.current = null;
       }
@@ -1912,11 +1804,11 @@ function PinStreetPreview({ lat, lng, d }) {
       panorama = null;
       if (el) el.innerHTML = "";
     };
-  }, [lat, lng]);
+  }, [lat, lng, interactive]);
 
   return (
-    <div className="bt-sidebar-map-chrome relative h-full w-full overflow-hidden rounded-lg">
-      <div ref={containerRef} className="h-full w-full" aria-label="Street View preview" />
+    <div className={`bt-sidebar-map-chrome relative h-full w-full overflow-hidden ${className}`}>
+      <div ref={containerRef} className="h-full w-full" aria-label={ariaLabel} />
       {status === "loading" ? (
         <div
           className={`pointer-events-none absolute inset-0 flex items-center justify-center text-xs ${
@@ -1936,6 +1828,82 @@ function PinStreetPreview({ lat, lng, d }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function StreetPreviewExpandOverlay({
+  open,
+  lat,
+  lng,
+  pose,
+  onPoseChange,
+  onMinimize,
+  theme,
+  d,
+}) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onMinimize?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onMinimize]);
+
+  if (!open || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const btnGhost = `rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+    d
+      ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/80"
+      : "border-slate-300 text-slate-700 hover:bg-slate-50"
+  }`;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[120] flex flex-col"
+      style={{ background: "rgba(0,0,0,0.72)", backdropFilter: "blur(3px)" }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="street-preview-expand-title"
+    >
+      <div
+        className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5 ${
+          d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
+        }`}
+      >
+        <div className="min-w-0">
+          <h2 id="street-preview-expand-title" className={`truncate text-sm font-bold ${theme.text}`}>
+            Street View
+          </h2>
+          <p className={`text-[11px] ${theme.textSub}`}>Pan, zoom, and move along the road — Esc to minimize</p>
+        </div>
+        <button type="button" onClick={onMinimize} className={btnGhost} title="Minimize Street View">
+          Minimize
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 p-3 sm:p-4">
+        <div
+          className={`h-full w-full overflow-hidden rounded-xl border shadow-2xl ${
+            d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
+          }`}
+        >
+          <PinStreetPreview
+            lat={lat}
+            lng={lng}
+            d={d}
+            interactive
+            initialPose={pose}
+            onPoseChange={onPoseChange}
+            className="rounded-xl"
+            ariaLabel="Expanded Street View"
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1975,18 +1943,7 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
       >
         <Marker
           position={position}
-          icon={
-            window.google?.maps?.SymbolPath
-              ? {
-                  path: window.google.maps.SymbolPath.CIRCLE,
-                  scale: 8,
-                  fillColor: "#facc15",
-                  fillOpacity: 1,
-                  strokeColor: "#ca8a04",
-                  strokeWeight: 2,
-                }
-              : undefined
-          }
+          icon={streetPreviewMarkerIcon()}
           title="Street View location"
         />
       </GoogleMap>
@@ -2003,15 +1960,27 @@ function SidebarContextPreview({
   streetViewOpen,
   streetViewPos,
   mapsReady,
+  streetPreviewExpanded = false,
+  streetPreviewPose = null,
+  onStreetPreviewPoseChange = null,
+  onExpandStreetPreview = null,
   theme,
   d,
 }) {
   const selectCls = `w-full max-w-[4.75rem] rounded-lg border px-2 py-1 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
+  const expandBtnCls = `shrink-0 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+    d
+      ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]"
+      : "border-slate-300 text-slate-700 hover:bg-slate-50"
+  }`;
   const previewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
   const pinCodeLabel = (pin) => {
     if (!pin) return "";
     return resolvePinLocDisplay(pinDisplayNames?.[pin.id], labels?.[pin.id]) || labels?.[pin.id] || "—";
   };
+  const canExpand = Boolean(
+    !streetViewOpen && previewPin && mapsReady && !streetPreviewExpanded && onExpandStreetPreview,
+  );
 
   return (
     <section className="flex h-full min-h-0 flex-col gap-2">
@@ -2029,20 +1998,33 @@ function SidebarContextPreview({
             {streetViewOpen ? "Your location" : "Street preview"}
           </span>
         </div>
-        {!streetViewOpen && pins.length > 1 ? (
-          <select
-            className={selectCls}
-            value={previewPin?.id || ""}
-            onChange={(e) => onPreviewPinChange(e.target.value)}
-            aria-label="Pin for Street View preview"
-          >
-            {pins.map((pin) => (
-              <option key={pin.id} value={pin.id}>
-                {pinCodeLabel(pin)}
-              </option>
-            ))}
-          </select>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!streetViewOpen && pins.length > 1 ? (
+            <select
+              className={selectCls}
+              value={previewPin?.id || ""}
+              onChange={(e) => onPreviewPinChange(e.target.value)}
+              aria-label="Pin for Street View preview"
+            >
+              {pins.map((pin) => (
+                <option key={pin.id} value={pin.id}>
+                  {pinCodeLabel(pin)}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {canExpand ? (
+            <button
+              type="button"
+              onClick={onExpandStreetPreview}
+              className={expandBtnCls}
+              title="Expand Street View"
+              aria-label="Expand Street View"
+            >
+              Expand
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div
@@ -2057,8 +2039,21 @@ function SidebarContextPreview({
           </div>
         ) : streetViewOpen ? (
           <StreetViewLocatorMiniMap position={streetViewPos} theme={theme} d={d} />
-        ) : previewPin ? (
-          <PinStreetPreview lat={previewPin.lat} lng={previewPin.lng} d={d} />
+        ) : previewPin && !streetPreviewExpanded ? (
+          <PinStreetPreview
+            lat={previewPin.lat}
+            lng={previewPin.lng}
+            d={d}
+            interactive={false}
+            initialPose={streetPreviewPose}
+            onPoseChange={onStreetPreviewPoseChange}
+            className="rounded-lg"
+          />
+        ) : previewPin && streetPreviewExpanded ? (
+          <div className={`flex h-full flex-col items-center justify-center gap-1 px-4 text-center ${theme.textSub}`}>
+            <p className="text-xs font-medium leading-snug">Street View expanded</p>
+            <p className="text-[11px] leading-snug opacity-80">Use Minimize or Esc to return here</p>
+          </div>
         ) : (
           <div className={`flex h-full flex-col items-center justify-center gap-1 px-4 text-center ${theme.textSub}`}>
             <p className="text-xs font-medium leading-snug">Place a pin to preview Street View</p>
@@ -2079,10 +2074,6 @@ function FlowCompareMapSidebar({
   projectLocations = [],
   selectedLocationKey,
   onLocationSelect,
-  onRequestClear,
-  canClear,
-  onRequestUndo,
-  canUndo,
   locationsError,
   scopeRadiusMeters,
   onScopeRadiusChange,
@@ -2096,6 +2087,10 @@ function FlowCompareMapSidebar({
   streetViewOpen = false,
   streetViewPos = null,
   mapsReady = false,
+  streetPreviewExpanded = false,
+  streetPreviewPose = null,
+  onStreetPreviewPoseChange = null,
+  onExpandStreetPreview = null,
   kmzBusy = false,
   kmzStatus = "",
   onKmzFile,
@@ -2111,9 +2106,6 @@ function FlowCompareMapSidebar({
   onCloseRedo = null,
 }) {
   const setShowKmzPanel = onShowKmzPanelChange || (() => {});
-  const clearCls = d
-    ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
-    : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
   const undoCls = d
     ? "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20 disabled:opacity-40"
     : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40";
@@ -2135,10 +2127,17 @@ function FlowCompareMapSidebar({
     </div>
   );
 
-  const kmzToggle = (
+  const locationListToggle = (
     <div className="flex items-center gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>KMZ</span>
-      <FiltersSectionToggle on={showKmzPanel} onChange={setShowKmzPanel} d={d} />
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>Location list</span>
+      <FiltersSectionToggle
+        on={!showKmzPanel}
+        onChange={(showList) => setShowKmzPanel(!showList)}
+        d={d}
+        ariaLabel="Show location list instead of KMZ upload"
+        titleOn="Show KMZ exact pins"
+        titleOff="Show location list"
+      />
     </div>
   );
 
@@ -2151,7 +2150,7 @@ function FlowCompareMapSidebar({
       <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
           <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
             {legsMode ? (
               <div className="grid grid-cols-2 gap-1.5">
@@ -2178,7 +2177,7 @@ function FlowCompareMapSidebar({
           </section>
         ) : (
           <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : kmzToggle} />
+            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
           </section>
         )}
 
@@ -2187,7 +2186,7 @@ function FlowCompareMapSidebar({
             <SectionHeader icon="◎" title="Map controls" />
             {showKmzPanel ? (
               <KmzExactPinsUpload
-                disabled={!projectLocations.length}
+                disabled={!projectId}
                 busy={kmzBusy}
                 status={kmzStatus}
                 onFile={onKmzFile}
@@ -2207,25 +2206,6 @@ function FlowCompareMapSidebar({
                   d={d}
                   disabled={!projectLocations.length}
                 />
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={onRequestClear}
-                    disabled={!canClear}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
-                  >
-                    Clear
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onRequestUndo}
-                    disabled={!canUndo}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
-                    title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
-                  >
-                    Undo
-                  </button>
-                </div>
 
                 <ScopeRadiusAdjuster
                   radiusMeters={scopeRadiusMeters}
@@ -2257,6 +2237,10 @@ function FlowCompareMapSidebar({
             streetViewOpen={streetViewOpen}
             streetViewPos={streetViewPos}
             mapsReady={mapsReady}
+            streetPreviewExpanded={streetPreviewExpanded}
+            streetPreviewPose={streetPreviewPose}
+            onStreetPreviewPoseChange={onStreetPreviewPoseChange}
+            onExpandStreetPreview={onExpandStreetPreview}
             theme={theme}
             d={d}
           />
@@ -2282,15 +2266,9 @@ export default function BtFlowCompareMap({
   onAddPin,
   onScopeUpdated,
   onRemovePin,
-  onPinNameChange,
   iteratePairs,
   iterateAdjByPairKey = {},
   onIterateLocChange,
-  onRequestClear,
-  canClear,
-  onRequestUndo,
-  canUndo,
-  onPinMoveCommit,
   projectId,
   fileLocIndexes = [],
   fillViewport = false,
@@ -2338,19 +2316,18 @@ export default function BtFlowCompareMap({
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
   const stackHoverLeaveTimerRef = useRef(null);
-  /** Prompt before All locations auto-pin when coords would stack. */
-  const [overlapAutoPinPrompt, setOverlapAutoPinPrompt] = useState(null);
   const [streetViewOpen, setStreetViewOpen] = useState(false);
-  /** False after Pin here until the Street View camera moves to a new spot. */
-  const [streetViewCanPin, setStreetViewCanPin] = useState(false);
   const [streetViewPos, setStreetViewPos] = useState(null);
   const [previewPinId, setPreviewPinId] = useState("");
+  const [streetPreviewExpanded, setStreetPreviewExpanded] = useState(false);
+  const [streetPreviewPose, setStreetPreviewPose] = useState(null);
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(PICK_LOCATION_KEY);
   const [locationsError, setLocationsError] = useState("");
   const [kmzBusy, setKmzBusy] = useState(false);
   const [kmzStatus, setKmzStatus] = useState("");
-  const [showKmzPanel, setShowKmzPanel] = useState(false);
+  /** KMZ map controls are the default; toggle switches to Location list. */
+  const [showKmzPanel, setShowKmzPanel] = useState(true);
   const [kmzSessionOverride, setKmzSessionOverride] = useState(false);
   const [showClearKmzConfirm, setShowClearKmzConfirm] = useState(false);
   const projectLocationsGen = useRef(0);
@@ -2376,8 +2353,6 @@ export default function BtFlowCompareMap({
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
-  /** { pinId, from: { lat, lng, inScope } } — captured at drag start for Undo. */
-  const pinDragUndoRef = useRef(null);
   /** Location key whose pin should open its info box once the pin exists. */
   const pendingAutoPinKeyRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
@@ -2460,8 +2435,8 @@ export default function BtFlowCompareMap({
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots);
-  }, [pins, cells, nodeSlots]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels);
+  }, [pins, cells, nodeSlots, labels]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
@@ -2601,23 +2576,12 @@ export default function BtFlowCompareMap({
         if (!pinInteractionRef.current) suppressMapClickRef.current = false;
       }, 200);
     });
-    const mapClick = mapInstance.addListener("click", (event) => {
-      if (suppressMapClickRef.current || pinInteractionRef.current) return;
-      // Don't place pins via map click while Street View is open — use Pin here instead.
-      if (mapInstance.getStreetView?.()?.getVisible?.()) return;
-      const latLng = event.latLng;
-      if (!latLng) return;
-      addPin(latLng.lat(), latLng.lng());
-    });
-
     const syncStreetViewVisible = () => {
       const sv = mapInstance.getStreetView?.();
       const visible = Boolean(sv?.getVisible?.());
       // Tear down sidebar live preview BEFORE main pegman paints (avoids black SV).
       if (visible) hideSidebarStreetPreview();
       setStreetViewOpen(visible);
-      // Entering Street View → allow Pin here; leaving → hide and reset.
-      setStreetViewCanPin(visible);
       if (visible) {
         const pos = sv?.getPosition?.();
         if (pos && typeof pos.lat === "function") {
@@ -2641,11 +2605,10 @@ export default function BtFlowCompareMap({
     const streetViewVisible = streetView
       ? streetView.addListener("visible_changed", syncStreetViewVisible)
       : null;
-    // Moving to another Street View spot re-enables Pin here + updates mini map.
+    // Keep Street View mini-map position in sync while pegman moves.
     const streetViewMoved = streetView
       ? streetView.addListener("position_changed", () => {
           if (!streetView.getVisible?.()) return;
-          setStreetViewCanPin(true);
           const pos = streetView.getPosition?.();
           if (pos && typeof pos.lat === "function") {
             setStreetViewPos({ lat: pos.lat(), lng: pos.lng() });
@@ -2664,7 +2627,6 @@ export default function BtFlowCompareMap({
     mapListenersRef.current = [
       dragStart,
       dragEnd,
-      mapClick,
       tilesLoaded,
       zoomChanged,
       ...(streetViewVisible ? [streetViewVisible] : []),
@@ -2683,16 +2645,7 @@ export default function BtFlowCompareMap({
       window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pending));
       window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
     }
-  }, [addPin, triggerMapResize, refreshOverlays]);
-
-  const handlePinAtStreetView = useCallback(() => {
-    const streetView = mapRef.current?.getStreetView?.();
-    if (!streetView?.getVisible?.()) return;
-    const pos = streetView.getPosition?.();
-    if (!pos || typeof pos.lat !== "function" || typeof pos.lng !== "function") return;
-    addPin(pos.lat(), pos.lng());
-    setStreetViewCanPin(false);
-  }, [addPin]);
+  }, [triggerMapResize, refreshOverlays]);
 
   const handleMapIdle = useCallback(() => {
     syncViewportState(mapRef.current);
@@ -2853,135 +2806,20 @@ export default function BtFlowCompareMap({
     autoPinLocationKeys(keys);
   }, [projectLocations, autoPinLocationKeys]);
 
-  /** Planned All-locations pin coords that would land on top of each other. */
-  const collectAllLocationOverlapGroups = useCallback(() => {
-    const points = [];
-    projectLocations.forEach((loc) => {
-      const key = locationRowKey(loc);
-      if (!key) return;
-      const coord = resolveCoordForKey(key);
-      if (!coord) return;
-      const code = locationCodeForKey(key);
-      points.push({
-        id: key,
-        lat: coord.lat,
-        lng: coord.lng,
-        label: code || key,
-      });
-    });
-    return findDuplicateCoordGroups(points);
-  }, [projectLocations, resolveCoordForKey, locationCodeForKey]);
-
-  /**
-   * Existing map pins that sit on the same spot as this location (excluding
-   * a pin already owned by this location key).
-   */
-  const findExistingPinsOverlappingLocation = useCallback((key) => {
-    const coord = resolveCoordForKey(key);
-    if (!coord) return [];
-    const ownPin = findPinForLocationKey(key, pins, labels);
-    return pins.filter((pin) => {
-      if (ownPin && pin.id === ownPin.id) return false;
-      if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) return false;
-      return haversineMeters(pin, coord) <= LOCATION_COORD_OVERLAP_M;
-    });
-  }, [resolveCoordForKey, findPinForLocationKey, pins, labels]);
-
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
     if (!key || key === PICK_LOCATION_KEY) {
       pendingAutoPinKeyRef.current = null;
-      setOverlapAutoPinPrompt(null);
       return;
     }
     focusProjectLocation(key);
     if (key === ALL_LOCATIONS_KEY) {
       pendingAutoPinKeyRef.current = null;
-      // Already pinned everything — no need to warn about stacking again.
-      const allAlreadyPinned = projectLocations.every((loc) => {
-        const locKey = locationRowKey(loc);
-        return !locKey || Boolean(findPinForLocationKey(locKey, pins, labels));
-      });
-      if (allAlreadyPinned) {
-        setOverlapAutoPinPrompt(null);
-        window.requestAnimationFrame(() => autoPinAllLocations());
-        return;
-      }
-      // Only warn for overlap groups that still have at least one unpinned location.
-      const groups = collectAllLocationOverlapGroups().filter((group) => (
-        group.some((point) => !findPinForLocationKey(point.id, pins, labels))
-      ));
-      if (groups.length > 0) {
-        const locLabels = groups.flatMap((g) => g.map((p) => p.label || p.id));
-        setOverlapAutoPinPrompt({
-          mode: "all",
-          pendingKey: null,
-          overlapCount: locLabels.length,
-          locationLabels: [...new Set(locLabels)],
-        });
-        return;
-      }
       window.requestAnimationFrame(() => autoPinAllLocations());
       return;
     }
-
-    // Location already has a pin — just focus/open it; skip overlap warning.
-    if (findPinForLocationKey(key, pins, labels)) {
-      setOverlapAutoPinPrompt(null);
-      window.requestAnimationFrame(() => autoPinForLocation(key));
-      return;
-    }
-
-    const overlapping = findExistingPinsOverlappingLocation(key);
-    if (overlapping.length > 0) {
-      pendingAutoPinKeyRef.current = null;
-      const selectedCode = locationCodeForKey(key);
-      const otherLabels = overlapping.map((pin) => (
-        resolvePinLocDisplay(pinDisplayNames?.[pin.id], labels[pin.id])
-        || normalizeLocIndex(labels[pin.id])
-        || pin.locationKey
-        || pin.id
-      ));
-      setOverlapAutoPinPrompt({
-        mode: "single",
-        pendingKey: key,
-        overlapCount: overlapping.length + 1,
-        locationLabels: [...new Set([selectedCode, ...otherLabels].filter(Boolean))],
-      });
-      return;
-    }
-
-    setOverlapAutoPinPrompt(null);
     window.requestAnimationFrame(() => autoPinForLocation(key));
-  }, [
-    focusProjectLocation,
-    autoPinForLocation,
-    autoPinAllLocations,
-    collectAllLocationOverlapGroups,
-    findExistingPinsOverlappingLocation,
-    findPinForLocationKey,
-    locationCodeForKey,
-    projectLocations,
-    pins,
-    pinDisplayNames,
-    labels,
-  ]);
-
-  const dismissOverlapAutoPinPrompt = useCallback(() => {
-    setOverlapAutoPinPrompt(null);
-  }, []);
-
-  const proceedOverlapAutoPin = useCallback(() => {
-    const prompt = overlapAutoPinPrompt;
-    setOverlapAutoPinPrompt(null);
-    if (!prompt) return;
-    if (prompt.mode === "single" && prompt.pendingKey) {
-      const key = prompt.pendingKey;
-      window.requestAnimationFrame(() => autoPinForLocation(key));
-      return;
-    }
-    window.requestAnimationFrame(() => autoPinAllLocations());
-  }, [overlapAutoPinPrompt, autoPinForLocation, autoPinAllLocations]);
+  }, [focusProjectLocation, autoPinForLocation, autoPinAllLocations]);
 
   useEffect(() => {
     const key = pendingAutoPinKeyRef.current;
@@ -2991,54 +2829,6 @@ export default function BtFlowCompareMap({
     pendingAutoPinKeyRef.current = null;
     openLocationInfoBox(target.id, pins);
   }, [pins, labels, findPinForLocationKey, openLocationInfoBox]);
-
-  const handlePinMoveStart = useCallback((pinId) => {
-    const pin = pins.find((p) => p.id === pinId);
-    if (!pin) {
-      pinDragUndoRef.current = null;
-      return;
-    }
-    pinDragUndoRef.current = {
-      pinId,
-      from: { lat: pin.lat, lng: pin.lng, inScope: pin.inScope !== false },
-      to: null,
-    };
-  }, [pins]);
-
-  const handlePinMove = useCallback((pinId, lat, lng) => {
-    const inScope = isPointInScopeRadius(lat, lng, scopeCenterRef.current, scopeRadiusRef.current);
-    if (pinDragUndoRef.current?.pinId === pinId) {
-      pinDragUndoRef.current.to = { lat, lng, inScope };
-    }
-    setPins((prev) => prev.map((pin) => (
-      pin.id === pinId ? { ...pin, lat, lng, inScope } : pin
-    )));
-  }, [setPins]);
-
-  const handlePinMoveEnd = useCallback((pinId) => {
-    const session = pinDragUndoRef.current;
-    pinDragUndoRef.current = null;
-    // After a drag, drop any open info box that now collides with this pin's box.
-    setOpenPinIds((prev) => {
-      if (!prev.has(pinId) || prev.size < 2) return prev;
-      const pinList = session?.to
-        ? pins.map((pin) => (
-          pin.id === pinId
-            ? { ...pin, lat: session.to.lat, lng: session.to.lng }
-            : pin
-        ))
-        : pins;
-      return openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current);
-    });
-    if (!session || session.pinId !== pinId || !session.to) return;
-    if (
-      Math.abs(session.to.lat - session.from.lat) < 1e-8 &&
-      Math.abs(session.to.lng - session.from.lng) < 1e-8
-    ) {
-      return;
-    }
-    onPinMoveCommit?.(pinId, session.from);
-  }, [onPinMoveCommit, pins]);
 
   const handleScopeRadiusChange = useCallback((nextRadius) => {
     if (!Number.isFinite(nextRadius)) return;
@@ -3050,42 +2840,89 @@ export default function BtFlowCompareMap({
   }, [onScopeUpdated]);
 
   const handleKmzFile = useCallback(async (file) => {
-    if (!file || !projectLocations.length) return;
+    if (!file || !projectId) return;
     setKmzBusy(true);
     try {
-      const placemarks = await parseKmzOrKmlFile(file);
-      if (!placemarks.length) {
-        setKmzStatus("No point placemarks found in that file.");
+      const result = await uploadAndPlotKmz(file, projectId);
+      if (!result.ok) {
+        setKmzStatus(result.error || "Could not upload KMZ.");
         return;
       }
-      const match = matchKmzPlacemarksToLocations(placemarks, projectLocations);
-      kmzByCodeRef.current = match.byCode;
+
+      const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
+      const locations = mergeProjectLocations(result.locations || [], fileIndexes);
+      setProjectLocations(locations);
+
+      const coordsByKey = {};
+      for (const loc of locations) {
+        const rowKey = locationRowKey(loc);
+        if (!rowKey) continue;
+        const lat = Number(loc.lat);
+        const lng = Number(loc.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const coord = { lat, lng };
+        coordsByKey[rowKey] = coord;
+        const norm = normalizeLocIndex(loc.loc_index);
+        if (norm) coordsByKey[norm] = coord;
+      }
+      geocodeCoordsByKeyRef.current = coordsByKey;
+      kmzByCodeRef.current = {};
+      for (const loc of locations) {
+        const code = normalizeLocIndex(loc?.loc_index);
+        const lat = Number(loc?.lat);
+        const lng = Number(loc?.lng);
+        if (!code || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        kmzByCodeRef.current[code] = { lat, lng };
+      }
 
       const matchedKeys = new Set();
-      for (const loc of projectLocations) {
+      for (const loc of locations) {
         const code = normalizeLocIndex(loc?.loc_index);
-        if (!code || !match.byCode[code]) continue;
+        if (!code || !kmzByCodeRef.current[code]) continue;
         const key = locationRowKey(loc);
         if (key) matchedKeys.add(key);
       }
       kmzPinnedKeysRef.current = matchedKeys;
       setKmzSessionOverride(true);
 
+      const merged = mergeKmzOverridesIntoCoords(
+        coordsByKey,
+        locations,
+        kmzByCodeRef.current,
+      );
+      locationCoordsByKeyRef.current = merged;
+      const scopeCoords = locations
+        .map((loc) => merged[locationRowKey(loc)])
+        .filter(Boolean);
+      const center = centroidOfCoords(scopeCoords);
+      const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
+      scopeCenterRef.current = center;
+      scopeRadiusRef.current = radiusMeters;
+      setScopeCenter(center);
+      setScopeRadiusMeters(radiusMeters);
+      onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
+
       rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
-      setKmzStatus(summarizeKmzMatch(match, file.name));
-      if (!match.matched.length) return;
+      setKmzStatus(
+        `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`,
+      );
 
       setLocationsError("");
-      setOverlapAutoPinPrompt(null);
       setShowKmzPanel(true);
       setSelectedLocationKey(ALL_LOCATIONS_KEY);
       window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
     } catch (err) {
-      setKmzStatus(err?.message || "Could not read KMZ/KML.");
+      setKmzStatus(err?.message || "Could not upload KMZ/KML.");
     } finally {
       setKmzBusy(false);
     }
-  }, [projectLocations, rebuildCoordsFromGeocodeAndKmz, autoPinLocationKeys]);
+  }, [
+    projectId,
+    fileLocIndexes,
+    rebuildCoordsFromGeocodeAndKmz,
+    autoPinLocationKeys,
+    onScopeUpdated,
+  ]);
 
   const handleKmzClear = useCallback(() => {
     const keysToRemove = kmzPinnedKeysRef.current;
@@ -3094,7 +2931,6 @@ export default function BtFlowCompareMap({
     setKmzSessionOverride(false);
     setKmzStatus("");
     setShowClearKmzConfirm(false);
-    setOverlapAutoPinPrompt(null);
     setSelectedLocationKey(PICK_LOCATION_KEY);
     rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: false });
 
@@ -3136,7 +2972,7 @@ export default function BtFlowCompareMap({
     kmzByCodeRef.current = {};
     kmzPinnedKeysRef.current = new Set();
     pendingAutoPinAllRef.current = false;
-    setShowKmzPanel(false);
+    setShowKmzPanel(true);
     setKmzSessionOverride(false);
     setKmzStatus("");
     const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
@@ -3160,7 +2996,7 @@ export default function BtFlowCompareMap({
           pendingFitCoordsRef.current = null;
           onScopeUpdated?.(null);
           setSelectedLocationKey(PICK_LOCATION_KEY);
-          setLocationsError("No project locations found. Upload a Locations List or KMZ map for this project first.");
+          setLocationsError("No project locations found. Upload a KMZ map or Locations List for this project first.");
           return;
         }
 
@@ -3297,38 +3133,11 @@ export default function BtFlowCompareMap({
     if (!hasCoords) return;
 
     pendingAutoPinAllRef.current = false;
-
-    const allAlreadyPinned = projectLocations.every((loc) => {
-      const locKey = locationRowKey(loc);
-      return !locKey || Boolean(findPinForLocationKey(locKey, pins, labels));
-    });
-    if (allAlreadyPinned) {
-      setOverlapAutoPinPrompt(null);
-      window.requestAnimationFrame(() => autoPinAllLocations());
-      return;
-    }
-    const groups = collectAllLocationOverlapGroups().filter((group) => (
-      group.some((point) => !findPinForLocationKey(point.id, pins, labels))
-    ));
-    if (groups.length > 0) {
-      const locLabels = groups.flatMap((g) => g.map((p) => p.label || p.id));
-      setOverlapAutoPinPrompt({
-        mode: "all",
-        pendingKey: null,
-        overlapCount: locLabels.length,
-        locationLabels: [...new Set(locLabels)],
-      });
-      return;
-    }
     window.requestAnimationFrame(() => autoPinAllLocations());
   }, [
     selectedLocationKey,
     projectLocations,
-    pins,
-    labels,
     resolveCoordForKey,
-    findPinForLocationKey,
-    collectAllLocationOverlapGroups,
     autoPinAllLocations,
   ]);
 
@@ -3408,35 +3217,52 @@ export default function BtFlowCompareMap({
   useEffect(() => {
     if (!pins.length) {
       setPreviewPinId("");
+      setStreetPreviewExpanded(false);
+      setStreetPreviewPose(null);
       return;
     }
     if (previewPinId && pins.some((p) => p.id === previewPinId)) return;
     setPreviewPinId(pins[pins.length - 1].id);
   }, [pins, previewPinId]);
 
+  // Changing the preview pin resets saved pose so we load Street View near that pin.
+  const handlePreviewPinChange = useCallback((nextId) => {
+    setPreviewPinId(nextId);
+    setStreetPreviewPose(null);
+  }, []);
+
+  const handleStreetPreviewPoseChange = useCallback((pose) => {
+    if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lng)) return;
+    setStreetPreviewPose(pose);
+  }, []);
+
+  const handleExpandStreetPreview = useCallback(() => {
+    if (streetViewOpen) return;
+    setStreetPreviewExpanded(true);
+  }, [streetViewOpen]);
+
+  const handleMinimizeStreetPreview = useCallback(() => {
+    setStreetPreviewExpanded(false);
+  }, []);
+
+  // Pegman Street View takes over — collapse expanded preview to avoid dual panoramas.
+  useEffect(() => {
+    if (!streetViewOpen) return;
+    setStreetPreviewExpanded(false);
+  }, [streetViewOpen]);
+
   useEffect(() => () => {
     mapListenersRef.current.forEach((l) => l.remove());
     mapListenersRef.current = [];
     mapRef.current = null;
     setStreetViewOpen(false);
-    setStreetViewCanPin(false);
     setStreetViewPos(null);
+    setStreetPreviewExpanded(false);
   }, []);
 
   useEffect(() => {
     setGridModalPinId((cur) => (cur && pins.some((p) => p.id === cur) ? cur : null));
   }, [pins]);
-
-  const removePin = useCallback((pinId) => {
-    setOpenPinIds((prev) => {
-      if (!prev.has(pinId)) return prev;
-      const next = new Set(prev);
-      next.delete(pinId);
-      return next;
-    });
-    setGridModalPinId((cur) => (cur === pinId ? null : cur));
-    onRemovePin?.(pinId);
-  }, [onRemovePin]);
 
   const togglePinOpen = useCallback((pinId) => {
     setOpenPinIds((prev) => {
@@ -3503,6 +3329,8 @@ export default function BtFlowCompareMap({
     );
   }
 
+  const streetPreviewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
       <FlowCompareMapSidebar
@@ -3512,10 +3340,6 @@ export default function BtFlowCompareMap({
         projectLocations={projectLocations}
         selectedLocationKey={selectedLocationKey}
         onLocationSelect={handleLocationSelect}
-        onRequestClear={onRequestClear}
-        canClear={canClear}
-        onRequestUndo={onRequestUndo}
-        canUndo={canUndo}
         locationsError={locationsError}
         scopeRadiusMeters={scopeRadiusMeters}
         onScopeRadiusChange={handleScopeRadiusChange}
@@ -3525,10 +3349,14 @@ export default function BtFlowCompareMap({
         labels={labels}
         pinDisplayNames={pinDisplayNames}
         previewPinId={previewPinId}
-        onPreviewPinChange={setPreviewPinId}
+        onPreviewPinChange={handlePreviewPinChange}
         streetViewOpen={streetViewOpen}
         streetViewPos={streetViewPos}
         mapsReady={isLoaded}
+        streetPreviewExpanded={streetPreviewExpanded}
+        streetPreviewPose={streetPreviewPose}
+        onStreetPreviewPoseChange={handleStreetPreviewPoseChange}
+        onExpandStreetPreview={handleExpandStreetPreview}
         kmzBusy={kmzBusy}
         kmzStatus={kmzStatus}
         onKmzFile={handleKmzFile}
@@ -3594,6 +3422,19 @@ export default function BtFlowCompareMap({
               />
             ) : null}
 
+            {streetPreviewExpanded
+              && streetPreviewPose
+              && Number.isFinite(streetPreviewPose.lat)
+              && Number.isFinite(streetPreviewPose.lng) ? (
+              <Marker
+                position={{ lat: streetPreviewPose.lat, lng: streetPreviewPose.lng }}
+                icon={streetPreviewMarkerIcon()}
+                title="Street preview location"
+                zIndex={500}
+                clickable={false}
+              />
+            ) : null}
+
             {pins.map((pin, index) => {
               const inStack = hoveredStackIds.length >= 2 && hoveredStackIds.includes(pin.id);
               const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
@@ -3601,7 +3442,6 @@ export default function BtFlowCompareMap({
               <Fragment key={pin.id}>
               <PinMarker
                 pin={pin}
-                map={map}
                 zIndex={100 + index}
                 values={cells[pin.id]}
                 visibleSlots={nodeSlots[pin.id] || []}
@@ -3611,16 +3451,6 @@ export default function BtFlowCompareMap({
                 displayName={pinDisplayNames?.[pin.id] ?? ""}
                 pinCode={labels[pin.id] ?? ""}
                 inScope={pin.inScope !== false}
-                onNameChange={(name, commit) => onPinNameChange?.(pin.id, name, commit)}
-                onValueChange={(slotKey, value) => {
-                  setCells((prev) => ({
-                    ...prev,
-                    [pin.id]: { ...(prev[pin.id] || {}), [slotKey]: value },
-                  }));
-                }}
-                onMove={(lat, lng) => handlePinMove(pin.id, lat, lng)}
-                onMoveStart={() => handlePinMoveStart(pin.id)}
-                onMoveEnd={() => handlePinMoveEnd(pin.id)}
                 checked={selectedKeys.includes(pin.id)}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}
@@ -3631,13 +3461,6 @@ export default function BtFlowCompareMap({
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
-                onBoundSelect={(approach) => {
-                  setGridModalBoundApproach(approach || null);
-                  setGridModalMode("trafficFlow");
-                  setGridModalPinId(pin.id);
-                  setOpenPinIds(new Set());
-                }}
-                onRemove={() => removePin(pin.id)}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
                 comparisonGroups={comparisonsByPinId[pin.id] || []}
@@ -3719,23 +3542,6 @@ export default function BtFlowCompareMap({
           />
         </div>
 
-        {viewMode === "map" && streetViewOpen && streetViewCanPin ? (
-          <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
-            <button
-              type="button"
-              onClick={handlePinAtStreetView}
-              className={`pointer-events-auto rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-lg transition-colors ${
-                d
-                  ? "border-blue-400/50 bg-[#0b1730] text-blue-100 hover:bg-[#122447]"
-                  : "border-blue-300 bg-white text-blue-800 hover:bg-blue-50"
-              }`}
-              title="Drop a pin at the current Street View camera position"
-            >
-              Pin here
-            </button>
-          </div>
-        ) : null}
-
       {(() => {
         const modalPin = gridModalPinId
           ? pins.find((p) => p.id === gridModalPinId)
@@ -3812,23 +3618,25 @@ export default function BtFlowCompareMap({
       })()}
       </div>
 
-      {overlapAutoPinPrompt ? (
-        <OverlapAutoPinModal
-          overlapCount={overlapAutoPinPrompt.overlapCount}
-          locationLabels={overlapAutoPinPrompt.locationLabels}
-          onManual={dismissOverlapAutoPinPrompt}
-          onProceed={proceedOverlapAutoPin}
-          d={d}
-          theme={theme}
-        />
-      ) : null}
-
       {showClearKmzConfirm ? (
         <ClearKmzConfirmModal
           onConfirm={handleKmzClear}
           onCancel={dismissKmzClearConfirm}
           d={d}
           theme={theme}
+        />
+      ) : null}
+
+      {streetPreviewExpanded && streetPreviewPin ? (
+        <StreetPreviewExpandOverlay
+          open
+          lat={streetPreviewPin.lat}
+          lng={streetPreviewPin.lng}
+          pose={streetPreviewPose}
+          onPoseChange={handleStreetPreviewPoseChange}
+          onMinimize={handleMinimizeStreetPreview}
+          theme={theme}
+          d={d}
         />
       ) : null}
     </div>
