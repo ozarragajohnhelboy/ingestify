@@ -1,6 +1,9 @@
 /** Max days rendered at once in Statistics-per-Day (peak hours). */
 export const DAILY_STATS_PAGE_SIZE = 5;
 
+/** One week per page in Data Quality interval coverage. */
+export const COVERAGE_PAGE_SIZE = 7;
+
 /**
  * Restrict daily stats to a single calendar day when the date filter is set.
  */
@@ -47,5 +50,23 @@ export function paginateDailyStatistics(
     rangeLabel: showPagination
       ? `Days ${start + 1}–${end} of ${totalDays}`
       : null,
+  };
+}
+
+/** Paginate interval-coverage day rows (one week per page when > 7 days). */
+export function paginateCoverageRows(rows, { page = 0, pageSize = COVERAGE_PAGE_SIZE } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const totalDays = list.length;
+  const totalPages = Math.max(1, Math.ceil(totalDays / pageSize));
+  const safePage = clampDailyStatsPage(page, totalPages);
+  const showPagination = totalDays > pageSize;
+  const start = showPagination ? safePage * pageSize : 0;
+  const end = showPagination ? Math.min(start + pageSize, totalDays) : totalDays;
+  return {
+    visibleRows: list.slice(start, end),
+    page: safePage,
+    totalPages,
+    showPagination,
+    rangeLabel: showPagination ? `Days ${start + 1}–${end} of ${totalDays}` : null,
   };
 }

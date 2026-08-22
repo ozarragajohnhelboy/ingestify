@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   clampDailyStatsPage,
+  COVERAGE_PAGE_SIZE,
   DAILY_STATS_PAGE_SIZE,
   filterDailyStatisticsByDate,
+  paginateCoverageRows,
   paginateDailyStatistics,
 } from "@/lib/analyticsDailyStatsPagination.js";
 
@@ -81,5 +83,27 @@ describe("paginateDailyStatistics", () => {
     expect(result.rangeStart).toBe(0);
     expect(result.rangeEnd).toBe(0);
     expect(result.rangeLabel).toBeNull();
+  });
+});
+
+describe("paginateCoverageRows", () => {
+  it("shows all rows when seven days or fewer", () => {
+    const rows = makeDays(7);
+    const result = paginateCoverageRows(rows, { page: 0 });
+    expect(result.visibleRows).toHaveLength(7);
+    expect(result.showPagination).toBe(false);
+  });
+
+  it("paginates one week per page when more than seven days", () => {
+    const rows = makeDays(15);
+    const page0 = paginateCoverageRows(rows, { page: 0 });
+    expect(page0.visibleRows).toHaveLength(COVERAGE_PAGE_SIZE);
+    expect(page0.showPagination).toBe(true);
+    expect(page0.totalPages).toBe(3);
+    expect(page0.rangeLabel).toBe("Days 1–7 of 15");
+
+    const page1 = paginateCoverageRows(rows, { page: 1 });
+    expect(page1.visibleRows).toHaveLength(COVERAGE_PAGE_SIZE);
+    expect(page1.rangeLabel).toBe("Days 8–14 of 15");
   });
 });

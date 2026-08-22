@@ -9,9 +9,18 @@ export const VOLUME_CHART_MIN_VIEWPORT_SPAN = 270;
 export const MAX_TRJ_DAY_FILE_ENTRIES = 31;
 /** TRJ-only perf guardrails kick in at this source-file count (thousands-scale uploads). */
 export const TRJ_LARGE_UPLOAD_FILE_THRESHOLD = 1000;
+/** Backend skips inline analytics rows above these limits (see trj_validate). */
+export const TRJ_SPLIT_ANALYTICS_FILE_THRESHOLD = 75;
+export const TRJ_SPLIT_ANALYTICS_ROW_THRESHOLD = 25000;
 
 export function isTrjLargeUpload(fileCount) {
   return Number(fileCount) >= TRJ_LARGE_UPLOAD_FILE_THRESHOLD;
+}
+
+export function trjExpectsSplitAnalytics(fileCount, trajectoryCount = 0) {
+  const files = Number(fileCount) || 0;
+  const rows = Number(trajectoryCount) || 0;
+  return files > TRJ_SPLIT_ANALYTICS_FILE_THRESHOLD || rows > TRJ_SPLIT_ANALYTICS_ROW_THRESHOLD;
 }
 
 /**
