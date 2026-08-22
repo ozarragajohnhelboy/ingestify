@@ -6,8 +6,13 @@ import {
   computeDailyPeakBlockCols,
   DAILY_PEAK_BLOCKS,
   dailyPeakBlocksForMode,
+  dailyPeakLegendItemsForPeriod,
+  dailyPeakWinsForMinute,
   dailyPeakWinsForSlot,
+  filterPeakBlocksByPeriod,
+  focusPeakBlockKeyForPeriod,
 } from "@/lib/dailyPeakBlocks.js";
+import { PEAK_PERIOD_DEFAULTS } from "@/lib/peakStatsTable.js";
 
 describe("dailyPeakBlocks", () => {
   it("defines three periods and three peak-hour blocks", () => {
@@ -21,6 +26,29 @@ describe("dailyPeakBlocks", () => {
     ]);
     expect(DAILY_PEAK_BLOCKS.filter((b) => b.kind === "period")).toHaveLength(3);
     expect(DAILY_PEAK_BLOCKS.filter((b) => b.kind === "peak")).toHaveLength(3);
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeriod")).toMatchObject({
+      note: "12 AM – 10 AM",
+      start: 0,
+      end: 10 * 60,
+    });
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "noonPeriod")).toMatchObject({
+      note: "10 AM – 2 PM",
+      start: 10 * 60,
+      end: 14 * 60,
+    });
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeriod")).toMatchObject({
+      note: "2 PM – 12 AM",
+      start: 14 * 60,
+      end: 24 * 60,
+    });
+  });
+
+  it("uses rounded block bounds distinct from precise table/chart interval filters", () => {
+    expect(PEAK_PERIOD_DEFAULTS.AM.to).toBe(9 * 60 + 45);
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeriod")?.end).toBe(10 * 60);
+    expect(PEAK_PERIOD_DEFAULTS.NOON.from).toBe(10 * 60);
+    expect(PEAK_PERIOD_DEFAULTS.PM.to).toBe(23 * 60 + 45);
+    expect(DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeriod")?.end).toBe(24 * 60);
   });
 
   it("returns volume only for period blocks", () => {
@@ -157,5 +185,54 @@ describe("dailyPeakBlocks", () => {
     const peaks = buildDailyPeakLegendPeaks(blocks, DAILY_PEAK_BLOCKS);
     expect(peaks.noonPeak).toBeNull();
     expect(peaks.amPeriod).toEqual({ hour: "12 AM – 10 AM", vol: 12 });
+  });
+
+  it("filters peak blocks and legend items by period", () => {
+    const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => ({ key: blockDef.key }));
+    expect(filterPeakBlocksByPeriod(blocks, "ALL").map((b) => b.key)).toEqual(
+      DAILY_PEAK_BLOCKS.map((b) => b.key),
+    );
+    expect(filterPeakBlocksByPeriod(blocks, "AM").map((b) => b.key)).toEqual([
+      "amPeriod",
+      "amPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "NOON").map((b) => b.key)).toEqual([
+      "noonPeriod",
+      "noonPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "PM").map((b) => b.key)).toEqual([
+      "pmPeriod",
+      "pmPeak",
+    ]);
+    expect(filterPeakBlocksByPeriod(blocks, "NOON", "atr")).toEqual([]);
+
+    expect(dailyPeakLegendItemsForPeriod("AM").map(([key]) => key)).toEqual([
+      "amPeriod",
+      "amPeak",
+    ]);
+    expect(dailyPeakLegendItemsForPeriod("ALL")).toHaveLength(6);
+  });
+
+  it("focuses the matching peak block for AM, NOON, and PM filters", () => {
+    expect(focusPeakBlockKeyForPeriod("ALL")).toBeNull();
+    expect(focusPeakBlockKeyForPeriod("AM")).toBe("amPeak");
+    expect(focusPeakBlockKeyForPeriod("NOON")).toBe("noonPeak");
+    expect(focusPeakBlockKeyForPeriod("PM")).toBe("pmPeak");
+    expect(focusPeakBlockKeyForPeriod("NOON", "atr")).toBeNull();
+  });
+
+  it("tags fixed-window peak wins for minute and slot chart helpers", () => {
+    const fixedPeak = {
+      key: "amPeak",
+      kind: "peak",
+      fixedWindow: true,
+      start: 7 * 60,
+      end: 9 * 60,
+      startSlot: 28,
+      endSlot: 36,
+      cols: { TOTAL: {} },
+    };
+    expect(dailyPeakWinsForMinute(7 * 60 + 15, { amPeak: fixedPeak }, 60)).toEqual(["amPeak"]);
+    expect(dailyPeakWinsForSlot(30, [fixedPeak], 4)).toEqual(["amPeak"]);
   });
 });

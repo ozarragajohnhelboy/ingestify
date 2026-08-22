@@ -168,6 +168,7 @@ describe("analyticsFilterActiveCount with interval", () => {
     expect(analyticsFilterActiveCount("all", ALL_WEEKDAYS, null, "15m", 15)).toBe(0);
     expect(analyticsFilterActiveCount("all", ALL_WEEKDAYS, null, "1h", 15)).toBe(1);
     expect(analyticsFilterActiveCount("2024-03-15", ALL_WEEKDAYS, null, "24h", 15)).toBe(2);
+    expect(analyticsFilterActiveCount("all", ALL_WEEKDAYS, null, "15m", 15, true)).toBe(1);
   });
 
   it("counts weekday filters against dates that actually exist", () => {
