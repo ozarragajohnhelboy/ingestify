@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeFlowFiles } from "../../../src/lib/flowCompareCore.js";
+import { mergeFlowFiles, startSlotValues } from "../../../src/lib/flowCompareCore.js";
 import {
   AUTO_PLOT_ARROW_TEMPLATES,
   approachMovementSummary,
@@ -26,7 +26,7 @@ function mockFile(seriesByMv) {
 }
 
 describe("bike flow arrows", () => {
-  it("plots NT/NL/NR when bikes only have northbound volume", () => {
+  it("auto-plots through only by default", () => {
     const file = mockFile({
       NT: 12, NL: 4, NR: 3, NU: 0,
       ST: 0, SL: 0, SR: 0, SU: 0,
@@ -37,11 +37,45 @@ describe("bike flow arrows", () => {
       templates: AUTO_PLOT_ARROW_TEMPLATES,
       approaches: ["north"],
     });
-    const codes = rows.map((r) => r.code).sort();
-    expect(codes).toEqual(["NL", "NR", "NT"]);
+    expect(rows.map((r) => r.code).sort()).toEqual(["NT"]);
+    expect(AUTO_PLOT_ARROW_TEMPLATES).toEqual(["through"]);
   });
 
-  it("plots a U-turn when that bound has NU volume", () => {
+  it("auto-plots through on a tip that shows In/Out even when that bound T is 0", () => {
+    // North tip shows south-out (NT slot) from northbound traffic. Southbound T
+    // is 0, but the north tip still has counts → ST through must still seed.
+    const file = mockFile({
+      NT: 100, NL: 0, NR: 0, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 40, EL: 0, ER: 0, EU: 0,
+      WT: 40, WL: 0, WR: 0, WU: 0,
+    });
+    const slotValues = startSlotValues(file, FROM, TO);
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: AUTO_PLOT_ARROW_TEMPLATES,
+      approaches: ["north", "east", "west"],
+      slotValues,
+    });
+    const codes = rows.map((r) => r.code).sort();
+    expect(codes).toContain("NT");
+    expect(codes).toContain("ST");
+  });
+
+  it("plots L/R/U when bound-reveal templates are requested", () => {
+    const file = mockFile({
+      NT: 12, NL: 4, NR: 3, NU: 5,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    const rows = buildGridMapArrowRows(file, FROM, TO, {
+      templates: ["through", "left", "right", "uturn"],
+      approaches: ["north"],
+    });
+    expect(rows.map((r) => r.code).sort()).toEqual(["NL", "NR", "NT", "NU"]);
+  });
+
+  it("does not auto-plot U-turn with default templates", () => {
     const file = mockFile({
       NT: 12, NL: 4, NR: 3, NU: 5,
       ST: 0, SL: 0, SR: 0, SU: 0,
@@ -52,7 +86,8 @@ describe("bike flow arrows", () => {
       templates: AUTO_PLOT_ARROW_TEMPLATES,
       approaches: ["north"],
     });
-    expect(rows.map((r) => r.code).sort()).toEqual(["NL", "NR", "NT", "NU"]);
+    expect(rows.map((r) => r.code).sort()).toEqual(["NT"]);
+    expect(AUTO_PLOT_ARROW_TEMPLATES).not.toContain("uturn");
   });
 
   it("does not plot arrows when every bike movement is zero", () => {

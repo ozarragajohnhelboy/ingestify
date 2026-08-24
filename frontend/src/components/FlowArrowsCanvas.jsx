@@ -106,6 +106,8 @@ export function FlowArrowsCanvas({
   onPickRow,
   onLayoutChange,
   showValues,
+  /** When set, only this approach's arrows get value chips (bound selection). */
+  valueApproach = null,
   /** Run the flow chevrons on every arrow, not just the selected one. */
   alwaysAnimate = false,
   /** CSS layer scale vs viewport (1 = north-up; √2 when rotated fill). */
@@ -127,9 +129,6 @@ export function FlowArrowsCanvas({
   const glyphSize = baseSize / scale;
   const hitR = Math.max(14, baseSize * 0.52) / scale;
   const labelFont = 11 / scale;
-  const labelW = 44 / scale;
-  const labelH = 18 / scale;
-  const labelRx = 3 / scale;
 
   const pickNearest = (clientX, clientY) => {
     const svg = svgRef.current;
@@ -279,11 +278,50 @@ export function FlowArrowsCanvas({
       {/* Value chips on top — never covered by neighboring arrows. */}
       {showValues
         ? rows.map((row) => {
-            if (!selectedSet.has(row.id)) return null;
+            if (valueApproach && String(row.approach || "").toLowerCase() !== String(valueApproach).toLowerCase()) {
+              return null;
+            }
             const layout = layoutsById[row.id];
             if (!layout) return null;
             const anchors = valueLabelAnchors(row.template, glyphSize);
             const rot = layout.rotation ?? 0;
+            // Bound select: one movement total per arrow (NL/NT/NR/NU = Data Summary).
+            // Slot start/end totals are All Flow macros — not the bound turn counts.
+            if (valueApproach) {
+              // Through → arrow tip (toward hub). U-turn → outer end of loop
+              // (keep inside the 400 SVG so the label stays visible).
+              const mid = row.template === "uturn"
+                ? { x: 0, y: glyphSize * 0.95 }
+                : row.template === "through"
+                  ? { x: anchors.inn.x, y: anchors.inn.y }
+                  : {
+                    x: (anchors.out.x + anchors.inn.x) / 2,
+                    y: (anchors.out.y + anchors.inn.y) / 2,
+                  };
+              return (
+                <g
+                  key={`vals-${row.id}`}
+                  transform={`translate(${layout.x} ${layout.y}) rotate(${rot})`}
+                  style={{ pointerEvents: "none" }}
+                >
+                  <g transform={`translate(${mid.x} ${mid.y}) rotate(${-rot})`}>
+                    <text
+                      textAnchor="middle"
+                      y={labelFont * 0.35}
+                      fill="#0f172a"
+                      fontSize={labelFont}
+                      fontWeight="800"
+                      fontFamily="ui-monospace,monospace"
+                      stroke="#f8fafc"
+                      strokeWidth={2.5 / scale}
+                      paintOrder="stroke"
+                    >
+                      {formatPinSlotValue(row.value)}
+                    </text>
+                  </g>
+                </g>
+              );
+            }
             return (
               <g
                 key={`vals-${row.id}`}
@@ -291,41 +329,31 @@ export function FlowArrowsCanvas({
                 style={{ pointerEvents: "none" }}
               >
                 <g transform={`translate(${anchors.out.x} ${anchors.out.y}) rotate(${-rot})`}>
-                  <rect
-                    x={-labelW / 2}
-                    y={-labelH / 2}
-                    width={labelW}
-                    height={labelH}
-                    rx={labelRx}
-                    fill="rgba(15,23,42,0.92)"
-                  />
                   <text
                     textAnchor="middle"
                     y={labelFont * 0.35}
-                    fill="#fbbf24"
+                    fill="#b45309"
                     fontSize={labelFont}
                     fontWeight="700"
                     fontFamily="ui-monospace,monospace"
+                    stroke="#f8fafc"
+                    strokeWidth={2.5 / scale}
+                    paintOrder="stroke"
                   >
                     {formatPinSlotValue(row.startValue)}
                   </text>
                 </g>
                 <g transform={`translate(${anchors.inn.x} ${anchors.inn.y}) rotate(${-rot})`}>
-                  <rect
-                    x={-labelW / 2}
-                    y={-labelH / 2}
-                    width={labelW}
-                    height={labelH}
-                    rx={labelRx}
-                    fill="rgba(15,23,42,0.92)"
-                  />
                   <text
                     textAnchor="middle"
                     y={labelFont * 0.35}
-                    fill="#93c5fd"
+                    fill="#1d4ed8"
                     fontSize={labelFont}
                     fontWeight="700"
                     fontFamily="ui-monospace,monospace"
+                    stroke="#f8fafc"
+                    strokeWidth={2.5 / scale}
+                    paintOrder="stroke"
                   >
                     {formatPinSlotValue(row.endValue)}
                   </text>
