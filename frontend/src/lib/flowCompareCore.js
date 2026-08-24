@@ -327,6 +327,12 @@ export function slotFlowDirectionLabel(slotKey) {
   return `${dir}-${kind}`;
 }
 
+/** "in" | "out" for an All Flow UI slot (NL/NT/…). */
+export function slotFlowKind(slotKey) {
+  const spec = SLOT_FLOW[String(slotKey || "").trim().toUpperCase()];
+  return spec?.kind || null;
+}
+
 /** Grid slots whose IN/OUT allowlist includes any of the given movements (after L/T/R expand). */
 export function slotsAffectedByMovements(movementKeys) {
   const keys = [...(movementKeys || [])]
@@ -1038,6 +1044,40 @@ function getOutFlow(totals, direction) {
   return sumMovements(totals, OUT_FLOW_MOVEMENTS[direction] || []);
 }
 
+/** Through movements only (*T*) from an In/Out allowlist. */
+function throughMovementsOnly(keys) {
+  return (keys || []).filter((m) => /^[NSEW]\d*T\d*$/i.test(String(m || "").trim()));
+}
+
+function getThroughInFlow(totals, direction) {
+  return sumMovements(totals, throughMovementsOnly(IN_FLOW_MOVEMENTS[direction] || []));
+}
+
+function getThroughOutFlow(totals, direction) {
+  return sumMovements(totals, throughMovementsOnly(OUT_FLOW_MOVEMENTS[direction] || []));
+}
+
+/**
+ * All Flow In/Out totals per named approach (north/south/east/west).
+ * Bound by approach name so road tilt never remaps which numbers belong to north.
+ * @returns {{ north?: { in: string, out: string }, south?: { in: string, out: string }, east?: { in: string, out: string }, west?: { in: string, out: string } }}
+ */
+export function approachInOutValues(file, fromMin, toMin) {
+  if (!file || fromMin == null || toMin == null) return {};
+  const totals = movementTotals(file, fromMin, toMin);
+  /** @type {Record<string, { in: string, out: string }>} */
+  const out = {};
+  for (const dir of ["north", "south", "east", "west"]) {
+    const inn = getInFlow(totals, dir);
+    const outv = getOutFlow(totals, dir);
+    out[dir] = {
+      in: inn === null ? "null" : String(Number.isFinite(inn) ? inn : 0),
+      out: outv === null ? "null" : String(Number.isFinite(outv) ? outv : 0),
+    };
+  }
+  return out;
+}
+
 function flowValueForSlot(totals, slotKey) {
   const spec = SLOT_FLOW[slotKey];
   if (!spec) return 0;
@@ -1046,11 +1086,33 @@ function flowValueForSlot(totals, slotKey) {
     : getOutFlow(totals, spec.dir);
 }
 
+function flowThroughValueForSlot(totals, slotKey) {
+  const spec = SLOT_FLOW[slotKey];
+  if (!spec) return 0;
+  return spec.kind === "in"
+    ? getThroughInFlow(totals, spec.dir)
+    : getThroughOutFlow(totals, spec.dir);
+}
+
 export function startSlotValues(file, fromMin, toMin) {
   const totals = movementTotals(file, fromMin, toMin);
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
     const v = flowValueForSlot(totals, slotKey);
+    values[slotKey] = v === null ? "null" : String(v);
+  }
+  return values;
+}
+
+/**
+ * Same slot positions as startSlotValues, but Through (*T) volume only —
+ * used for Grid View leg-end In/Out chips in the default (no-bound) state.
+ */
+export function startThroughSlotValues(file, fromMin, toMin) {
+  const totals = movementTotals(file, fromMin, toMin);
+  const values = {};
+  for (const slotKey of FLOW_SLOT_ORDER) {
+    const v = flowThroughValueForSlot(totals, slotKey);
     values[slotKey] = v === null ? "null" : String(v);
   }
   return values;
@@ -1636,6 +1698,34 @@ export function comparisonToneClass(tone, d) {
   if (tone === "near") return d ? "bg-amber-800/90 text-amber-100 border-amber-600/60" : "bg-amber-100 text-amber-900 border-amber-300";
   if (tone === "off") return d ? "bg-red-800/90 text-red-100 border-red-600/60" : "bg-red-100 text-red-900 border-red-300";
   return d ? "bg-slate-800 text-slate-200 border-slate-600" : "bg-slate-100 text-slate-800 border-slate-300";
+}
+
+/**
+ * Shared-edge slot pairs for Iterate (All Flow update_2025 / iterate_2025).
+ * Horizontal (A west, B east): EB = ET|WT, WB = EL|WL
+ * Vertical (A north, B south): NB = ST|NT, SB = SL|NL
+ */
+export const H_ITER_SECTIONS = [
+  { title: "EB", slotA: "ET", slotB: "WT" },
+  { title: "WB", slotA: "EL", slotB: "WL" },
+];
+export const V_ITER_SECTIONS = [
+  { title: "NB", slotA: "ST", slotB: "NT" },
+  { title: "SB", slotA: "SL", slotB: "NL" },
+];
+
+/**
+ * Excel iterate_2025 Dif between facing slots (valA @ Loc A, valB @ Loc B):
+ *   NB / WB → valA − valB   (ST−NT, EL−WL)
+ *   SB / EB → valB − valA   (NL−SL, WT−ET)
+ */
+export function iterateSlotDif(title, valA, valB) {
+  if (valA == null || valB == null) return null;
+  const a = Number(valA);
+  const b = Number(valB);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  if (title === "NB" || title === "WB") return a - b;
+  return b - a;
 }
 
 /**

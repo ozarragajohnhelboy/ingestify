@@ -2,7 +2,12 @@
  * Legged intersection schematic shared by the legs canvas and the
  * View Traffic Flow panel, so both draw the same roads under the same arrows.
  */
-import { APPROACH_OPPOSITE } from "../lib/pinDirectionList.js";
+import { APPROACH_OPPOSITE, formatPinSlotValue } from "../lib/pinDirectionList.js";
+import {
+  FLOW_SLOT_ORDER,
+  SLOT_COORDS,
+  slotFlowKind,
+} from "../lib/flowCompareCore.js";
 import { APPROACH_ARM, SVG_SIZE } from "./FlowArrowsCanvas.jsx";
 
 export const LEG_LABEL = { north: "N", south: "S", east: "E", west: "W" };
@@ -94,17 +99,18 @@ export const ALL_LEG_SIDES = ["north", "south", "east", "west"];
 const UNCONFIRMED_LEG_OPACITY = 0.2;
 
 /**
- * Checkbox at the tip of a zero-volume leg: the CSV cannot tell "no such leg"
- * from "no traffic recorded", so the user confirms whether the leg is real.
+ * Checkbox at the tip of a zero-volume leg. Drawn in schematic space (inside spin)
+ * so it stays on the named arm when the roads tilt.
  */
-function LegConfirmCheckbox({ side, angleDeg, checked, onToggle, d }) {
+function LegConfirmCheckbox({ side, checked, onToggle, d }) {
   const base = LEG_TIP[side];
   if (!base) return null;
-  const out = 1 + 12 / Math.hypot(base.x - 200, base.y - 200);
-  const at = rotateAboutCentre(
-    { x: 200 + (base.x - 200) * out, y: 200 + (base.y - 200) * out },
-    angleDeg,
-  );
+  // Past tip labels so checkboxes stay clear of N/S/E/W + In/Out chips.
+  const out = 1 + 40 / Math.hypot(base.x - 200, base.y - 200);
+  const at = {
+    x: 200 + (base.x - 200) * out,
+    y: 200 + (base.y - 200) * out,
+  };
   const s = 20;
   return (
     <g
@@ -144,36 +150,126 @@ function LegConfirmCheckbox({ side, angleDeg, checked, onToggle, d }) {
   );
 }
 
-/** Compass letter at the end of a leg — stays upright while roads tilt. */
+/**
+ * Compass letter at the end of a leg — inside the road spin group so N stays on
+ * the north arm when tilted. Text is counter-rotated to stay screen-upright.
+ * Pushed past All Flow slot cells so N/S/E/W never covers In/Out chips.
+ */
 function LegTipLabel({ side, angleDeg, d }) {
-  const base = LEG_TIP[side];
-  if (!base) return null;
-  const at = rotateAboutCentre(base, angleDeg);
+  const tip = LEG_TIP[side];
+  if (!tip) return null;
+  const dx = tip.x - 200;
+  const dy = tip.y - 200;
+  const len = Math.hypot(dx, dy) || 1;
+  const extra = 52;
+  const at = {
+    x: 200 + (dx / len) * (len + extra),
+    y: 200 + (dy / len) * (len + extra),
+  };
   const w = 30;
   const h = 22;
+  const rot = -(Number(angleDeg) || 0);
   return (
-    <g>
-      <rect
-        x={at.x - w / 2}
-        y={at.y - h / 2}
-        width={w}
-        height={h}
-        rx={6}
-        fill={d ? "#0b1730" : "#ffffff"}
-        stroke={d ? "#64748b" : "#334155"}
-        strokeWidth="1.75"
-      />
-      <text
-        x={at.x}
-        y={at.y + 5}
-        textAnchor="middle"
-        fill={d ? "#e2e8f0" : "#0f172a"}
-        fontSize="13"
-        fontWeight="800"
-        fontFamily="system-ui,sans-serif"
-      >
-        {LEG_LABEL[side]}
-      </text>
+    <g transform={`translate(${at.x} ${at.y})`}>
+      <g transform={`rotate(${rot})`}>
+        <rect
+          x={-w / 2}
+          y={-h / 2}
+          width={w}
+          height={h}
+          rx={6}
+          fill={d ? "#0b1730" : "#ffffff"}
+          stroke={d ? "#64748b" : "#334155"}
+          strokeWidth="1.75"
+        />
+        <text
+          x={0}
+          y={5}
+          textAnchor="middle"
+          fill={d ? "#e2e8f0" : "#0f172a"}
+          fontSize="13"
+          fontWeight="800"
+          fontFamily="system-ui,sans-serif"
+        >
+          {LEG_LABEL[side]}
+        </text>
+      </g>
+    </g>
+  );
+}
+
+/**
+ * One All Flow slot cell (NL/NT/…): number on top, in/out under it.
+ * Placed via SLOT_COORDS so opposing legs face each other like Excel All Flow.
+ * Drawn inside the spin group; text counter-rotated so it stays upright.
+ * Pushed further toward tip than Excel coords so bound arrow values stay clear.
+ */
+function AllFlowSlotCell({ slotKey, value, angleDeg, d }) {
+  // Match N/S tip inset for W/E (SLOT_COORDS puts W/E closer to the hub).
+  const SCHEMATIC_SLOT = {
+    NL: { x: 0.34, y: 0.06 },
+    NT: { x: 0.66, y: 0.06 },
+    SL: { x: 0.34, y: 0.94 },
+    ST: { x: 0.66, y: 0.94 },
+    WL: { x: 0.06, y: 0.34 },
+    WT: { x: 0.06, y: 0.66 },
+    EL: { x: 0.94, y: 0.34 },
+    ET: { x: 0.94, y: 0.66 },
+  };
+  const c = SCHEMATIC_SLOT[slotKey] || SLOT_COORDS[slotKey];
+  if (!c) return null;
+  const kind = slotFlowKind(slotKey);
+  if (!kind) return null;
+  const x = c.x * SVG_SIZE;
+  const y = c.y * SVG_SIZE;
+  const w = 48;
+  const h = 38;
+  const rot = -(Number(angleDeg) || 0);
+  const num = formatPinSlotValue(value);
+  const isIn = kind === "in";
+  // Corner tick pointing outward (same idea as Excel All Flow green triangles).
+  const tick = (() => {
+    const t = 7;
+    if (slotKey === "NL" || slotKey === "NT") return `M ${-w / 2} ${-h / 2} L ${-w / 2 + t} ${-h / 2} L ${-w / 2} ${-h / 2 + t} Z`;
+    if (slotKey === "SL" || slotKey === "ST") return `M ${-w / 2} ${h / 2} L ${-w / 2 + t} ${h / 2} L ${-w / 2} ${h / 2 - t} Z`;
+    if (slotKey === "WL" || slotKey === "WT") return `M ${-w / 2} ${-h / 2} L ${-w / 2 + t} ${-h / 2} L ${-w / 2} ${-h / 2 + t} Z`;
+    return `M ${w / 2} ${-h / 2} L ${w / 2 - t} ${-h / 2} L ${w / 2} ${-h / 2 + t} Z`;
+  })();
+  return (
+    <g transform={`translate(${x} ${y})`} style={{ pointerEvents: "none" }}>
+      <g transform={`rotate(${rot})`}>
+        <rect
+          x={-w / 2}
+          y={-h / 2}
+          width={w}
+          height={h}
+          rx={4}
+          fill={d ? "#0b1730" : "#ffffff"}
+          stroke={d ? "#64748b" : "#94a3b8"}
+          strokeWidth="1.25"
+        />
+        <path d={tick} fill="#15803d" />
+        <text
+          textAnchor="middle"
+          y={-2}
+          fill={d ? "#e2e8f0" : "#0f172a"}
+          fontSize="12"
+          fontWeight="800"
+          fontFamily="ui-monospace,monospace"
+        >
+          {num}
+        </text>
+        <text
+          textAnchor="middle"
+          y={14}
+          fill={isIn ? "#1d4ed8" : "#b45309"}
+          fontSize="9"
+          fontWeight="700"
+          fontFamily="system-ui,sans-serif"
+        >
+          {kind}
+        </text>
+      </g>
     </g>
   );
 }
@@ -183,6 +279,8 @@ function LegTipLabel({ side, angleDeg, d }) {
  * @param {number} angleDeg — per-pin road tilt (manual), not shared corridor
  * @param {string[]} confirmedSides — zero-volume legs the user marked as real
  * @param {Function} onToggleSide — (side, next) => void; enables the leg checkboxes
+ * @param {Record<string, string>} [slotValues] — All Flow startSlotValues (NL/NT/…)
+ * @param {"full"|"roads"|"slots"} [layer] — "roads" under arrows, "slots" above arrows
  */
 export function IntersectionSchematic({
   locCode,
@@ -191,9 +289,13 @@ export function IntersectionSchematic({
   angleDeg,
   confirmedSides = [],
   onToggleSide = null,
+  slotValues = null,
+  layer = "full",
   d,
 }) {
   const spin = `rotate(${angleDeg || 0} 200 200)`;
+  const drawRoads = layer === "full" || layer === "roads";
+  const drawSlots = layer === "full" || layer === "slots";
 
   // Draw all four legs. A leg with no volume in the CSV is shaded until the
   // user confirms it exists, so a 3-leg reading is a choice and not a guess.
@@ -204,131 +306,154 @@ export function IntersectionSchematic({
   const legOpacity = (side) => (
     withVolume.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
   );
+  const showSlots = drawSlots && slotValues && typeof slotValues === "object";
 
   return (
     <svg
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-      className="pointer-events-none absolute inset-0 h-full w-full"
-      aria-hidden={!onToggleSide}
+      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+      aria-hidden={!onToggleSide || layer === "slots"}
     >
       <g transform={spin}>
-        {ALL_LEG_SIDES.map((side) => (
-          <g key={`arm-${side}`} opacity={legOpacity(side)}>
-            <LaneArm approach={side} />
-          </g>
-        ))}
+        {drawRoads ? (
+          <>
+            {ALL_LEG_SIDES.map((side) => (
+              <g key={`arm-${side}`} opacity={legOpacity(side)}>
+                <LaneArm approach={side} />
+              </g>
+            ))}
 
-        {(extraLegs || []).map((leg) => {
-          const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
-          const tip = LEG_TIP[side];
-          if (!tip) return null;
-          const fill = ROAD.asphalt;
-          const off = 46;
-          if (side === "north" || side === "south") {
-            return (
-              <rect
-                key={`extra-${leg.id}`}
-                x={200 - off - 7}
-                y={Math.min(200, tip.y)}
-                width={14}
-                height={Math.abs(tip.y - 200)}
-                fill={fill}
-                opacity="0.6"
-              />
-            );
-          }
-          return (
+            {(extraLegs || []).map((leg) => {
+              const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
+              const tip = LEG_TIP[side];
+              if (!tip) return null;
+              const fill = ROAD.asphalt;
+              const off = 46;
+              if (side === "north" || side === "south") {
+                return (
+                  <rect
+                    key={`extra-${leg.id}`}
+                    x={200 - off - 7}
+                    y={Math.min(200, tip.y)}
+                    width={14}
+                    height={Math.abs(tip.y - 200)}
+                    fill={fill}
+                    opacity="0.6"
+                  />
+                );
+              }
+              return (
+                <rect
+                  key={`extra-${leg.id}`}
+                  x={Math.min(200, tip.x)}
+                  y={200 - off - 7}
+                  width={Math.abs(tip.x - 200)}
+                  height={14}
+                  fill={fill}
+                  opacity="0.6"
+                />
+              );
+            })}
+
             <rect
-              key={`extra-${leg.id}`}
-              x={Math.min(200, tip.x)}
-              y={200 - off - 7}
-              width={Math.abs(tip.x - 200)}
-              height={14}
-              fill={fill}
-              opacity="0.6"
+              x="160"
+              y="160"
+              width="80"
+              height="80"
+              rx="18"
+              fill={ROAD.asphalt}
+              stroke={ROAD.edge}
+              strokeWidth="2.25"
             />
-          );
-        })}
 
-        <rect
-          x="160"
-          y="160"
-          width="80"
-          height="80"
-          rx="18"
-          fill={ROAD.asphalt}
-          stroke={ROAD.edge}
-          strokeWidth="2.25"
-        />
+            {/* N/S/E/W ride the same spin as the roads. */}
+            {ALL_LEG_SIDES.map((side) => (
+              <g key={`tip-${side}`} opacity={legOpacity(side)}>
+                <LegTipLabel side={side} angleDeg={angleDeg} d={d} />
+              </g>
+            ))}
+
+            {onToggleSide
+              ? zeroSides.map((side) => (
+                <LegConfirmCheckbox
+                  key={`confirm-${side}`}
+                  side={side}
+                  checked={confirmed.has(side)}
+                  onToggle={onToggleSide}
+                  d={d}
+                />
+              ))
+              : null}
+          </>
+        ) : null}
+
+        {/* Slot cells can render above FlowArrowsCanvas so counts stay readable. */}
+        {showSlots
+          ? FLOW_SLOT_ORDER.map((slotKey) => (
+            <AllFlowSlotCell
+              key={`slot-${slotKey}`}
+              slotKey={slotKey}
+              value={slotValues?.[slotKey]}
+              angleDeg={angleDeg}
+              d={d}
+            />
+          ))
+          : null}
       </g>
 
-      <text
-        x="200"
-        y="197"
-        textAnchor="middle"
-        fill="#1e293b"
-        fontSize="20"
-        fontWeight="800"
-        fontFamily="ui-monospace,monospace"
-      >
-        {locCode || "—"}
-      </text>
-      <text
-        x="200"
-        y="217"
-        textAnchor="middle"
-        fill="#475569"
-        fontSize="10"
-        fontWeight="700"
-        fontFamily="system-ui,sans-serif"
-      >
-        {legCount}-leg
-      </text>
-
-      {legCount === 0 ? (
-        <g>
-          <rect
-            x="118"
-            y="250"
-            width="164"
-            height="22"
-            rx="11"
-            fill={d ? "#7c2d12" : "#fef3c7"}
-            stroke={d ? "#f59e0b" : "#d97706"}
-            strokeWidth="1.5"
-          />
+      {drawRoads ? (
+        <>
+          {/* Loc id stays screen-upright at the hub. */}
           <text
             x="200"
-            y="265"
+            y="197"
             textAnchor="middle"
-            fill={d ? "#fed7aa" : "#92400e"}
-            fontSize="10"
+            fill="#1e293b"
+            fontSize="20"
             fontWeight="800"
+            fontFamily="ui-monospace,monospace"
+          >
+            {locCode || "—"}
+          </text>
+          <text
+            x="200"
+            y="217"
+            textAnchor="middle"
+            fill="#475569"
+            fontSize="10"
+            fontWeight="700"
             fontFamily="system-ui,sans-serif"
           >
-            0 count in all bounds
+            {legCount}-leg
           </text>
-        </g>
+
+          {legCount === 0 ? (
+            <g>
+              <rect
+                x="118"
+                y="250"
+                width="164"
+                height="22"
+                rx="11"
+                fill={d ? "#7c2d12" : "#fef3c7"}
+                stroke={d ? "#f59e0b" : "#d97706"}
+                strokeWidth="1.5"
+              />
+              <text
+                x="200"
+                y="265"
+                textAnchor="middle"
+                fill={d ? "#fed7aa" : "#92400e"}
+                fontSize="10"
+                fontWeight="800"
+                fontFamily="system-ui,sans-serif"
+              >
+                0 count in all bounds
+              </text>
+            </g>
+          ) : null}
+        </>
       ) : null}
-
-      {ALL_LEG_SIDES.map((side) => (
-        <g key={`tip-${side}`} opacity={legOpacity(side)}>
-          <LegTipLabel side={side} angleDeg={angleDeg} d={d} />
-        </g>
-      ))}
-
-      {onToggleSide
-        ? zeroSides.map((side) => (
-          <LegConfirmCheckbox
-            key={`confirm-${side}`}
-            side={side}
-            angleDeg={angleDeg}
-            checked={confirmed.has(side)}
-            onToggle={onToggleSide}
-            d={d}
-          />
-        ))
-        : null}
     </svg>
   );
 }

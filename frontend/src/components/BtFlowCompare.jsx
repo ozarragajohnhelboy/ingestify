@@ -1,22 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
-import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
+import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
   activePeriodsForRange,
-  bearingDeg,
   collectFlowCompareTypes,
   detectFlowType,
   expandFlowMovementAllowlist,
   FLOW_COMPARE_PERIOD_OPTIONS,
   isAutoFlowPinLabel,
   isFlowCompareSkipType,
+  H_ITER_SECTIONS,
   intervalMinutes,
-  iterateAdjDif,
   iterateLocHeader,
+  iterateSlotDif,
   locationLabel,
+  V_ITER_SECTIONS,
   mergeFlowFiles,
   minutesToHHMM,
   newMapPinId,
@@ -317,25 +318,6 @@ function emptyCells(slots) {
 }
 
 /* ─── Iterate helpers ───────────────────────────────────────────────── */
-/**
- * Shared-edge slot pairs: L-column vs T-column. Titles follow travel
- * direction on the link (same swap as NB/SB — through is the named bound).
- * Horizontal (A west, B east):
- *   EB = ET(A) vs WT(B)
- *   WB = EL(A) vs WL(B)
- * Vertical (A north, B south):
- *   NB = ST(A) vs NT(B)
- *   SB = SL(A) vs NL(B)
- */
-const H_ITER_SECTIONS = [
-  { title: "EB", slotA: "ET", slotB: "WT" },
-  { title: "WB", slotA: "EL", slotB: "WL" },
-];
-const V_ITER_SECTIONS = [
-  { title: "NB", slotA: "ST", slotB: "NT" },
-  { title: "SB", slotA: "SL", slotB: "NL" },
-];
-
 function buildIntervalMap(file) {
   const map = {};
   (file?.intervals || []).forEach((iv, i) => {
@@ -357,51 +339,6 @@ function intervalSlotValues(file, idx) {
     vals[sk] = flowValueForSlot(counts, sk);
   }
   return vals;
-}
-
-function computePairIterateRows(fileA, fileB, fromMin, toMin, slotA, slotB, editedA, editedB) {
-  const mapA = buildIntervalMap(fileA);
-  const mapB = buildIntervalMap(fileB);
-  let rows = Object.keys(mapA)
-    .map(Number)
-    .filter((m) => m >= fromMin && m <= toMin && m in mapB)
-    .sort((a, b) => a - b)
-    .map((m) => ({
-      label: mapA[m].label,
-      aVals: intervalSlotValues(fileA, mapA[m].idx),
-      bVals: intervalSlotValues(fileB, mapB[m].idx),
-    }));
-
-  if (editedA != null) rows = scaleSlotInRows(rows, slotA, "a", editedA);
-  if (editedB != null) rows = scaleSlotInRows(rows, slotB, "b", editedB);
-  return rows;
-}
-
-/** Scale per-interval values so they sum to the edited grid box total. */
-function scaleSlotInRows(rows, slot, side, target) {
-  if (!rows.length) return rows;
-  const valsKey = side === "a" ? "aVals" : "bVals";
-  const next = rows.map((r) => ({
-    label: r.label,
-    aVals: { ...r.aVals },
-    bVals: { ...r.bVals },
-  }));
-  const sum = next.reduce((s, r) => s + (r[valsKey][slot] ?? 0), 0);
-  if (sum === 0) {
-    next[next.length - 1][valsKey][slot] = target;
-    return next;
-  }
-  let running = 0;
-  next.forEach((r, i) => {
-    if (i === next.length - 1) {
-      r[valsKey][slot] = target - running;
-    } else {
-      const v = Math.round((r[valsKey][slot] ?? 0) * target / sum);
-      r[valsKey][slot] = v;
-      running += v;
-    }
-  });
-  return next;
 }
 
 function parseCountOrNull(raw) {
@@ -429,74 +366,67 @@ function slotVisible(slots, key) {
   return slots.includes(key);
 }
 
-/* ─── Iterate table components ──────────────────────────────────────── */
-function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, locCodeB, theme, d }) {
-  const [adj, setAdj] = useState({});
-  if (!rows.length) return null;
+/* ─── Iterate table: Time | Dif | Loc1 | Loc2 [| Dif | Loc2 | Loc3 …] ─── */
+function IterateChainSection({ title, segments, rows, theme, d, compact = false }) {
+  if (!rows?.length || !segments?.length) return null;
 
-  const headA = iterateLocHeader(locCodeA, labelA);
-  const headB = iterateLocHeader(locCodeB, labelB);
+  const pad = compact ? "px-2 py-1" : "px-4 py-2";
+  const thPad = compact ? "px-2 py-1" : "px-4 py-2.5";
+  const textSz = compact ? "text-[10px]" : "text-sm";
+  const thSz = compact ? "text-[10px]" : "text-xs";
 
-  const thCls = `border px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide ${
+  const thCls = `border ${thPad} text-right ${thSz} font-semibold uppercase tracking-wide ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"
   }`;
   const thLeft = `${thCls} text-left whitespace-nowrap`;
-  const thLoc = `${thCls} min-w-[5.5rem] whitespace-nowrap`;
-  const tdCls = `border px-4 py-2 text-right font-mono text-sm tabular-nums ${
+  const thLoc = `${thCls} min-w-[4.5rem] whitespace-nowrap max-w-[6rem] truncate`;
+  const tdCls = `border ${pad} text-right font-mono ${textSz} tabular-nums ${
     d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-800"
   }`;
-  const tdTime = `border px-4 py-2 font-mono text-sm whitespace-nowrap ${
+  const tdTime = `border ${pad} font-mono ${textSz} whitespace-nowrap ${
     d ? "border-[#1e3052] text-slate-400" : "border-slate-200 text-slate-600"
   }`;
-  const tdTotal = `border px-4 py-2.5 text-right font-mono text-sm font-bold tabular-nums ${
+  const tdTotal = `border ${thPad} text-right font-mono ${textSz} font-bold tabular-nums ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-blue-300" : "border-slate-200 bg-blue-50 text-blue-800"
   }`;
-  const inputCls = `w-14 rounded border bg-transparent px-1 py-0.5 text-right font-mono text-sm tabular-nums outline-none ${
-    d ? "border-[#1e3052] text-slate-100 focus:border-blue-500" : "border-slate-300 text-slate-800 focus:border-blue-500"
-  }`;
 
-  const setLoc = (rowKey, side, raw) => {
-    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: sanitizeSignedDigitsInput(raw) }));
-  };
-  const locVal = (rowKey, side) => {
-    const raw = adj[`${rowKey}:${side}`];
-    if (raw === "" || raw == null) return 0;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : 0;
-  };
+  const tone = (v) => (v == null
+    ? (d ? "text-slate-500" : "text-slate-400")
+    : v === 0
+      ? (d ? "text-slate-500" : "text-slate-400")
+      : v > 0 ? "text-emerald-500" : "text-red-400");
+  const fmt = (v) => (v == null ? "—" : v);
 
-  let totalDif = 0;
-  let totalAdj = 0;
+  const totals = segments.map(() => 0);
+  for (const r of rows) {
+    r.segments.forEach((seg, i) => {
+      if (seg.dif != null) totals[i] += seg.dif;
+    });
+  }
 
   return (
-    <div className="overflow-x-auto rounded-lg shadow-sm">
-      <table className={`w-full min-w-[32rem] border-collapse text-sm ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
-        <thead>
-          <tr>
-            <th className={thLeft}>Time</th>
-            <th className={`${thCls} whitespace-nowrap`}>{title} Dif</th>
-            <th className={`${thCls} whitespace-nowrap`}>Adj Dif</th>
-            <th className={thLoc}>{headA}</th>
-            <th className={thLoc}>{headB}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const a = r.aVals[slotA];
-            const b = r.bVals[slotB];
-            const dif = a == null || b == null ? null : b - a;
-            const adjA = locVal(r.label, "a");
-            const adjB = locVal(r.label, "b");
-            const adjDif = dif == null ? null : iterateAdjDif(title, dif, adjA, adjB);
-            if (dif != null) totalDif += dif;
-            if (adjDif != null) totalAdj += adjDif;
-            const toneCls = (v) => (v == null
-              ? (d ? "text-slate-500" : "text-slate-400")
-              : v === 0
-                ? (d ? "text-slate-500" : "text-slate-400")
-                : v > 0 ? "text-emerald-500" : "text-red-400");
-            const fmt = (v) => (v == null ? "null" : v);
-            return (
+    <div>
+      {!compact ? (
+        <p className={`mb-2.5 text-xs font-bold uppercase tracking-wider ${theme.textSub}`}>{title}</p>
+      ) : (
+        <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>{title}</p>
+      )}
+      <div className="overflow-x-auto rounded-lg shadow-sm">
+        <table className={`w-full min-w-[18rem] border-collapse ${textSz} ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+          <thead>
+            <tr>
+              <th className={thLeft}>Time</th>
+              {segments.map((seg, i) => (
+                <Fragment key={`h-${i}`}>
+                  <th className={`${thCls} whitespace-nowrap`}>Dif</th>
+                  <th className={thLoc} title={seg.headA}>{seg.headA}</th>
+                  <th className={thLoc} title={seg.headB}>{seg.headB}</th>
+                </Fragment>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
               <tr
                 key={r.label}
                 className={`transition-colors ${
@@ -504,57 +434,43 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, l
                 }`}
               >
                 <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
-                <td className={`${tdCls} ${toneCls(dif)}`}>{fmt(dif)}</td>
-                <td className={`${tdCls} ${toneCls(adjDif)}`}>{fmt(adjDif)}</td>
-                <td className={tdCls}>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className={inputCls}
-                    value={adj[`${r.label}:a`] ?? "0"}
-                    onChange={(e) => setLoc(r.label, "a", e.target.value)}
-                    aria-label={`${headA} adjust ${r.label}`}
-                    title="Manual adjust (macro Loc column) — starts at 0"
-                  />
-                </td>
-                <td className={tdCls}>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className={inputCls}
-                    value={adj[`${r.label}:b`] ?? "0"}
-                    onChange={(e) => setLoc(r.label, "b", e.target.value)}
-                    aria-label={`${headB} adjust ${r.label}`}
-                    title="Manual adjust (macro Loc column) — starts at 0"
-                  />
-                </td>
+                {r.segments.map((seg, i) => (
+                  <Fragment key={`c-${i}`}>
+                    <td className={`${tdCls} ${tone(seg.dif)}`}>{fmt(seg.dif)}</td>
+                    <td className={tdCls}>{fmt(seg.valA)}</td>
+                    <td className={tdCls}>{fmt(seg.valB)}</td>
+                  </Fragment>
+                ))}
               </tr>
-            );
-          })}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td className={`${tdTotal} text-left`}></td>
-            <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
-            <td className={`${tdTotal} ${totalAdj === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalAdj > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalAdj}</td>
-            <td className={tdTotal} />
-            <td className={tdTotal} />
-          </tr>
-        </tfoot>
-      </table>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td className={`${tdTotal} text-left`}>Total</td>
+              {totals.map((t, i) => (
+                <Fragment key={`t-${i}`}>
+                  <td className={`${tdTotal} ${tone(t)}`}>{t}</td>
+                  <td className={tdTotal} />
+                  <td className={tdTotal} />
+                </Fragment>
+              ))}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </div>
   );
 }
 
-function IterateView({ iteratePairs, hasSelection, theme, d }) {
+function IterateView({ iterateChains, hasSelection, theme, d }) {
   if (!hasSelection) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        Check two or more locations, then open Iterate.
+        Turn on Iterate Mode, then click two or more locations to compare.
       </p>
     );
   }
-  if (!iteratePairs.length) {
+  if (!iterateChains.length) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
         No iterate pairs yet. Check pins that have matching flow data for the selected types.
@@ -563,40 +479,34 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
   }
   return (
     <div className="space-y-8">
-      {iteratePairs.map((pair, i) => (
+      {iterateChains.map((chain) => (
         <div
-          key={i}
+          key={chain.key}
           className={`overflow-hidden rounded-xl border shadow-sm transition-shadow hover:shadow-md ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
         >
           <div className={`flex flex-wrap items-center gap-2 border-b px-5 py-3.5 ${d ? "border-[#1e3052] bg-[#0d1a2e]/60" : "border-slate-100 bg-slate-50/70"}`}>
-            <span className={`text-sm font-bold ${theme.text}`}>{pair.labelA}</span>
-            <span className={`text-sm ${d ? "text-slate-500" : "text-slate-400"}`}>↔</span>
-            <span className={`text-sm font-bold ${theme.text}`}>{pair.labelB}</span>
+            {chain.pinLabels.map((lab, i) => (
+              <Fragment key={`${chain.key}-lab-${i}`}>
+                {i > 0 ? <span className={`text-sm ${d ? "text-slate-500" : "text-slate-400"}`}>↔</span> : null}
+                <span className={`text-sm font-bold ${theme.text}`}>{lab}</span>
+              </Fragment>
+            ))}
             <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${
               d ? "bg-[#1e3052] text-slate-300" : "bg-slate-100 text-slate-600"
             }`}>
-              {pair.sections.map((s) => s.title).join(" · ")}
+              {chain.sections.map((s) => s.title).join(" · ")}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-6 p-5 xl:grid-cols-2">
-            {pair.sections.map((sec) => (
-              <div key={sec.title}>
-                <p className={`mb-2.5 text-xs font-bold uppercase tracking-wider ${theme.textSub}`}>
-                  {sec.title} — {pair.labelA} vs {pair.labelB}
-                </p>
-                <IterateSection
-                  title={sec.title}
-                  slotA={sec.slotA}
-                  slotB={sec.slotB}
-                  rows={sec.rows}
-                  labelA={pair.labelA}
-                  labelB={pair.labelB}
-                  locCodeA={pair.locCodeA}
-                  locCodeB={pair.locCodeB}
-                  theme={theme}
-                  d={d}
-                />
-              </div>
+            {chain.sections.map((sec) => (
+              <IterateChainSection
+                key={sec.title}
+                title={sec.title}
+                segments={sec.segments}
+                rows={sec.rows}
+                theme={theme}
+                d={d}
+              />
             ))}
           </div>
         </div>
@@ -708,6 +618,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
   const [viewMode, setViewMode] = useState("map");
+  /** When on, pin/leg clicks toggle Iterate selection instead of opening details. */
+  const [iterateMode, setIterateMode] = useState(false);
+  /** Selection restored when Iterate Mode is turned back on. */
+  const iterateSelectionStashRef = useRef([]);
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
@@ -760,6 +674,21 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       if (on) return prev.includes(key) ? prev : [...prev, key];
       return prev.filter((k) => k !== key);
     });
+  }, []);
+
+  /** Off → stash + clear selection. On → restore previous selection. */
+  const handleIterateModeChange = useCallback((on) => {
+    if (on) {
+      setIterateMode(true);
+      const stash = iterateSelectionStashRef.current;
+      if (stash.length) setSelectedKeys(stash);
+      return;
+    }
+    setSelectedKeys((prev) => {
+      iterateSelectionStashRef.current = [...prev];
+      return [];
+    });
+    setIterateMode(false);
   }, []);
 
   const clearPinFlowData = useCallback((pinId) => {
@@ -940,6 +869,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setGridHeadingOffsetByPinId({});
     setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
+    setIterateMode(false);
+    iterateSelectionStashRef.current = [];
     setHydratedFromDb(false);
     setLayoutReady(!projectId);
     setSaveStatus("");
@@ -1211,22 +1142,6 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     reloadCellValues(fromMin, toMin);
   }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
 
-  const buildSectionRows = useCallback((fileA, fileB, keyA, keyB, sectionDefs) => {
-    return sectionDefs.map((sec) => ({
-      ...sec,
-      rows: computePairIterateRows(
-        fileA,
-        fileB,
-        fromMin,
-        toMin,
-        sec.slotA,
-        sec.slotB,
-        parseCountOrNull(cells[keyA]?.[sec.slotA]),
-        parseCountOrNull(cells[keyB]?.[sec.slotB]),
-      ),
-    }));
-  }, [fromMin, toMin, cells]);
-
   const clearPinsOnly = () => {
     if (mapPins.length) {
       pushUndo({
@@ -1254,6 +1169,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
     setSelectedKeys([]);
+    setIterateMode(false);
+    iterateSelectionStashRef.current = [];
     syncReleasedPinCodes([]);
   };
 
@@ -1343,6 +1260,88 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
     return map;
   }, [mapPins, pinFileMap, labels, pinNameEdits]);
+
+  const buildChainSections = useCallback((orderedPins, sectionDefs) => {
+    const files = orderedPins.map((p) => pinFileMap[p.id]);
+    const maps = files.map(buildIntervalMap);
+    const minutes = Object.keys(maps[0] || {})
+      .map(Number)
+      .filter((m) => m >= fromMin && m <= toMin && maps.every((map) => m in map))
+      .sort((a, b) => a - b);
+
+    return sectionDefs.map((sec) => {
+      const segments = [];
+      for (let i = 0; i < orderedPins.length - 1; i++) {
+        const pinA = orderedPins[i];
+        const pinB = orderedPins[i + 1];
+        const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
+        const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
+        segments.push({
+          headA: iterateLocHeader(locCodeA, pinDisplayNames[pinA.id] || pinMatchName(pinA.id)),
+          headB: iterateLocHeader(locCodeB, pinDisplayNames[pinB.id] || pinMatchName(pinB.id)),
+          slotA: sec.slotA,
+          slotB: sec.slotB,
+          fileIdxA: i,
+          fileIdxB: i + 1,
+        });
+      }
+      const rows = minutes.map((m) => {
+        const slotVals = files.map((f, fi) => intervalSlotValues(f, maps[fi][m].idx));
+        return {
+          label: maps[0][m].label,
+          segments: segments.map((seg) => {
+            const valA = slotVals[seg.fileIdxA][seg.slotA];
+            const valB = slotVals[seg.fileIdxB][seg.slotB];
+            return {
+              valA,
+              valB,
+              dif: iterateSlotDif(sec.title, valA, valB),
+            };
+          }),
+        };
+      });
+      return {
+        title: sec.title,
+        segments: segments.map(({ headA, headB }) => ({ headA, headB })),
+        rows,
+      };
+    });
+  }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames]);
+
+  const iterateChains = useMemo(() => {
+    if (fromMin == null || toMin == null || selectedSet.size < 2) return [];
+
+    const selectedPins = mapPins.filter(
+      (pin) => selectedSet.has(pin.id) && pinFileMap[pin.id],
+    );
+    if (selectedPins.length < 2) return [];
+
+    let latMin = Infinity;
+    let latMax = -Infinity;
+    let lngMin = Infinity;
+    let lngMax = -Infinity;
+    for (const p of selectedPins) {
+      latMin = Math.min(latMin, p.lat);
+      latMax = Math.max(latMax, p.lat);
+      lngMin = Math.min(lngMin, p.lng);
+      lngMax = Math.max(lngMax, p.lng);
+    }
+    const horizontal = (lngMax - lngMin) >= (latMax - latMin);
+
+    const ordered = [...selectedPins].sort((a, b) => (
+      horizontal ? (a.lng - b.lng) : (b.lat - a.lat)
+    ));
+    const sectionDefs = horizontal ? H_ITER_SECTIONS : V_ITER_SECTIONS;
+    const sections = buildChainSections(ordered, sectionDefs);
+    if (!sections.some((s) => s.rows.length)) return [];
+
+    return [{
+      key: ordered.map((p) => p.id).join("|"),
+      horizontal,
+      pinLabels: ordered.map((p) => pinDisplayNames[p.id] || pinMatchName(p.id) || p.id),
+      sections,
+    }];
+  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, selectedSet]);
 
   // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
   useEffect(() => {
@@ -1474,62 +1473,6 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
   }, []);
 
-  const iteratePairs = useMemo(() => {
-    if (fromMin == null || toMin == null || selectedSet.size < 2) return [];
-
-    const selectedPins = mapPins.filter(
-      (pin) => selectedSet.has(pin.id) && pinFileMap[pin.id],
-    );
-    if (selectedPins.length < 2) return [];
-
-    const pairs = [];
-    const seen = new Set();
-
-    // Every checked pair is compared — adjacency is preferred for axis, but not required.
-    for (let i = 0; i < selectedPins.length; i++) {
-      for (let j = i + 1; j < selectedPins.length; j++) {
-        const a = selectedPins[i];
-        const b = selectedPins[j];
-        const pairKey = [a.id, b.id].sort().join("|");
-        if (seen.has(pairKey)) continue;
-        seen.add(pairKey);
-
-        const br = bearingDeg(a, b);
-        const eastish = br >= 45 && br < 135;
-        const westish = br >= 225 && br < 315;
-        const southish = br >= 135 && br < 225;
-        const horizontal = eastish || westish
-          || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
-
-        let pinA;
-        let pinB;
-        let sections;
-        if (horizontal) {
-          pinA = a.lng <= b.lng ? a : b;
-          pinB = a.lng <= b.lng ? b : a;
-          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, H_ITER_SECTIONS);
-        } else {
-          pinA = a.lat >= b.lat ? a : b;
-          pinB = a.lat >= b.lat ? b : a;
-          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, V_ITER_SECTIONS);
-        }
-
-        const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
-        const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
-        pairs.push({
-          labelA: pinDisplayNames[pinA.id] || pinMatchName(pinA.id) || pinA.id,
-          labelB: pinDisplayNames[pinB.id] || pinMatchName(pinB.id) || pinB.id,
-          locCodeA,
-          locCodeB,
-          adjPairKey: iteratePairAdjKey(locCodeA, locCodeB),
-          sections,
-        });
-      }
-    }
-
-    return pairs;
-  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, labels, fromMin, toMin, buildSectionRows, selectedSet]);
-
   if (!open) return null;
 
   const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
@@ -1657,6 +1600,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               toolsApiRef={gridMapToolsRef}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
+              iterateMode={iterateMode}
+              onIterateModeChange={handleIterateModeChange}
             />
           </div>
         </div>
@@ -1718,11 +1663,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             setNodeKeys={setNodeKeys}
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
+            iterateMode={iterateMode}
             onAddPin={handleAddPin}
             onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
-            iteratePairs={iteratePairs}
+            iteratePairs={iterateChains}
             iterateAdjByPairKey={iterateAdjByPairKey}
             onIterateLocChange={handleIterateLocChange}
             onRequestClear={() => setShowClearConfirm(true)}

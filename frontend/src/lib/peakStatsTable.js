@@ -104,6 +104,19 @@ const SYNCHRO_TO_BASE_TMC = {
 
 const EXTRA_LEG_TMC_PATTERN = /^([NSEW]\d*)([LTRU])(\d*)$/;
 
+/** First letter of movement code → cardinal direction group (e.g. ENB → EB). */
+const CARDINAL_FIRST_LETTER_TO_GROUP = {
+  N: "NB",
+  S: "SB",
+  E: "EB",
+  W: "WB",
+};
+
+function directionGroupIdFromFirstLetter(code) {
+  const letter = String(code || "").trim().toUpperCase()[0];
+  return CARDINAL_FIRST_LETTER_TO_GROUP[letter] ?? null;
+}
+
 function baseTmcForMovement(code) {
   if (KNOWN_MOVEMENT_CODES.has(code)) return code;
   const synchroBase = SYNCHRO_TO_BASE_TMC[code];
@@ -115,9 +128,11 @@ function baseTmcForMovement(code) {
 
 function directionGroupIdForMovement(code) {
   const base = baseTmcForMovement(code);
-  if (!base) return null;
-  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
-  return group?.id ?? null;
+  if (base) {
+    const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+    if (group) return group.id;
+  }
+  return directionGroupIdFromFirstLetter(code);
 }
 
 function movementSubLabel(code) {
@@ -215,13 +230,23 @@ function buildPeakHoursColumnGroups(groups) {
  */
 export function groupMovementsNsew(movements) {
   const available = new Set(movements || []);
+  const assigned = new Set();
   const groups = [];
   const ordered = [];
 
   PEAK_STATS_DIRECTION_GROUPS.forEach((group) => {
-    const codes = group.movements
+    const standardCodes = group.movements
       .map((m) => m.code)
       .filter((code) => available.has(code));
+    standardCodes.forEach((code) => assigned.add(code));
+
+    const extraCodes = (movements || []).filter((code) => {
+      if (!available.has(code) || assigned.has(code)) return false;
+      return directionGroupIdForMovement(code) === group.id;
+    });
+    extraCodes.forEach((code) => assigned.add(code));
+
+    const codes = [...standardCodes, ...extraCodes];
     if (!codes.length) return;
     groups.push({
       id: group.id,
@@ -231,14 +256,14 @@ export function groupMovementsNsew(movements) {
     ordered.push(...codes);
   });
 
-  const extra = (movements || []).filter((code) => !KNOWN_MOVEMENT_CODES.has(code) && available.has(code));
-  if (extra.length) {
+  const other = (movements || []).filter((code) => available.has(code) && !assigned.has(code));
+  if (other.length) {
     groups.push({
       id: "OTHER",
       label: "Other",
-      options: extra.map((code) => ({ value: code, label: code })),
+      options: other.map((code) => ({ value: code, label: code })),
     });
-    ordered.push(...extra);
+    ordered.push(...other);
   }
 
   return { groups, ordered };
@@ -331,7 +356,7 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
   let bestSum = -1;
   for (let i = 0; i <= intervalRows.length - windowSlots; i += 1) {
     const windowSum = intervalRows.slice(i, i + windowSlots).reduce((s, row) => s + row.rowTotal, 0);
-    if (windowSum > bestSum) {
+    if (windowSum > bestSum || (windowSum === bestSum && i > bestStart)) {
       bestSum = windowSum;
       bestStart = i;
     }
@@ -508,17 +533,32 @@ function bestPeakFifteenMin(inRange, colId, groups) {
   };
 }
 
+/** Higher sum wins; on ties prefer a start aligned to a row, then the latest start. */
+function isBetterPeakWindowCandidate(sum, startMinute, startRow, bestSum, bestStartMinute, bestStartRow) {
+  if (sum > bestSum) return true;
+  if (sum < bestSum) return false;
+  const hasStartRow = startRow != null;
+  const bestHasStartRow = bestStartRow != null;
+  if (hasStartRow && !bestHasStartRow) return true;
+  if (!hasStartRow && bestHasStartRow) return false;
+  if (bestStartMinute < 0) return true;
+  return startMinute > bestStartMinute;
+}
+
 function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowSlots, intervalMinutes) {
   let sum = 0;
   let peakSubHour = 0;
   for (let i = 0; i < windowSlots; i += 1) {
     const minute = startMinute + i * intervalMinutes;
     const row = rowsByMinute.get(minute);
-    const v = row ? columnValueAtRow(row, colId, groups) : 0;
+    if (!row) {
+      return { sum: 0, peakSubHour: 0, complete: false };
+    }
+    const v = columnValueAtRow(row, colId, groups);
     sum += v ?? 0;
     if (v != null && v > peakSubHour) peakSubHour = v;
   }
-  return { sum, peakSubHour };
+  return { sum, peakSubHour, complete: true };
 }
 
 export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
@@ -566,7 +606,7 @@ export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, i
     startMinute + windowMinutes <= endMin;
     startMinute += intervalMinutes
   ) {
-    const { sum } = sumPeakWindowAtMinute(
+    const { sum, complete } = sumPeakWindowAtMinute(
       rowsByMinute,
       "TOTAL",
       groups,
@@ -574,10 +614,12 @@ export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, i
       windowSlots,
       intervalMinutes,
     );
-    if (sum > bestSum) {
+    if (!complete) continue;
+    const startRow = rowsByMinute.get(startMinute);
+    if (isBetterPeakWindowCandidate(sum, startMinute, startRow, bestSum, bestStartMinute, bestStartRow)) {
       bestSum = sum;
       bestStartMinute = startMinute;
-      bestStartRow = rowsByMinute.get(startMinute);
+      bestStartRow = startRow;
     }
   }
 

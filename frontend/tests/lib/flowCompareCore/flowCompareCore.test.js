@@ -23,6 +23,7 @@ import {
   intervalMinutes,
   iterateAdjDif,
   iterateLocHeader,
+  iterateSlotDif,
   nextPinCode,
   recyclePinCode,
   remapSelectedFlowTypes,
@@ -424,6 +425,16 @@ describe("flowCompareCore", () => {
     expect(iterateLocHeader("001")).toBe("Loc 001");
     expect(iterateLocHeader("1", "Cars-002")).toBe("Loc 001");
     expect(iterateLocHeader("", "25-130382 Cars-002")).toBe("Loc 002");
+  });
+
+  it("matches Excel iterate_2025 slot Dif signs", () => {
+    // NB = ST(A) − NT(B); WB = EL(A) − WL(B)
+    expect(iterateSlotDif("NB", 281, 279)).toBe(2);
+    expect(iterateSlotDif("WB", 100, 90)).toBe(10);
+    // SB = NL(B) − SL(A); EB = WT(B) − ET(A)
+    expect(iterateSlotDif("SB", 50, 55)).toBe(5);
+    expect(iterateSlotDif("EB", 10, 12)).toBe(2);
+    expect(iterateSlotDif("NB", null, 1)).toBeNull();
   });
 
   it("connects the L-corner (005–006 and 006–008) instead of the 005–008 shortcut", () => {

@@ -128,6 +128,20 @@ function IconFlipVertical({ className = "" }) {
   );
 }
 
+function IconIterate({ className = "" }) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="M7 7h11M7 7l3-3M7 7l3 3M17 17H6M17 17l-3-3M17 17l-3 3"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 const TOOL_ICONS = {
   arrows: IconArrows,
   rotate: IconRotate,
@@ -177,6 +191,8 @@ export function BtFlowMapToolbar({
   toolsApiRef = null,
   viewMode = "legs",
   onViewModeChange,
+  iterateMode = false,
+  onIterateModeChange = null,
 }) {
   const [activeTool, setActiveTool] = useState(null);
   const [template, setTemplate] = useState("through");
@@ -361,8 +377,15 @@ export function BtFlowMapToolbar({
     setActiveTool(null);
   };
 
-  const btnCls = (on) =>
-    `inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+  const btnCls = (on, tone = "blue") => {
+    if (on && tone === "amber") {
+      return `inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+        d
+          ? "border-amber-400/60 bg-amber-500/25 text-amber-100"
+          : "border-amber-400 bg-amber-100 text-amber-900"
+      }`;
+    }
+    return `inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
       on
         ? d
           ? "border-blue-400/60 bg-blue-500/25 text-blue-100"
@@ -371,6 +394,7 @@ export function BtFlowMapToolbar({
           ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-slate-500 hover:bg-[#122447] hover:text-slate-100"
           : "border-slate-300 bg-white text-slate-600 hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
     }`;
+  };
 
   const dropdown =
     typeof document !== "undefined" && (activeTool === "arrows" || activeTool === "rotate")
@@ -594,6 +618,20 @@ export function BtFlowMapToolbar({
             );
           })
           : null}
+        <button
+          type="button"
+          onClick={() => onIterateModeChange?.(!iterateMode)}
+          className={btnCls(iterateMode, "amber")}
+          aria-pressed={iterateMode}
+          title={
+            iterateMode
+              ? "Iterate Mode on — click pins to select or deselect for Iterate"
+              : "Iterate Mode — click pins on the map or grid to select for Iterate"
+          }
+        >
+          <IconIterate className="shrink-0 opacity-90" />
+          Iterate Mode
+        </button>
         <button
           type="button"
           onClick={() => {
