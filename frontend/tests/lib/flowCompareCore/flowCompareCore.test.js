@@ -39,9 +39,11 @@ import {
   CORRIDOR_FULL_VIA_MAX_PINS,
   findCardinalNeighborPairs,
   computeMapComparisonBadges,
+  corridorAxisAligned,
   haversineMeters,
   MAX_NEIGHBOR_DISTANCE_M,
   MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M,
+  ALIGN_CROSS_TRACK_M,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
@@ -492,6 +494,81 @@ describe("flowCompareCore", () => {
     const loc003 = { id: "p3", locIndex: "003", lat: 29.96, lng: -95.275 };
     expect(haversineMeters(loc001, loc003)).toBeGreaterThan(MAX_NEIGHBOR_DISTANCE_M);
     expect(findCorridorNeighborPairs([loc001, loc003])).toEqual([]);
+  });
+
+  it("drops diagonal / offset pins within 1200m (no shared corridor axis)", () => {
+    expect(ALIGN_CROSS_TRACK_M).toBe(100);
+    // ~500m apart on a SE diagonal — under neighbor cap, over cross-track.
+    const a = { id: "d1", locIndex: "010", lat: 40.000, lng: -74.000 };
+    const b = { id: "d2", locIndex: "020", lat: 39.997, lng: -73.996 };
+    expect(haversineMeters(a, b)).toBeLessThan(MAX_NEIGHBOR_DISTANCE_M);
+    expect(corridorAxisAligned(a, b)).toBe(false);
+    expect(findCorridorNeighborPairs([a, b])).toEqual([]);
+  });
+
+  it("does not link pins on parallel E–W streets", () => {
+    // Same lng span, ~222m N–S offset; E–W stagger > ALIGN so NS pairs fail alignment.
+    const northW = { id: "nw", locIndex: "001", lat: 40.002, lng: -74.0050 };
+    const northE = { id: "ne", locIndex: "002", lat: 40.002, lng: -74.0000 };
+    const southW = { id: "sw", locIndex: "010", lat: 40.000, lng: -74.0030 };
+    const southE = { id: "se", locIndex: "011", lat: 40.000, lng: -73.9980 };
+    const nsOffsetM = Math.abs(northW.lat - southW.lat) * 111320;
+    expect(nsOffsetM).toBeGreaterThan(ALIGN_CROSS_TRACK_M);
+    expect(corridorAxisAligned(northW, southW)).toBe(false);
+    expect(corridorAxisAligned(northW, southE)).toBe(false);
+    const keys = findCorridorNeighborPairs([northW, northE, southW, southE])
+      .map((e) => e.key)
+      .sort();
+    expect(keys).toEqual(["ne|nw", "se|sw"]);
+  });
+
+  it("on a colinear corridor links only adjacent pins (006–005–004)", () => {
+    const loc006 = { id: "006", locIndex: "006", lat: 40.000, lng: -74.006 };
+    const loc005 = { id: "005", locIndex: "005", lat: 40.000, lng: -74.003 };
+    const loc004 = { id: "004", locIndex: "004", lat: 40.000, lng: -74.000 };
+    const keys = findCorridorNeighborPairs([loc006, loc005, loc004])
+      .map((e) => e.key)
+      .sort();
+    expect(keys).toEqual(["004|005", "005|006"]);
+  });
+
+  it("links same-street neighbors when skipped loc numbers sit on a parallel street", () => {
+    // Survey snakes 004–005–006 east along the north row, then 007–008–012
+    // are not sequential on the south — 007 is east, 008 is west (Columbia-style).
+    const nW = { id: "006", locIndex: "006", lat: 40.002, lng: -74.006 };
+    const nM = { id: "005", locIndex: "005", lat: 40.002, lng: -74.003 };
+    const nE = { id: "004", locIndex: "004", lat: 40.002, lng: -74.000 };
+    const sW = { id: "008", locIndex: "008", lat: 40.000, lng: -74.006 };
+    const sM = { id: "012", locIndex: "012", lat: 40.000, lng: -74.003 };
+    const sE = { id: "007", locIndex: "007", lat: 40.000, lng: -74.000 };
+    const keys = findCorridorNeighborPairs([nW, nM, nE, sW, sM, sE])
+      .map((e) => e.key)
+      .sort();
+    expect(keys).toContain("006|008");
+    expect(keys).toContain("005|012");
+    expect(keys).toContain("004|007");
+    expect(keys).toContain("005|006");
+    expect(keys).toContain("004|005");
+    expect(keys).not.toContain("006|007");
+    expect(keys).not.toContain("004|008");
+  });
+
+  it("links a jogged N–S street when the map road is still the same corridor", () => {
+    const north = { id: "U022", lat: 40.004, lng: -74.000 };
+    const south = { id: "A009", lat: 40.000, lng: -73.9985 };
+    expect(haversineMeters(north, south)).toBeLessThan(MAX_NEIGHBOR_DISTANCE_M);
+    expect(corridorAxisAligned(north, south)).toBe(true);
+    const keys = findCorridorNeighborPairs([north, south]).map((e) => e.key);
+    expect(keys).toEqual(["A009|U022"]);
+  });
+
+  it("links all four sides of an axis-aligned city block (003–002 / 010–009)", () => {
+    const nw = { id: "003", locIndex: "003", lat: 40.002, lng: -74.003 };
+    const ne = { id: "002", locIndex: "002", lat: 40.002, lng: -74.000 };
+    const sw = { id: "010", locIndex: "010", lat: 40.000, lng: -74.003 };
+    const se = { id: "009", locIndex: "009", lat: 40.000, lng: -74.000 };
+    const keys = findCorridorNeighborPairs([nw, ne, sw, se]).map((e) => e.key).sort();
+    expect(keys).toEqual(["002|003", "002|009", "003|010", "009|010"]);
   });
 
   it("guards huge pin sets by skipping via filtering above CORRIDOR_FULL_VIA_MAX_PINS", () => {
