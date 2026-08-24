@@ -6,10 +6,11 @@ import {
   FACE_ROTATION_DEG,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
-import { estimateCorridorHeadingDeg, estimateIntersectionApproaches } from "../lib/flowCompareCore.js";
+import { estimateCorridorHeadingDeg, estimateIntersectionApproaches, startSlotValues } from "../lib/flowCompareCore.js";
 import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
+  BOUND_REVEAL_ARROW_TEMPLATES,
   activeExtraLegs,
   approachesForPin,
   arrowIdsForApproach,
@@ -18,6 +19,7 @@ import {
   cardinalDeviationDeg,
   locationTravelApproaches,
   physicalSidesFromTravel,
+  physicalSidesFromSlotValues,
 } from "../lib/pinDirectionList.js";
 import { IntersectionSchematic } from "./IntersectionSchematic.jsx";
 import {
@@ -193,6 +195,9 @@ export function BtFlowGridMapModal({
           (side) => APPROACH_OPPOSITE[side] || side,
         )),
       ],
+      slotValues: file && fromMin != null && toMin != null
+        ? startSlotValues(file, fromMin, toMin)
+        : null,
     }),
     [file, fromMin, toMin, autoApproaches, geometryApproaches, confirmedKey],
   );
@@ -250,14 +255,22 @@ export function BtFlowGridMapModal({
 
   // Exact map list: CSV movements (view-only). Editable: from arrow layouts.
   const rows = useMemo(() => {
+    const reveal = String(activeBoundApproach || "").toLowerCase();
+    const pushFromLayout = (list, layout) => {
+      if (!layout?.id) return;
+      const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
+      const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
+      // Default: through only. Bound select: also L/R/U for that approach.
+      if (template !== "through") {
+        if (!reveal || approach !== reveal) return;
+      }
+      list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
+    };
     if (!arrowsEditable) {
       // Prefer plotted layouts (shared with legs); fall back to CSV catalog.
       const fromLayouts = [];
       for (const layout of Object.values(layoutsById)) {
-        if (!layout?.id) continue;
-        const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
-        const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
-        fromLayouts.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
+        pushFromLayout(fromLayouts, layout);
       }
       if (fromLayouts.length) {
         fromLayouts.sort((a, b) => String(a.code).localeCompare(String(b.code)));
@@ -271,20 +284,51 @@ export function BtFlowGridMapModal({
     }
     const list = [];
     for (const layout of Object.values(layoutsById)) {
-      if (!layout?.id) continue;
-      const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
-      const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
-      list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
+      pushFromLayout(list, layout);
     }
     list.sort((a, b) => String(a.code).localeCompare(String(b.code)));
     return list;
-  }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches, geometryApproaches]);
+  }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches, geometryApproaches, activeBoundApproach]);
 
   useEffect(() => {
     if (!open || exactMap || !activeBoundApproach) return;
+    const approach = String(activeBoundApproach || "").toLowerCase();
+    if (!ARROW_APPROACHES.includes(approach)) return;
+    if (!file || fromMin == null || toMin == null) return;
+    setLayoutsById((prev) => {
+      const made = buildGridMapArrowRows(file, fromMin, toMin, {
+        templates: BOUND_REVEAL_ARROW_TEMPLATES,
+        approaches: [approach],
+        geometryApproaches: [...geometryApproaches, approach],
+        requireVolume: false,
+      });
+      if (!made.length) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const row of made) {
+        if (next[row.id]) continue;
+        next[row.id] = defaultGridArrowLayout(row);
+        changed = true;
+      }
+      if (!changed) return prev;
+      publishLayoutsRef.current?.(next);
+      return next;
+    });
+  }, [open, exactMap, activeBoundApproach, file, fromMin, toMin, geometryApproaches]);
+
+  useEffect(() => {
+    if (!open || exactMap) return;
+    if (!activeBoundApproach) {
+      setBoundAnimateIds(new Set());
+      return;
+    }
     const ids = arrowIdsForApproach(layoutsById, activeBoundApproach);
     const fromRows = arrowIdsForApproach(rows, activeBoundApproach);
     const next = ids.length ? ids : fromRows;
+    for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
+      const id = `${String(activeBoundApproach).toLowerCase()}-${t}`;
+      if (!next.includes(id)) next.push(id);
+    }
     setBoundAnimateIds(new Set(next));
     setSelectedIds(new Set());
     setBounceId(null);
@@ -324,11 +368,21 @@ export function BtFlowGridMapModal({
     return { lat, lng };
   }, [pinLat, pinLng]);
 
-  /** Physical legs from every Flow Type at this loc, not the selected type. */
-  const legSides = useMemo(
-    () => physicalSidesFromTravel(locationTravelApproaches(geometryFile || file)),
-    [geometryFile, file],
+  /** All Flow In/Out slot totals (same as Excel AM) for leg-end chips + leg lighting. */
+  const slotValues = useMemo(
+    () => (file && fromMin != null && toMin != null ? startSlotValues(file, fromMin, toMin) : null),
+    [file, fromMin, toMin],
   );
+
+  const legSides = useMemo(() => {
+    const fromTravel = new Set(
+      physicalSidesFromTravel(locationTravelApproaches(geometryFile || file)),
+    );
+    const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
+    return ["north", "south", "east", "west"].filter(
+      (s) => fromTravel.has(s) || fromSlots.has(s),
+    );
+  }, [geometryFile, file, slotValues]);
 
   const extraLegs = useMemo(
     () => activeExtraLegs(geometryFile || file, null, null),
@@ -668,6 +722,7 @@ export function BtFlowGridMapModal({
                 angleDeg={cardinalDeviationDeg(headingOffset)}
                 confirmedSides={confirmedSides}
                 onToggleSide={onToggleSide}
+                layer="roads"
                 d={false}
               />
               {Object.keys(layoutsById).length ? (
@@ -685,12 +740,22 @@ export function BtFlowGridMapModal({
                     bounceId={bounceId}
                     animateIds={boundAnimateIds}
                     onPickRow={onPickRow}
-                    showValues={false}
+                    showValues={Boolean(activeBoundApproach)}
+                    valueApproach={activeBoundApproach}
                     alwaysAnimate={false}
                     editable={false}
                   />
                 </div>
               ) : null}
+              <IntersectionSchematic
+                locCode={locLabel}
+                sides={legSides}
+                extraLegs={extraLegs}
+                angleDeg={cardinalDeviationDeg(headingOffset)}
+                layer="slots"
+                slotValues={slotValues}
+                d={false}
+              />
             </div>
           )}
 
