@@ -24,6 +24,7 @@ import {
   bearingDeg,
   findCorridorNeighborPairs,
 } from "../lib/flowCompareCore.js";
+import { reverseGeocodeStreetName } from "../lib/reverseGeocodeStreet.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -330,6 +331,8 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
 /**
  * Dashed links between pins that share a corridor (not merely nearest-east).
  * Endpoints sit on rotated leg tips so lines follow the road tilt.
+ * Street labels come from reverse-geocoding the geographic midpoint
+ * (Google Geocoder when available, else OSM Nominatim).
  */
 function NeighborLegConnectors({
   pins,
@@ -371,9 +374,46 @@ function NeighborLegConnectors({
       const p1 = tipAt(a.id, fromSide);
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
-      return { key, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+      return {
+        key,
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        midLat: (Number(a.lat) + Number(b.lat)) / 2,
+        midLng: (Number(a.lng) + Number(b.lng)) / 2,
+      };
     }).filter(Boolean);
   }, [pins, positionsById, headingByPinId]);
+
+  const [streetByKey, setStreetByKey] = useState(() => ({}));
+
+  useEffect(() => {
+    if (!segments.length) {
+      setStreetByKey({});
+      return undefined;
+    }
+    let cancelled = false;
+    const snapshot = segments.map((s) => ({
+      key: s.key,
+      midLat: s.midLat,
+      midLng: s.midLng,
+    }));
+    const run = async () => {
+      const next = {};
+      await Promise.all(
+        snapshot.map(async (s) => {
+          const name = await reverseGeocodeStreetName(s.midLat, s.midLng);
+          if (name) next[s.key] = name;
+        }),
+      );
+      if (!cancelled) setStreetByKey(next);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [segments]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -384,20 +424,72 @@ function NeighborLegConnectors({
       preserveAspectRatio="none"
       aria-hidden
     >
-      {segments.map((s) => (
-        <line
-          key={s.key}
-          x1={s.x1}
-          y1={s.y1}
-          x2={s.x2}
-          y2={s.y2}
-          stroke="#d97706"
-          strokeWidth="2.5"
-          strokeDasharray="10 8"
-          strokeLinecap="round"
-          opacity="0.8"
-        />
-      ))}
+      {segments.map((s) => {
+        const street = streetByKey[s.key] || "";
+        const mx = (s.x1 + s.x2) / 2;
+        const my = (s.y1 + s.y2) / 2;
+        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+        let angle = (Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180) / Math.PI;
+        // Keep label upright (readable left-to-right).
+        if (angle > 90 || angle < -90) angle += 180;
+        // Shrink type when tips are close so the dashed link stays visible.
+        const fit = Math.max(0, Math.min(1, (len - 36) / 140));
+        const fontSize = 6.5 + fit * 4.5; // ~6.5 … 11
+        const labelH = fontSize + 7;
+        const maxLabelW = Math.max(24, len * 0.7);
+        const charW = fontSize * 0.62;
+        const maxChars = Math.max(3, Math.floor((maxLabelW - 8) / charW));
+        let label = street;
+        if (label.length > maxChars) {
+          label = `${label.slice(0, Math.max(2, maxChars - 1))}…`;
+        }
+        const labelW = Math.min(
+          maxLabelW,
+          Math.max(fontSize * 2.8, label.length * charW + 10),
+        );
+        // Sit just off the dash so the orange link is not covered.
+        const offset = Math.max(7, Math.min(13, fontSize + 2));
+        const showLabel = Boolean(street) && len >= 32;
+        return (
+          <g key={s.key}>
+            <line
+              x1={s.x1}
+              y1={s.y1}
+              x2={s.x2}
+              y2={s.y2}
+              stroke="#d97706"
+              strokeWidth="2.5"
+              strokeDasharray="10 8"
+              strokeLinecap="round"
+              opacity="0.8"
+            />
+            {showLabel ? (
+              <g transform={`translate(${mx}, ${my}) rotate(${angle}) translate(0, ${-offset})`}>
+                <rect
+                  x={-labelW / 2}
+                  y={-labelH / 2}
+                  width={labelW}
+                  height={labelH}
+                  rx={3}
+                  fill="#1a5c3a"
+                  opacity="0.92"
+                />
+                <text
+                  x={0}
+                  y={fontSize * 0.35}
+                  textAnchor="middle"
+                  fill="#ffffff"
+                  fontSize={fontSize}
+                  fontWeight="700"
+                  fontFamily="Barlow, Arial, sans-serif"
+                >
+                  {label}
+                </text>
+              </g>
+            ) : null}
+          </g>
+        );
+      })}
     </svg>
   );
 }
