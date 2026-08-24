@@ -356,7 +356,7 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
   let bestSum = -1;
   for (let i = 0; i <= intervalRows.length - windowSlots; i += 1) {
     const windowSum = intervalRows.slice(i, i + windowSlots).reduce((s, row) => s + row.rowTotal, 0);
-    if (windowSum > bestSum) {
+    if (windowSum > bestSum || (windowSum === bestSum && i > bestStart)) {
       bestSum = windowSum;
       bestStart = i;
     }
@@ -533,17 +533,32 @@ function bestPeakFifteenMin(inRange, colId, groups) {
   };
 }
 
+/** Higher sum wins; on ties prefer a start aligned to a row, then the latest start. */
+function isBetterPeakWindowCandidate(sum, startMinute, startRow, bestSum, bestStartMinute, bestStartRow) {
+  if (sum > bestSum) return true;
+  if (sum < bestSum) return false;
+  const hasStartRow = startRow != null;
+  const bestHasStartRow = bestStartRow != null;
+  if (hasStartRow && !bestHasStartRow) return true;
+  if (!hasStartRow && bestHasStartRow) return false;
+  if (bestStartMinute < 0) return true;
+  return startMinute > bestStartMinute;
+}
+
 function sumPeakWindowAtMinute(rowsByMinute, colId, groups, startMinute, windowSlots, intervalMinutes) {
   let sum = 0;
   let peakSubHour = 0;
   for (let i = 0; i < windowSlots; i += 1) {
     const minute = startMinute + i * intervalMinutes;
     const row = rowsByMinute.get(minute);
-    const v = row ? columnValueAtRow(row, colId, groups) : 0;
+    if (!row) {
+      return { sum: 0, peakSubHour: 0, complete: false };
+    }
+    const v = columnValueAtRow(row, colId, groups);
     sum += v ?? 0;
     if (v != null && v > peakSubHour) peakSubHour = v;
   }
-  return { sum, peakSubHour };
+  return { sum, peakSubHour, complete: true };
 }
 
 export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, intervalMinutes = 15) {
@@ -591,7 +606,7 @@ export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, i
     startMinute + windowMinutes <= endMin;
     startMinute += intervalMinutes
   ) {
-    const { sum } = sumPeakWindowAtMinute(
+    const { sum, complete } = sumPeakWindowAtMinute(
       rowsByMinute,
       "TOTAL",
       groups,
@@ -599,10 +614,12 @@ export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, i
       windowSlots,
       intervalMinutes,
     );
-    if (sum > bestSum) {
+    if (!complete) continue;
+    const startRow = rowsByMinute.get(startMinute);
+    if (isBetterPeakWindowCandidate(sum, startMinute, startRow, bestSum, bestStartMinute, bestStartRow)) {
       bestSum = sum;
       bestStartMinute = startMinute;
-      bestStartRow = rowsByMinute.get(startMinute);
+      bestStartRow = startRow;
     }
   }
 
