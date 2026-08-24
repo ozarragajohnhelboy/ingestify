@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   approachMovementSummary,
-  BOUND_TO_APPROACH,
   boundFigureLegend,
   formatPinSlotValue,
 } from "../lib/pinDirectionList.js";
@@ -44,6 +43,9 @@ function BoundFigureLegend({ bound, d }) {
 /**
  * NB / SB / EB / WB tabs + movement totals table (NL NT NR …).
  * Shared by legs summary panel and the pin info box.
+ *
+ * When onBoundSelect is set (Grid figure): click selects a bound for L/R/U arrows;
+ * click the same bound again to clear (back to through-only default).
  */
 export function ApproachSummaryTable({
   file,
@@ -56,22 +58,28 @@ export function ApproachSummaryTable({
   showFigureLegend = false,
 }) {
   const summary = approachMovementSummary(file, fromMin, toMin);
-  const [bound, setBound] = useState(summary?.[0]?.bound || "NB");
+  const figureMode = typeof onBoundSelect === "function";
+  /** null in figure mode = no bound selected (through default on the schematic). */
+  const [bound, setBound] = useState(() => (
+    figureMode ? null : (summary?.[0]?.bound || "NB")
+  ));
   const onBoundSelectRef = useRef(onBoundSelect);
   onBoundSelectRef.current = onBoundSelect;
 
   useEffect(() => {
-    if (!summary?.length) return;
-    if (!summary.some((s) => s.bound === bound)) {
-      setBound(summary[0].bound);
+    if (!summary?.length) {
+      if (figureMode) setBound(null);
+      return;
     }
-  }, [summary, bound]);
-
-  useEffect(() => {
-    if (!showFigureLegend) return;
-    const approach = BOUND_TO_APPROACH[bound];
-    if (approach) onBoundSelectRef.current?.(approach, bound);
-  }, [showFigureLegend, bound]);
+    if (bound && !summary.some((s) => s.bound === bound)) {
+      if (figureMode) {
+        setBound(null);
+        onBoundSelectRef.current?.(null, null);
+      } else {
+        setBound(summary[0].bound);
+      }
+    }
+  }, [summary, bound, figureMode]);
 
   if (!summary.length) {
     return (
@@ -81,15 +89,20 @@ export function ApproachSummaryTable({
     );
   }
 
-  const active = summary.find((s) => s.bound === bound) || summary[0];
+  const active = (bound && summary.find((s) => s.bound === bound)) || summary[0];
   const btnPad = compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
   const cellPad = compact ? "px-1.5 py-1 text-[11px]" : "px-2 py-1.5 text-xs";
 
   const pickBound = (row, e) => {
     e?.stopPropagation?.();
     e?.preventDefault?.();
+    // Figure mode: click same bound again to unselect (through arrows only).
+    if (figureMode && bound === row.bound) {
+      setBound(null);
+      onBoundSelect?.(null, null);
+      return;
+    }
     setBound(row.bound);
-    // Only notify parent when it opts in (e.g. legs figure highlight).
     // Pin info box does not pass onBoundSelect — tabs switch the table only.
     onBoundSelect?.(row.approach, row.bound);
   };
@@ -98,7 +111,7 @@ export function ApproachSummaryTable({
     <div className={className} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <div className="mb-2 flex flex-wrap gap-1">
         {summary.map((row) => {
-          const on = row.bound === active.bound;
+          const on = bound != null && row.bound === bound;
           return (
             <button
               key={row.bound}
@@ -159,7 +172,7 @@ export function ApproachSummaryTable({
         </table>
       ) : null}
 
-      {showFigureLegend ? <BoundFigureLegend bound={active.bound} d={d} /> : null}
+      {showFigureLegend && bound ? <BoundFigureLegend bound={bound} d={d} /> : null}
     </div>
   );
 }
