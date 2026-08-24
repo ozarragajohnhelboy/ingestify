@@ -237,11 +237,18 @@ describe("peakStatsTable", () => {
     expect(buildPeakBoundSeries({ intervalRows: [] }).bounds).toEqual([]);
   });
 
-  it("groups movements NSEW with direction headers and other columns", () => {
-    const { groups, ordered } = groupMovementsNsew(["EL", "WT", "NL", "ST", "NT", "SL", "NEB"]);
-    expect(ordered).toEqual(["NL", "NT", "SL", "ST", "EL", "WT", "NEB"]);
-    expect(groups.at(-1).id).toBe("OTHER");
-    expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT"]);
+  it("maps non-TMC movement codes to cardinal directions by first letter", () => {
+    expect(buildPeakStatsGroups(["ENB"]).map((g) => g.id)).toEqual(["EB"]);
+    expect(buildPeakStatsGroups(["NEB", "SWB"]).map((g) => g.id)).toEqual(["NB", "SB"]);
+  });
+
+  it("groups movements NSEW with direction headers and first-letter fallback", () => {
+    const { groups, ordered } = groupMovementsNsew(["EL", "WT", "NL", "ST", "NT", "SL", "NEB", "ENB"]);
+    expect(ordered).toEqual(["NL", "NT", "NEB", "SL", "ST", "EL", "ENB", "WT"]);
+    expect(groups.find((g) => g.id === "NB")?.options.map((o) => o.value)).toEqual(["NL", "NT", "NEB"]);
+    expect(groups.find((g) => g.id === "EB")?.options.map((o) => o.value)).toEqual(["EL", "ENB"]);
+    expect(groups.some((g) => g.id === "OTHER")).toBe(false);
+    expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT", "NEB"]);
   });
 
   it("builds full-day peak hours model with AM/Noon/PM blocks and PHF on peaks only", () => {
@@ -321,9 +328,9 @@ describe("peakStatsTable", () => {
       },
     };
     expect(resolveActiveMovements(peds)).toEqual(["NEB", "NWB", "SEB", "SWB"]);
-    expect(buildPeakStatsGroups(resolveActiveMovements(peds))[0].id).toBe("OTHER");
+    expect(buildPeakStatsGroups(resolveActiveMovements(peds)).map((g) => g.id)).toEqual(["NB", "SB"]);
     expect(buildPeakStatsTable(peds, "AM").grandTotal).toBeGreaterThan(0);
-    expect(buildBtPeakHoursModel(peds, "AM").cols).toEqual(["NEB", "NWB", "SEB", "SWB", "TOTAL"]);
+    expect(buildBtPeakHoursModel(peds, "AM").cols).toEqual(["NB", "SB", "TOTAL"]);
 
     const bike = {
       movements: ["NBL", "NBT", "NBR", "SBL", "SBT"],
@@ -351,8 +358,8 @@ describe("peakStatsTable", () => {
       },
     };
     expect(buildPeakStatsGroups(["NL2"])[0].id).toBe("NB");
-    expect(buildPeakStatsGroups(resolveActiveMovements(mixed)).map((g) => g.id)).toEqual(["NB", "OTHER"]);
-    expect(buildBtPeakHoursModel(mixed, "AM").cols).toEqual(["NB", "OTHER", "TOTAL"]);
+    expect(buildPeakStatsGroups(resolveActiveMovements(mixed)).map((g) => g.id)).toEqual(["NB"]);
+    expect(buildBtPeakHoursModel(mixed, "AM").cols).toEqual(["NB", "TOTAL"]);
 
     expect(buildPeakStatsTable(sampleFile, "AM", "2024-01-01").intervalRows.length).toBeGreaterThan(0);
     expect(buildPeakStatsTable(sampleFile, "AM", "all", [0]).intervalRows).toEqual([]);

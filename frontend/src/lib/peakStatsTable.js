@@ -104,6 +104,19 @@ const SYNCHRO_TO_BASE_TMC = {
 
 const EXTRA_LEG_TMC_PATTERN = /^([NSEW]\d*)([LTRU])(\d*)$/;
 
+/** First letter of movement code → cardinal direction group (e.g. ENB → EB). */
+const CARDINAL_FIRST_LETTER_TO_GROUP = {
+  N: "NB",
+  S: "SB",
+  E: "EB",
+  W: "WB",
+};
+
+function directionGroupIdFromFirstLetter(code) {
+  const letter = String(code || "").trim().toUpperCase()[0];
+  return CARDINAL_FIRST_LETTER_TO_GROUP[letter] ?? null;
+}
+
 function baseTmcForMovement(code) {
   if (KNOWN_MOVEMENT_CODES.has(code)) return code;
   const synchroBase = SYNCHRO_TO_BASE_TMC[code];
@@ -115,9 +128,11 @@ function baseTmcForMovement(code) {
 
 function directionGroupIdForMovement(code) {
   const base = baseTmcForMovement(code);
-  if (!base) return null;
-  const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
-  return group?.id ?? null;
+  if (base) {
+    const group = PEAK_STATS_DIRECTION_GROUPS.find((g) => g.movements.some((m) => m.code === base));
+    if (group) return group.id;
+  }
+  return directionGroupIdFromFirstLetter(code);
 }
 
 function movementSubLabel(code) {
@@ -215,13 +230,23 @@ function buildPeakHoursColumnGroups(groups) {
  */
 export function groupMovementsNsew(movements) {
   const available = new Set(movements || []);
+  const assigned = new Set();
   const groups = [];
   const ordered = [];
 
   PEAK_STATS_DIRECTION_GROUPS.forEach((group) => {
-    const codes = group.movements
+    const standardCodes = group.movements
       .map((m) => m.code)
       .filter((code) => available.has(code));
+    standardCodes.forEach((code) => assigned.add(code));
+
+    const extraCodes = (movements || []).filter((code) => {
+      if (!available.has(code) || assigned.has(code)) return false;
+      return directionGroupIdForMovement(code) === group.id;
+    });
+    extraCodes.forEach((code) => assigned.add(code));
+
+    const codes = [...standardCodes, ...extraCodes];
     if (!codes.length) return;
     groups.push({
       id: group.id,
@@ -231,14 +256,14 @@ export function groupMovementsNsew(movements) {
     ordered.push(...codes);
   });
 
-  const extra = (movements || []).filter((code) => !KNOWN_MOVEMENT_CODES.has(code) && available.has(code));
-  if (extra.length) {
+  const other = (movements || []).filter((code) => available.has(code) && !assigned.has(code));
+  if (other.length) {
     groups.push({
       id: "OTHER",
       label: "Other",
-      options: extra.map((code) => ({ value: code, label: code })),
+      options: other.map((code) => ({ value: code, label: code })),
     });
-    ordered.push(...extra);
+    ordered.push(...other);
   }
 
   return { groups, ordered };
