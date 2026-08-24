@@ -1585,6 +1585,34 @@ export function comparisonToneClass(tone, d) {
 }
 
 /**
+ * Shared-edge slot pairs for Iterate (All Flow update_2025 / iterate_2025).
+ * Horizontal (A west, B east): EB = ET|WT, WB = EL|WL
+ * Vertical (A north, B south): NB = ST|NT, SB = SL|NL
+ */
+export const H_ITER_SECTIONS = [
+  { title: "EB", slotA: "ET", slotB: "WT" },
+  { title: "WB", slotA: "EL", slotB: "WL" },
+];
+export const V_ITER_SECTIONS = [
+  { title: "NB", slotA: "ST", slotB: "NT" },
+  { title: "SB", slotA: "SL", slotB: "NL" },
+];
+
+/**
+ * Excel iterate_2025 Dif between facing slots (valA @ Loc A, valB @ Loc B):
+ *   NB / WB → valA − valB   (ST−NT, EL−WL)
+ *   SB / EB → valB − valA   (NL−SL, WT−ET)
+ */
+export function iterateSlotDif(title, valA, valB) {
+  if (valA == null || valB == null) return null;
+  const a = Number(valA);
+  const b = Number(valB);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  if (title === "NB" || title === "WB") return a - b;
+  return b - a;
+}
+
+/**
  * Excel All Flow Iterate Adj Dif formulas:
  *   WB / NB → Dif + LocA − LocB
  *   EB / SB → Dif − LocA + LocB

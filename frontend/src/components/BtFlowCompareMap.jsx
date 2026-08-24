@@ -27,9 +27,8 @@ import {
   mergeProjectLocations,
   minutesToHHMM,
   normalizeLocIndex,
-  OUT_OF_SCOPE_PIN_MESSAGE,
   resolvePinLocDisplay,
-  iterateLocHeader,
+  OUT_OF_SCOPE_PIN_MESSAGE,
   locationDropdownLabel,
   hasKmzPinCoords,
 } from "../lib/flowCompareCore.js";
@@ -37,7 +36,8 @@ import { fetchProjectLocations } from "../api/ops.js";
 import {
   mergeKmzOverridesIntoCoords,
 } from "../lib/kmzPinCoords.js";
-import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";import {
+import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
+import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
   GRID_MAP_VIEW_PX,
@@ -72,13 +72,14 @@ const FLOW_COMPARE_MAP_HELP = [
   "Pan and zoom to navigate the map.",
   "Pins outside the blue data radius have no data.",
   "Set Period and Flow Type in Filters to load traffic.",
-  "Click a pin for details; select pins to use Iterate.",
+  "Click a pin for details. Turn on Iterate Mode to select pins by clicking them.",
   "Switch to Grid view for legged schematics.",
 ];
 
 const FLOW_COMPARE_GRID_HELP = [
   "Drag to pan; use scroll or +/− to zoom.",
   "Hover a pin for close view, exact map, and data summary.",
+  "Turn on Iterate Mode to select legs; Data Summary appears under Undo/Redo.",
   "Shaded legs have zero volume — check them if the leg is real.",
   "Use Arrows / Rotate on the active pin to edit movements.",
   "Close view focuses one pin; press Esc to exit.",
@@ -584,8 +585,11 @@ function PinMarker({
   inScope = true,
   checked,
   onCheckedChange,
+  iterateMode = false,
   isOpen,
   onToggleOpen,
+  onEnsureOpen = null,
+  onCloseOpen = null,
   onViewGridMap,
   onInteractionStart,
   onInteractionEnd,
@@ -660,6 +664,13 @@ function PinMarker({
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
+    if (iterateMode) {
+      if (!inScope) return;
+      onCheckedChange?.(!checked);
+      // Keep / open the data box; close only via the X button.
+      onEnsureOpen?.();
+      return;
+    }
     onToggleOpen?.();
   };
 
@@ -722,42 +733,24 @@ function PinMarker({
                     </p>
                   ) : null}
                 </div>
-                <div className="flex shrink-0 flex-col items-end gap-1">
-                  <button
-                    type="button"
-                    onMouseDown={stopMapClick}
-                    onPointerDown={stopMapClick}
-                    onClick={(e) => {
-                      if (!inScope) return;
-                      stopMapClick(e);
-                      onCheckedChange(!checked);
-                    }}
-                    disabled={!inScope}
-                    aria-pressed={checked}
-                    title="Include in Iterate"
-                    className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                      checked
-                        ? d ? "text-yellow-300" : "text-yellow-700"
-                        : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                    }`}
-                  >
-                    <span
-                      role="checkbox"
-                      aria-checked={checked}
-                      aria-label="Include in Iterate"
-                      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
-                        checked
-                          ? "border-yellow-500 bg-yellow-500 text-white"
-                          : d
-                            ? "border-slate-500 bg-[#0d1a2e] text-transparent"
-                            : "border-slate-400 bg-white text-transparent"
-                      }`}
-                    >
-                      {checked ? "✓" : ""}
-                    </span>
-                    Iterate
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
+                  onClick={(e) => {
+                    stopMapClick(e);
+                    onCloseOpen?.();
+                  }}
+                  title="Close"
+                  aria-label="Close pin details"
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sm font-bold transition-colors ${
+                    d
+                      ? "text-slate-400 hover:bg-[#122447] hover:text-slate-100"
+                      : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  }`}
+                >
+                  ×
+                </button>
               </div>
 
               {hasComparisons ? (
@@ -927,13 +920,23 @@ function PinMarker({
           tabIndex={0}
           aria-expanded={isOpen}
           aria-label={
-            isInStack
-              ? `Open pin info — ${stackCount} markers overlap`
-              : isOpen
-                ? "Close pin info"
+            iterateMode
+              ? (checked
+                ? "Deselect pin for Iterate and show details"
+                : "Select pin for Iterate and show details")
+              : isInStack
+                ? `Open pin info — ${stackCount} markers overlap`
+                : isOpen
+                  ? "Close pin info"
+                  : "Open pin info"
+          }
+          title={
+            iterateMode
+              ? (checked ? "Deselect for Iterate" : "Select for Iterate")
+              : isInStack
+                ? `${stackCount} markers overlap`
                 : "Open pin info"
           }
-          title={isInStack ? `${stackCount} markers overlap` : "Open pin info"}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -1085,22 +1088,9 @@ function MapCompass() {
   );
 }
 
-function MapIterateSectionTable({
-  title,
-  slotA,
-  slotB,
-  rows,
-  locCodeA,
-  locCodeB,
-  labelA,
-  labelB,
-  theme,
-  d,
-}) {
-  if (!rows?.length) return null;
+function MapIterateSectionTable({ title, segments, rows, theme, d }) {
+  if (!rows?.length || !segments?.length) return null;
 
-  const headA = iterateLocHeader(locCodeA, labelA);
-  const headB = iterateLocHeader(locCodeB, labelB);
   const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
     d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
   }`;
@@ -1108,7 +1098,13 @@ function MapIterateSectionTable({
     d ? "border-[#1e3052]/80 text-slate-200" : "border-slate-200/80 text-slate-800"
   }`;
 
-  let totalDif = 0;
+  const totals = segments.map(() => 0);
+  for (const r of rows) {
+    r.segments.forEach((seg, i) => {
+      if (seg.dif != null) totals[i] += seg.dif;
+    });
+  }
+
   const tone = (v) => (v == null
     ? (d ? "text-slate-500" : "text-slate-400")
     : v === 0
@@ -1126,34 +1122,41 @@ function MapIterateSectionTable({
           <thead>
             <tr>
               <th className={`${thCls} text-left`}>Time</th>
-              <th className={thCls}>Dif</th>
-              <th className={`${thCls} max-w-[4.5rem] truncate`} title={headA}>{headA}</th>
-              <th className={`${thCls} max-w-[4.5rem] truncate`} title={headB}>{headB}</th>
+              {segments.map((seg, i) => (
+                <Fragment key={`h-${i}`}>
+                  <th className={thCls}>Dif</th>
+                  <th className={`${thCls} max-w-[4.5rem] truncate`} title={seg.headA}>{seg.headA}</th>
+                  <th className={`${thCls} max-w-[4.5rem] truncate`} title={seg.headB}>{seg.headB}</th>
+                </Fragment>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
-              const loc1 = r.aVals[slotA];
-              const loc2 = r.bVals[slotB];
-              const dif = loc1 == null || loc2 == null ? null : loc1 - loc2;
-              if (dif != null) totalDif += dif;
-              return (
-                <tr key={r.label}>
-                  <td className={`${tdCls} text-left whitespace-nowrap`}>
-                    {minutesToHHMM(intervalMinutes(r.label))}
-                  </td>
-                  <td className={`${tdCls} ${tone(dif)}`}>{fmt(dif)}</td>
-                  <td className={tdCls}>{fmt(loc1)}</td>
-                  <td className={tdCls}>{fmt(loc2)}</td>
-                </tr>
-              );
-            })}
+            {rows.map((r) => (
+              <tr key={r.label}>
+                <td className={`${tdCls} text-left whitespace-nowrap`}>
+                  {minutesToHHMM(intervalMinutes(r.label))}
+                </td>
+                {r.segments.map((seg, i) => (
+                  <Fragment key={`c-${i}`}>
+                    <td className={`${tdCls} ${tone(seg.dif)}`}>{fmt(seg.dif)}</td>
+                    <td className={tdCls}>{fmt(seg.valA)}</td>
+                    <td className={tdCls}>{fmt(seg.valB)}</td>
+                  </Fragment>
+                ))}
+              </tr>
+            ))}
           </tbody>
           <tfoot>
             <tr>
               <td className={`${tdCls} text-left font-bold`}>Total</td>
-              <td className={`${tdCls} font-bold ${tone(totalDif)}`}>{totalDif}</td>
-              <td className={tdCls} colSpan={2} />
+              {totals.map((t, i) => (
+                <Fragment key={`t-${i}`}>
+                  <td className={`${tdCls} font-bold ${tone(t)}`}>{t}</td>
+                  <td className={tdCls} />
+                  <td className={tdCls} />
+                </Fragment>
+              ))}
             </tr>
           </tfoot>
         </table>
@@ -1275,7 +1278,7 @@ function MapIteratePanel({
         >
           <span>Iterate</span>
           <span className={`text-[10px] font-normal ${theme.textSub}`}>
-            {iteratePairs.length} pair(s)
+            {selectedCount} selected
           </span>
           <span className={headerBtnCls} aria-hidden>▲</span>
         </button>
@@ -1297,7 +1300,7 @@ function MapIteratePanel({
           </button>
         </div>
         <p className={`px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
-          Check two or more pins that have matching flow data to see Iterate diffs.
+          Turn on Iterate Mode, then click two or more pins with matching flow data to see Iterate diffs.
         </p>
       </div>
     );
@@ -1321,7 +1324,7 @@ function MapIteratePanel({
           </span>
           <div className="min-w-0">
             <p className={`text-xs font-bold ${theme.text}`}>Iterate</p>
-            <p className={`text-[10px] ${theme.textSub}`}>{iteratePairs.length} pair(s) · {selectedCount} checked</p>
+            <p className={`text-[10px] ${theme.textSub}`}>{selectedCount} selected</p>
           </div>
         </div>
         <button type="button" onClick={minimizePanel} className={headerBtnCls} title="Minimize">
@@ -1329,28 +1332,26 @@ function MapIteratePanel({
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 space-y-3">
-        {iteratePairs.map((pair, i) => (
+        {iteratePairs.map((chain, i) => (
           <div
-            key={pair.adjPairKey || i}
+            key={chain.key || i}
             className={`rounded-lg border ${d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"}`}
           >
             <div className={`flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px] font-semibold ${d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-700"}`}>
-              <span className="truncate max-w-[9rem]" title={pair.labelA}>{pair.labelA}</span>
-              <span className={d ? "text-slate-500" : "text-slate-400"}>↔</span>
-              <span className="truncate max-w-[9rem]" title={pair.labelB}>{pair.labelB}</span>
+              {(chain.pinLabels || []).map((lab, li) => (
+                <Fragment key={`${chain.key || i}-lab-${li}`}>
+                  {li > 0 ? <span className={d ? "text-slate-500" : "text-slate-400"}>↔</span> : null}
+                  <span className="truncate max-w-[9rem]" title={lab}>{lab}</span>
+                </Fragment>
+              ))}
             </div>
             <div className="space-y-2 p-2">
-              {pair.sections.map((sec) => (
+              {(chain.sections || []).map((sec) => (
                 <MapIterateSectionTable
                   key={sec.title}
                   title={sec.title}
-                  slotA={sec.slotA}
-                  slotB={sec.slotB}
+                  segments={sec.segments}
                   rows={sec.rows}
-                  locCodeA={pair.locCodeA}
-                  locCodeB={pair.locCodeB}
-                  labelA={pair.labelA}
-                  labelB={pair.labelB}
                   theme={theme}
                   d={d}
                 />
@@ -2067,6 +2068,152 @@ function SidebarContextPreview({
   );
 }
 
+/**
+ * Grid Iterate Mode: Data Summary cards for selected locs under Undo/Redo.
+ * Loc chips indicate which summary is in view; list scrolls when many are selected.
+ */
+function IterateModeSummariesPanel({
+  selectedKeys = [],
+  pins = [],
+  labels = {},
+  pinDisplayNames = {},
+  pinFileMap = {},
+  fromMin = null,
+  toMin = null,
+  focusPinId = null,
+  onFocusPinId = null,
+  onBoundSelect = null,
+  theme,
+  d,
+}) {
+  const listRef = useRef(null);
+  const cardRefs = useRef({});
+
+  const entries = useMemo(() => {
+    const byId = new Map((pins || []).map((p) => [p.id, p]));
+    return (selectedKeys || [])
+      .map((id) => {
+        const pin = byId.get(id);
+        if (!pin) return null;
+        const code = normalizeLocIndex(labels[id]) || String(labels[id] || "").trim();
+        const name = String(pinDisplayNames[id] || "").trim();
+        const locLabel = resolvePinLocDisplay(name, code) || code || "—";
+        return {
+          id,
+          code,
+          name,
+          locLabel,
+          chip: code ? `Loc ${code}` : (name || id),
+          file: pinFileMap[id] || null,
+        };
+      })
+      .filter(Boolean);
+  }, [selectedKeys, pins, labels, pinDisplayNames, pinFileMap]);
+
+  const activeId = focusPinId && entries.some((e) => e.id === focusPinId)
+    ? focusPinId
+    : (entries[0]?.id || null);
+
+  useEffect(() => {
+    if (!activeId) return;
+    const el = cardRefs.current[activeId];
+    if (!el || !listRef.current) return;
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [activeId, entries.length]);
+
+  if (!entries.length) {
+    return (
+      <p className={`px-1 py-2 text-[11px] leading-snug ${theme.textSub}`}>
+        Select locations on the grid to show their Data Summary here.
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex shrink-0 flex-wrap gap-1">
+        {entries.map((e) => {
+          const on = e.id === activeId;
+          return (
+            <button
+              key={e.id}
+              type="button"
+              onClick={() => onFocusPinId?.(e.id)}
+              title={e.name || e.chip}
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                on
+                  ? d
+                    ? "border-amber-400/70 bg-amber-500/20 text-amber-100"
+                    : "border-amber-400 bg-amber-100 text-amber-900"
+                  : d
+                    ? "border-[#1e3052] bg-[#0b1730] text-slate-400 hover:text-slate-200"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              {e.chip}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        ref={listRef}
+        className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain pr-0.5"
+      >
+        {entries.map((e) => (
+          <div
+            key={e.id}
+            ref={(node) => {
+              if (node) cardRefs.current[e.id] = node;
+              else delete cardRefs.current[e.id];
+            }}
+            className={`rounded-lg border p-2 shadow-sm ${
+              e.id === activeId
+                ? d
+                  ? "border-amber-400/50 bg-[#0b1730]"
+                  : "border-amber-300 bg-white"
+                : d
+                  ? "border-[#1e3052] bg-[#07111f]/80"
+                  : "border-slate-200 bg-white/80"
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <p className={`truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+                {e.chip}
+                {e.name ? (
+                  <span className={`ml-1 font-semibold normal-case tracking-normal ${theme.text}`}>
+                    · {e.name}
+                  </span>
+                ) : null}
+              </p>
+              {e.id === activeId ? (
+                <span
+                  className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase ${
+                    d ? "bg-amber-500/20 text-amber-200" : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  viewing
+                </span>
+              ) : null}
+            </div>
+            <ApproachSummaryTable
+              file={e.file}
+              fromMin={fromMin}
+              toMin={toMin}
+              d={d}
+              compact
+              onBoundSelect={
+                e.id === activeId && onBoundSelect
+                  ? (approach) => onBoundSelect(e.id, approach)
+                  : null
+              }
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function FlowCompareMapSidebar({
   theme,
   d,
@@ -2104,6 +2251,14 @@ function FlowCompareMapSidebar({
   canCloseRedo = false,
   onCloseUndo = null,
   onCloseRedo = null,
+  iterateMode = false,
+  selectedKeys = [],
+  pinFileMap = {},
+  fromMin = null,
+  toMin = null,
+  iterateSummaryFocusId = null,
+  onIterateSummaryFocus = null,
+  onIterateBoundSelect = null,
 }) {
   const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const undoCls = d
@@ -2147,9 +2302,11 @@ function FlowCompareMapSidebar({
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
-      <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
+      <div className={`flex min-h-0 flex-1 flex-col gap-3.5 px-3.5 py-3 ${
+        legsMode && iterateMode ? "overflow-hidden" : "overflow-y-auto"
+      }`}>
         {sidebarFilters ? (
-          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+          <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
             {legsMode ? (
@@ -2176,10 +2333,38 @@ function FlowCompareMapSidebar({
             ) : null}
           </section>
         ) : (
-          <section className={`flex flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
+          <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
           </section>
         )}
+
+        {legsMode && iterateMode ? (
+          <section className={`flex min-h-0 flex-1 flex-col gap-2 border-t pt-3 ${theme.divider}`}>
+            <SectionHeader
+              icon="▥"
+              title="Data summary"
+              trailing={
+                <span className={`text-[10px] font-semibold ${theme.textSub}`}>
+                  {selectedKeys.length} selected
+                </span>
+              }
+            />
+            <IterateModeSummariesPanel
+              selectedKeys={selectedKeys}
+              pins={pins}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              pinFileMap={pinFileMap}
+              fromMin={fromMin}
+              toMin={toMin}
+              focusPinId={iterateSummaryFocusId}
+              onFocusPinId={onIterateSummaryFocus}
+              onBoundSelect={onIterateBoundSelect}
+              theme={theme}
+              d={d}
+            />
+          </section>
+        ) : null}
 
         {!legsMode ? (
           <section className="flex flex-col gap-2.5">
@@ -2263,6 +2448,7 @@ export default function BtFlowCompareMap({
   setNodeKeys,
   selectedKeys,
   toggleNodeSelection,
+  iterateMode = false,
   onAddPin,
   onScopeUpdated,
   onRemovePin,
@@ -2306,7 +2492,23 @@ export default function BtFlowCompareMap({
   const closeHistoryApiRef = useRef(null);
   const [closeHistory, setCloseHistory] = useState({ canUndo: false, canRedo: false });
   const [legsBoundPulse, setLegsBoundPulse] = useState(null);
+  const [iterateSummaryFocusId, setIterateSummaryFocusId] = useState(null);
   const [gridModalBoundApproach, setGridModalBoundApproach] = useState(null);
+
+  // Keep sidebar Data Summary focus on a currently selected iterate pin.
+  useEffect(() => {
+    if (!iterateMode) {
+      setIterateSummaryFocusId(null);
+      return;
+    }
+    if (!selectedKeys?.length) {
+      setIterateSummaryFocusId(null);
+      return;
+    }
+    setIterateSummaryFocusId((prev) => (
+      prev && selectedKeys.includes(prev) ? prev : selectedKeys[selectedKeys.length - 1]
+    ));
+  }, [iterateMode, selectedKeys]);
   const [selectedArrowPinId, setSelectedArrowPinId] = useState(null);
   const [selectedArrowIds, setSelectedArrowIds] = useState(() => new Set());
   const [bounceArrowId, setBounceArrowId] = useState(null);
@@ -3275,6 +3477,23 @@ export default function BtFlowCompareMap({
     });
   }, [pins]);
 
+  /** Open info box without toggling closed (Iterate Mode pin click). */
+  const ensurePinOpen = useCallback((pinId) => {
+    setOpenPinIds((prev) => {
+      if (prev.has(pinId)) return prev;
+      return openPinIdsWithoutOverlap(prev, pinId, pins, mapRef.current);
+    });
+  }, [pins]);
+
+  const closePinOpen = useCallback((pinId) => {
+    setOpenPinIds((prev) => {
+      if (!prev.has(pinId)) return prev;
+      const next = new Set(prev);
+      next.delete(pinId);
+      return next;
+    });
+  }, []);
+
   const handleStackHoverEnter = useCallback((pin) => {
     if (stackHoverLeaveTimerRef.current) {
       window.clearTimeout(stackHoverLeaveTimerRef.current);
@@ -3369,6 +3588,21 @@ export default function BtFlowCompareMap({
         canCloseRedo={closeHistory.canRedo}
         onCloseUndo={() => closeHistoryApiRef.current?.undo?.()}
         onCloseRedo={() => closeHistoryApiRef.current?.redo?.()}
+        iterateMode={iterateMode}
+        selectedKeys={selectedKeys}
+        pinFileMap={pinFileMap}
+        fromMin={fromMin}
+        toMin={toMin}
+        iterateSummaryFocusId={iterateSummaryFocusId}
+        onIterateSummaryFocus={setIterateSummaryFocusId}
+        onIterateBoundSelect={(pinId, approach) => {
+          if (!pinId || !approach) return;
+          setLegsBoundPulse({
+            pinId,
+            approach,
+            key: `${approach}-${Date.now()}`,
+          });
+        }}
       />
       <div
         ref={mapContainerRef}
@@ -3453,8 +3687,11 @@ export default function BtFlowCompareMap({
                 inScope={pin.inScope !== false}
                 checked={selectedKeys.includes(pin.id)}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
+                iterateMode={iterateMode}
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
+                onEnsureOpen={() => ensurePinOpen(pin.id)}
+                onCloseOpen={() => closePinOpen(pin.id)}
                 onViewGridMap={() => {
                   setGridModalBoundApproach(null);
                   setGridModalMode("trafficFlow");
@@ -3499,6 +3736,10 @@ export default function BtFlowCompareMap({
               setConfirmedLegsByPinId={setConfirmedLegsByPinId}
               selectedKeys={selectedKeys}
               toggleNodeSelection={toggleNodeSelection}
+              iterateMode={iterateMode}
+              onIterateFocus={(pinId) => {
+                if (pinId) setIterateSummaryFocusId(pinId);
+              }}
               toolsApiRef={gridMapToolsRef}
               onOpenTrafficFlow={(pinId) => {
                 setGridModalMode("exactMap");

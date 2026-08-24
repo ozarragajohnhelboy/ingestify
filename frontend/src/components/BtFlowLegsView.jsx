@@ -694,6 +694,8 @@ function LegNode({
   onSelectApproach,
   iterateChecked = false,
   onIterateChange,
+  iterateMode = false,
+  onIterateFocus = null,
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
@@ -956,7 +958,8 @@ function LegNode({
   const hoverTitle = displayName || locCode || "Location";
   // Action stack: selected leg only (not hover). Rotate dial: close view + hover.
   const showActionButtons = !disabled && active && !focused;
-  const showHoverChrome = !disabled && hovered;
+  // Hide hover chrome in Iterate Mode so it does not cover multi-select clicks.
+  const showHoverChrome = !disabled && hovered && !iterateMode;
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
   const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
 
@@ -969,7 +972,7 @@ function LegNode({
         width: NODE_FRAME_PX,
         height: NODE_FRAME_PX,
         pointerEvents: disabled ? "none" : undefined,
-        cursor: onSetHeading ? "default" : undefined,
+        cursor: iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
         overflow: "visible",
       }}
       data-leg-node="1"
@@ -979,6 +982,12 @@ function LegNode({
       onPointerLeave={() => setHovered(false)}
       onPointerDown={(e) => {
         if (disabled) return;
+        // Iterate Mode: click toggles selection (multi-select / unselect).
+        if (iterateMode) {
+          onIterateChange?.(!iterateChecked);
+          onIterateFocus?.(pin.id);
+          return;
+        }
         // Buttons / Iterate fire pointerdown on this node first — don't toggle off.
         const fromControl = e.target?.closest?.(
           "button, [role='checkbox'], input, select, textarea, a, label",
@@ -1293,6 +1302,8 @@ export function BtFlowLegsView({
   setConfirmedLegsByPinId,
   selectedKeys = [],
   toggleNodeSelection,
+  iterateMode = false,
+  onIterateFocus = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
   onSelectedIdsChange = null,
@@ -1559,8 +1570,8 @@ export function BtFlowLegsView({
    * Grid zoom markup strategy:
    * - Zoom ONLY on the canvas root or descendants of [data-grid-zoom-surface]
    *   (paper backdrop / intersection schematics).
-   * - Any overlay chrome (close-view controls, data summary, +/- zoom, Iterate
-   *   checkbox, rotate tools, action stacks, tooltips) MUST set data-no-pan so
+   * - Any overlay chrome (close-view controls, data summary, +/- zoom,
+   *   rotate tools, action stacks, tooltips) MUST set data-no-pan so
    *   wheel scroll does not zoom and pointer drag does not pan the camera.
    * - Ctrl/Cmd+drag empty grid rotates the whole canvas; Ctrl/Cmd+drag a node
    *   tilts that intersection only.
@@ -2183,6 +2194,8 @@ export function BtFlowLegsView({
               onSelectApproach={(approach) => selectApproachArrows(pin.id, approach)}
               iterateChecked={selectedKeys.includes(pin.id)}
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
+              iterateMode={iterateMode}
+              onIterateFocus={onIterateFocus}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
