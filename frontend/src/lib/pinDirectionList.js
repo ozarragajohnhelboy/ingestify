@@ -145,8 +145,11 @@ export function buildGridMapArrowRow(template, approach, file, fromMin, toMin, i
   };
 }
 
-/** Templates auto-seeded on first View Traffic Flow open (U-turn when the CSV has volume). */
-export const AUTO_PLOT_ARROW_TEMPLATES = ["through", "left", "right", "uturn"];
+/** Templates auto-seeded on first open (L/R/U only after Data Summary bound click). */
+export const AUTO_PLOT_ARROW_TEMPLATES = ["through"];
+
+/** Templates revealed when a Data Summary bound is selected. */
+export const BOUND_REVEAL_ARROW_TEMPLATES = ["through", "left", "right", "uturn"];
 
 const MOVEMENT_LEG_RE = /^([NSEW])(\d*)([LTRU])(\d*)$/i;
 const LETTER_TO_APPROACH = { N: "north", S: "south", E: "east", W: "west" };
@@ -403,10 +406,47 @@ export function approachMovementSummary(file, fromMin = null, toMin = null) {
 /**
  * How far a road axis leans off the nearest cardinal, in (−45, 45].
  * Corridor bearings fold onto a 90° axis, so a road at 115° reads as +25°.
+ * Do NOT use this for manual pin rotate — that needs continuous degrees.
  */
 export function cardinalDeviationDeg(headingDeg) {
   const h = (((Number(headingDeg) || 0) % 90) + 90) % 90;
   return h > 45 ? h - 90 : h;
+}
+
+/** Normalize a free schematic tilt to (−180, 180]. */
+export function normalizeHeadingDeg(deg) {
+  let n = Number(deg) || 0;
+  n = ((n % 360) + 360) % 360;
+  if (n > 180) n -= 360;
+  return n;
+}
+
+/**
+ * All Flow UI slots that sit on each physical tip (Excel grid layout).
+ * Top of the diagram = NL/NT, etc. — used so a tip with slot volume lights that arm.
+ */
+export const SLOT_EDGE_SIDES = {
+  north: ["NL", "NT"],
+  south: ["SL", "ST"],
+  west: ["WL", "WT"],
+  east: ["EL", "ET"],
+};
+
+/**
+ * Physical arms that have All Flow slot volume on that edge (number > 0).
+ * Complements travel→opposite mapping so a tip showing counts is never ghosted.
+ */
+export function physicalSidesFromSlotValues(slotValues) {
+  if (!slotValues || typeof slotValues !== "object") return [];
+  return APPROACH_ORDER.filter((side) => {
+    const keys = SLOT_EDGE_SIDES[side] || [];
+    return keys.some((k) => {
+      const raw = slotValues[k];
+      if (raw == null || raw === "") return false;
+      if (String(raw).toLowerCase() === "null") return false;
+      return Number(raw) > 0;
+    });
+  });
 }
 
 export function liveTravelApproaches(file, fromMin = null, toMin = null) {
@@ -507,6 +547,17 @@ export function approachesForPin(
 }
 
 /**
+ * Travel approaches that should show a through arrow because the physical
+ * entry tip has All Flow In/Out counts (even when that bound's *T is 0).
+ * NB enters from south → south tip activity ⇒ north through, etc.
+ */
+export function throughApproachesFromSlotTips(slotValues) {
+  const sides = physicalSidesFromSlotValues(slotValues);
+  return sides.map((side) => APPROACH_OPPOSITE[side] || side)
+    .filter((a) => APPROACH_ORDER.includes(a));
+}
+
+/**
  * Auto-plot rows for View Grid Map: one entry per approach × turn that exists
  * in the pin’s CSV movements for the selected period.
  * Labels use All Flow slot totals: "NT (south-out 121, north-in 0)".
@@ -517,6 +568,8 @@ export function approachesForPin(
  * @param {string[]} [opts.geometryApproaches] — travel dirs that exist physically
  *   (union of every vehicle CSV). Used to drop turns into a missing 3-leg side
  *   without hiding a Flow Type that only uses one direction (e.g. bikes NB-only).
+ * @param {Record<string, string>|null} [opts.slotValues] — when set, through is also
+ *   seeded for tips that show In/Out even if that approach's T count is 0.
  */
 export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
   if (!file || fromMin == null || toMin == null) return [];
@@ -528,10 +581,15 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
   if (!present.size) return [];
 
   const templates = (opts.templates || ARROW_TEMPLATES).filter((t) => ARROW_TEMPLATES.includes(t));
-  const approaches = (opts.approaches || ARROW_APPROACHES).filter((a) => ARROW_APPROACHES.includes(a));
+  const slotTipApproaches = throughApproachesFromSlotTips(opts.slotValues || null);
+  const approaches = [...new Set([
+    ...(opts.approaches || ARROW_APPROACHES).filter((a) => ARROW_APPROACHES.includes(a)),
+    ...slotTipApproaches,
+  ])];
   if (!templates.length || !approaches.length) return [];
 
   const requireVolume = opts.requireVolume !== false;
+  const tipActiveByApproach = new Set(slotTipApproaches);
   const geometryList = (opts.geometryApproaches || []).filter((a) => ARROW_APPROACHES.includes(a));
   const travelSet = new Set(geometryList.length ? geometryList : approaches);
   /**
@@ -560,9 +618,11 @@ export function buildGridMapArrowRows(file, fromMin, toMin, opts = {}) {
       const totals = fileMovementTotals(file, fromMin, toMin);
       const { present: hasTotal, value } = sumMatchedMovements(totals, movementKeys);
       if (!hasTotal) continue;
-      // A turn counted as zero for the whole window is not a real movement.
-      if (requireVolume && value === 0) continue;
-      if (!(Number(value) > 0) && !legExistsForDestination(template, approach)) continue;
+      // Through on a tip that already shows In/Out: still draw the glyph so every
+      // arm with counts has a through arrow (value may be 0).
+      const tipNeedsThrough = template === "through" && tipActiveByApproach.has(approach);
+      if (requireVolume && value === 0 && !tipNeedsThrough) continue;
+      if (!(Number(value) > 0) && !tipNeedsThrough && !legExistsForDestination(template, approach)) continue;
 
       rows.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin));
     }

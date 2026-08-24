@@ -327,6 +327,12 @@ export function slotFlowDirectionLabel(slotKey) {
   return `${dir}-${kind}`;
 }
 
+/** "in" | "out" for an All Flow UI slot (NL/NT/…). */
+export function slotFlowKind(slotKey) {
+  const spec = SLOT_FLOW[String(slotKey || "").trim().toUpperCase()];
+  return spec?.kind || null;
+}
+
 /** Grid slots whose IN/OUT allowlist includes any of the given movements (after L/T/R expand). */
 export function slotsAffectedByMovements(movementKeys) {
   const keys = [...(movementKeys || [])]
@@ -1029,6 +1035,40 @@ function getOutFlow(totals, direction) {
   return sumMovements(totals, OUT_FLOW_MOVEMENTS[direction] || []);
 }
 
+/** Through movements only (*T*) from an In/Out allowlist. */
+function throughMovementsOnly(keys) {
+  return (keys || []).filter((m) => /^[NSEW]\d*T\d*$/i.test(String(m || "").trim()));
+}
+
+function getThroughInFlow(totals, direction) {
+  return sumMovements(totals, throughMovementsOnly(IN_FLOW_MOVEMENTS[direction] || []));
+}
+
+function getThroughOutFlow(totals, direction) {
+  return sumMovements(totals, throughMovementsOnly(OUT_FLOW_MOVEMENTS[direction] || []));
+}
+
+/**
+ * All Flow In/Out totals per named approach (north/south/east/west).
+ * Bound by approach name so road tilt never remaps which numbers belong to north.
+ * @returns {{ north?: { in: string, out: string }, south?: { in: string, out: string }, east?: { in: string, out: string }, west?: { in: string, out: string } }}
+ */
+export function approachInOutValues(file, fromMin, toMin) {
+  if (!file || fromMin == null || toMin == null) return {};
+  const totals = movementTotals(file, fromMin, toMin);
+  /** @type {Record<string, { in: string, out: string }>} */
+  const out = {};
+  for (const dir of ["north", "south", "east", "west"]) {
+    const inn = getInFlow(totals, dir);
+    const outv = getOutFlow(totals, dir);
+    out[dir] = {
+      in: inn === null ? "null" : String(Number.isFinite(inn) ? inn : 0),
+      out: outv === null ? "null" : String(Number.isFinite(outv) ? outv : 0),
+    };
+  }
+  return out;
+}
+
 function flowValueForSlot(totals, slotKey) {
   const spec = SLOT_FLOW[slotKey];
   if (!spec) return 0;
@@ -1037,11 +1077,33 @@ function flowValueForSlot(totals, slotKey) {
     : getOutFlow(totals, spec.dir);
 }
 
+function flowThroughValueForSlot(totals, slotKey) {
+  const spec = SLOT_FLOW[slotKey];
+  if (!spec) return 0;
+  return spec.kind === "in"
+    ? getThroughInFlow(totals, spec.dir)
+    : getThroughOutFlow(totals, spec.dir);
+}
+
 export function startSlotValues(file, fromMin, toMin) {
   const totals = movementTotals(file, fromMin, toMin);
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
     const v = flowValueForSlot(totals, slotKey);
+    values[slotKey] = v === null ? "null" : String(v);
+  }
+  return values;
+}
+
+/**
+ * Same slot positions as startSlotValues, but Through (*T) volume only —
+ * used for Grid View leg-end In/Out chips in the default (no-bound) state.
+ */
+export function startThroughSlotValues(file, fromMin, toMin) {
+  const totals = movementTotals(file, fromMin, toMin);
+  const values = {};
+  for (const slotKey of FLOW_SLOT_ORDER) {
+    const v = flowThroughValueForSlot(totals, slotKey);
     values[slotKey] = v === null ? "null" : String(v);
   }
   return values;

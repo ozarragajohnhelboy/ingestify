@@ -242,7 +242,7 @@ function findPeakWindowStartSlot(arr, block, slotMinutes = 15) {
 
     for (let i = 0; i < windowSlots; i += 1) sum += arr[s + i] ?? 0;
 
-    if (sum > bestSum) {
+    if (sum > bestSum || (sum === bestSum && s > bestStart)) {
 
       bestSum = sum;
 

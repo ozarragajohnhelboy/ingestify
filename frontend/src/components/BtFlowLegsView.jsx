@@ -9,21 +9,26 @@ import {
 import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
+  BOUND_REVEAL_ARROW_TEMPLATES,
   activeExtraLegs,
   approachesForPin,
   arrowIdsForApproach,
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
+  normalizeHeadingDeg,
   locationTravelApproaches,
   physicalSidesFromTravel,
+  physicalSidesFromSlotValues,
 } from "../lib/pinDirectionList.js";
 import {
   estimateIntersectionApproaches,
   estimateCorridorHeadingDeg,
+  startSlotValues,
   bearingDeg,
   findCorridorNeighborPairs,
 } from "../lib/flowCompareCore.js";
+import { reverseGeocodeStreetName, legStreetSamplePoint } from "../lib/reverseGeocodeStreet.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -36,14 +41,20 @@ import {
 } from "./IntersectionSchematic.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 
-/** On-canvas size of each intersection schematic (px). */
-const NODE_PX = 220;
+/** On-canvas schematic draw size (px). SVG viewBox maps 1:1 at this size. */
+const NODE_PX = 400;
+/**
+ * Extra padding around the schematic so the blue ring contains pulled-out
+ * In/Out chips (and tip labels stay just outside / on the rim).
+ */
+const NODE_FRAME_PAD = 36;
+const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
 
 /**
  * Keep schematics from overlapping: the geographic layout is scaled uniformly
  * until the closest pair of nodes is at least this far apart.
  */
-const MIN_NODE_GAP_PX = Math.round(NODE_PX * 1.45);
+const MIN_NODE_GAP_PX = Math.round(NODE_FRAME_PX * 1.35);
 
 /** Stable empty array so LegNode memo deps do not churn. */
 const EMPTY_SIDES = [];
@@ -55,12 +66,47 @@ const EMPTY_SIDES = [];
  */
 const CANVAS_OVERSCAN_PX = 8000;
 
-/** Zoom factor used by the close-view animation. */
-const CLOSE_VIEW_SCALE = 2.6;
+/** Close-view: fill ~70% of the shorter canvas side with one schematic frame. */
+const CLOSE_VIEW_FILL = 0.70;
 const ZOOM_MIN = 0.45;
 const ZOOM_MAX = 6;
 const ZOOM_STEP = 1.18;
 const ARROW_SIZE_DEFAULT = 42;
+
+const DEFAULT_VIEW = { x: 0, y: 0, k: 1, r: 0, animate: false };
+
+/** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
+function viewAngleRad(v) {
+  return ((Number(v?.r) || 0) * Math.PI) / 180;
+}
+
+function screenToWorld(sx, sy, v) {
+  const rad = viewAngleRad(v);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const k = v.k || 1;
+  const wxp = (sx - v.x) / k;
+  const wyp = (sy - v.y) / k;
+  return {
+    x: wxp * cos + wyp * sin,
+    y: -wxp * sin + wyp * cos,
+  };
+}
+
+/** Keep a world point under a fixed screen point after changing k or r. */
+function alignViewToScreen(worldX, worldY, sx, sy, v) {
+  const rad = viewAngleRad(v);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const k = v.k || 1;
+  const wxp = worldX * cos - worldY * sin;
+  const wyp = worldX * sin + worldY * cos;
+  return {
+    ...v,
+    x: sx - wxp * k,
+    y: sy - wyp * k,
+  };
+}
 
 function cloneLayouts(byId) {
   const out = {};
@@ -107,14 +153,16 @@ function layoutsToList(byId) {
   }));
 }
 
-/** Compact vertical action stack under a leg node (overview mode). */
+/** Compact vertical action stack — below the blue frame (outside the ring). */
 function LegActionStack({ children, uiScale = 1 }) {
   return (
     <div
-      className="absolute bottom-0 left-1/2 z-30 flex flex-col items-stretch gap-1"
+      className="absolute left-1/2 z-30 flex flex-col items-stretch gap-1"
       style={{
+        top: "100%",
+        marginTop: "0.4rem",
         transform: `translate(-50%, 0) scale(${uiScale})`,
-        transformOrigin: "center bottom",
+        transformOrigin: "center top",
         width: "9.5rem",
       }}
       data-no-pan="1"
@@ -150,6 +198,8 @@ function LegsSummaryPanel({
   d,
   uiScale = 1,
   large = false,
+  /** Grid view: clear the action stack under the blue frame. */
+  belowActions = false,
   onBoundSelect = null,
 }) {
   if (!open) return null;
@@ -159,7 +209,7 @@ function LegsSummaryPanel({
       className={`absolute z-40 rounded-lg border p-2.5 shadow-xl ${
         large
           ? "right-3 top-[7.5rem] w-[min(20rem,82vw)]"
-          : "left-1/2 top-full mt-1 w-[min(16rem,70vw)]"
+          : `left-1/2 top-full w-[min(16rem,70vw)] ${belowActions ? "mt-[7.25rem]" : "mt-1"}`
       } ${
         d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-200 bg-white text-slate-800"
       }`}
@@ -194,54 +244,6 @@ function LegsSummaryPanel({
         showFigureLegend={large}
       />
     </div>
-  );
-}
-
-function CorridorRoads({ geo, d }) {
-  if (!geo) return null;
-  const { nsLines, ewLines, toXY, focus } = geo;
-  const stroke = d ? "#7f1d1d" : "#f87171";
-  // Run the corridor lines far past the canvas (overflow-visible) so they never
-  // stop mid-air when the user pans or zooms out.
-  const over = CANVAS_OVERSCAN_PX;
-  return (
-    <svg
-      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-      viewBox={`0 0 ${geo.W} ${geo.H}`}
-      preserveAspectRatio="none"
-      aria-hidden
-    >
-      {nsLines.map((line, i) => {
-        const { x } = toXY(focus.lat, line.lng);
-        return (
-          <line
-            key={`ns-${i}`}
-            x1={x}
-            y1={-over}
-            x2={x}
-            y2={geo.H + over}
-            stroke={stroke}
-            strokeWidth="1.25"
-            opacity="0.55"
-          />
-        );
-      })}
-      {ewLines.map((line, i) => {
-        const { y } = toXY(line.lat, focus.lng);
-        return (
-          <line
-            key={`ew-${i}`}
-            x1={-over}
-            y1={y}
-            x2={geo.W + over}
-            y2={y}
-            stroke={stroke}
-            strokeWidth="1.25"
-            opacity="0.55"
-          />
-        );
-      })}
-    </svg>
   );
 }
 
@@ -302,7 +304,7 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
 
   const spanX = Math.max(maxX - minX, 1e-6);
   const spanY = Math.max(maxY - minY, 1e-6);
-  const pad = NODE_PX / 2 + 28;
+  const pad = NODE_FRAME_PX / 2 + 28;
   const availW = Math.max(canvasW - 2 * pad, MIN_NODE_GAP_PX);
   const availH = Math.max(canvasH - 2 * pad, MIN_NODE_GAP_PX);
 
@@ -329,7 +331,10 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
 
 /**
  * Dashed links between pins that share a corridor (not merely nearest-east).
- * Endpoints sit on rotated leg tips so lines follow the road tilt.
+ * Which sides pair stays fixed by geographic bearing; endpoints sit on the
+ * rotated tip of that same named leg so the line always meets the road end.
+ * Street labels come from reverse-geocoding the geographic midpoint
+ * (Google Geocoder when available, else OSM Nominatim).
  */
 function NeighborLegConnectors({
   pins,
@@ -356,12 +361,12 @@ function NeighborLegConnectors({
       const center = positionsById[pinId];
       const tip = LEG_TIP[side];
       if (!center || !tip) return center;
-      const angleDeg = cardinalDeviationDeg(Number(headingByPinId?.[pinId]) || 0);
-      const rotated = rotateAboutCentre(tip, angleDeg);
+      const angle = Number(headingByPinId?.[pinId]) || 0;
+      const at = rotateAboutCentre(tip, angle);
       const scale = NODE_PX / SVG_SIZE;
       return {
-        x: center.x + (rotated.x - 200) * scale,
-        y: center.y + (rotated.y - 200) * scale,
+        x: center.x + (at.x - 200) * scale,
+        y: center.y + (at.y - 200) * scale,
       };
     };
 
@@ -371,9 +376,46 @@ function NeighborLegConnectors({
       const p1 = tipAt(a.id, fromSide);
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
-      return { key, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+      return {
+        key,
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        midLat: (Number(a.lat) + Number(b.lat)) / 2,
+        midLng: (Number(a.lng) + Number(b.lng)) / 2,
+      };
     }).filter(Boolean);
   }, [pins, positionsById, headingByPinId]);
+
+  const [streetByKey, setStreetByKey] = useState(() => ({}));
+
+  useEffect(() => {
+    if (!segments.length) {
+      setStreetByKey({});
+      return undefined;
+    }
+    let cancelled = false;
+    const snapshot = segments.map((s) => ({
+      key: s.key,
+      midLat: s.midLat,
+      midLng: s.midLng,
+    }));
+    const run = async () => {
+      const next = {};
+      await Promise.all(
+        snapshot.map(async (s) => {
+          const name = await reverseGeocodeStreetName(s.midLat, s.midLng);
+          if (name) next[s.key] = name;
+        }),
+      );
+      if (!cancelled) setStreetByKey(next);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [segments]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -384,20 +426,238 @@ function NeighborLegConnectors({
       preserveAspectRatio="none"
       aria-hidden
     >
-      {segments.map((s) => (
-        <line
-          key={s.key}
-          x1={s.x1}
-          y1={s.y1}
-          x2={s.x2}
-          y2={s.y2}
-          stroke="#d97706"
-          strokeWidth="2.5"
-          strokeDasharray="10 8"
-          strokeLinecap="round"
-          opacity="0.8"
-        />
-      ))}
+      {segments.map((s) => {
+        const street = streetByKey[s.key] || "";
+        const mx = (s.x1 + s.x2) / 2;
+        const my = (s.y1 + s.y2) / 2;
+        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+        let angle = (Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180) / Math.PI;
+        // Keep label upright (readable left-to-right).
+        if (angle > 90 || angle < -90) angle += 180;
+        // Shrink type when tips are close so the dashed link stays visible.
+        const fit = Math.max(0, Math.min(1, (len - 36) / 140));
+        const fontSize = 6.5 + fit * 4.5; // ~6.5 … 11
+        const labelH = fontSize + 7;
+        const maxLabelW = Math.max(24, len * 0.7);
+        const charW = fontSize * 0.62;
+        const maxChars = Math.max(3, Math.floor((maxLabelW - 8) / charW));
+        let label = street;
+        if (label.length > maxChars) {
+          label = `${label.slice(0, Math.max(2, maxChars - 1))}…`;
+        }
+        const labelW = Math.min(
+          maxLabelW,
+          Math.max(fontSize * 2.8, label.length * charW + 10),
+        );
+        // Sit just off the dash so the orange link is not covered.
+        const offset = Math.max(7, Math.min(13, fontSize + 2));
+        const showLabel = Boolean(street) && len >= 32;
+        return (
+          <g key={s.key}>
+            <line
+              x1={s.x1}
+              y1={s.y1}
+              x2={s.x2}
+              y2={s.y2}
+              stroke="#d97706"
+              strokeWidth="2.5"
+              strokeDasharray="10 8"
+              strokeLinecap="round"
+              opacity="0.8"
+            />
+            {showLabel ? (
+              <g transform={`translate(${mx}, ${my}) rotate(${angle}) translate(0, ${-offset})`}>
+                <rect
+                  x={-labelW / 2}
+                  y={-labelH / 2}
+                  width={labelW}
+                  height={labelH}
+                  rx={3}
+                  fill="#1a5c3a"
+                  opacity="0.92"
+                />
+                <text
+                  x={0}
+                  y={fontSize * 0.35}
+                  textAnchor="middle"
+                  fill="#ffffff"
+                  fontSize={fontSize}
+                  fontWeight="700"
+                  fontFamily="Barlow, Arial, sans-serif"
+                >
+                  {label}
+                </text>
+              </g>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+const CARDINAL_OF_BEARING = (br) => {
+  const b = ((Number(br) % 360) + 360) % 360;
+  if (b >= 315 || b < 45) return "north";
+  if (b < 135) return "east";
+  if (b < 225) return "south";
+  return "west";
+};
+
+/**
+ * Street labels on approach tips that have no corridor dashed link.
+ * Samples a point ~45 m along the cardinal from the pin, reverse-geocodes,
+ * and draws the same green pill style as corridor mid labels.
+ */
+function LegApproachStreetLabels({
+  pins,
+  positionsById,
+  headingByPinId = {},
+  width,
+  height,
+}) {
+  const labels = useMemo(() => {
+    const list = (pins || []).filter(
+      (p) => p && positionsById?.[p.id] && Number.isFinite(p.lat) && Number.isFinite(p.lng),
+    );
+    if (!list.length) return [];
+
+    /** Sides already covered by a corridor midpoint label. */
+    const linked = new Set();
+    for (const { a, b } of findCorridorNeighborPairs(list)) {
+      linked.add(`${a.id}:${CARDINAL_OF_BEARING(bearingDeg(a, b))}`);
+      linked.add(`${b.id}:${CARDINAL_OF_BEARING(bearingDeg(b, a))}`);
+    }
+
+    const tipAt = (pinId, side) => {
+      const center = positionsById[pinId];
+      const tip = LEG_TIP[side];
+      if (!center || !tip) return null;
+      const angleDeg = cardinalDeviationDeg(Number(headingByPinId?.[pinId]) || 0);
+      const rotated = rotateAboutCentre(tip, angleDeg);
+      const scale = NODE_PX / SVG_SIZE;
+      return {
+        x: center.x + (rotated.x - 200) * scale,
+        y: center.y + (rotated.y - 200) * scale,
+        cx: center.x,
+        cy: center.y,
+      };
+    };
+
+    const out = [];
+    for (const pin of list) {
+      // Dangling labels are NOT driven by CSV / confirmed legs — every
+      // cardinal without a corridor dash gets a reverse-geocoded name.
+      for (const side of ["north", "south", "east", "west"]) {
+        const linkKey = `${pin.id}:${side}`;
+        if (linked.has(linkKey)) continue;
+        const sample = legStreetSamplePoint(pin, side, 60);
+        const tip = tipAt(pin.id, side);
+        if (!sample || !tip) continue;
+        out.push({
+          key: linkKey,
+          side,
+          x: tip.x,
+          y: tip.y,
+          cx: tip.cx,
+          cy: tip.cy,
+          lat: sample.lat,
+          lng: sample.lng,
+        });
+      }
+    }
+    return out;
+  }, [
+    pins,
+    positionsById,
+    headingByPinId,
+  ]);
+
+  const [streetByKey, setStreetByKey] = useState(() => ({}));
+
+  useEffect(() => {
+    if (!labels.length) {
+      setStreetByKey({});
+      return undefined;
+    }
+    let cancelled = false;
+    const snapshot = labels.map((s) => ({
+      key: s.key,
+      lat: s.lat,
+      lng: s.lng,
+    }));
+    const run = async () => {
+      const next = {};
+      await Promise.all(
+        snapshot.map(async (s) => {
+          const name = await reverseGeocodeStreetName(s.lat, s.lng);
+          if (name) next[s.key] = name;
+        }),
+      );
+      if (!cancelled) setStreetByKey(next);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [labels]);
+
+  if (!labels.length || !width || !height) return null;
+
+  return (
+    <svg
+      className="pointer-events-none absolute inset-0 z-[6] h-full w-full overflow-visible"
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      {labels.map((s) => {
+        const street = streetByKey[s.key] || "";
+        if (!street) return null;
+        let angle = (Math.atan2(s.y - s.cy, s.x - s.cx) * 180) / Math.PI;
+        if (angle > 90 || angle < -90) angle += 180;
+        const fontSize = 8;
+        const labelH = fontSize + 6;
+        const charW = fontSize * 0.62;
+        const maxChars = 18;
+        let label = street;
+        if (label.length > maxChars) {
+          label = `${label.slice(0, maxChars - 1)}…`;
+        }
+        const labelW = Math.max(fontSize * 2.8, label.length * charW + 10);
+        // Push past the tip in world space (always away from the node), then
+        // rotate text only — avoids flipping inward when the label is uprighted.
+        const dx = s.x - s.cx;
+        const dy = s.y - s.cy;
+        const len = Math.hypot(dx, dy) || 1;
+        const pastTip = 80;
+        const lx = s.x + (dx / len) * pastTip;
+        const ly = s.y + (dy / len) * pastTip;
+        return (
+          <g key={s.key} transform={`translate(${lx}, ${ly}) rotate(${angle})`}>
+            <rect
+              x={-labelW / 2}
+              y={-labelH / 2}
+              width={labelW}
+              height={labelH}
+              rx={3}
+              fill="#1a5c3a"
+              opacity="0.92"
+            />
+            <text
+              x={0}
+              y={fontSize * 0.35}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize={fontSize}
+              fontWeight="700"
+              fontFamily="Barlow, Arial, sans-serif"
+            >
+              {label}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -417,6 +677,8 @@ function LegNode({
   selectedIds,
   bounceId,
   animateIds = null,
+  /** When set, show U-turn for this approach (Data Summary bound click). */
+  revealUturnApproach = null,
   onActivate,
   onOpenExactMap,
   onCloseView,
@@ -443,6 +705,7 @@ function LegNode({
   d,
 }) {
   const [hovered, setHovered] = useState(false);
+  const rotateDragRef = useRef(null);
   const structureFile = geometryFile || file;
 
   /** Physical legs from every Flow Type at this loc, not the selected type. */
@@ -451,10 +714,20 @@ function LegNode({
     [structureFile],
   );
 
-  const sides = useMemo(
-    () => physicalSidesFromTravel(travelDirections),
-    [travelDirections],
+  const slotValues = useMemo(
+    () => (disabled || !file || fromMin == null || toMin == null
+      ? null
+      : startSlotValues(file, fromMin, toMin)),
+    [disabled, file, fromMin, toMin],
   );
+
+  const sides = useMemo(() => {
+    const fromTravel = new Set(physicalSidesFromTravel(travelDirections));
+    const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
+    return ["north", "south", "east", "west"].filter(
+      (s) => fromTravel.has(s) || fromSlots.has(s),
+    );
+  }, [travelDirections, slotValues]);
 
   const extraLegs = useMemo(
     () => activeExtraLegs(structureFile, null, null),
@@ -470,13 +743,12 @@ function LegNode({
   );
 
   /**
-   * Per-pin tilt only. Do NOT auto-copy the corridor bearing from a neighbor —
-   * that made every pin on the same road look identical. Default is true-north
-   * (0°); each pin stores its own nudge via rotate.
+   * Per-pin schematic tilt in free degrees (−180…180]. Manual rotate must not
+   * fold through cardinalDeviationDeg (±45 wrap) or the dial snaps at −45→+45.
    */
   const angleDeg = useMemo(() => {
     if (!Number.isFinite(Number(headingOffsetDeg))) return 0;
-    return cardinalDeviationDeg(headingOffsetDeg);
+    return normalizeHeadingDeg(headingOffsetDeg);
   }, [headingOffsetDeg]);
 
   const lastCommittedRef = useRef({});
@@ -508,7 +780,12 @@ function LegNode({
     const hasCsv = Boolean(file) && fromMin != null && toMin != null;
     if (!hasCsv) return;
 
-    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}|${confirmedKey}|${geometryTravel.join(",")}`;
+    const tipKey = Object.entries(slotValues || {})
+      .filter(([, v]) => Number(v) > 0)
+      .map(([k]) => k)
+      .sort()
+      .join(",");
+    const seedKey = `${pin.id}|${file?.file_name || ""}|${fromMin}|${toMin}|${confirmedKey}|${geometryTravel.join(",")}|${tipKey}`;
     if (seedKeyRef.current === seedKey) return;
     seedKeyRef.current = seedKey;
     editedRef.current = false;
@@ -543,6 +820,7 @@ function LegNode({
           (side) => APPROACH_OPPOSITE[side] || side,
         ),
       ],
+      slotValues,
     });
     const next = {};
     for (const row of csvRows) {
@@ -575,21 +853,53 @@ function LegNode({
     neighborPins,
     confirmedKey,
     geometryTravel,
+    slotValues,
     publish,
   ]);
 
   const rows = useMemo(() => {
     if (disabled) return [];
     const list = [];
+    const reveal = String(revealUturnApproach || "").toLowerCase();
     for (const layout of Object.values(layoutsById)) {
       if (!layout?.id) continue;
       const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
       const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
+      // Default: through only. Bound select: also L/R/U for that approach.
+      if (template !== "through") {
+        if (!reveal || approach !== reveal) continue;
+      }
       list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
     }
     list.sort((a, b) => String(a.code).localeCompare(String(b.code)));
     return list;
-  }, [layoutsById, file, fromMin, toMin, disabled]);
+  }, [layoutsById, file, fromMin, toMin, disabled, revealUturnApproach]);
+
+  // When Data Summary selects a bound, ensure L/R/U layouts exist for that approach.
+  useEffect(() => {
+    if (disabled || !revealUturnApproach || !file || fromMin == null || toMin == null) return;
+    const approach = String(revealUturnApproach || "").toLowerCase();
+    if (!ARROW_APPROACHES.includes(approach)) return;
+    setLayoutsById((prev) => {
+      const made = buildGridMapArrowRows(file, fromMin, toMin, {
+        templates: BOUND_REVEAL_ARROW_TEMPLATES,
+        approaches: [approach],
+        geometryApproaches: [...geometryTravel, approach],
+        requireVolume: false,
+      });
+      if (!made.length) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const row of made) {
+        if (next[row.id]) continue;
+        next[row.id] = defaultGridArrowLayout(row);
+        changed = true;
+      }
+      if (!changed) return prev;
+      publish(next);
+      return next;
+    });
+  }, [disabled, revealUturnApproach, file, fromMin, toMin, geometryTravel, publish]);
 
   const handleLayoutChange = useCallback((id, pos, commit) => {
     onActivate?.();
@@ -646,37 +956,102 @@ function LegNode({
   }, [pin.id, registerPinApi, publish, file, fromMin, toMin, onCaptureUndo]);
 
   const hoverTitle = displayName || locCode || "Location";
-  // Hover-only chrome so action buttons do not cover plotted arrows.
+  // Action stack: selected leg only (not hover). Rotate dial: close view + hover.
+  const showActionButtons = !disabled && active && !focused;
+  // Hide hover chrome in Iterate Mode so it does not cover multi-select clicks.
   const showHoverChrome = !disabled && hovered && !iterateMode;
+  // Keep Iterate visible when checked so it can be unchecked without re-hover.
+  const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
 
   return (
     <div
       className={`absolute ${active ? "z-20" : "z-10"} ${disabled ? "opacity-55" : ""}`}
       style={{
-        left: left - NODE_PX / 2,
-        top: top - NODE_PX / 2,
-        width: NODE_PX,
-        height: NODE_PX,
+        left: left - NODE_FRAME_PX / 2,
+        top: top - NODE_FRAME_PX / 2,
+        width: NODE_FRAME_PX,
+        height: NODE_FRAME_PX,
         pointerEvents: disabled ? "none" : undefined,
-        cursor: iterateMode ? "pointer" : undefined,
+        cursor: iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
+        overflow: "visible",
       }}
       data-leg-node="1"
+      data-can-rotate={onSetHeading ? "1" : undefined}
+      data-no-pan="1"
       onPointerEnter={() => { if (!disabled) setHovered(true); }}
       onPointerLeave={() => setHovered(false)}
-      onPointerDown={() => {
+      onPointerDown={(e) => {
         if (disabled) return;
         // Iterate Mode: click toggles selection (multi-select / unselect).
-        // Keep this branch separate from activate so DEV-256 selection UX can merge cleanly.
         if (iterateMode) {
           onIterateChange?.(!iterateChecked);
           onIterateFocus?.(pin.id);
           return;
         }
-        onActivate?.();
+        // Buttons / Iterate fire pointerdown on this node first — don't toggle off.
+        const fromControl = e.target?.closest?.(
+          "button, [role='checkbox'], input, select, textarea, a, label",
+        );
+        if (!fromControl) {
+          // Grid: click again to unselect. Close view: keep selected.
+          onActivate?.(focused ? undefined : { toggle: true });
+        }
+        if (fromControl || !onSetHeading || e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const el = e.currentTarget;
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const startPointerAngle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+        rotateDragRef.current = {
+          pointerId: e.pointerId,
+          cx,
+          cy,
+          startPointerAngle,
+          startHeading: angleDeg,
+          undoCaptured: false,
+        };
+        try {
+          el.setPointerCapture?.(e.pointerId);
+        } catch {
+          // ignore
+        }
       }}
+      onPointerMove={(e) => {
+        const drag = rotateDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId || !onSetHeading) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const ang = (Math.atan2(e.clientY - drag.cy, e.clientX - drag.cx) * 180) / Math.PI;
+        const next = drag.startHeading + (ang - drag.startPointerAngle);
+        if (!drag.undoCaptured) {
+          drag.undoCaptured = true;
+          // Snapshot pre-drag tilt even if this frame rounds to the same degree.
+          onSetHeading(next, { undoFromHeading: drag.startHeading });
+        } else {
+          onSetHeading(next, { skipUndo: true });
+        }
+      }}
+      onPointerUp={(e) => {
+        const drag = rotateDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        rotateDragRef.current = null;
+        try {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }}
+      onPointerCancel={(e) => {
+        const drag = rotateDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        rotateDragRef.current = null;
+      }}
+      title={onSetHeading ? "Ctrl+drag to rotate this intersection" : undefined}
     >
       <div
-        className={`relative h-full w-full rounded-2xl transition-shadow ${
+        className={`relative h-full w-full overflow-visible rounded-2xl transition-shadow ${
           iterateChecked
             ? "ring-2 ring-amber-400/70"
             : active && !disabled
@@ -685,6 +1060,16 @@ function LegNode({
         }`}
         aria-label={`Intersection ${locCode || ""}`}
       >
+        {/* Inset schematic so pulled-out In/Out chips stay inside the blue ring. */}
+        <div
+          className="absolute overflow-visible"
+          style={{
+            left: NODE_FRAME_PAD,
+            top: NODE_FRAME_PAD,
+            width: NODE_PX,
+            height: NODE_PX,
+          }}
+        >
         <IntersectionSchematic
           locCode={locCode}
           sides={sides}
@@ -692,6 +1077,7 @@ function LegNode({
           angleDeg={angleDeg}
           confirmedSides={confirmedSides}
           onToggleSide={disabled ? null : onToggleSide}
+          layer="roads"
           d={false}
         />
         {rows.length ? (
@@ -711,7 +1097,8 @@ function LegNode({
               animateIds={active ? animateIds : null}
               onPickRow={handlePickRow}
               onLayoutChange={handleLayoutChange}
-              showValues={false}
+              showValues={Boolean(revealUturnApproach)}
+              valueApproach={revealUturnApproach}
               alwaysAnimate={false}
               editable={!disabled}
               arrowSize={arrowSize}
@@ -719,7 +1106,56 @@ function LegNode({
             />
           </div>
         ) : null}
+        {/* In/Out counts above arrows so curved glyphs do not cover the numbers. */}
+        <IntersectionSchematic
+          locCode={locCode}
+          sides={sides}
+          extraLegs={extraLegs}
+          angleDeg={angleDeg}
+          layer="slots"
+          slotValues={slotValues}
+          d={false}
+        />
+        </div>
       </div>
+
+      {/* Iterate checkbox — top-right inside the legged node (main-map style) */}
+      {showIterateCheck ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onActivate?.();
+            onIterateChange?.(!iterateChecked);
+          }}
+          title="Include in Iterate"
+          aria-pressed={iterateChecked}
+          className={`absolute right-1.5 top-1.5 z-40 flex items-center gap-1 rounded px-1 py-0.5 text-[10px] font-semibold transition-colors ${
+            iterateChecked
+              ? "text-yellow-700"
+              : "text-slate-600 hover:text-slate-800"
+          }`}
+          style={{
+            transform: `scale(${uiScale})`,
+            transformOrigin: "top right",
+          }}
+          data-no-pan="1"
+        >
+          <span
+            role="checkbox"
+            aria-checked={iterateChecked}
+            aria-label="Include in Iterate"
+            className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
+              iterateChecked
+                ? "border-yellow-500 bg-yellow-500 text-white"
+                : "border-slate-400 bg-white text-transparent"
+            }`}
+          >
+            {iterateChecked ? "✓" : ""}
+          </span>
+          Iterate
+        </button>
+      ) : null}
 
       {/* File name on hover — never in close view */}
       {showHoverChrome && !focused ? (
@@ -741,7 +1177,7 @@ function LegNode({
         </div>
       ) : null}
 
-      {/* Close view: rotate only while hovering the node */}
+      {/* Close view: rotate controls while hovering the focused node */}
       {showHoverChrome && focused && onSetHeading ? (
         <div
           className="absolute bottom-0 left-1/2 z-30 flex items-center gap-1"
@@ -786,7 +1222,7 @@ function LegNode({
         </div>
       ) : null}
 
-      {showHoverChrome && !focused ? (
+      {showActionButtons ? (
         <LegActionStack uiScale={uiScale}>
           <button
             type="button"
@@ -834,6 +1270,7 @@ function LegNode({
           onClose={() => onToggleSummary?.(false)}
           d={d}
           uiScale={uiScale}
+          belowActions
           onBoundSelect={(approach) => {
             onActivate?.();
             onSelectApproach?.(approach);
@@ -883,11 +1320,13 @@ export function BtFlowLegsView({
   const [summaryPinId, setSummaryPinId] = useState(null);
   const [arrowSize, setArrowSize] = useState(ARROW_SIZE_DEFAULT);
   /** Canvas camera. `animate` is off while dragging so panning feels direct. */
-  const [view, setView] = useState({ x: 0, y: 0, k: 1, animate: false });
+  const [view, setView] = useState(() => ({ ...DEFAULT_VIEW }));
   const [panning, setPanning] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bounceId, setBounceId] = useState(null);
   const [boundAnimateIds, setBoundAnimateIds] = useState(() => new Set());
+  /** U-turn visible only while a Data Summary bound is selected for that pin. */
+  const [revealedUturn, setRevealedUturn] = useState(null);
   const [canvasSize, setCanvasSize] = useState({ w: 800, h: 600 });
   const canvasRef = useRef(null);
   const viewRef = useRef(view);
@@ -898,6 +1337,8 @@ export function BtFlowLegsView({
   selectedIdsRef.current = selectedIds;
   const activePinIdRef = useRef(activePinId);
   activePinIdRef.current = activePinId;
+  /** When true, keep activePinId null after user click-toggles off a leg. */
+  const allowEmptyActiveRef = useRef(false);
   const pinApisRef = useRef({});
   const closeUndoRef = useRef([]);
   const closeRedoRef = useRef([]);
@@ -907,6 +1348,7 @@ export function BtFlowLegsView({
   focusedPinIdRef.current = focusedPinId;
   const onCloseHistoryChangeRef = useRef(onCloseHistoryChange);
   onCloseHistoryChangeRef.current = onCloseHistoryChange;
+  const captureCloseUndoRef = useRef(null);
 
   useLayoutEffect(() => {
     const el = canvasRef.current;
@@ -965,10 +1407,17 @@ export function BtFlowLegsView({
 
   useEffect(() => {
     if (!geoPins.length) {
+      allowEmptyActiveRef.current = false;
       setActivePinId(null);
       return;
     }
-    if (!activePinId || !geoPins.some((p) => p.id === activePinId)) {
+    if (activePinId && !geoPins.some((p) => p.id === activePinId)) {
+      allowEmptyActiveRef.current = false;
+      setActivePinId(geoPins[0].id);
+      return;
+    }
+    // First load / pin list ready: select first leg unless user cleared selection.
+    if (!activePinId && !allowEmptyActiveRef.current) {
       setActivePinId(geoPins[0].id);
     }
   }, [geoPins, activePinId]);
@@ -980,14 +1429,16 @@ export function BtFlowLegsView({
   useEffect(() => {
     if (focusedPinId && !geoPins.some((p) => p.id === focusedPinId)) {
       setFocusedPinId(null);
-      setView({ x: 0, y: 0, k: 1, animate: false });
+      setView({ ...DEFAULT_VIEW });
     }
   }, [geoPins, focusedPinId]);
 
   const exitCloseView = useCallback(() => {
     setFocusedPinId(null);
     setSummaryPinId(null);
-    setView({ x: 0, y: 0, k: 1, animate: true });
+    setRevealedUturn(null);
+    setBoundAnimateIds(new Set());
+    setView({ ...DEFAULT_VIEW, animate: true });
   }, []);
 
   const toggleCloseView = useCallback((pinId) => {
@@ -997,16 +1448,22 @@ export function BtFlowLegsView({
     }
     const pos = positionsById[pinId];
     if (!pos) return;
-    const k = CLOSE_VIEW_SCALE;
+    // Fit one node to a normal on-screen size — ignore current canvas zoom/pan.
+    const shortSide = Math.min(canvasSize.w, canvasSize.h) || 640;
+    const k = Math.min(
+      ZOOM_MAX,
+      Math.max(ZOOM_MIN, (shortSide * CLOSE_VIEW_FILL) / NODE_FRAME_PX),
+    );
     setFocusedPinId(pinId);
     setSummaryPinId(null);
     setActivePinId(pinId);
-    setView({
-      x: canvasSize.w / 2 - pos.x * k,
-      y: canvasSize.h / 2 - pos.y * k,
+    setView(alignViewToScreen(pos.x, pos.y, canvasSize.w / 2, canvasSize.h / 2, {
+      x: 0,
+      y: 0,
       k,
+      r: 0,
       animate: true,
-    });
+    }));
   }, [focusedPinId, exitCloseView, positionsById, canvasSize.w, canvasSize.h]);
 
   const zoomAt = useCallback((clientX, clientY, factor) => {
@@ -1018,10 +1475,12 @@ export function BtFlowLegsView({
     setView((prev) => {
       const nextK = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, prev.k * factor));
       if (nextK === prev.k) return prev;
-      // Keep the point under the cursor stable while scaling.
-      const x = mx - ((mx - prev.x) * nextK) / prev.k;
-      const y = my - ((my - prev.y) * nextK) / prev.k;
-      return { x, y, k: nextK, animate: false };
+      const world = screenToWorld(mx, my, prev);
+      return alignViewToScreen(world.x, world.y, mx, my, {
+        ...prev,
+        k: nextK,
+        animate: false,
+      });
     });
   }, []);
 
@@ -1032,16 +1491,59 @@ export function BtFlowLegsView({
     zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
   }, [zoomAt]);
 
-  /** Pan anywhere except chrome / buttons / arrows — works in close view too. */
+  /** Pan on empty drag; Ctrl/Cmd+drag rotates the whole canvas (leg tilt only in close view). */
   const onCanvasPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
     // Dragging an arrow uses its own pointer handlers.
     if (e.target?.closest?.(".pointer-events-auto")) return;
+
     e.preventDefault();
+    const el = canvasRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const base = { ...viewRef.current, r: viewRef.current.r || 0 };
+
+    // Rotate entire grid camera around viewport center.
+    if (e.ctrlKey || e.metaKey) {
+      // Close-view leg tilt owns Ctrl+drag on that node.
+      if (e.target?.closest?.("[data-can-rotate]")) return;
+      if (e.target?.closest?.("button, input, textarea, select, a, label")) return;
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      const startAngle = Math.atan2(e.clientY - rect.top - cy, e.clientX - rect.left - cx);
+      const pivot = screenToWorld(cx, cy, base);
+      let rotated = false;
+      setPanning(true);
+
+      const onMove = (ev) => {
+        const ang = Math.atan2(ev.clientY - rect.top - cy, ev.clientX - rect.left - cx);
+        const deltaDeg = ((ang - startAngle) * 180) / Math.PI;
+        if (!rotated && Math.abs(deltaDeg) > 0.4) {
+          rotated = true;
+          captureCloseUndoRef.current?.(focusedPinIdRef.current, { view: base });
+        }
+        setView(alignViewToScreen(pivot.x, pivot.y, cx, cy, {
+          ...base,
+          r: base.r + deltaDeg,
+          animate: false,
+        }));
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        setPanning(false);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      return;
+    }
+
+    if (e.target?.closest?.("[data-no-pan], button, input, textarea, select, a, label")) return;
+
     const startX = e.clientX;
     const startY = e.clientY;
-    const base = viewRef.current;
     setPanning(true);
 
     const onMove = (ev) => {
@@ -1049,6 +1551,7 @@ export function BtFlowLegsView({
         x: base.x + (ev.clientX - startX),
         y: base.y + (ev.clientY - startY),
         k: base.k,
+        r: base.r,
         animate: false,
       });
     };
@@ -1070,6 +1573,8 @@ export function BtFlowLegsView({
    * - Any overlay chrome (close-view controls, data summary, +/- zoom,
    *   rotate tools, action stacks, tooltips) MUST set data-no-pan so
    *   wheel scroll does not zoom and pointer drag does not pan the camera.
+   * - Ctrl/Cmd+drag empty grid rotates the whole canvas; Ctrl/Cmd+drag a node
+   *   tilts that intersection only.
    * - Left sidebar + top toolbar live outside this canvas, so they never hit
    *   this handler. Ctrl/Cmd+scroll is intentionally ignored (plain scroll only).
    */
@@ -1115,6 +1620,7 @@ export function BtFlowLegsView({
     setSelectedIds(new Set());
     setBounceId(null);
     setBoundAnimateIds(new Set());
+    setRevealedUturn(null);
   }, [summaryPinId]);
 
   const syncCloseHistory = useCallback(() => {
@@ -1124,39 +1630,77 @@ export function BtFlowLegsView({
     });
   }, []);
 
+  const cloneView = (v) => ({
+    x: Number(v?.x) || 0,
+    y: Number(v?.y) || 0,
+    k: Number(v?.k) > 0 ? Number(v.k) : 1,
+    r: Number(v?.r) || 0,
+    animate: false,
+  });
+
   const snapshotCloseState = useCallback((pinId) => ({
-    pinId,
-    layouts: cloneLayouts(pinApisRef.current[pinId]?.getLayouts?.() || {}),
-    heading: Number(headingSnapRef.current[pinId]) || 0,
-    confirmedSides: [...(confirmedSnapRef.current?.[pinId] || [])],
+    pinId: pinId || null,
+    layouts: pinId ? cloneLayouts(pinApisRef.current[pinId]?.getLayouts?.() || {}) : {},
+    heading: pinId ? (Number(headingSnapRef.current[pinId]) || 0) : 0,
+    confirmedSides: pinId ? [...(confirmedSnapRef.current?.[pinId] || [])] : [],
+    view: cloneView(viewRef.current),
   }), []);
 
   const applyCloseHistory = useCallback((entry) => {
-    if (!entry?.pinId) return;
+    if (!entry) return;
+    if (entry.view) {
+      setView(cloneView(entry.view));
+      viewRef.current = cloneView(entry.view);
+    }
+    if (!entry.pinId) return;
     const api = pinApisRef.current[entry.pinId];
     api?.setLayoutsAndPublish?.(() => cloneLayouts(entry.layouts), { commit: true, skipUndo: true });
+    const heading = Number(entry.heading) || 0;
+    // Keep snap refs in sync immediately so a following Undo/Redo in the same
+    // tick (or before React re-renders) still reads the restored heading.
+    headingSnapRef.current = {
+      ...headingSnapRef.current,
+      [entry.pinId]: heading,
+    };
     if (setGridHeadingOffsetByPinId) {
-      setGridHeadingOffsetByPinId((prev) => ({ ...prev, [entry.pinId]: entry.heading }));
+      setGridHeadingOffsetByPinId((prev) => ({ ...prev, [entry.pinId]: heading }));
     }
     if (setConfirmedLegsByPinId) {
-      setConfirmedLegsByPinId((prev) => ({ ...prev, [entry.pinId]: [...(entry.confirmedSides || [])] }));
+      const sides = [...(entry.confirmedSides || [])];
+      confirmedSnapRef.current = {
+        ...confirmedSnapRef.current,
+        [entry.pinId]: sides,
+      };
+      setConfirmedLegsByPinId((prev) => ({ ...prev, [entry.pinId]: sides }));
     }
   }, [setGridHeadingOffsetByPinId, setConfirmedLegsByPinId]);
 
-  const captureCloseUndo = useCallback((pinId, layoutSnap) => {
-    if (!pinId || pinId !== focusedPinIdRef.current) return;
-    const layouts = layoutSnap?.layouts
-      ?? cloneLayouts(pinApisRef.current[pinId]?.getLayouts?.() || {});
+  /**
+   * Snapshot layouts / leg tilt / confirmed legs / canvas camera for Undo.
+   * @param {string|null} pinId
+   * @param {{ layouts?: object, view?: object, heading?: number }} [override]
+   */
+  const captureCloseUndo = useCallback((pinId, override = null) => {
+    const id = pinId || focusedPinIdRef.current || null;
+    if (pinId && focusedPinIdRef.current && pinId !== focusedPinIdRef.current) return;
+    const layoutSnap = override?.layouts;
+    const heading = override?.heading != null
+      ? (Number(override.heading) || 0)
+      : (id ? (Number(headingSnapRef.current[id]) || 0) : 0);
     closeUndoRef.current.push({
-      pinId,
-      layouts,
-      heading: Number(headingSnapRef.current[pinId]) || 0,
-      confirmedSides: [...(confirmedSnapRef.current?.[pinId] || [])],
+      pinId: id,
+      layouts: id
+        ? (layoutSnap || cloneLayouts(pinApisRef.current[id]?.getLayouts?.() || {}))
+        : {},
+      heading,
+      confirmedSides: id ? [...(confirmedSnapRef.current?.[id] || [])] : [],
+      view: override?.view ? cloneView(override.view) : cloneView(viewRef.current),
     });
     if (closeUndoRef.current.length > 50) closeUndoRef.current.shift();
     closeRedoRef.current = [];
     syncCloseHistory();
   }, [syncCloseHistory]);
+  captureCloseUndoRef.current = captureCloseUndo;
 
   const undoCloseView = useCallback(() => {
     const entry = closeUndoRef.current.pop();
@@ -1188,12 +1732,31 @@ export function BtFlowLegsView({
     setConfirmedLegsByPinId((prev) => ({ ...prev, [pinId]: next }));
   }, [setConfirmedLegsByPinId, captureCloseUndo]);
 
-  const setHeading = useCallback((pinId, deg) => {
+  const setHeading = useCallback((pinId, deg, opts = {}) => {
     if (!setGridHeadingOffsetByPinId) return;
-    const next = Math.max(-45, Math.min(45, Math.round(Number(deg) || 0)));
-    const cur = Number(headingSnapRef.current[pinId]) || 0;
-    if (cur === next) return;
-    captureCloseUndo(pinId);
+    const next = Math.round(normalizeHeadingDeg(deg));
+    const curRaw = opts.undoFromHeading != null
+      ? Number(opts.undoFromHeading)
+      : Number(headingSnapRef.current[pinId]);
+    const cur = Number.isFinite(curRaw) ? Math.round(normalizeHeadingDeg(curRaw)) : 0;
+    if (!opts.skipUndo) {
+      // Ctrl+drag passes undoFromHeading so the pre-gesture tilt is saved even
+      // when this pointer frame still rounds to the same degree.
+      if (opts.undoFromHeading != null || cur !== next) {
+        captureCloseUndo(
+          pinId,
+          opts.undoFromHeading != null ? { heading: cur } : null,
+        );
+      }
+    }
+    if (cur === next) {
+      if (opts.skipUndo || opts.undoFromHeading != null) {
+        headingSnapRef.current = { ...headingSnapRef.current, [pinId]: next };
+        setGridHeadingOffsetByPinId((prev) => ({ ...prev, [pinId]: next }));
+      }
+      return;
+    }
+    headingSnapRef.current = { ...headingSnapRef.current, [pinId]: next };
     setGridHeadingOffsetByPinId((prev) => ({ ...prev, [pinId]: next }));
   }, [setGridHeadingOffsetByPinId, captureCloseUndo]);
 
@@ -1203,9 +1766,10 @@ export function BtFlowLegsView({
     for (const pin of geoPins) {
       const stored = gridHeadingOffsetByPinId?.[pin.id];
       if (stored != null && Number.isFinite(Number(stored))) {
-        out[pin.id] = Number(stored);
+        // Free schematic tilt from Ctrl+drag / ±5° (not folded to ±45).
+        out[pin.id] = normalizeHeadingDeg(stored);
       } else {
-        out[pin.id] = estimateCorridorHeadingDeg(pin, geoPins);
+        out[pin.id] = cardinalDeviationDeg(estimateCorridorHeadingDeg(pin, geoPins));
       }
     }
     return out;
@@ -1221,7 +1785,6 @@ export function BtFlowLegsView({
   }, [focusedPinId, syncCloseHistory]);
 
   useEffect(() => {
-    if (!focusedPinId) return undefined;
     const onKey = (e) => {
       const tag = String(e.target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
@@ -1241,6 +1804,7 @@ export function BtFlowLegsView({
         return;
       }
       if (e.key !== "Escape") return;
+      if (!focusedPinId) return;
       if (selectedIdsRef.current.size) return;
       exitCloseView();
     };
@@ -1282,9 +1846,18 @@ export function BtFlowLegsView({
     pinApisRef.current[pinId] = api;
   }, []);
 
-  const setActive = useCallback((pinId) => {
+  const setActive = useCallback((pinId, opts = {}) => {
     setActivePinId((prev) => {
-      if (prev === pinId) return prev;
+      if (prev === pinId) {
+        if (opts.toggle) {
+          allowEmptyActiveRef.current = true;
+          setSelectedIds(new Set());
+          setBounceId(null);
+          return null;
+        }
+        return prev;
+      }
+      allowEmptyActiveRef.current = false;
       setSelectedIds(new Set());
       setBounceId(null);
       return pinId;
@@ -1302,10 +1875,22 @@ export function BtFlowLegsView({
   }, []);
 
   const selectApproachArrows = useCallback((pinId, approach) => {
-    if (!pinId || !approach) return;
+    if (!pinId) return;
+    if (!approach) {
+      setRevealedUturn(null);
+      setBoundAnimateIds(new Set());
+      setSelectedIds(new Set());
+      setBounceId(null);
+      return;
+    }
     setActive(pinId);
+    setRevealedUturn({ pinId, approach });
     const api = pinApisRef.current[pinId];
     const ids = arrowIdsForApproach(api?.getLayouts?.() || {}, approach);
+    for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
+      const id = `${String(approach).toLowerCase()}-${t}`;
+      if (!ids.includes(id)) ids.push(id);
+    }
     setBoundAnimateIds(new Set(ids));
     setSelectedIds(new Set());
     setBounceId(null);
@@ -1437,7 +2022,7 @@ export function BtFlowLegsView({
     if (!flowTypeSelected && focusedPinId) {
       setFocusedPinId(null);
       setSummaryPinId(null);
-      setView({ x: 0, y: 0, k: 1, animate: true });
+      setView({ ...DEFAULT_VIEW, animate: true });
     }
   }, [flowTypeSelected, focusedPinId]);
 
@@ -1509,27 +2094,13 @@ export function BtFlowLegsView({
       className="relative h-full w-full overflow-hidden bg-slate-100"
       style={{ cursor: panning ? "grabbing" : "grab", touchAction: "none" }}
       onPointerDown={onCanvasPointerDown}
+      title="Drag to pan · Ctrl+drag empty grid to rotate canvas · Ctrl+drag a node to tilt roads"
     >
-      {/* Grid paper follows the camera so panning reads as movement — always light */}
-      <div
-        className="pointer-events-none absolute inset-0 opacity-50"
-        style={{
-          backgroundImage:
-            "linear-gradient(#cbd5e1 1px, transparent 1px), linear-gradient(90deg, #cbd5e1 1px, transparent 1px)",
-          backgroundSize: `${24 * view.k}px ${24 * view.k}px`,
-          backgroundPosition: `${view.x}px ${view.y}px`,
-          transition: view.animate
-            ? "background-size 520ms cubic-bezier(0.22, 0.61, 0.36, 1), background-position 520ms cubic-bezier(0.22, 0.61, 0.36, 1)"
-            : "none",
-        }}
-        aria-hidden
-      />
-
       <div
         className="absolute inset-0"
         data-grid-zoom-surface="1"
         style={{
-          transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
+          transform: `translate(${view.x}px, ${view.y}px) scale(${view.k}) rotate(${view.r || 0}deg)`,
           transformOrigin: "0 0",
           transition: view.animate
             ? "transform 520ms cubic-bezier(0.22, 0.61, 0.36, 1)"
@@ -1537,11 +2108,32 @@ export function BtFlowLegsView({
           willChange: "transform",
         }}
       >
-        {/* Close view: hide corridor guides, neighbor links, and other pins. */}
+        {/* Grid paper lives in world space so it rotates with the canvas. */}
+        <div
+          className="pointer-events-none absolute opacity-50"
+          style={{
+            left: -CANVAS_OVERSCAN_PX,
+            top: -CANVAS_OVERSCAN_PX,
+            width: canvasSize.w + CANVAS_OVERSCAN_PX * 2,
+            height: canvasSize.h + CANVAS_OVERSCAN_PX * 2,
+            backgroundImage:
+              "linear-gradient(#cbd5e1 1px, transparent 1px), linear-gradient(90deg, #cbd5e1 1px, transparent 1px)",
+            backgroundSize: "24px 24px",
+          }}
+          aria-hidden
+        />
+
+        {/* Close view: hide neighbor links and other pins. */}
         {!focusedPinId ? (
           <>
-            <CorridorRoads geo={geo} d={false} />
             <NeighborLegConnectors
+              pins={geoPins}
+              positionsById={positionsById}
+              headingByPinId={effectiveHeadingByPinId}
+              width={canvasSize.w}
+              height={canvasSize.h}
+            />
+            <LegApproachStreetLabels
               pins={geoPins}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
@@ -1572,7 +2164,10 @@ export function BtFlowLegsView({
               selectedIds={selectedIds}
               bounceId={bounceId}
               animateIds={boundAnimateIds}
-              onActivate={() => setActive(pin.id)}
+              revealUturnApproach={
+                revealedUturn?.pinId === pin.id ? revealedUturn.approach : null
+              }
+              onActivate={(opts) => setActive(pin.id, opts)}
               onOpenExactMap={() => onOpenTrafficFlow?.(pin.id)}
               onCloseView={() => toggleCloseView(pin.id)}
               onArrowsChange={(list) => {
@@ -1584,7 +2179,11 @@ export function BtFlowLegsView({
               onPickRow={onPickRow}
               registerPinApi={registerPinApi}
               headingOffsetDeg={Number(effectiveHeadingByPinId[pin.id]) || 0}
-              onSetHeading={(deg) => setHeading(pin.id, deg)}
+              onSetHeading={
+                focusedPinId === pin.id
+                  ? (deg, opts) => setHeading(pin.id, deg, opts)
+                  : null
+              }
               onCaptureUndo={(snap) => captureCloseUndo(pin.id, snap)}
               arrowSize={arrowSize}
               summaryOpen={summaryPinId === pin.id}

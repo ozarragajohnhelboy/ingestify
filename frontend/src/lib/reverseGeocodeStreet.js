@@ -1,0 +1,206 @@
+/**
+ * Reverse-geocode a lat/lng to a street (route) name for corridor labels.
+ * Prefers Google Maps Geocoder when loaded; falls back to OSM Nominatim
+ * (same approach as the NDS platform prototype).
+ */
+
+/** @type {Map<string, string>} */
+const streetCache = new Map();
+
+/** @type {Map<string, Promise<string>>} */
+const inflight = new Map();
+
+/** Nominatim: max ~1 request/sec. */
+let nominatimChain = Promise.resolve();
+let nominatimNextAt = 0;
+
+const NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse";
+const NOMINATIM_UA = "bt-upload-app/all-flow-grid (ndsdata.com)";
+
+/** Round coords so nearby lookups share a cache slot (~11 m). */
+export function streetCacheKey(lat, lng) {
+  const la = Number(lat);
+  const lo = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return "";
+  return `${la.toFixed(4)},${lo.toFixed(4)}`;
+}
+
+/** Compass bearing for a schematic approach (0 = north, 90 = east). */
+export const CARDINAL_BEARING_DEG = {
+  north: 0,
+  east: 90,
+  south: 180,
+  west: 270,
+};
+
+/**
+ * Move `meters` along `bearingDeg` (0=N, 90=E) from a WGS84 point.
+ * Used to sample a street name away from the intersection center.
+ */
+export function offsetLatLngMeters(lat, lng, bearingDeg, meters) {
+  const la = Number(lat);
+  const lo = Number(lng);
+  const m = Number(meters);
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || !Number.isFinite(m)) {
+    return null;
+  }
+  const R = 6371000;
+  const δ = m / R;
+  const θ = ((Number(bearingDeg) || 0) * Math.PI) / 180;
+  const φ1 = (la * Math.PI) / 180;
+  const λ1 = (lo * Math.PI) / 180;
+  const sinφ1 = Math.sin(φ1);
+  const cosφ1 = Math.cos(φ1);
+  const sinδ = Math.sin(δ);
+  const cosδ = Math.cos(δ);
+  const φ2 = Math.asin(sinφ1 * cosδ + cosφ1 * sinδ * Math.cos(θ));
+  const λ2 = λ1 + Math.atan2(
+    Math.sin(θ) * sinδ * cosφ1,
+    cosδ - sinφ1 * Math.sin(φ2),
+  );
+  return {
+    lat: (φ2 * 180) / Math.PI,
+    lng: (((λ2 * 180) / Math.PI + 540) % 360) - 180,
+  };
+}
+
+/**
+ * Geographic sample point along a pin's approach, for reverse-geocoding a
+ * leg street name when there is no corridor midpoint.
+ */
+export function legStreetSamplePoint(pin, side, meters = 45) {
+  const bearing = CARDINAL_BEARING_DEG[side];
+  if (bearing == null || !pin) return null;
+  return offsetLatLngMeters(pin.lat, pin.lng, bearing, meters);
+}
+
+/** Pull a road name from a Nominatim reverse-geocode JSON body. */
+export function streetNameFromNominatimPayload(data) {
+  const addr = data?.address || {};
+  const road = String(
+    addr.road
+      || addr.pedestrian
+      || addr.footway
+      || addr.path
+      || addr.cycleway
+      || addr.residential
+      || "",
+  ).trim();
+  return road;
+}
+
+/** Pull a route name from a Google Maps GeocoderResult list. */
+export function streetNameFromGoogleResults(results) {
+  const list = Array.isArray(results) ? results : [];
+  for (const result of list) {
+    const comps = Array.isArray(result?.address_components) ? result.address_components : [];
+    const route = comps.find((c) => Array.isArray(c?.types) && c.types.includes("route"));
+    const name = String(route?.long_name || route?.short_name || "").trim();
+    if (name) return name;
+  }
+  // Fallback: first line of formatted address before the comma.
+  for (const result of list) {
+    const formatted = String(result?.formatted_address || "").trim();
+    if (!formatted) continue;
+    const head = formatted.split(",")[0].trim();
+    if (head && !/^\d+$/.test(head)) return head;
+  }
+  return "";
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+async function reverseViaNominatim(lat, lng) {
+  const run = async () => {
+    const wait = Math.max(0, nominatimNextAt - Date.now());
+    if (wait) await delay(wait);
+    nominatimNextAt = Date.now() + 1100;
+    const url = `${NOMINATIM_URL}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&format=json&zoom=17&addressdetails=1`;
+    const res = await fetch(url, {
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "en",
+        // Browsers may strip User-Agent; harmless if ignored.
+        "User-Agent": NOMINATIM_UA,
+      },
+    });
+    if (!res.ok) return "";
+    const data = await res.json();
+    return streetNameFromNominatimPayload(data);
+  };
+  const next = nominatimChain.then(run, run);
+  nominatimChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function reverseViaGoogle(lat, lng) {
+  const Geocoder = typeof window !== "undefined" ? window.google?.maps?.Geocoder : null;
+  if (!Geocoder) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const geocoder = new Geocoder();
+      geocoder.geocode({ location: { lat, lng } }, (results, status) => {
+        if (status !== "OK" && status !== "ZERO_RESULTS") {
+          resolve(null);
+          return;
+        }
+        resolve(streetNameFromGoogleResults(results) || "");
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Resolve a display street name for a geographic point.
+ * Returns "" when unknown. Results are cached by rounded lat/lng.
+ */
+export async function reverseGeocodeStreetName(lat, lng) {
+  const la = Number(lat);
+  const lo = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return "";
+
+  const key = streetCacheKey(la, lo);
+  if (!key) return "";
+  if (streetCache.has(key)) return streetCache.get(key) || "";
+
+  if (inflight.has(key)) return inflight.get(key);
+
+  const job = (async () => {
+    let name = "";
+    const googleName = await reverseViaGoogle(la, lo);
+    if (googleName != null) {
+      name = googleName;
+    } else {
+      try {
+        name = await reverseViaNominatim(la, lo);
+      } catch {
+        name = "";
+      }
+    }
+    // Only cache hits — empty failures may be rate-limits / transient.
+    if (name) streetCache.set(key, name);
+    return name;
+  })();
+
+  inflight.set(key, job);
+  try {
+    return await job;
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+/** Test helper — clear in-memory cache. */
+export function clearStreetGeocodeCache() {
+  streetCache.clear();
+  inflight.clear();
+}
