@@ -432,6 +432,8 @@ function LegNode({
   onSelectApproach,
   iterateChecked = false,
   onIterateChange,
+  iterateMode = false,
+  onIterateFocus = null,
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
@@ -645,9 +647,7 @@ function LegNode({
 
   const hoverTitle = displayName || locCode || "Location";
   // Hover-only chrome so action buttons do not cover plotted arrows.
-  const showHoverChrome = !disabled && hovered;
-  // Keep Iterate visible when checked so it can be unchecked without re-hover.
-  const showIterateCheck = !disabled && (hovered || iterateChecked || focused);
+  const showHoverChrome = !disabled && hovered && !iterateMode;
 
   return (
     <div
@@ -658,11 +658,22 @@ function LegNode({
         width: NODE_PX,
         height: NODE_PX,
         pointerEvents: disabled ? "none" : undefined,
+        cursor: iterateMode ? "pointer" : undefined,
       }}
       data-leg-node="1"
       onPointerEnter={() => { if (!disabled) setHovered(true); }}
       onPointerLeave={() => setHovered(false)}
-      onPointerDown={() => { if (!disabled) onActivate?.(); }}
+      onPointerDown={() => {
+        if (disabled) return;
+        // Iterate Mode: click toggles selection (multi-select / unselect).
+        // Keep this branch separate from activate so DEV-256 selection UX can merge cleanly.
+        if (iterateMode) {
+          onIterateChange?.(!iterateChecked);
+          onIterateFocus?.(pin.id);
+          return;
+        }
+        onActivate?.();
+      }}
     >
       <div
         className={`relative h-full w-full rounded-2xl transition-shadow ${
@@ -709,44 +720,6 @@ function LegNode({
           </div>
         ) : null}
       </div>
-
-      {/* Iterate checkbox — top-right inside the legged node (main-map style) */}
-      {showIterateCheck ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onActivate?.();
-            onIterateChange?.(!iterateChecked);
-          }}
-          title="Include in Iterate"
-          aria-pressed={iterateChecked}
-          className={`absolute right-1.5 top-1.5 z-40 flex items-center gap-1 rounded px-1 py-0.5 text-[10px] font-semibold transition-colors ${
-            iterateChecked
-              ? "text-yellow-700"
-              : "text-slate-600 hover:text-slate-800"
-          }`}
-          style={{
-            transform: `scale(${uiScale})`,
-            transformOrigin: "top right",
-          }}
-          data-no-pan="1"
-        >
-          <span
-            role="checkbox"
-            aria-checked={iterateChecked}
-            aria-label="Include in Iterate"
-            className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
-              iterateChecked
-                ? "border-yellow-500 bg-yellow-500 text-white"
-                : "border-slate-400 bg-white text-transparent"
-            }`}
-          >
-            {iterateChecked ? "✓" : ""}
-          </span>
-          Iterate
-        </button>
-      ) : null}
 
       {/* File name on hover — never in close view */}
       {showHoverChrome && !focused ? (
@@ -892,6 +865,8 @@ export function BtFlowLegsView({
   setConfirmedLegsByPinId,
   selectedKeys = [],
   toggleNodeSelection,
+  iterateMode = false,
+  onIterateFocus = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
   onSelectedIdsChange = null,
@@ -1092,8 +1067,8 @@ export function BtFlowLegsView({
    * Grid zoom markup strategy:
    * - Zoom ONLY on the canvas root or descendants of [data-grid-zoom-surface]
    *   (paper backdrop / intersection schematics).
-   * - Any overlay chrome (close-view controls, data summary, +/- zoom, Iterate
-   *   checkbox, rotate tools, action stacks, tooltips) MUST set data-no-pan so
+   * - Any overlay chrome (close-view controls, data summary, +/- zoom,
+   *   rotate tools, action stacks, tooltips) MUST set data-no-pan so
    *   wheel scroll does not zoom and pointer drag does not pan the camera.
    * - Left sidebar + top toolbar live outside this canvas, so they never hit
    *   this handler. Ctrl/Cmd+scroll is intentionally ignored (plain scroll only).
@@ -1620,6 +1595,8 @@ export function BtFlowLegsView({
               onSelectApproach={(approach) => selectApproachArrows(pin.id, approach)}
               iterateChecked={selectedKeys.includes(pin.id)}
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
+              iterateMode={iterateMode}
+              onIterateFocus={onIterateFocus}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
