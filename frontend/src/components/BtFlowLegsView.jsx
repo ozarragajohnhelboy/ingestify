@@ -28,6 +28,7 @@ import {
   bearingDeg,
   findCorridorNeighborPairs,
 } from "../lib/flowCompareCore.js";
+import { reverseGeocodeStreetName, legStreetSamplePoint } from "../lib/reverseGeocodeStreet.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -332,6 +333,8 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
  * Dashed links between pins that share a corridor (not merely nearest-east).
  * Which sides pair stays fixed by geographic bearing; endpoints sit on the
  * rotated tip of that same named leg so the line always meets the road end.
+ * Street labels come from reverse-geocoding the geographic midpoint
+ * (Google Geocoder when available, else OSM Nominatim).
  */
 function NeighborLegConnectors({
   pins,
@@ -373,9 +376,46 @@ function NeighborLegConnectors({
       const p1 = tipAt(a.id, fromSide);
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
-      return { key, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+      return {
+        key,
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        midLat: (Number(a.lat) + Number(b.lat)) / 2,
+        midLng: (Number(a.lng) + Number(b.lng)) / 2,
+      };
     }).filter(Boolean);
   }, [pins, positionsById, headingByPinId]);
+
+  const [streetByKey, setStreetByKey] = useState(() => ({}));
+
+  useEffect(() => {
+    if (!segments.length) {
+      setStreetByKey({});
+      return undefined;
+    }
+    let cancelled = false;
+    const snapshot = segments.map((s) => ({
+      key: s.key,
+      midLat: s.midLat,
+      midLng: s.midLng,
+    }));
+    const run = async () => {
+      const next = {};
+      await Promise.all(
+        snapshot.map(async (s) => {
+          const name = await reverseGeocodeStreetName(s.midLat, s.midLng);
+          if (name) next[s.key] = name;
+        }),
+      );
+      if (!cancelled) setStreetByKey(next);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [segments]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -386,20 +426,238 @@ function NeighborLegConnectors({
       preserveAspectRatio="none"
       aria-hidden
     >
-      {segments.map((s) => (
-        <line
-          key={s.key}
-          x1={s.x1}
-          y1={s.y1}
-          x2={s.x2}
-          y2={s.y2}
-          stroke="#d97706"
-          strokeWidth="2.5"
-          strokeDasharray="10 8"
-          strokeLinecap="round"
-          opacity="0.8"
-        />
-      ))}
+      {segments.map((s) => {
+        const street = streetByKey[s.key] || "";
+        const mx = (s.x1 + s.x2) / 2;
+        const my = (s.y1 + s.y2) / 2;
+        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+        let angle = (Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180) / Math.PI;
+        // Keep label upright (readable left-to-right).
+        if (angle > 90 || angle < -90) angle += 180;
+        // Shrink type when tips are close so the dashed link stays visible.
+        const fit = Math.max(0, Math.min(1, (len - 36) / 140));
+        const fontSize = 6.5 + fit * 4.5; // ~6.5 … 11
+        const labelH = fontSize + 7;
+        const maxLabelW = Math.max(24, len * 0.7);
+        const charW = fontSize * 0.62;
+        const maxChars = Math.max(3, Math.floor((maxLabelW - 8) / charW));
+        let label = street;
+        if (label.length > maxChars) {
+          label = `${label.slice(0, Math.max(2, maxChars - 1))}…`;
+        }
+        const labelW = Math.min(
+          maxLabelW,
+          Math.max(fontSize * 2.8, label.length * charW + 10),
+        );
+        // Sit just off the dash so the orange link is not covered.
+        const offset = Math.max(7, Math.min(13, fontSize + 2));
+        const showLabel = Boolean(street) && len >= 32;
+        return (
+          <g key={s.key}>
+            <line
+              x1={s.x1}
+              y1={s.y1}
+              x2={s.x2}
+              y2={s.y2}
+              stroke="#d97706"
+              strokeWidth="2.5"
+              strokeDasharray="10 8"
+              strokeLinecap="round"
+              opacity="0.8"
+            />
+            {showLabel ? (
+              <g transform={`translate(${mx}, ${my}) rotate(${angle}) translate(0, ${-offset})`}>
+                <rect
+                  x={-labelW / 2}
+                  y={-labelH / 2}
+                  width={labelW}
+                  height={labelH}
+                  rx={3}
+                  fill="#1a5c3a"
+                  opacity="0.92"
+                />
+                <text
+                  x={0}
+                  y={fontSize * 0.35}
+                  textAnchor="middle"
+                  fill="#ffffff"
+                  fontSize={fontSize}
+                  fontWeight="700"
+                  fontFamily="Barlow, Arial, sans-serif"
+                >
+                  {label}
+                </text>
+              </g>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+const CARDINAL_OF_BEARING = (br) => {
+  const b = ((Number(br) % 360) + 360) % 360;
+  if (b >= 315 || b < 45) return "north";
+  if (b < 135) return "east";
+  if (b < 225) return "south";
+  return "west";
+};
+
+/**
+ * Street labels on approach tips that have no corridor dashed link.
+ * Samples a point ~45 m along the cardinal from the pin, reverse-geocodes,
+ * and draws the same green pill style as corridor mid labels.
+ */
+function LegApproachStreetLabels({
+  pins,
+  positionsById,
+  headingByPinId = {},
+  width,
+  height,
+}) {
+  const labels = useMemo(() => {
+    const list = (pins || []).filter(
+      (p) => p && positionsById?.[p.id] && Number.isFinite(p.lat) && Number.isFinite(p.lng),
+    );
+    if (!list.length) return [];
+
+    /** Sides already covered by a corridor midpoint label. */
+    const linked = new Set();
+    for (const { a, b } of findCorridorNeighborPairs(list)) {
+      linked.add(`${a.id}:${CARDINAL_OF_BEARING(bearingDeg(a, b))}`);
+      linked.add(`${b.id}:${CARDINAL_OF_BEARING(bearingDeg(b, a))}`);
+    }
+
+    const tipAt = (pinId, side) => {
+      const center = positionsById[pinId];
+      const tip = LEG_TIP[side];
+      if (!center || !tip) return null;
+      const angleDeg = cardinalDeviationDeg(Number(headingByPinId?.[pinId]) || 0);
+      const rotated = rotateAboutCentre(tip, angleDeg);
+      const scale = NODE_PX / SVG_SIZE;
+      return {
+        x: center.x + (rotated.x - 200) * scale,
+        y: center.y + (rotated.y - 200) * scale,
+        cx: center.x,
+        cy: center.y,
+      };
+    };
+
+    const out = [];
+    for (const pin of list) {
+      // Dangling labels are NOT driven by CSV / confirmed legs — every
+      // cardinal without a corridor dash gets a reverse-geocoded name.
+      for (const side of ["north", "south", "east", "west"]) {
+        const linkKey = `${pin.id}:${side}`;
+        if (linked.has(linkKey)) continue;
+        const sample = legStreetSamplePoint(pin, side, 60);
+        const tip = tipAt(pin.id, side);
+        if (!sample || !tip) continue;
+        out.push({
+          key: linkKey,
+          side,
+          x: tip.x,
+          y: tip.y,
+          cx: tip.cx,
+          cy: tip.cy,
+          lat: sample.lat,
+          lng: sample.lng,
+        });
+      }
+    }
+    return out;
+  }, [
+    pins,
+    positionsById,
+    headingByPinId,
+  ]);
+
+  const [streetByKey, setStreetByKey] = useState(() => ({}));
+
+  useEffect(() => {
+    if (!labels.length) {
+      setStreetByKey({});
+      return undefined;
+    }
+    let cancelled = false;
+    const snapshot = labels.map((s) => ({
+      key: s.key,
+      lat: s.lat,
+      lng: s.lng,
+    }));
+    const run = async () => {
+      const next = {};
+      await Promise.all(
+        snapshot.map(async (s) => {
+          const name = await reverseGeocodeStreetName(s.lat, s.lng);
+          if (name) next[s.key] = name;
+        }),
+      );
+      if (!cancelled) setStreetByKey(next);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [labels]);
+
+  if (!labels.length || !width || !height) return null;
+
+  return (
+    <svg
+      className="pointer-events-none absolute inset-0 z-[6] h-full w-full overflow-visible"
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      {labels.map((s) => {
+        const street = streetByKey[s.key] || "";
+        if (!street) return null;
+        let angle = (Math.atan2(s.y - s.cy, s.x - s.cx) * 180) / Math.PI;
+        if (angle > 90 || angle < -90) angle += 180;
+        const fontSize = 8;
+        const labelH = fontSize + 6;
+        const charW = fontSize * 0.62;
+        const maxChars = 18;
+        let label = street;
+        if (label.length > maxChars) {
+          label = `${label.slice(0, maxChars - 1)}…`;
+        }
+        const labelW = Math.max(fontSize * 2.8, label.length * charW + 10);
+        // Push past the tip in world space (always away from the node), then
+        // rotate text only — avoids flipping inward when the label is uprighted.
+        const dx = s.x - s.cx;
+        const dy = s.y - s.cy;
+        const len = Math.hypot(dx, dy) || 1;
+        const pastTip = 80;
+        const lx = s.x + (dx / len) * pastTip;
+        const ly = s.y + (dy / len) * pastTip;
+        return (
+          <g key={s.key} transform={`translate(${lx}, ${ly}) rotate(${angle})`}>
+            <rect
+              x={-labelW / 2}
+              y={-labelH / 2}
+              width={labelW}
+              height={labelH}
+              rx={3}
+              fill="#1a5c3a"
+              opacity="0.92"
+            />
+            <text
+              x={0}
+              y={fontSize * 0.35}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize={fontSize}
+              fontWeight="700"
+              fontFamily="Barlow, Arial, sans-serif"
+            >
+              {label}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -1856,13 +2114,22 @@ export function BtFlowLegsView({
 
         {/* Close view: hide neighbor links and other pins. */}
         {!focusedPinId ? (
-          <NeighborLegConnectors
-            pins={geoPins}
-            positionsById={positionsById}
-            headingByPinId={effectiveHeadingByPinId}
-            width={canvasSize.w}
-            height={canvasSize.h}
-          />
+          <>
+            <NeighborLegConnectors
+              pins={geoPins}
+              positionsById={positionsById}
+              headingByPinId={effectiveHeadingByPinId}
+              width={canvasSize.w}
+              height={canvasSize.h}
+            />
+            <LegApproachStreetLabels
+              pins={geoPins}
+              positionsById={positionsById}
+              headingByPinId={effectiveHeadingByPinId}
+              width={canvasSize.w}
+              height={canvasSize.h}
+            />
+          </>
         ) : null}
 
         {geoPins.map((pin) => {
