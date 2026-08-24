@@ -188,6 +188,46 @@ describe("peakStatsTable", () => {
     expect(peak.label).toMatch(/8:15 am/i);
   });
 
+  it("prefers latest tied peak hour and windows aligned to interval rows", () => {
+    const tiedRows = [
+      { label: "01/01/2024 08:00", rowTotal: 10 },
+      { label: "01/01/2024 08:15", rowTotal: 10 },
+      { label: "01/01/2024 08:30", rowTotal: 10 },
+      { label: "01/01/2024 08:45", rowTotal: 10 },
+      { label: "01/01/2024 09:00", rowTotal: 10 },
+      { label: "01/01/2024 09:15", rowTotal: 10 },
+      { label: "01/01/2024 09:30", rowTotal: 10 },
+      { label: "01/01/2024 09:45", rowTotal: 10 },
+    ];
+    const tiedPeak = computePeakHourWindow(tiedRows, 15);
+    expect(tiedPeak.volume).toBe(40);
+    expect(tiedPeak.label).toMatch(/9:00 am/i);
+    expect(tiedPeak.label).toMatch(/10:00 am/i);
+
+    const sparseBikeFile = {
+      intervals: [
+        "4/28/2026 7:00", "4/28/2026 7:15", "4/28/2026 7:30", "4/28/2026 7:45",
+        "4/28/2026 8:00", "4/28/2026 8:15", "4/28/2026 8:30", "4/28/2026 8:45",
+        "4/28/2026 16:00", "4/28/2026 16:15", "4/28/2026 16:30", "4/28/2026 16:45",
+      ],
+      series: {
+        WR: { values: [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0] },
+        SL: { values: [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0] },
+        ET: { values: [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0] },
+        NR: { values: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0] },
+      },
+    };
+    const amPeak = buildBtPeakHoursModel(sparseBikeFile, "AM").blocks.find((b) => b.key === "amPeak");
+    const pmPeak = buildBtPeakHoursModel(sparseBikeFile, "PM").blocks.find((b) => b.key === "pmPeak");
+    expect(amPeak?.cols?.TOTAL?.volume).toBe(1);
+    expect(amPeak?.peakStartMinutes).toBe(8 * 60);
+    expect(amPeak?.note).toMatch(/8 AM/i);
+    expect(amPeak?.note).toMatch(/9 AM/i);
+    expect(amPeak?.note).not.toMatch(/9:15 AM/i);
+    expect(pmPeak?.cols?.TOTAL?.volume).toBe(4);
+    expect(pmPeak?.peakStartMinutes).toBe(16 * 60);
+  });
+
   it("builds per-bound interval series for line graph", () => {
     const table = buildPeakStatsTable(sampleFile, "AM");
     const chart = buildPeakBoundSeries(table);
