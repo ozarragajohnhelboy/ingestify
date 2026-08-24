@@ -507,15 +507,17 @@ describe("flowCompareCore", () => {
   });
 
   it("does not link pins on parallel E–W streets", () => {
-    // Same lng span, ~222m N–S offset; E–W stagger > ALIGN so NS pairs fail alignment.
-    const northW = { id: "nw", locIndex: "001", lat: 40.002, lng: -74.0050 };
-    const northE = { id: "ne", locIndex: "002", lat: 40.002, lng: -74.0000 };
+    // ~334m N–S gap + strong E–W stagger: NS/diagonal pairs fail alignment even
+    // with jog allowance; only along-street E–W neighbors should link.
+    const northW = { id: "nw", locIndex: "001", lat: 40.003, lng: -74.0060 };
+    const northE = { id: "ne", locIndex: "002", lat: 40.003, lng: -74.0000 };
     const southW = { id: "sw", locIndex: "010", lat: 40.000, lng: -74.0030 };
-    const southE = { id: "se", locIndex: "011", lat: 40.000, lng: -73.9980 };
+    const southE = { id: "se", locIndex: "011", lat: 40.000, lng: -73.9970 };
     const nsOffsetM = Math.abs(northW.lat - southW.lat) * 111320;
     expect(nsOffsetM).toBeGreaterThan(ALIGN_CROSS_TRACK_M);
     expect(corridorAxisAligned(northW, southW)).toBe(false);
     expect(corridorAxisAligned(northW, southE)).toBe(false);
+    expect(corridorAxisAligned(northE, southW)).toBe(false);
     const keys = findCorridorNeighborPairs([northW, northE, southW, southE])
       .map((e) => e.key)
       .sort();
