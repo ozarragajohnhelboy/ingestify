@@ -25,6 +25,55 @@ export function streetCacheKey(lat, lng) {
   return `${la.toFixed(4)},${lo.toFixed(4)}`;
 }
 
+/** Compass bearing for a schematic approach (0 = north, 90 = east). */
+export const CARDINAL_BEARING_DEG = {
+  north: 0,
+  east: 90,
+  south: 180,
+  west: 270,
+};
+
+/**
+ * Move `meters` along `bearingDeg` (0=N, 90=E) from a WGS84 point.
+ * Used to sample a street name away from the intersection center.
+ */
+export function offsetLatLngMeters(lat, lng, bearingDeg, meters) {
+  const la = Number(lat);
+  const lo = Number(lng);
+  const m = Number(meters);
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || !Number.isFinite(m)) {
+    return null;
+  }
+  const R = 6371000;
+  const δ = m / R;
+  const θ = ((Number(bearingDeg) || 0) * Math.PI) / 180;
+  const φ1 = (la * Math.PI) / 180;
+  const λ1 = (lo * Math.PI) / 180;
+  const sinφ1 = Math.sin(φ1);
+  const cosφ1 = Math.cos(φ1);
+  const sinδ = Math.sin(δ);
+  const cosδ = Math.cos(δ);
+  const φ2 = Math.asin(sinφ1 * cosδ + cosφ1 * sinδ * Math.cos(θ));
+  const λ2 = λ1 + Math.atan2(
+    Math.sin(θ) * sinδ * cosφ1,
+    cosδ - sinφ1 * Math.sin(φ2),
+  );
+  return {
+    lat: (φ2 * 180) / Math.PI,
+    lng: (((λ2 * 180) / Math.PI + 540) % 360) - 180,
+  };
+}
+
+/**
+ * Geographic sample point along a pin's approach, for reverse-geocoding a
+ * leg street name when there is no corridor midpoint.
+ */
+export function legStreetSamplePoint(pin, side, meters = 45) {
+  const bearing = CARDINAL_BEARING_DEG[side];
+  if (bearing == null || !pin) return null;
+  return offsetLatLngMeters(pin.lat, pin.lng, bearing, meters);
+}
+
 /** Pull a road name from a Nominatim reverse-geocode JSON body. */
 export function streetNameFromNominatimPayload(data) {
   const addr = data?.address || {};
@@ -137,7 +186,8 @@ export async function reverseGeocodeStreetName(lat, lng) {
         name = "";
       }
     }
-    streetCache.set(key, name);
+    // Only cache hits — empty failures may be rate-limits / transient.
+    if (name) streetCache.set(key, name);
     return name;
   })();
 

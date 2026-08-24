@@ -4,6 +4,9 @@ import {
   streetCacheKey,
   streetNameFromGoogleResults,
   streetNameFromNominatimPayload,
+  offsetLatLngMeters,
+  legStreetSamplePoint,
+  CARDINAL_BEARING_DEG,
 } from "../../../src/lib/reverseGeocodeStreet.js";
 
 describe("reverseGeocodeStreet", () => {
@@ -51,5 +54,26 @@ describe("reverseGeocodeStreet", () => {
         { formatted_address: "Ranch Road 620, Austin, TX, USA" },
       ]),
     ).toBe("Ranch Road 620");
+  });
+
+  it("offsets lat/lng along a cardinal bearing", () => {
+    const origin = { lat: 30.0, lng: -97.0 };
+    const north = offsetLatLngMeters(origin.lat, origin.lng, CARDINAL_BEARING_DEG.north, 100);
+    const east = offsetLatLngMeters(origin.lat, origin.lng, CARDINAL_BEARING_DEG.east, 100);
+    expect(north.lat).toBeGreaterThan(origin.lat);
+    expect(Math.abs(north.lng - origin.lng)).toBeLessThan(0.0002);
+    expect(east.lng).toBeGreaterThan(origin.lng);
+    expect(Math.abs(east.lat - origin.lat)).toBeLessThan(0.0002);
+    expect(offsetLatLngMeters(NaN, 0, 0, 10)).toBeNull();
+  });
+
+  it("builds a leg street sample point for each approach", () => {
+    const pin = { id: "1", lat: 30.2672, lng: -97.7431 };
+    const n = legStreetSamplePoint(pin, "north", 45);
+    const s = legStreetSamplePoint(pin, "south", 45);
+    expect(n.lat).toBeGreaterThan(pin.lat);
+    expect(s.lat).toBeLessThan(pin.lat);
+    expect(legStreetSamplePoint(pin, "diagonal")).toBeNull();
+    expect(legStreetSamplePoint(null, "north")).toBeNull();
   });
 });
