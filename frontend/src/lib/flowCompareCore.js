@@ -647,6 +647,15 @@ export const MAX_NEIGHBOR_DISTANCE_M = 1200;
  * apart than the default cap — still treat them as corridor neighbors.
  */
 export const MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M = 3000;
+/**
+ * Max cross-track offset (m) for short non-consecutive pairs to count as the
+ * same street corridor. Longer links may jog further (see ALIGN_JOG_RATIO).
+ */
+export const ALIGN_CROSS_TRACK_M = 100;
+/** Extra cross-track allowed as a fraction of along-track (street jogs). */
+export const ALIGN_JOG_RATIO = 0.55;
+/** Hard cap on jogged cross-track (m) so long diagonals still drop. */
+export const ALIGN_CROSS_TRACK_MAX_M = 280;
 
 export function detectFlowType(fileName) {
   // Prefer the exact vehicle-type token from the BT CSV basename so Flow Type
@@ -1289,13 +1298,20 @@ function neighborPairKey(aId, bId) {
 
 function pinLocNum(pin) {
   const raw = pin?.locIndex ?? pin?.loc_index ?? pin?.label ?? pin?.locationKey ?? pin?.id;
-  const code = normalizeLocIndex(String(raw || ""));
+  const token = String(raw || "").trim();
+  const code = normalizeLocIndex(token);
   if (/^\d+$/.test(code)) {
     const n = parseInt(code, 10);
     return Number.isFinite(n) && n > 0 ? n : null;
   }
+  // Grid labels like "U021" / "A009"
+  const prefixed = token.match(/^[A-Za-z]+0*(\d{1,3})$/);
+  if (prefixed) {
+    const n = parseInt(prefixed[1], 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
   // locationKey / display stems like "26-450017-002" or "HT-002"
-  const matches = [...String(raw || "").matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+  const matches = [...token.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
   if (matches.length) {
     const n = parseInt(matches[matches.length - 1][1], 10);
     return Number.isFinite(n) && n > 0 ? n : null;
@@ -1311,6 +1327,105 @@ function neighborDistanceCap(locA, locB) {
   return MAX_NEIGHBOR_DISTANCE_M;
 }
 
+function metersPerDegLng(lat) {
+  return 111320 * Math.cos((Number(lat) * Math.PI) / 180);
+}
+
+function pairAxisMeters(a, b) {
+  const br = bearingDeg(a, b);
+  const eastish = br >= 45 && br < 135;
+  const westish = br >= 225 && br < 315;
+  const southish = br >= 135 && br < 225;
+  const horizontal = eastish || westish
+    || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+  const midLat = (a.lat + b.lat) / 2;
+  const ns = Math.abs(a.lat - b.lat) * 111320;
+  const ew = Math.abs(a.lng - b.lng) * metersPerDegLng(midLat);
+  return horizontal
+    ? { horizontal: true, alongM: ew, crossM: ns }
+    : { horizontal: false, alongM: ns, crossM: ew };
+}
+
+function allowedCrossTrackM(alongM, maxCrossTrackM = ALIGN_CROSS_TRACK_M) {
+  return Math.min(
+    ALIGN_CROSS_TRACK_MAX_M,
+    Math.max(maxCrossTrackM, Number(alongM) * ALIGN_JOG_RATIO),
+  );
+}
+
+/**
+ * True when A–B lie on roughly the same E–W or N–S street. Short links use
+ * ALIGN_CROSS_TRACK_M; longer streets may jog up to ALIGN_JOG_RATIO of the
+ * along-track distance (capped). Consecutive loc pairs are exempt separately.
+ */
+export function corridorAxisAligned(a, b, maxCrossTrackM = ALIGN_CROSS_TRACK_M) {
+  if (!a || !b) return false;
+  if (!Number.isFinite(a.lat) || !Number.isFinite(a.lng)) return false;
+  if (!Number.isFinite(b.lat) || !Number.isFinite(b.lng)) return false;
+  const { alongM, crossM } = pairAxisMeters(a, b);
+  return crossM <= allowedCrossTrackM(alongM, maxCrossTrackM);
+}
+
+/** Via sits on the A–B corridor (same axis as A–B, between the endpoints). */
+function pinOnCorridorBetween(via, a, b, distAB) {
+  if (!via || distAB < 8) return false;
+  if (!corridorAxisAligned(a, b)) return false;
+  if (!corridorAxisAligned(via, a) || !corridorAxisAligned(via, b)) return false;
+  const ab = pairAxisMeters(a, b);
+  const va = pairAxisMeters(via, a);
+  const vb = pairAxisMeters(via, b);
+  if (va.horizontal !== ab.horizontal || vb.horizontal !== ab.horizontal) return false;
+  const dA = haversineMeters(via, a);
+  const dB = haversineMeters(via, b);
+  if (dA < 8 || dB < 8) return false;
+  if (dA >= distAB || dB >= distAB) return false;
+  return true;
+}
+
+/**
+ * Survey L-corner: via is the next loc on a ramp/leg and axis-aligned with the
+ * other end, so A–C is the chord across the corner (not a parallel-street skip).
+ */
+function isLocCornerChord(a, b, via, locA, locB, locVia) {
+  if (locVia == null) return false;
+  const consA = locA != null && Math.abs(locVia - locA) === 1;
+  const consB = locB != null && Math.abs(locVia - locB) === 1;
+  const alignA = corridorAxisAligned(via, a);
+  const alignB = corridorAxisAligned(via, b);
+  if (!((consA && alignB && !alignA) || (consB && alignA && !alignB))) return false;
+  const ang = turningAngleDeg(via, a, b);
+  return ang >= 45 && ang <= 140;
+}
+
+/**
+ * Keep only mutual nearest neighbors per cardinal (N/S/E/W).
+ * Edge A–B survives when B is A's nearest in that bearing and A is B's nearest
+ * in the opposite cardinal.
+ */
+function filterMutualNearestCardinal(edges) {
+  if (!edges.length) return edges;
+  /** @type {Map<string, { otherId: string, dist: number }>} */
+  const best = new Map();
+  const consider = (fromId, cardinal, otherId, dist) => {
+    const key = `${fromId}:${cardinal}`;
+    const cur = best.get(key);
+    if (!cur || dist < cur.dist) best.set(key, { otherId, dist });
+  };
+  for (const edge of edges) {
+    const cardAB = bearingToCardinal(bearingDeg(edge.a, edge.b));
+    const cardBA = CARDINAL_OPPOSITE[cardAB];
+    consider(edge.a.id, cardAB, edge.b.id, edge.dist);
+    consider(edge.b.id, cardBA, edge.a.id, edge.dist);
+  }
+  return edges.filter((edge) => {
+    const cardAB = bearingToCardinal(bearingDeg(edge.a, edge.b));
+    const cardBA = CARDINAL_OPPOSITE[cardAB];
+    const aBest = best.get(`${edge.a.id}:${cardAB}`);
+    const bBest = best.get(`${edge.b.id}:${cardBA}`);
+    return aBest?.otherId === edge.b.id && bBest?.otherId === edge.a.id;
+  });
+}
+
 /** Interior angle at `at` between points `from` and `to`, in 0..180°. */
 export function turningAngleDeg(at, from, to) {
   const ba = bearingDeg(at, from);
@@ -1323,8 +1438,9 @@ export function turningAngleDeg(at, from, to) {
 /**
  * Corridor links between nearby pins.
  * Cardinal nearest-east connected 005–008 (closer) instead of 005–006 (next
- * loc on the same road). Skip a hop when another plotted loc sits between
- * the two loc indexes, or when a via pin lies on a nearly straight street.
+ * loc on the same road). Skip a hop only when another plotted loc sits on the
+ * same corridor between the two pins (or is the L-corner of a consecutive ramp),
+ * or when a via pin lies on a nearly straight street.
  *
  * Complexity note: a naive per-edge via scan is O(C·n) ≈ O(n³) worst case.
  * We (1) cache haversine distances for repeated pairs, (2) limit via checks to
@@ -1367,25 +1483,28 @@ export function findCorridorNeighborPairs(pins) {
     for (let j = i + 1; j < list.length; j++) {
       const a = list[i];
       const b = list[j];
+      const locA = locOf.get(a.id);
+      const locB = locOf.get(b.id);
       const dist = distBetween(a, b);
-      const cap = neighborDistanceCap(locOf.get(a.id), locOf.get(b.id));
-      if (dist > cap) continue;
-      if (dist >= 8) {
-        nearById.get(a.id).push(b);
-        nearById.get(b.id).push(a);
-        candidates.push({
-          a,
-          b,
-          dist,
-          key: neighborPairKey(a.id, b.id),
-        });
-      }
+      const cap = neighborDistanceCap(locA, locB);
+      if (dist > cap || dist < 8) continue;
+      // Consecutive locs may sit on ramps/diagonals; all others must share an axis.
+      const consecutive = locA != null && locB != null && Math.abs(locA - locB) === 1;
+      if (!consecutive && !corridorAxisAligned(a, b)) continue;
+      nearById.get(a.id).push(b);
+      nearById.get(b.id).push(a);
+      candidates.push({
+        a,
+        b,
+        dist,
+        key: neighborPairKey(a.id, b.id),
+      });
     }
   }
 
-  // Huge maps: keep proximity links, skip O(C·degree) via/loc filtering.
+  // Huge maps: keep proximity + alignment links, skip O(C·degree) via/loc filtering.
   if (list.length > CORRIDOR_FULL_VIA_MAX_PINS) {
-    return candidates;
+    return filterMutualNearestCardinal(candidates);
   }
 
   const drop = new Set();
@@ -1398,12 +1517,9 @@ export function findCorridorNeighborPairs(pins) {
       const skipped = list.some((p) => {
         const n = locOf.get(p.id);
         if (n == null || n <= lo || n >= hi) return false;
-        const dA = distBetween(p, edge.a);
-        const dC = distBetween(p, edge.b);
-        return (
-          dA <= neighborDistanceCap(n, locA)
-          || dC <= neighborDistanceCap(n, locB)
-        );
+        if (p.id === edge.a.id || p.id === edge.b.id) return false;
+        if (pinOnCorridorBetween(p, edge.a, edge.b, edge.dist)) return true;
+        return isLocCornerChord(edge.a, edge.b, p, locA, locB, n);
       });
       if (skipped) drop.add(edge.key);
     }
@@ -1428,7 +1544,7 @@ export function findCorridorNeighborPairs(pins) {
     }
   }
 
-  return candidates.filter((e) => !drop.has(e.key));
+  return filterMutualNearestCardinal(candidates.filter((e) => !drop.has(e.key)));
 }
 
 export function findCardinalNeighborPairs(pins) {
