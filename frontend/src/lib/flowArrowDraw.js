@@ -42,11 +42,20 @@ export const ARROW_TEMPLATE_META = {
 };
 
 /** Build SVG inner markup for a template (paths use {c} for color). */
-export function arrowTemplateSvgBody(type, size = 40) {
+export function arrowTemplateSvgBody(type, size = 40, { decorativeThrough = false } = {}) {
   const s = Math.min(Math.max(Number(size) || 40, 20), 72);
   const sw = Math.max(1.8, s / 10);
   const hs = Math.max(4, s / 4);
   if (type === "through") {
+    if (decorativeThrough) {
+      // Idle default only: one triangle per lane (in / out), not the tool/bound glyph.
+      const t = Math.max(5, s * 0.17);
+      const lane = 13;
+      return (
+        `<polygon points="${-lane},${-t} ${-lane - t * 0.72},${t * 0.55} ${-lane + t * 0.72},${t * 0.55}" fill="{c}"/>` +
+        `<polygon points="${lane},${t} ${lane - t * 0.72},${-t * 0.55} ${lane + t * 0.72},${-t * 0.55}" fill="{c}"/>`
+      );
+    }
     return (
       `<line x1="0" y1="${s}" x2="0" y2="-${s - hs}" stroke="{c}" stroke-width="${sw}" stroke-linecap="square"/>` +
       `<polygon points="0,-${s} -${hs},${-(s - hs)} ${hs},${-(s - hs)}" fill="{c}"/>`
@@ -185,18 +194,57 @@ export function arrowFlowChevronsMarkup(type, {
   return out;
 }
 
-export function arrowTemplateSvgMarkup(type, { color, size = 40 } = {}) {
+export function arrowTemplateSvgMarkup(type, {
+  color,
+  size = 40,
+  decorativeThrough = false,
+} = {}) {
   const meta = ARROW_TEMPLATE_META[type] || ARROW_TEMPLATE_META.through;
   const fill = color || meta.color;
   const s = Math.min(Math.max(Number(size) || 40, 20), 72);
   const vb = s + 16;
-  const body = arrowTemplateSvgBody(type, s).replace(/\{c\}/g, fill);
+  const body = arrowTemplateSvgBody(type, s, { decorativeThrough }).replace(/\{c\}/g, fill);
   return {
     viewBox: `-${vb} -${vb} ${vb * 2} ${vb * 2}`,
     body,
     size: s,
     color: fill,
   };
+}
+
+/**
+ * Auto-plot ids are `{approach}-{template}`. Manual tool ids are `manual-…`.
+ * Prefer the id prefix when the layout's approach field drifted.
+ */
+export function approachFromArrowId(id, fallback = null) {
+  const s = String(id || "");
+  if (!s || s.startsWith("manual-")) {
+    return ARROW_APPROACHES.includes(fallback) ? fallback : null;
+  }
+  const m = /^(north|south|east|west)(?=-|$)/i.exec(s);
+  if (m) return m[1].toLowerCase();
+  return ARROW_APPROACHES.includes(fallback) ? fallback : null;
+}
+
+/**
+ * Idle auto-plot through markers use white lane triangles.
+ * Bound reveal + Arrows-tool / manual through keep the classic blue shaft.
+ *
+ * Auto ids are `{approach}-through`. Prefer that prefix when `approach` on the
+ * layout drifted (e.g. after position sync near the hub).
+ */
+export function isDecorativeThroughArrow(row, valueApproach = null) {
+  if (!row || row.template !== "through") return false;
+  const id = String(row.id || "");
+  if (id.startsWith("manual-")) return false;
+  const reveal = String(valueApproach || "").toLowerCase();
+  if (!reveal) return true;
+  const approach = String(
+    row.approach || approachFromArrowId(id) || "",
+  ).toLowerCase();
+  if (approach === reveal) return false;
+  if (id === `${reveal}-through`) return false;
+  return true;
 }
 
 /**

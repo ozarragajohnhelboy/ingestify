@@ -4,6 +4,7 @@ import {
   ARROW_APPROACHES,
   ARROW_TEMPLATES,
   FACE_ROTATION_DEG,
+  approachFromArrowId,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
 import { estimateCorridorHeadingDeg, estimateIntersectionApproaches, startSlotValues } from "../lib/flowCompareCore.js";
@@ -29,6 +30,7 @@ import {
   SVG_SIZE,
   GRID_MAP_VIEW_PX,
   defaultGridArrowLayout,
+  resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 
@@ -224,20 +226,10 @@ export function BtFlowGridMapModal({
 
     const next = {};
     for (const row of csvRows) {
-      const def = defaultGridArrowLayout(row);
-      const s = savedById[row.id];
-      if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
-        next[row.id] = syncLayoutDirection({
-          ...def,
-          x: s.x,
-          y: s.y,
-          rotation: Number.isFinite(s.rotation) ? s.rotation : def.rotation,
-          flipX: Boolean(s.flipX ?? s.flipped),
-          flipY: Boolean(s.flipY),
-        });
-      } else {
-        next[row.id] = def;
-      }
+      next[row.id] = syncLayoutDirection(
+        resolveGridArrowLayout(row, savedById[row.id]),
+        "position",
+      );
     }
     setLayoutsById(next);
     publishLayoutsRef.current?.(next);
@@ -259,10 +251,13 @@ export function BtFlowGridMapModal({
     const pushFromLayout = (list, layout) => {
       if (!layout?.id) return;
       const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
-      const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
+      const fromLayout = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
+      const approach = approachFromArrowId(layout.id, fromLayout) || fromLayout;
       // Default: through only. Bound select: also L/R/U for that approach.
+      // Toolbar/manual placements always stay visible.
       if (template !== "through") {
-        if (!reveal || approach !== reveal) return;
+        const isManual = String(layout.id).startsWith("manual-");
+        if (!isManual && (!reveal || approach !== reveal)) return;
       }
       list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
     };
@@ -302,12 +297,35 @@ export function BtFlowGridMapModal({
         geometryApproaches: [...geometryApproaches, approach],
         requireVolume: false,
       });
-      if (!made.length) return prev;
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
         if (next[row.id]) continue;
         next[row.id] = defaultGridArrowLayout(row);
+        changed = true;
+      }
+      const throughId = `${approach}-through`;
+      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
+      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
+      const cur = next[throughId];
+      if (cur) {
+        const fixed = {
+          ...classic,
+          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
+          flipX: Boolean(cur.flipX ?? cur.flipped),
+          flipY: Boolean(cur.flipY),
+        };
+        if (
+          cur.x !== fixed.x
+          || cur.y !== fixed.y
+          || cur.approach !== approach
+          || cur.template !== "through"
+        ) {
+          next[throughId] = fixed;
+          changed = true;
+        }
+      } else {
+        next[throughId] = classic;
         changed = true;
       }
       if (!changed) return prev;
@@ -460,22 +478,13 @@ export function BtFlowGridMapModal({
   const placeTemplate = useCallback((template) => {
     const kind = ARROW_TEMPLATES.includes(template) ? template : "through";
     const byId = layoutsByIdRef.current;
-    let approach = ARROW_APPROACHES.find((a) => !byId[`${a}-${kind}`]) || null;
-    let id;
-    if (approach) {
-      id = `${approach}-${kind}`;
-    } else {
-      approach = "north";
-      id = `manual-${kind}-${Date.now()}`;
-    }
+    const approach = ARROW_APPROACHES.find((a) => !byId[`${a}-${kind}`]) || "north";
+    const id = `manual-${kind}-${Date.now()}`;
     const row = buildGridMapArrowRow(kind, approach, file, fromMin, toMin, id);
     const layout = defaultGridArrowLayout(row);
-    // Nudge duplicates so stacked manuals are visible.
-    if (String(id).startsWith("manual-")) {
-      const n = Object.keys(byId).filter((k) => k.includes(kind)).length;
-      layout.x += (n % 4) * 10;
-      layout.y += Math.floor(n / 4) * 10;
-    }
+    const n = Object.keys(byId).filter((k) => String(k).includes(kind)).length;
+    layout.x += (n % 4) * 10;
+    layout.y += Math.floor(n / 4) * 10;
     setLayoutsById((prev) => {
       const next = { ...prev, [id]: layout };
       publishLayouts(next);

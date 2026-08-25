@@ -3,6 +3,7 @@ import {
   ARROW_APPROACHES,
   ARROW_TEMPLATES,
   FACE_ROTATION_DEG,
+  approachFromArrowId,
   computeSldGeometry,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
@@ -33,6 +34,7 @@ import {
   FlowArrowsCanvas,
   SVG_SIZE,
   defaultGridArrowLayout,
+  resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import {
   IntersectionSchematic,
@@ -874,20 +876,8 @@ function LegNode({
     });
     const next = {};
     for (const row of csvRows) {
-      const def = defaultGridArrowLayout(row);
-      const s = savedById[row.id];
-      if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
-        next[row.id] = syncLayoutDirection({
-          ...def,
-          x: s.x,
-          y: s.y,
-          rotation: Number.isFinite(s.rotation) ? s.rotation : def.rotation,
-          flipX: Boolean(s.flipX ?? s.flipped),
-          flipY: Boolean(s.flipY),
-        });
-      } else {
-        next[row.id] = def;
-      }
+      const layout = resolveGridArrowLayout(row, savedById[row.id]);
+      next[row.id] = syncLayoutDirection(layout, "position");
     }
     setLayoutsById(next);
     lastCommittedRef.current = cloneLayouts(next);
@@ -914,10 +904,14 @@ function LegNode({
     for (const layout of Object.values(layoutsById)) {
       if (!layout?.id) continue;
       const template = ARROW_TEMPLATES.includes(layout.template) ? layout.template : "through";
-      const approach = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
-      // Default: through only. Bound select: also L/R/U for that approach.
+      const fromLayout = ARROW_APPROACHES.includes(layout.approach) ? layout.approach : "north";
+      const approach = approachFromArrowId(layout.id, fromLayout) || fromLayout;
+      // Default: through only. Bound select reveals L/R/U for that approach.
+      // Toolbar / manual placements always stay visible (otherwise they look
+      // "unplottable" unless a matching bound happens to be selected).
       if (template !== "through") {
-        if (!reveal || approach !== reveal) continue;
+        const isManual = String(layout.id).startsWith("manual-");
+        if (!isManual && (!reveal || approach !== reveal)) continue;
       }
       list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
     }
@@ -925,7 +919,8 @@ function LegNode({
     return list;
   }, [layoutsById, file, fromMin, toMin, disabled, revealUturnApproach]);
 
-  // When Data Summary selects a bound, ensure L/R/U layouts exist for that approach.
+  // When Data Summary selects a bound, ensure L/R/U layouts exist for that approach
+  // and snap the matching through back to the classic blue-shaft pose.
   useEffect(() => {
     if (disabled || !revealUturnApproach || !file || fromMin == null || toMin == null) return;
     const approach = String(revealUturnApproach || "").toLowerCase();
@@ -937,12 +932,35 @@ function LegNode({
         geometryApproaches: [...geometryTravel, approach],
         requireVolume: false,
       });
-      if (!made.length) return prev;
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
         if (next[row.id]) continue;
         next[row.id] = defaultGridArrowLayout(row);
+        changed = true;
+      }
+      const throughId = `${approach}-through`;
+      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
+      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
+      const cur = next[throughId];
+      if (cur) {
+        const fixed = {
+          ...classic,
+          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
+          flipX: Boolean(cur.flipX ?? cur.flipped),
+          flipY: Boolean(cur.flipY),
+        };
+        if (
+          cur.x !== fixed.x
+          || cur.y !== fixed.y
+          || cur.approach !== approach
+          || cur.template !== "through"
+        ) {
+          next[throughId] = fixed;
+          changed = true;
+        }
+      } else {
+        next[throughId] = classic;
         changed = true;
       }
       if (!changed) return prev;
@@ -1132,11 +1150,12 @@ function LegNode({
         />
         {rows.length ? (
           <div
-            className="pointer-events-none absolute inset-0"
+            className="pointer-events-none absolute inset-0 z-[8]"
             style={{
               // Match schematic road tilt so auto-plotted arrows follow the corridor.
               transform: `rotate(${angleDeg}deg)`,
               transformOrigin: "center center",
+              overflow: "visible",
             }}
           >
             <FlowArrowsCanvas
@@ -1152,20 +1171,23 @@ function LegNode({
               alwaysAnimate={false}
               editable={!disabled}
               arrowSize={arrowSize}
-              className="pointer-events-none absolute inset-0 h-full w-full"
+              className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
             />
           </div>
         ) : null}
-        {/* In/Out counts above arrows so curved glyphs do not cover the numbers. */}
-        <IntersectionSchematic
-          locCode={locCode}
-          sides={sides}
-          extraLegs={extraLegs}
-          angleDeg={angleDeg}
-          layer="slots"
-          slotValues={slotValues}
-          d={false}
-        />
+        {/* In/Out counts above roads; arrows keep a higher z so drag near the
+            selection ring / loc box does not vanish underneath chips. */}
+        <div className="pointer-events-none absolute inset-0 z-[7]">
+          <IntersectionSchematic
+            locCode={locCode}
+            sides={sides}
+            extraLegs={extraLegs}
+            angleDeg={angleDeg}
+            layer="slots"
+            slotValues={slotValues}
+            d={false}
+          />
+        </div>
         </div>
       </div>
 
@@ -1975,8 +1997,9 @@ export function BtFlowLegsView({
     ? `${boundPulse.pinId || ""}|${boundPulse.approach || ""}|${boundPulse.key || ""}`
     : "";
   useEffect(() => {
-    if (!boundPulse?.pinId || !boundPulse?.approach) return;
-    selectApproachArrows(boundPulse.pinId, boundPulse.approach);
+    if (!boundPulse?.pinId) return;
+    // approach may be null when Data Summary toggles the same bound off.
+    selectApproachArrows(boundPulse.pinId, boundPulse.approach || null);
   }, [boundPulseKey, boundPulse, selectApproachArrows]);
 
   const clearSelection = useCallback(() => {
@@ -1985,31 +2008,28 @@ export function BtFlowLegsView({
   }, []);
 
   const placeTemplate = useCallback((template) => {
-    const pinId = activePinIdRef.current;
+    const pinId = activePinIdRef.current || focusedPinIdRef.current;
     const api = pinId ? pinApisRef.current[pinId] : null;
     if (!api) return null;
+    if (pinId && activePinIdRef.current !== pinId) {
+      setActive(pinId);
+    }
     const kind = ARROW_TEMPLATES.includes(template) ? template : "through";
     const byId = api.getLayouts();
-    let approach = ARROW_APPROACHES.find((a) => !byId[`${a}-${kind}`]) || null;
-    let id;
-    if (approach) {
-      id = `${approach}-${kind}`;
-    } else {
-      approach = "north";
-      id = `manual-${kind}-${Date.now()}`;
-    }
+    // Prefer a free cardinal for the default pose; always use a manual id so the
+    // glyph is not gated behind Data Summary bound-reveal filtering.
+    const approach = ARROW_APPROACHES.find((a) => !byId[`${a}-${kind}`]) || "north";
+    const id = `manual-${kind}-${Date.now()}`;
     const row = buildGridMapArrowRow(kind, approach, api.file, api.fromMin, api.toMin, id);
     const layout = defaultGridArrowLayout(row);
-    if (String(id).startsWith("manual-")) {
-      const n = Object.keys(byId).filter((k) => k.includes(kind)).length;
-      layout.x += (n % 4) * 10;
-      layout.y += Math.floor(n / 4) * 10;
-    }
+    const n = Object.keys(byId).filter((k) => String(k).includes(kind)).length;
+    layout.x += (n % 4) * 10;
+    layout.y += Math.floor(n / 4) * 10;
     api.setLayoutsAndPublish((prev) => ({ ...prev, [id]: layout }), { commit: true });
     setSelectedIds(new Set([id]));
     setBounceId(id);
     return id;
-  }, []);
+  }, [setActive]);
 
   const rotateSelected = useCallback((action, opts = {}) => {
     const pinId = activePinIdRef.current;
