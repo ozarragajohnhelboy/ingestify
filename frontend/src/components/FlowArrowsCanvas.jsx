@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
 import {
   APPROACH_ROTATION_DEG,
+  ARROW_TEMPLATES,
   ARROW_TEMPLATE_META,
   arrowFlowChevronsMarkup,
   arrowTemplateSvgMarkup,
+  isDecorativeThroughArrow,
   nearestArrowLayoutId,
 } from "../lib/flowArrowDraw.js";
 import { formatPinSlotValue } from "../lib/pinDirectionList.js";
@@ -42,12 +44,17 @@ const TEMPLATE_FAN_Y = {
   uturn: 36,
 };
 
+/** Idle white-triangle markers sit just outside the 80×80 loc box. */
+const DECORATIVE_THROUGH_FAN_Y = -56;
+
 /** Default SVG position for a row (after approach rotate + fan). */
-export function defaultGridArrowLayout(row) {
+export function defaultGridArrowLayout(row, { decorativeThrough = false } = {}) {
   const base = APPROACH_BASE[row.approach] || { x: 200, y: 200 };
   const rot = APPROACH_ROTATION_DEG[row.approach] ?? 0;
   const fanX = TEMPLATE_FAN_X[row.template] ?? 0;
-  const fanY = TEMPLATE_FAN_Y[row.template] ?? 0;
+  const fanY = row.template === "through" && decorativeThrough
+    ? DECORATIVE_THROUGH_FAN_Y
+    : (TEMPLATE_FAN_Y[row.template] ?? 0);
   const rad = (rot * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
@@ -61,6 +68,38 @@ export function defaultGridArrowLayout(row) {
     rotation: rot,
     flipX: false,
     flipY: false,
+  };
+}
+
+/**
+ * Decorative idle through hugs the loc box. Classic / manual through keep the
+ * normal mid-arm pose (bound reveal + Arrows tool).
+ */
+export function resolveGridArrowLayout(row, saved, { decorativeThrough = false } = {}) {
+  const def = defaultGridArrowLayout(row, { decorativeThrough });
+  if (!saved || typeof saved !== "object") return def;
+  const template = ARROW_TEMPLATES.includes(row?.template)
+    ? row.template
+    : (ARROW_TEMPLATES.includes(saved.template) ? saved.template : "through");
+  const isManual = String(row?.id || saved?.id || "").startsWith("manual-");
+  if (template === "through" && (decorativeThrough || !isManual)) {
+    // Auto through: always use the pose for the current visual mode so bound
+    // reveal can swap white triangles ↔ classic blue without stale coords.
+    return {
+      ...def,
+      rotation: Number.isFinite(saved.rotation) ? saved.rotation : def.rotation,
+      flipX: Boolean(saved.flipX ?? saved.flipped),
+      flipY: Boolean(saved.flipY),
+    };
+  }
+  if (!Number.isFinite(saved.x) || !Number.isFinite(saved.y)) return def;
+  return {
+    ...def,
+    x: saved.x,
+    y: saved.y,
+    rotation: Number.isFinite(saved.rotation) ? saved.rotation : def.rotation,
+    flipX: Boolean(saved.flipX ?? saved.flipped),
+    flipY: Boolean(saved.flipY),
   };
 }
 
@@ -135,7 +174,10 @@ export function FlowArrowsCanvas({
     if (!svg) return null;
     const pt = clientToSvg(svg, clientX, clientY);
     if (!pt) return null;
-    const layouts = Object.values(layoutsById || {});
+    // Idle decorative through triangles are not pickable; classic through is.
+    const layouts = Object.values(layoutsById || {}).filter(
+      (a) => a && !isDecorativeThroughArrow(a, valueApproach),
+    );
     return nearestArrowLayoutId(pt, layouts, hitR * 1.2);
   };
 
@@ -211,9 +253,9 @@ export function FlowArrowsCanvas({
     <svg
       ref={svgRef}
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-      overflow="hidden"
+      overflow="visible"
       className={className}
-      style={{ overflow: "hidden" }}
+      style={{ overflow: "visible" }}
       aria-label={editable ? "Draggable direction arrows" : "Direction arrows"}
       onPointerMove={(e) => {
         if (dragRef.current) return;
@@ -225,36 +267,49 @@ export function FlowArrowsCanvas({
     >
       {/* Arrow bodies first so value chips can paint above every glyph. */}
       {paintRows.map((row) => {
-        const layout = layoutsById[row.id];
-        if (!layout) return null;
-        const selected = selectedSet.has(row.id);
-        const bouncing = bounceId === row.id;
-        const pulsing = pulseSet.has(row.id);
-        const hovered = hoveredId === row.id;
-        const baseColor = row.color || ARROW_TEMPLATE_META[row.template]?.color || "#2563eb";
+        const saved = layoutsById[row.id];
+        if (!saved) return null;
+        const decorativeThrough = isDecorativeThroughArrow(row, valueApproach);
+        const layout = row.template === "through"
+          ? resolveGridArrowLayout(row, saved, { decorativeThrough })
+          : saved;
+        const selected = !decorativeThrough && selectedSet.has(row.id);
+        const bouncing = !decorativeThrough && bounceId === row.id;
+        const pulsing = !decorativeThrough && pulseSet.has(row.id);
+        const hovered = !decorativeThrough && hoveredId === row.id;
+        const baseColor = decorativeThrough
+          ? "#ffffff"
+          : (row.color || ARROW_TEMPLATE_META[row.template]?.color || "#2563eb");
         const color = baseColor;
-        const mark = arrowTemplateSvgMarkup(row.template, { color, size: glyphSize });
+        const mark = arrowTemplateSvgMarkup(row.template, {
+          color,
+          size: glyphSize,
+          decorativeThrough,
+        });
         const rot = layout.rotation ?? 0;
         const sx = layout.flipX || layout.flipped ? -1 : 1;
         const sy = layout.flipY ? -1 : 1;
-        const showChevrons = pulsing || bouncing || (pulseSet.size === 0 && (alwaysAnimate || selected));
+        const showChevrons = !decorativeThrough && (
+          pulsing || bouncing || (pulseSet.size === 0 && (alwaysAnimate || selected))
+        );
+        const canInteract = editable && !decorativeThrough;
         return (
           <g
             key={`arrow-${row.id}`}
-            className={editable ? "pointer-events-auto" : "pointer-events-none"}
+            className={canInteract ? "pointer-events-auto" : "pointer-events-none"}
             transform={`translate(${layout.x} ${layout.y}) rotate(${rot}) scale(${sx} ${sy})`}
-            style={{ cursor: editable ? "grab" : "default", touchAction: "none" }}
-            onPointerDown={editable ? (e) => onPointerDown(e, row.id) : undefined}
-            onPointerMove={(e) => {
+            style={{ cursor: canInteract ? "grab" : "default", touchAction: "none" }}
+            onPointerDown={canInteract ? (e) => onPointerDown(e, row.id) : undefined}
+            onPointerMove={canInteract ? (e) => {
               if (dragRef.current) return;
               setHoveredId(pickNearest(e.clientX, e.clientY));
-            }}
-            onPointerLeave={(e) => {
+            } : undefined}
+            onPointerLeave={canInteract ? (e) => {
               if (dragRef.current) return;
               setHoveredId(pickNearest(e.clientX, e.clientY));
-            }}
+            } : undefined}
           >
-            <circle r={hitR} fill="transparent" />
+            {canInteract ? <circle r={hitR} fill="transparent" /> : null}
             <g
               style={{
                 pointerEvents: "none",
@@ -281,8 +336,13 @@ export function FlowArrowsCanvas({
             if (valueApproach && String(row.approach || "").toLowerCase() !== String(valueApproach).toLowerCase()) {
               return null;
             }
-            const layout = layoutsById[row.id];
-            if (!layout) return null;
+            const saved = layoutsById[row.id];
+            if (!saved) return null;
+            const decorativeThrough = isDecorativeThroughArrow(row, valueApproach);
+            // Match glyph pose (idle triangles snap; bound/tool through use classic).
+            const layout = row.template === "through"
+              ? resolveGridArrowLayout(row, saved, { decorativeThrough })
+              : saved;
             const anchors = valueLabelAnchors(row.template, glyphSize);
             const rot = layout.rotation ?? 0;
             // Bound select: one movement total per arrow (NL/NT/NR/NU = Data Summary).

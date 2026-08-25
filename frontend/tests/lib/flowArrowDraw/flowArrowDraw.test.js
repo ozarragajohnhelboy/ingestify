@@ -15,6 +15,8 @@ import {
   slotsForArrowMovements,
   summarizeArrowBinding,
   arrowTemplateSvgBody,
+  approachFromArrowId,
+  isDecorativeThroughArrow,
   updateFlowArrow,
 } from "../../../src/lib/flowArrowDraw.js";
 import { slotsAffectedByMovements } from "../../../src/lib/flowCompareCore.js";
@@ -247,5 +249,32 @@ describe("flowArrowDraw", () => {
     for (const t of ["through", "left", "right", "uturn"]) {
       expect(arrowTemplateSvgBody(t, 40)).toMatch(/stroke|polygon|path/i);
     }
+  });
+
+  it("keeps classic through shaft for bound reveal and arrows-tool", () => {
+    const classic = arrowTemplateSvgBody("through", 40, { decorativeThrough: false });
+    expect(classic).toMatch(/<line /);
+    expect(classic).toMatch(/polygon/i);
+    const decorative = arrowTemplateSvgBody("through", 40, { decorativeThrough: true });
+    expect(decorative).not.toMatch(/<line /);
+    expect(decorative.match(/<polygon /g)?.length).toBe(2);
+  });
+
+  it("treats idle auto through as decorative, bound/manual as classic", () => {
+    const idle = { id: "north-through", template: "through", approach: "north" };
+    expect(isDecorativeThroughArrow(idle, null)).toBe(true);
+    expect(isDecorativeThroughArrow(idle, "north")).toBe(false);
+    expect(isDecorativeThroughArrow(idle, "south")).toBe(true);
+    // Approach field drifted — id still wins for the selected bound.
+    expect(isDecorativeThroughArrow(
+      { id: "north-through", template: "through", approach: "south" },
+      "north",
+    )).toBe(false);
+    expect(isDecorativeThroughArrow(
+      { id: "manual-through-1", template: "through", approach: "east" },
+      null,
+    )).toBe(false);
+    expect(approachFromArrowId("north-through")).toBe("north");
+    expect(approachFromArrowId("manual-through-9", "west")).toBe("west");
   });
 });
