@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildTrjAnalyticsRows } from "@/lib/trjAnalyticsRows.js";
+import {
+  buildTrjAnalyticsRows,
+  locationExistsInOptions,
+  locationIndexesMatch,
+  mergeTrjValidationWithAnalytics,
+} from "@/lib/trjAnalyticsRows.js";
 
 describe("buildTrjAnalyticsRows", () => {
   it("builds the combined TRJ analytics view plus per-day groups", () => {
@@ -102,5 +107,35 @@ describe("buildTrjAnalyticsRows", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].largeUpload).toBe(true);
     expect(rows[0].rows).toEqual([]);
+  });
+
+  it("treats padded and unpadded location IDs as the same index", () => {
+    expect(locationIndexesMatch("1", "001")).toBe(true);
+    expect(locationIndexesMatch("001", "1")).toBe(true);
+    expect(locationExistsInOptions([{ loc_index: "1" }], "001")).toBe(true);
+    expect(locationExistsInOptions([{ loc_index: "1" }], "1")).toBe(true);
+    expect(locationExistsInOptions([{ loc_index: "1" }], "160208")).toBe(false);
+  });
+
+  it("merges skipped validation rows with aggregated explorer analytics", () => {
+    const merged = mergeTrjValidationWithAnalytics(
+      {
+        ok: true,
+        run_trans_id: "run-2",
+        files_checked: 142,
+        analytics_rows_included: false,
+        results: [{ file_name: "a.trj", rows: [] }],
+      },
+      {
+        ok: true,
+        analytics_mode: "aggregated",
+        results: [{ file_name: "All TRJ files", rows: [{ count_value: 4 }] }],
+      },
+    );
+    const rows = buildTrjAnalyticsRows(merged);
+    expect(merged.analytics_rows_included).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].fileName).toBe("All TRJ files");
+    expect(rows[0].rows).toEqual([{ count_value: 4 }]);
   });
 });
