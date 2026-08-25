@@ -50,6 +50,7 @@ import {
   ARROW_TEMPLATE_META,
   arrowFlowChevronsMarkup,
   arrowTemplateSvgMarkup,
+  isDecorativeThroughArrow,
   nearestArrowLayoutId,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
@@ -506,28 +507,33 @@ function PinFlowArrows({
             const score = (id) => (id === hoveredId ? 2 : selectedSet.has(id) ? 1 : 0);
             return score(a.id) - score(b.id);
           })).map((a) => {
+            const decorativeThrough = isDecorativeThroughArrow(a, null);
             const live = draft && draft.id === a.id ? draft : a;
-            const selected = selectedSet.has(a.id);
-            const bouncing = bounceId === a.id;
-            const hovered = hoveredId === a.id;
+            const selected = !decorativeThrough && selectedSet.has(a.id);
+            const bouncing = !decorativeThrough && bounceId === a.id;
+            const hovered = !decorativeThrough && hoveredId === a.id;
             const meta = ARROW_TEMPLATE_META[a.template] || ARROW_TEMPLATE_META.through;
-            const color = meta.color;
+            const color = decorativeThrough
+              ? "#ffffff"
+              : meta.color;
             const mark = arrowTemplateSvgMarkup(a.template, {
               color,
               size: GRID_ARROW_SIZE,
+              decorativeThrough,
             });
+            const canInteract = interactive && !decorativeThrough;
             return (
               <g
                 key={a.id}
                 transform={`translate(${live.x} ${live.y}) rotate(${a.rotation ?? 0})`}
                 style={{
-                  pointerEvents: interactive ? "auto" : "none",
-                  cursor: interactive ? "grab" : "default",
+                  pointerEvents: canInteract ? "auto" : "none",
+                  cursor: canInteract ? "grab" : "default",
                   touchAction: "none",
                 }}
-                onPointerDown={interactive ? (e) => onPointerDown(e, a.id) : undefined}
+                onPointerDown={canInteract ? (e) => onPointerDown(e, a.id) : undefined}
                 onPointerMove={
-                  interactive
+                  canInteract
                     ? (e) => {
                         if (dragRef.current) return;
                         setHoveredId(pickNearest(e.clientX, e.clientY));
@@ -535,18 +541,18 @@ function PinFlowArrows({
                     : undefined
                 }
                 onPointerLeave={
-                  interactive
+                  canInteract
                     ? (e) => {
                         if (dragRef.current) return;
                         setHoveredId(pickNearest(e.clientX, e.clientY));
                       }
                     : undefined
                 }
-                onMouseDown={interactive ? stopMapClick : undefined}
-                onMouseUp={interactive ? stopMapClick : undefined}
-                onClick={interactive ? stopMapClick : undefined}
+                onMouseDown={canInteract ? stopMapClick : undefined}
+                onMouseUp={canInteract ? stopMapClick : undefined}
+                onClick={canInteract ? stopMapClick : undefined}
               >
-                <circle r={hitR} fill="transparent" />
+                {canInteract ? <circle r={hitR} fill="transparent" /> : null}
                 <g
                   style={{
                     pointerEvents: "none",
@@ -556,7 +562,7 @@ function PinFlowArrows({
                   }}
                   dangerouslySetInnerHTML={{ __html: mark.body }}
                 />
-                {selected || bouncing ? (
+                {!decorativeThrough && (selected || bouncing) ? (
                   <g
                     style={{ pointerEvents: "none" }}
                     dangerouslySetInnerHTML={{
@@ -3596,11 +3602,12 @@ export default function BtFlowCompareMap({
         iterateSummaryFocusId={iterateSummaryFocusId}
         onIterateSummaryFocus={setIterateSummaryFocusId}
         onIterateBoundSelect={(pinId, approach) => {
-          if (!pinId || !approach) return;
+          if (!pinId) return;
+          // Second click on the same bound passes approach=null — clear L/R/U reveal.
           setLegsBoundPulse({
             pinId,
-            approach,
-            key: `${approach}-${Date.now()}`,
+            approach: approach || null,
+            key: `${approach || "clear"}-${Date.now()}`,
           });
         }}
       />
