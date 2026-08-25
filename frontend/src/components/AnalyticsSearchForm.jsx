@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { locationIndexesMatch } from "../lib/trjAnalyticsRows.js";
 
 function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSelectLocationOption }) {
   const [open, setOpen] = useState(false);
@@ -14,7 +15,7 @@ function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSele
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const selected = locationOptions.find((loc) => loc.loc_index === locationId);
+  const selected = locationOptions.find((loc) => locationIndexesMatch(loc.loc_index, locationId));
 
   return (
     <div className="relative mt-2" ref={containerRef}>
@@ -53,7 +54,7 @@ function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSele
                   setOpen(false);
                 }}
                 className={`w-full truncate px-3 py-2 text-left transition-colors ${
-                  loc.loc_index === locationId
+                  locationIndexesMatch(loc.loc_index, locationId)
                     ? (d ? "bg-sky-900/40 text-sky-200" : "bg-blue-50 text-blue-700")
                     : (d ? "text-slate-100 hover:bg-[#122a45]" : "text-slate-900 hover:bg-slate-50")
                 }`}

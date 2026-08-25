@@ -6,10 +6,14 @@ import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics, fetchProjectLocations } from "../api/ops.js";
-import { validateTrjJobTransData } from "../api/upload.js";
+import { fetchTrjAnalyticsRows, validateTrjJobTransData } from "../api/upload.js";
 import { DELIVERABLE_ANALYTICS_EXPLORER_ENABLED } from "../lib/featureFlags.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
-import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
+import {
+  buildTrjAnalyticsRows,
+  locationExistsInOptions,
+  mergeTrjValidationWithAnalytics,
+} from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   buildUploadSnapshots,
@@ -51,14 +55,6 @@ function searchOverridesLocationId(overrides) {
     return undefined;
   }
   return overrides.locationId;
-}
-
-function locationExistsInOptions(options, locationId) {
-  const needle = sanitizeTrjIdInput(locationId).trim().toUpperCase();
-  if (!needle) return false;
-  return (Array.isArray(options) ? options : []).some(
-    (loc) => sanitizeTrjIdInput(loc?.loc_index).trim().toUpperCase() === needle
-  );
 }
 
 const TAB_META = {
@@ -219,7 +215,18 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
         location_id: result.location_id,
         run_trans_id: runTransId,
       });
-      setResult((prev) => (prev ? { ...prev, trj } : prev));
+      const withRows = trj?.analytics_rows_included
+        ? trj
+        : mergeTrjValidationWithAnalytics(
+            trj,
+            await fetchTrjAnalyticsRows({
+              project_id: result.project_id,
+              location_id: result.location_id,
+              run_trans_id: runTransId || trj?.run_trans_id,
+              file_count: trj?.files_checked,
+            }),
+          );
+      setResult((prev) => (prev ? { ...prev, trj: withRows } : prev));
     } catch (err) {
       window.alert(toGeneralWarning(err, "The selected upload could not be found."));
     } finally {
