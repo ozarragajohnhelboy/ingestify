@@ -1598,7 +1598,6 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
-const SIDEBAR_PREVIEW_MIN_H = 150;
 const STREET_PREVIEW_RADIUS_M = 80;
 const SIDEBAR_MAP_CHROME_STYLE_ID = "bt-sidebar-map-hide-chrome";
 
@@ -2032,7 +2031,6 @@ function SidebarContextPreview({
         className={`min-h-0 flex-1 overflow-hidden rounded-xl border shadow-inner ${
           d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
         }`}
-        style={{ minHeight: SIDEBAR_PREVIEW_MIN_H }}
       >
         {!mapsReady ? (
           <div className={`flex h-full items-center justify-center text-xs ${theme.textSub}`}>
@@ -2302,9 +2300,13 @@ function FlowCompareMapSidebar({
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
-      <div className={`flex min-h-0 flex-1 flex-col gap-3.5 px-3.5 py-3 ${
-        legsMode && iterateMode ? "overflow-hidden" : "overflow-y-auto"
-      }`}>
+      <div
+        className={`flex flex-col gap-3.5 px-3.5 py-3 ${
+          legsMode && iterateMode
+            ? "min-h-0 flex-1 overflow-hidden"
+            : "shrink-0"
+        }`}
+      >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
@@ -2412,7 +2414,7 @@ function FlowCompareMapSidebar({
       </div>
 
       {!legsMode ? (
-        <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
+        <div className={`flex min-h-0 max-h-[40%] flex-1 flex-col border-t px-3.5 py-2 ${theme.divider}`}>
           <SidebarContextPreview
             pins={pins}
             labels={labels}
@@ -2567,9 +2569,10 @@ export default function BtFlowCompareMap({
     pinsRef.current = pins;
   }, [pins]);
 
-  useEffect(() => {
-    skipAutoPinAllRef.current = skipAutoPinAll;
-  }, [skipAutoPinAll]);
+  // Keep ref in sync during render too — locations fetch may finish before the
+  // pins effect runs, and must see hydrated pins to skip/fit correctly.
+  pinsRef.current = pins;
+  skipAutoPinAllRef.current = skipAutoPinAll;
 
   useEffect(() => {
     projectLocationsRef.current = projectLocations;
@@ -2846,6 +2849,16 @@ export default function BtFlowCompareMap({
     if (pending?.length) {
       window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pending));
       window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
+    } else {
+      // Hydrated pins can sit at DEFAULT_MAP_CENTER until locations fetch fits —
+      // snap the camera to them as soon as the map exists.
+      const pinCoords = (pinsRef.current || [])
+        .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
+        .map((p) => ({ lat: p.lat, lng: p.lng }));
+      if (pinCoords.length) {
+        window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pinCoords));
+        window.setTimeout(() => fitMapToCoordsRef.current?.(pinCoords), 120);
+      }
     }
   }, [triggerMapResize, refreshOverlays]);
 
@@ -3280,7 +3293,6 @@ export default function BtFlowCompareMap({
           return;
         }
         // Only skip KMZ/list auto-pin when hydrated pins are actually present.
-        // Otherwise stay on "Pick a location" so the Locations List dropdown drives pinning.
         const savedPinCoords = (pinsRef.current || [])
           .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
           .map((p) => ({ lat: p.lat, lng: p.lng }));
@@ -3288,18 +3300,21 @@ export default function BtFlowCompareMap({
         if (skipAuto) {
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
           pendingAutoPinAllRef.current = false;
+          // Queue pending fit in case the GoogleMap instance is not ready yet.
+          pendingFitCoordsRef.current = savedPinCoords;
           fitMapToCoordsRef.current?.(savedPinCoords);
-        } else if (hasKmzPinCoords(locations)) {
-          setShowKmzPanel(true);
-          setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
+        } else {
+          // Place pins whenever we have coordinates — including Locations List
+          // rows that were just geocoded (loc.lat/lng may still be empty, so
+          // hasKmzPinCoords alone is not enough and left the map empty).
+          if (hasKmzPinCoords(locations)) {
+            setShowKmzPanel(true);
+            setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
+          }
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
           pendingAutoPinAllRef.current = true;
           hydratedFitDoneRef.current = false;
-          fitMapToCoordsRef.current?.(scopeCoords);
-        } else {
-          setSelectedLocationKey(PICK_LOCATION_KEY);
-          pendingAutoPinAllRef.current = false;
-          hydratedFitDoneRef.current = false;
+          pendingFitCoordsRef.current = scopeCoords;
           fitMapToCoordsRef.current?.(scopeCoords);
         }
       } catch (err) {

@@ -885,7 +885,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
-  }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
+    // Intentionally omit `types` — arrival of CSV types must not re-open the session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, projectId]);
 
   // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
   // Remap by canonical key so hydrated "Car" becomes preferred "Cars".
@@ -1006,7 +1008,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       cancelled = true;
       ac.abort();
     };
-  }, [open, projectId, syncReleasedPinCodes]);
+    // syncReleasedPinCodes is stable enough via closure; do not re-fetch/abort on identity churn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, projectId]);
 
   const applyPeriodPreset = useCallback((nextPeriod) => {
     skipApplyPinDataRef.current = false;
