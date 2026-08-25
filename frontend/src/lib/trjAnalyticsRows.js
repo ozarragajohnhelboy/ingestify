@@ -1,4 +1,43 @@
 import { isTrjLargeUpload, MAX_TRJ_DAY_FILE_ENTRIES } from "./analyticsPerformance.js";
+import { sanitizeTrjIdInput } from "./uploadClassification.js";
+
+export function locationIndexSearchKey(value) {
+  const text = sanitizeTrjIdInput(value).trim().toUpperCase();
+  if (!text) return "";
+  if (/^\d+$/.test(text)) return String(Number(text));
+  return text;
+}
+
+export function locationIndexesMatch(left, right) {
+  const a = locationIndexSearchKey(left);
+  const b = locationIndexSearchKey(right);
+  return Boolean(a) && a === b;
+}
+
+export function locationExistsInOptions(options, locationId) {
+  const needle = locationIndexSearchKey(locationId);
+  if (!needle) return false;
+  return (Array.isArray(options) ? options : []).some(
+    (loc) => locationIndexSearchKey(loc?.loc_index) === needle
+  );
+}
+
+export function mergeTrjValidationWithAnalytics(validation, analytics) {
+  const payload = validation && typeof validation === "object" ? { ...validation } : {};
+  const analyticsPayload = analytics && typeof analytics === "object" ? analytics : {};
+  const results = Array.isArray(analyticsPayload.results)
+    ? analyticsPayload.results
+    : (Array.isArray(payload.results) ? payload.results : []);
+  return {
+    ...payload,
+    results,
+    analytics_rows_included: true,
+    analytics_mode: analyticsPayload.analytics_mode || payload.analytics_mode || "aggregated",
+    files_checked: analyticsPayload.files_checked ?? payload.files_checked,
+    run_trans_id: analyticsPayload.run_trans_id || payload.run_trans_id,
+    ok: Boolean(analyticsPayload.ok) || Boolean(payload.ok),
+  };
+}
 
 function buildCombinedTrjEntry({ runTransId, rows, fileCount = 0, largeUpload = false }) {
   return {

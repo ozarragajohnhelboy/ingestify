@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from ipaddress import ip_address
 from typing import Any, Literal
 
@@ -14,9 +13,15 @@ from app.db import get_engine
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
-from app.count_data.lookups import normalize_location_index, location_index_lookup_values
+from app.count_data.lookups import normalize_location_index
+from app.services.location_index import (
+    filename_matches_loc_index,
+    sql_filename_matches_loc_index,
+    sql_location_index_equals,
+    sql_path_contains_project_location,
+)
 from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
-from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
 from app.deliverable.deliv_analytics import fetch_deliverable_analytics_rows, row_kind, worksheets_for_rows
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
 
@@ -117,27 +122,24 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
     if not project_row:
         raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found.")
 
-    lookup_values = location_index_lookup_values(location_id) or [str(location_id or "").strip()]
-    location_row = None
-    for candidate in lookup_values:
-        location_row = conn.execute(
-            _sql_text(
-                """
-                SELECT l.loc_id, l.loc_index
-                FROM dim_loc l
-                WHERE l.proj_id = :proj_id
-                  AND (
-                    LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
-                    OR LOWER(COALESCE(l.payload->>'location_index', '')) = LOWER(:location_id)
-                  )
-                ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
-                LIMIT 1
-                """
-            ),
-            {"proj_id": project_row[0], "location_id": candidate},
-        ).fetchone()
-        if location_row:
-            break
+    loc_eq = sql_location_index_equals("l.loc_index", param="location_id")
+    payload_eq = sql_location_index_equals("l.payload->>'location_index'", param="location_id")
+    location_row = conn.execute(
+        _sql_text(
+            f"""
+            SELECT l.loc_id, l.loc_index
+            FROM dim_loc l
+            WHERE l.proj_id = :proj_id
+              AND (
+                {loc_eq}
+                OR {payload_eq}
+              )
+            ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
+            LIMIT 1
+            """
+        ),
+        {"proj_id": project_row[0], "location_id": location_id},
+    ).fetchone()
     if not location_row:
         normalized = normalize_location_index(location_id) or location_id
         raise HTTPException(
@@ -152,34 +154,37 @@ def _normalize_source(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def filename_matches_loc_index(file_name: str | None, loc_index: str | None) -> bool:
-    """
-    True when loc_index appears as a location token in the filename.
-
-    Matches: Cars-001.csv, Cars-001(9).csv, 26-450017-001.csv, 123 NB.txt
-    Avoids: 26-450017 Cars-002.csv matching loc_index 001 via project digits (450017).
-    """
-    name = str(file_name or "").strip().lower()
-    idx = str(loc_index or "").strip().lower()
-    if not name or not idx:
-        return False
-    # BT / Locations List style: …-001.csv or …-001(9).csv
-    if re.search(rf"-{re.escape(idx)}(?:\(|\.|$)", name):
-        return True
-    # MetroCount style: loc_index as leading site prefix (123 NB.txt, 123.txt)
-    if re.search(rf"^{re.escape(idx)}(?:[^0-9]|$)", name):
-        return True
-    return False
-
-
 def _sql_filename_matches_loc_index(column_sql: str) -> str:
-    """SQL fragment: loc_index as filename token (not bare substring)."""
-    return (
-        f"("
-        f"LOWER(COALESCE({column_sql}, '')) ~ ('-' || LOWER(:loc_index) || E'(\\\\(|\\\\.|$)') "
-        f"OR LOWER(COALESCE({column_sql}, '')) ~ ('^' || LOWER(:loc_index) || E'([^0-9]|$)')"
-        f")"
-    )
+    """SQL fragment: loc_index as filename token, including 1 ↔ 001 aliases."""
+    return sql_filename_matches_loc_index(column_sql, param="loc_index")
+
+
+def _sql_raw_source_location_match(*, extra_name_cols: tuple[str, ...] = ()) -> str:
+    """Project-scoped location match for BT / MetroCount / TRJ source files.
+
+    Uses ``proj_id`` first, then any ``dim_loc`` row for that project whose
+    loc_index equals the search value or a numeric alias (``1`` / ``001``).
+    """
+    file_name_match = _sql_filename_matches_loc_index("d.file_name")
+    extra = "".join(f" OR {_sql_filename_matches_loc_index(col)}" for col in extra_name_cols)
+    loc_eq_payload = sql_location_index_equals("d.payload->>'loc_index'")
+    loc_eq_dim = sql_location_index_equals("l.loc_index")
+    return f"""(
+      EXISTS (
+        SELECT 1
+        FROM tbl_job_trans t
+        LEFT JOIN dim_loc l ON l.loc_id = t.loc_id
+        WHERE t.trans_id = d.trans_id
+          AND (
+            t.loc_id = :loc_id
+            OR (l.proj_id = :proj_id AND {loc_eq_dim})
+          )
+        LIMIT 1
+      )
+      OR {loc_eq_payload}
+      OR {file_name_match}
+      {extra}
+    )"""
 
 
 def _sql_deliverable_status_loaded(column_sql: str = "d.payload->>'status'") -> str:
@@ -188,6 +193,8 @@ def _sql_deliverable_status_loaded(column_sql: str = "d.payload->>'status'") -> 
 
 def _sql_deliverable_location_scoped(*, file_name_col: str = "d.file_name") -> str:
     file_name_match = _sql_filename_matches_loc_index(file_name_col)
+    loc_eq_dim = sql_location_index_equals("l.loc_index")
+    loc_eq_payload = sql_location_index_equals("d.payload->>'loc_index'")
     return f"""(
       EXISTS (
         SELECT 1
@@ -196,11 +203,11 @@ def _sql_deliverable_location_scoped(*, file_name_col: str = "d.file_name") -> s
         WHERE dj.trans_id = d.trans_id
           AND (
             dj.loc_id = :loc_id
-            OR LOWER(COALESCE(l.loc_index, '')) = LOWER(:loc_index)
+            OR (l.proj_id = :proj_id AND {loc_eq_dim})
           )
         LIMIT 1
       )
-      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+      OR {loc_eq_payload}
       OR {file_name_match}
     )"""
 
@@ -218,8 +225,19 @@ def _available_upload_sources(
     loc_id: Any,
     loc_index: str,
 ) -> list[str]:
-    path_fragment = f"{project_code}/{loc_index}/".lower()
-    file_name_match = _sql_filename_matches_loc_index("d.file_name")
+    raw_location_match = _sql_raw_source_location_match()
+    trj_extra_loc = sql_location_index_equals("d.payload->'extra_params'->>'location_id'")
+    trj_prefix_match = sql_path_contains_project_location(
+        "d.payload->>'source_prefix'",
+        project_param="project_code",
+        loc_param="loc_index",
+    )
+    trj_file_path_match = sql_path_contains_project_location(
+        "f.file_name",
+        project_param="project_code",
+        loc_param="loc_index",
+    )
+    trj_child_loc = sql_location_index_equals("l.loc_index")
     deliv_location_match = _sql_deliverable_location_scoped()
     deliv_status = _sql_deliverable_status_loaded()
     rows = conn.execute(
@@ -234,17 +252,7 @@ def _available_upload_sources(
                 AND (
                   (
                     d.source <> 'deliverable'
-                    AND (
-                      EXISTS (
-                        SELECT 1
-                        FROM tbl_job_trans t
-                        WHERE t.trans_id = d.trans_id
-                          AND t.loc_id = :loc_id
-                        LIMIT 1
-                      )
-                      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                      OR {file_name_match}
-                    )
+                    AND {raw_location_match}
                   )
                   OR (
                     d.source = 'deliverable'
@@ -279,16 +287,20 @@ def _available_upload_sources(
                   )
                 )
                 AND (
-                  d.payload->'extra_params'->>'location_id' = :loc_index
-                  OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                  {trj_extra_loc}
+                  OR {trj_prefix_match}
                   OR EXISTS (
                     SELECT 1
                     FROM dim_job_trans f
                     JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                    JOIN dim_loc l ON l.loc_id = t.loc_id
                     WHERE f.parent_trans_id = d.trans_id
                       AND f.trans_type = 'source_file'
                       AND f.source = 'trj'
-                      AND t.loc_id = :loc_id
+                      AND (
+                        t.loc_id = :loc_id
+                        OR (l.proj_id = :proj_id AND {trj_child_loc})
+                      )
                     LIMIT 1
                   )
                   OR EXISTS (
@@ -297,7 +309,7 @@ def _available_upload_sources(
                     WHERE f.parent_trans_id = d.trans_id
                       AND f.trans_type = 'source_file'
                       AND f.source = 'trj'
-                      AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                      AND {trj_file_path_match}
                     LIMIT 1
                   )
                 )
@@ -318,10 +330,52 @@ def _available_upload_sources(
             "project_code": project_code,
             "loc_id": loc_id,
             "loc_index": loc_index,
-            "path_fragment": path_fragment,
         },
     ).fetchall()
     return [source for (source,) in rows if source]
+
+
+def merge_trj_validation_with_analytics(
+    validation: dict[str, Any] | None,
+    analytics: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Keep TRJ validation metadata and attach chart rows for large explorer runs.
+
+    ``validate_latest_trj_job_trans`` omits per-file ``rows`` above 75 files or
+    25k trajectories. The TRJ upload page then calls ``fetch_trj_analytics_rows``
+    (aggregated mode). Analytics explorer must do the same, or a completed
+    second-project upload looks empty even though ``dim_loc`` / facts exist.
+    """
+    payload = dict(validation or {})
+    analytics_payload = analytics if isinstance(analytics, dict) else {}
+    results = analytics_payload.get("results")
+    if not isinstance(results, list):
+        results = payload.get("results") if isinstance(payload.get("results"), list) else []
+    merged = {
+        **payload,
+        "results": results,
+        "analytics_rows_included": True,
+        "analytics_mode": analytics_payload.get("analytics_mode") or payload.get("analytics_mode") or "aggregated",
+    }
+    if analytics_payload.get("files_checked") is not None:
+        merged["files_checked"] = analytics_payload.get("files_checked")
+    if analytics_payload.get("run_trans_id"):
+        merged["run_trans_id"] = analytics_payload.get("run_trans_id")
+    if analytics_payload.get("ok") or payload.get("ok"):
+        merged["ok"] = True
+    return merged
+
+
+def _trj_dashboard_payload(*, project_code: str, location_id: str) -> dict[str, Any]:
+    trj = validate_latest_trj_job_trans(project_code=project_code, location_id=location_id)
+    if trj.get("analytics_rows_included") or not trj.get("run_trans_id"):
+        return trj
+    analytics = fetch_trj_analytics_rows(
+        project_code=project_code,
+        location_id=location_id,
+        run_trans_id=str(trj.get("run_trans_id") or ""),
+    )
+    return merge_trj_validation_with_analytics(trj, analytics)
 
 
 def _available_upload_types_from_sources(sources: list[str]) -> list[str]:
@@ -355,7 +409,7 @@ def _metrocount_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
-        file_name_match = _sql_filename_matches_loc_index("d.file_name")
+        location_match = _sql_raw_source_location_match()
         rows = conn.execute(
             _sql_text(
                 f"""
@@ -389,17 +443,7 @@ def _metrocount_dashboard_payload(
                   AND d.source IN ('mc', 'mc_txt', 'mc_txt_api')
                   AND (
                     :include_all_locations = TRUE
-                    OR (
-                      EXISTS (
-                        SELECT 1
-                        FROM tbl_job_trans t
-                        WHERE t.trans_id = d.trans_id
-                          AND t.loc_id = :loc_id
-                        LIMIT 1
-                      )
-                      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                      OR {file_name_match}
-                    )
+                    OR {location_match}
                   )
                 ORDER BY d.created_at DESC
                 LIMIT :row_limit
@@ -587,8 +631,9 @@ def _bt_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
-        file_name_match = _sql_filename_matches_loc_index("d.file_name")
-        object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
+        location_match = _sql_raw_source_location_match(
+            extra_name_cols=("d.payload->>'object_name'",)
+        )
         rows = conn.execute(
             _sql_text(
                 f"""
@@ -600,18 +645,7 @@ def _bt_dashboard_payload(
                 WHERE d.proj_id = :proj_id
                   AND d.source = 'csv'
                   AND d.trans_type = 'source_file'
-                  AND (
-                    EXISTS (
-                      SELECT 1
-                      FROM tbl_job_trans t
-                      WHERE t.trans_id = d.trans_id
-                        AND t.loc_id = :loc_id
-                      LIMIT 1
-                    )
-                    OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                    OR {file_name_match}
-                    OR {object_name_match}
-                  )
+                  AND {location_match}
                 ORDER BY d.created_at DESC
                 LIMIT :row_limit
                 """
@@ -756,7 +790,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
 
     if source_scope == "raw" and "trj" in available_upload_types:
         try:
-            trj = validate_latest_trj_job_trans(project_code=project_code, location_id=loc_index)
+            trj = _trj_dashboard_payload(project_code=project_code, location_id=loc_index)
         except Exception as exc:
             trj = {"ok": False, "results": [], "error": f"TRJ analytics lookup failed: {exc}"}
     elif source_scope == "raw":
