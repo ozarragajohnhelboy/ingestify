@@ -2070,7 +2070,7 @@ function SidebarContextPreview({
 
 /**
  * Grid Iterate Mode: Data Summary cards for selected locs under Undo/Redo.
- * Loc chips indicate which summary is in view; list scrolls when many are selected.
+ * Click a card to focus it; Unselect removes that loc from Iterate selection.
  */
 function IterateModeSummariesPanel({
   selectedKeys = [],
@@ -2083,6 +2083,8 @@ function IterateModeSummariesPanel({
   focusPinId = null,
   onFocusPinId = null,
   onBoundSelect = null,
+  onUnselectPin = null,
+  onUnselectAll = null,
   theme,
   d,
 }) {
@@ -2131,84 +2133,105 @@ function IterateModeSummariesPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex shrink-0 flex-wrap gap-1">
-        {entries.map((e) => {
-          const on = e.id === activeId;
-          return (
-            <button
-              key={e.id}
-              type="button"
-              onClick={() => onFocusPinId?.(e.id)}
-              title={e.name || e.chip}
-              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                on
-                  ? d
-                    ? "border-amber-400/70 bg-amber-500/20 text-amber-100"
-                    : "border-amber-400 bg-amber-100 text-amber-900"
-                  : d
-                    ? "border-[#1e3052] bg-[#0b1730] text-slate-400 hover:text-slate-200"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              {e.chip}
-            </button>
-          );
-        })}
-      </div>
+      {onUnselectAll ? (
+        <div className="flex shrink-0 justify-end">
+          <button
+            type="button"
+            onClick={() => onUnselectAll()}
+            className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
+              d
+                ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-amber-400/50 hover:text-amber-100"
+                : "border-slate-200 bg-white text-slate-600 hover:border-amber-400 hover:text-amber-900"
+            }`}
+          >
+            Unselect all
+          </button>
+        </div>
+      ) : null}
       <div
         ref={listRef}
         className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain pr-0.5"
       >
-        {entries.map((e) => (
-          <div
-            key={e.id}
-            ref={(node) => {
-              if (node) cardRefs.current[e.id] = node;
-              else delete cardRefs.current[e.id];
-            }}
-            className={`rounded-lg border p-2 shadow-sm ${
-              e.id === activeId
-                ? d
-                  ? "border-amber-400/50 bg-[#0b1730]"
-                  : "border-amber-300 bg-white"
-                : d
-                  ? "border-[#1e3052] bg-[#07111f]/80"
-                  : "border-slate-200 bg-white/80"
-            }`}
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <p className={`truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
-                {e.chip}
-                {e.name ? (
-                  <span className={`ml-1 font-semibold normal-case tracking-normal ${theme.text}`}>
-                    · {e.name}
-                  </span>
-                ) : null}
-              </p>
-              {e.id === activeId ? (
-                <span
-                  className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase ${
-                    d ? "bg-amber-500/20 text-amber-200" : "bg-amber-100 text-amber-800"
-                  }`}
-                >
-                  viewing
-                </span>
-              ) : null}
+        {entries.map((e) => {
+          const on = e.id === activeId;
+          return (
+            <div
+              key={e.id}
+              ref={(node) => {
+                if (node) cardRefs.current[e.id] = node;
+                else delete cardRefs.current[e.id];
+              }}
+              role="button"
+              tabIndex={0}
+              onClick={() => onFocusPinId?.(e.id)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter" || ev.key === " ") {
+                  ev.preventDefault();
+                  onFocusPinId?.(e.id);
+                }
+              }}
+              className={`cursor-pointer rounded-lg border p-2 shadow-sm transition-colors ${
+                on
+                  ? d
+                    ? "border-amber-400/50 bg-[#0b1730]"
+                    : "border-amber-300 bg-white"
+                  : d
+                    ? "border-[#1e3052] bg-[#07111f]/80 hover:border-amber-400/30"
+                    : "border-slate-200 bg-white/80 hover:border-amber-300"
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className={`truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+                  {e.chip}
+                  {e.name ? (
+                    <span className={`ml-1 font-semibold normal-case tracking-normal ${theme.text}`}>
+                      · {e.name}
+                    </span>
+                  ) : null}
+                </p>
+                <div className="flex shrink-0 items-center gap-1">
+                  {on ? (
+                    <span
+                      className={`rounded px-1 py-px text-[9px] font-bold uppercase ${
+                        d ? "bg-amber-500/20 text-amber-200" : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      viewing
+                    </span>
+                  ) : null}
+                  {onUnselectPin ? (
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onUnselectPin(e.id);
+                      }}
+                      className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                        d
+                          ? "border-[#1e3052] text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
+                          : "border-slate-200 text-slate-500 hover:border-rose-300 hover:text-rose-700"
+                      }`}
+                    >
+                      Unselect
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <ApproachSummaryTable
+                file={e.file}
+                fromMin={fromMin}
+                toMin={toMin}
+                d={d}
+                compact
+                onBoundSelect={
+                  on && onBoundSelect
+                    ? (approach) => onBoundSelect(e.id, approach)
+                    : null
+                }
+              />
             </div>
-            <ApproachSummaryTable
-              file={e.file}
-              fromMin={fromMin}
-              toMin={toMin}
-              d={d}
-              compact
-              onBoundSelect={
-                e.id === activeId && onBoundSelect
-                  ? (approach) => onBoundSelect(e.id, approach)
-                  : null
-              }
-            />
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -2259,6 +2282,8 @@ function FlowCompareMapSidebar({
   iterateSummaryFocusId = null,
   onIterateSummaryFocus = null,
   onIterateBoundSelect = null,
+  onIterateUnselectPin = null,
+  onIterateUnselectAll = null,
 }) {
   const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const undoCls = d
@@ -2360,6 +2385,8 @@ function FlowCompareMapSidebar({
               focusPinId={iterateSummaryFocusId}
               onFocusPinId={onIterateSummaryFocus}
               onBoundSelect={onIterateBoundSelect}
+              onUnselectPin={onIterateUnselectPin}
+              onUnselectAll={onIterateUnselectAll}
               theme={theme}
               d={d}
             />
@@ -3602,6 +3629,13 @@ export default function BtFlowCompareMap({
             approach,
             key: `${approach}-${Date.now()}`,
           });
+        }}
+        onIterateUnselectPin={(pinId) => {
+          if (!pinId) return;
+          toggleNodeSelection?.(pinId, false);
+        }}
+        onIterateUnselectAll={() => {
+          (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
       />
       <div
