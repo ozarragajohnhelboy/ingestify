@@ -2227,9 +2227,13 @@ function IterateModeSummariesPanel({
                 toMin={toMin}
                 d={d}
                 compact
+                allowParentFocus
                 onBoundSelect={
-                  on && onBoundSelect
-                    ? (approach) => onBoundSelect(e.id, approach)
+                  onBoundSelect
+                    ? (approach) => {
+                        onFocusPinId?.(e.id);
+                        onBoundSelect(e.id, approach);
+                      }
                     : null
                 }
               />
