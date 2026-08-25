@@ -475,20 +475,6 @@ export function BtFlowGridMapModal({
     setBounceId(null);
   }, []);
 
-  const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
-
-  const toggleSelectAll = useCallback(() => {
-    if (!rows.length) return;
-    if (rows.every((r) => selectedIdsRef.current.has(r.id))) {
-      setSelectedIds(new Set());
-      setBounceId(null);
-      return;
-    }
-    const next = new Set(rows.map((r) => r.id));
-    setSelectedIds(next);
-    setBounceId(rows[0]?.id || null);
-  }, [rows]);
-
   const placeTemplate = useCallback((template) => {
     const kind = ARROW_TEMPLATES.includes(template) ? template : "through";
     const byId = layoutsByIdRef.current;
@@ -706,6 +692,17 @@ export function BtFlowGridMapModal({
             )
           ) : (
             <div className="absolute inset-0 overflow-hidden bg-slate-100">
+              {/*
+                Scale down so rotated legs + In/Out chips stay inside the frame.
+                Full-bleed 400 viewBox clips tip labels once the road is tilted.
+              */}
+              <div
+                className="absolute inset-0"
+                style={{
+                  transform: "scale(0.82)",
+                  transformOrigin: "center center",
+                }}
+              >
               <div
                 className="pointer-events-none absolute inset-0 opacity-50"
                 style={{
@@ -765,6 +762,7 @@ export function BtFlowGridMapModal({
                 slotValues={slotValues}
                 d={false}
               />
+              </div>
             </div>
           )}
 
@@ -791,24 +789,7 @@ export function BtFlowGridMapModal({
           </div>
         </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <label
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-[11px] font-semibold select-none ${
-              d
-                ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-[#122447]"
-                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-            } ${!rows.length || !arrowsEditable ? "opacity-50 pointer-events-none" : ""}`}
-            title={allSelected ? "Unselect all arrows" : "Select all arrows in the list"}
-          >
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 accent-blue-600"
-              checked={allSelected}
-              onChange={toggleSelectAll}
-              disabled={!rows.length || !arrowsEditable}
-            />
-            All
-          </label>
+        <div className="mt-2 flex items-center justify-end gap-2">
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"

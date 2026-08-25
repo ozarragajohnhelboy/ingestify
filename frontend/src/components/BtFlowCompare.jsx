@@ -885,7 +885,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
-  }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
+    // Intentionally omit `types` — arrival of CSV types must not re-open the session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, projectId]);
 
   // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
   // Remap by canonical key so hydrated "Car" becomes preferred "Cars".
@@ -1006,7 +1008,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       cancelled = true;
       ac.abort();
     };
-  }, [open, projectId, syncReleasedPinCodes]);
+    // syncReleasedPinCodes is stable enough via closure; do not re-fetch/abort on identity churn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, projectId]);
 
   const applyPeriodPreset = useCallback((nextPeriod) => {
     skipApplyPinDataRef.current = false;
@@ -1041,8 +1045,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     skipApplyPinDataRef.current = false;
     const nextFrom = Number(value);
     let nextTo = toMin;
-    if (nextTo == null || nextFrom >= nextTo) {
-      nextTo = availableTimes.find((t) => t > nextFrom) ?? nextFrom;
+    // Allow From === To (single interval). Only bump To when From moves past it.
+    if (nextTo == null || nextFrom > nextTo) {
+      nextTo = nextFrom;
     }
     setFromMin(nextFrom);
     if (nextTo !== toMin) setToMin(nextTo);
@@ -1052,7 +1057,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const handleToMinChange = useCallback((value) => {
     skipApplyPinDataRef.current = false;
     const nextTo = Number(value);
-    if (fromMin != null && nextTo <= fromMin) return;
+    // Allow To === From so a single timestamp (e.g. 7:00–7:00) can be inspected.
+    if (fromMin != null && nextTo < fromMin) return;
     setToMin(nextTo);
     syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
   }, [syncActivePeriodsFromRange, fromMin]);
@@ -1509,7 +1515,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           <span className={labelCls}>From</span>
           <select className={`${selectCls} shadow-sm`} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
             {availableTimes
-              .filter((t) => toMin == null || t < toMin)
+              .filter((t) => toMin == null || t <= toMin)
               .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>
@@ -1518,7 +1524,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           <span className={labelCls}>To</span>
           <select className={`${selectCls} shadow-sm`} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
             {availableTimes
-              .filter((t) => fromMin == null || t > fromMin)
+              .filter((t) => fromMin == null || t >= fromMin)
               .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>

@@ -70,12 +70,18 @@ const CANVAS_OVERSCAN_PX = 8000;
 
 /** Close-view: fill ~70% of the shorter canvas side with one schematic frame. */
 const CLOSE_VIEW_FILL = 0.70;
-const ZOOM_MIN = 0.45;
+/**
+ * Overview camera when entering Grid View: all schematics' bbox fills this
+ * fraction of the viewport (lower = more zoomed out on entry).
+ */
+const OVERVIEW_FILL = 0.72;
+/** Floor for zoom-out — deep enough for corridors, not empty-map distant. */
+const ZOOM_MIN = 0.28;
 const ZOOM_MAX = 6;
 const ZOOM_STEP = 1.18;
 const ARROW_SIZE_DEFAULT = 42;
 
-const DEFAULT_VIEW = { x: 0, y: 0, k: 1, r: 0, animate: false };
+const DEFAULT_VIEW = { x: 0, y: 0, k: OVERVIEW_FILL, r: 0, animate: false };
 
 /** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
 function viewAngleRad(v) {
@@ -108,6 +114,49 @@ function alignViewToScreen(worldX, worldY, sx, sy, v) {
     x: sx - wxp * k,
     y: sy - wyp * k,
   };
+}
+
+/**
+ * Camera that frames every leg schematic with margin (Grid View entry / exit close-view).
+ */
+function fitOverviewToPositions(positionsById, canvasW, canvasH, {
+  animate = false,
+  fill = OVERVIEW_FILL,
+} = {}) {
+  const pts = Object.values(positionsById || {}).filter(
+    (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y),
+  );
+  if (!pts.length || canvasW < 1 || canvasH < 1) {
+    return {
+      ...DEFAULT_VIEW,
+      k: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, fill)),
+      animate,
+    };
+  }
+  const half = NODE_FRAME_PX / 2;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x - half);
+    maxX = Math.max(maxX, p.x + half);
+    minY = Math.min(minY, p.y - half);
+    maxY = Math.max(maxY, p.y + half);
+  }
+  const spanX = Math.max(maxX - minX, NODE_FRAME_PX);
+  const spanY = Math.max(maxY - minY, NODE_FRAME_PX);
+  const kFit = Math.min((canvasW * fill) / spanX, (canvasH * fill) / spanY);
+  const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(kFit) ? kFit : fill));
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  return alignViewToScreen(cx, cy, canvasW / 2, canvasH / 2, {
+    x: 0,
+    y: 0,
+    k,
+    r: 0,
+    animate,
+  });
 }
 
 function cloneLayouts(byId) {
@@ -508,7 +557,7 @@ const CARDINAL_OF_BEARING = (br) => {
 
 /**
  * Street labels on approach tips that have no corridor dashed link.
- * Samples a point ~45 m along the cardinal from the pin, reverse-geocodes,
+ * Samples a point along the cardinal from the pin, reverse-geocodes,
  * and draws the same green pill style as corridor mid labels.
  */
 function LegApproachStreetLabels({
@@ -632,7 +681,8 @@ function LegApproachStreetLabels({
         const dx = s.x - s.cx;
         const dy = s.y - s.cy;
         const len = Math.hypot(dx, dy) || 1;
-        const pastTip = 80;
+        // Clear of N/S/E/W tip chips (schematic tip + ~52px) and In/Out cells.
+        const pastTip = 132;
         const lx = s.x + (dx / len) * pastTip;
         const ly = s.y + (dy / len) * pastTip;
         return (
@@ -1371,6 +1421,13 @@ export function BtFlowLegsView({
   const onCloseHistoryChangeRef = useRef(onCloseHistoryChange);
   onCloseHistoryChangeRef.current = onCloseHistoryChange;
   const captureCloseUndoRef = useRef(null);
+  /** Skip auto overview after the user pans/zooms/rotates the camera. */
+  const userCameraRef = useRef(false);
+  const overviewPinKeyRef = useRef("");
+
+  const markUserCamera = useCallback(() => {
+    userCameraRef.current = true;
+  }, []);
 
   useLayoutEffect(() => {
     const el = canvasRef.current;
@@ -1427,6 +1484,19 @@ export function BtFlowLegsView({
     );
   }, [geo, canvasSize.w, canvasSize.h]);
 
+  // Entering Grid View (and pin-set changes): start zoomed out to frame all legs.
+  useLayoutEffect(() => {
+    if (focusedPinId) return;
+    const ids = Object.keys(positionsById).sort().join("|");
+    if (!ids) return;
+    if (overviewPinKeyRef.current !== ids) {
+      overviewPinKeyRef.current = ids;
+      userCameraRef.current = false;
+    }
+    if (userCameraRef.current) return;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+  }, [positionsById, canvasSize.w, canvasSize.h, focusedPinId]);
+
   useEffect(() => {
     if (!geoPins.length) {
       allowEmptyActiveRef.current = false;
@@ -1451,17 +1521,19 @@ export function BtFlowLegsView({
   useEffect(() => {
     if (focusedPinId && !geoPins.some((p) => p.id === focusedPinId)) {
       setFocusedPinId(null);
-      setView({ ...DEFAULT_VIEW });
+      userCameraRef.current = false;
+      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
     }
-  }, [geoPins, focusedPinId]);
+  }, [geoPins, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
 
   const exitCloseView = useCallback(() => {
     setFocusedPinId(null);
     setSummaryPinId(null);
     setRevealedUturn(null);
     setBoundAnimateIds(new Set());
-    setView({ ...DEFAULT_VIEW, animate: true });
-  }, []);
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
+  }, [positionsById, canvasSize.w, canvasSize.h]);
 
   const toggleCloseView = useCallback((pinId) => {
     if (focusedPinId === pinId) {
@@ -1497,6 +1569,7 @@ export function BtFlowLegsView({
     setView((prev) => {
       const nextK = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, prev.k * factor));
       if (nextK === prev.k) return prev;
+      markUserCamera();
       const world = screenToWorld(mx, my, prev);
       return alignViewToScreen(world.x, world.y, mx, my, {
         ...prev,
@@ -1504,7 +1577,7 @@ export function BtFlowLegsView({
         animate: false,
       });
     });
-  }, []);
+  }, [markUserCamera]);
 
   const zoomByButton = useCallback((dir) => {
     const el = canvasRef.current;
@@ -1542,6 +1615,7 @@ export function BtFlowLegsView({
         const deltaDeg = ((ang - startAngle) * 180) / Math.PI;
         if (!rotated && Math.abs(deltaDeg) > 0.4) {
           rotated = true;
+          markUserCamera();
           captureCloseUndoRef.current?.(focusedPinIdRef.current, { view: base });
         }
         setView(alignViewToScreen(pivot.x, pivot.y, cx, cy, {
@@ -1569,6 +1643,7 @@ export function BtFlowLegsView({
     setPanning(true);
 
     const onMove = (ev) => {
+      markUserCamera();
       setView({
         x: base.x + (ev.clientX - startX),
         y: base.y + (ev.clientY - startY),
@@ -1586,7 +1661,7 @@ export function BtFlowLegsView({
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
-  }, []);
+  }, [markUserCamera]);
 
   /**
    * Grid zoom markup strategy:
@@ -2042,9 +2117,10 @@ export function BtFlowLegsView({
     if (!flowTypeSelected && focusedPinId) {
       setFocusedPinId(null);
       setSummaryPinId(null);
-      setView({ ...DEFAULT_VIEW, animate: true });
+      userCameraRef.current = false;
+      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
     }
-  }, [flowTypeSelected, focusedPinId]);
+  }, [flowTypeSelected, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
 
   useEffect(() => {
     if (!toolsApiRef) return undefined;

@@ -1604,7 +1604,6 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
-const SIDEBAR_PREVIEW_MIN_H = 150;
 const STREET_PREVIEW_RADIUS_M = 80;
 const SIDEBAR_MAP_CHROME_STYLE_ID = "bt-sidebar-map-hide-chrome";
 
@@ -2038,7 +2037,6 @@ function SidebarContextPreview({
         className={`min-h-0 flex-1 overflow-hidden rounded-xl border shadow-inner ${
           d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
         }`}
-        style={{ minHeight: SIDEBAR_PREVIEW_MIN_H }}
       >
         {!mapsReady ? (
           <div className={`flex h-full items-center justify-center text-xs ${theme.textSub}`}>
@@ -2076,7 +2074,7 @@ function SidebarContextPreview({
 
 /**
  * Grid Iterate Mode: Data Summary cards for selected locs under Undo/Redo.
- * Loc chips indicate which summary is in view; list scrolls when many are selected.
+ * Click a card to focus it; Unselect removes that loc from Iterate selection.
  */
 function IterateModeSummariesPanel({
   selectedKeys = [],
@@ -2089,6 +2087,8 @@ function IterateModeSummariesPanel({
   focusPinId = null,
   onFocusPinId = null,
   onBoundSelect = null,
+  onUnselectPin = null,
+  onUnselectAll = null,
   theme,
   d,
 }) {
@@ -2137,84 +2137,105 @@ function IterateModeSummariesPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex shrink-0 flex-wrap gap-1">
-        {entries.map((e) => {
-          const on = e.id === activeId;
-          return (
-            <button
-              key={e.id}
-              type="button"
-              onClick={() => onFocusPinId?.(e.id)}
-              title={e.name || e.chip}
-              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                on
-                  ? d
-                    ? "border-amber-400/70 bg-amber-500/20 text-amber-100"
-                    : "border-amber-400 bg-amber-100 text-amber-900"
-                  : d
-                    ? "border-[#1e3052] bg-[#0b1730] text-slate-400 hover:text-slate-200"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              {e.chip}
-            </button>
-          );
-        })}
-      </div>
+      {onUnselectAll ? (
+        <div className="flex shrink-0 justify-end">
+          <button
+            type="button"
+            onClick={() => onUnselectAll()}
+            className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
+              d
+                ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-amber-400/50 hover:text-amber-100"
+                : "border-slate-200 bg-white text-slate-600 hover:border-amber-400 hover:text-amber-900"
+            }`}
+          >
+            Unselect all
+          </button>
+        </div>
+      ) : null}
       <div
         ref={listRef}
         className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain pr-0.5"
       >
-        {entries.map((e) => (
-          <div
-            key={e.id}
-            ref={(node) => {
-              if (node) cardRefs.current[e.id] = node;
-              else delete cardRefs.current[e.id];
-            }}
-            className={`rounded-lg border p-2 shadow-sm ${
-              e.id === activeId
-                ? d
-                  ? "border-amber-400/50 bg-[#0b1730]"
-                  : "border-amber-300 bg-white"
-                : d
-                  ? "border-[#1e3052] bg-[#07111f]/80"
-                  : "border-slate-200 bg-white/80"
-            }`}
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <p className={`truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
-                {e.chip}
-                {e.name ? (
-                  <span className={`ml-1 font-semibold normal-case tracking-normal ${theme.text}`}>
-                    · {e.name}
-                  </span>
-                ) : null}
-              </p>
-              {e.id === activeId ? (
-                <span
-                  className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase ${
-                    d ? "bg-amber-500/20 text-amber-200" : "bg-amber-100 text-amber-800"
-                  }`}
-                >
-                  viewing
-                </span>
-              ) : null}
+        {entries.map((e) => {
+          const on = e.id === activeId;
+          return (
+            <div
+              key={e.id}
+              ref={(node) => {
+                if (node) cardRefs.current[e.id] = node;
+                else delete cardRefs.current[e.id];
+              }}
+              role="button"
+              tabIndex={0}
+              onClick={() => onFocusPinId?.(e.id)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter" || ev.key === " ") {
+                  ev.preventDefault();
+                  onFocusPinId?.(e.id);
+                }
+              }}
+              className={`cursor-pointer rounded-lg border p-2 shadow-sm transition-colors ${
+                on
+                  ? d
+                    ? "border-amber-400/50 bg-[#0b1730]"
+                    : "border-amber-300 bg-white"
+                  : d
+                    ? "border-[#1e3052] bg-[#07111f]/80 hover:border-amber-400/30"
+                    : "border-slate-200 bg-white/80 hover:border-amber-300"
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className={`truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+                  {e.chip}
+                  {e.name ? (
+                    <span className={`ml-1 font-semibold normal-case tracking-normal ${theme.text}`}>
+                      · {e.name}
+                    </span>
+                  ) : null}
+                </p>
+                <div className="flex shrink-0 items-center gap-1">
+                  {on ? (
+                    <span
+                      className={`rounded px-1 py-px text-[9px] font-bold uppercase ${
+                        d ? "bg-amber-500/20 text-amber-200" : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      viewing
+                    </span>
+                  ) : null}
+                  {onUnselectPin ? (
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onUnselectPin(e.id);
+                      }}
+                      className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                        d
+                          ? "border-[#1e3052] text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
+                          : "border-slate-200 text-slate-500 hover:border-rose-300 hover:text-rose-700"
+                      }`}
+                    >
+                      Unselect
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <ApproachSummaryTable
+                file={e.file}
+                fromMin={fromMin}
+                toMin={toMin}
+                d={d}
+                compact
+                onBoundSelect={
+                  on && onBoundSelect
+                    ? (approach) => onBoundSelect(e.id, approach)
+                    : null
+                }
+              />
             </div>
-            <ApproachSummaryTable
-              file={e.file}
-              fromMin={fromMin}
-              toMin={toMin}
-              d={d}
-              compact
-              onBoundSelect={
-                e.id === activeId && onBoundSelect
-                  ? (approach) => onBoundSelect(e.id, approach)
-                  : null
-              }
-            />
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -2265,6 +2286,8 @@ function FlowCompareMapSidebar({
   iterateSummaryFocusId = null,
   onIterateSummaryFocus = null,
   onIterateBoundSelect = null,
+  onIterateUnselectPin = null,
+  onIterateUnselectAll = null,
 }) {
   const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const undoCls = d
@@ -2308,9 +2331,13 @@ function FlowCompareMapSidebar({
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
-      <div className={`flex min-h-0 flex-1 flex-col gap-3.5 px-3.5 py-3 ${
-        legsMode && iterateMode ? "overflow-hidden" : "overflow-y-auto"
-      }`}>
+      <div
+        className={`flex flex-col gap-3.5 px-3.5 py-3 ${
+          legsMode && iterateMode
+            ? "min-h-0 flex-1 overflow-hidden"
+            : "shrink-0"
+        }`}
+      >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
@@ -2366,6 +2393,8 @@ function FlowCompareMapSidebar({
               focusPinId={iterateSummaryFocusId}
               onFocusPinId={onIterateSummaryFocus}
               onBoundSelect={onIterateBoundSelect}
+              onUnselectPin={onIterateUnselectPin}
+              onUnselectAll={onIterateUnselectAll}
               theme={theme}
               d={d}
             />
@@ -2418,7 +2447,7 @@ function FlowCompareMapSidebar({
       </div>
 
       {!legsMode ? (
-        <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
+        <div className={`flex min-h-0 max-h-[40%] flex-1 flex-col border-t px-3.5 py-2 ${theme.divider}`}>
           <SidebarContextPreview
             pins={pins}
             labels={labels}
@@ -2573,9 +2602,10 @@ export default function BtFlowCompareMap({
     pinsRef.current = pins;
   }, [pins]);
 
-  useEffect(() => {
-    skipAutoPinAllRef.current = skipAutoPinAll;
-  }, [skipAutoPinAll]);
+  // Keep ref in sync during render too — locations fetch may finish before the
+  // pins effect runs, and must see hydrated pins to skip/fit correctly.
+  pinsRef.current = pins;
+  skipAutoPinAllRef.current = skipAutoPinAll;
 
   useEffect(() => {
     projectLocationsRef.current = projectLocations;
@@ -2852,6 +2882,16 @@ export default function BtFlowCompareMap({
     if (pending?.length) {
       window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pending));
       window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
+    } else {
+      // Hydrated pins can sit at DEFAULT_MAP_CENTER until locations fetch fits —
+      // snap the camera to them as soon as the map exists.
+      const pinCoords = (pinsRef.current || [])
+        .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
+        .map((p) => ({ lat: p.lat, lng: p.lng }));
+      if (pinCoords.length) {
+        window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pinCoords));
+        window.setTimeout(() => fitMapToCoordsRef.current?.(pinCoords), 120);
+      }
     }
   }, [triggerMapResize, refreshOverlays]);
 
@@ -3286,7 +3326,6 @@ export default function BtFlowCompareMap({
           return;
         }
         // Only skip KMZ/list auto-pin when hydrated pins are actually present.
-        // Otherwise stay on "Pick a location" so the Locations List dropdown drives pinning.
         const savedPinCoords = (pinsRef.current || [])
           .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
           .map((p) => ({ lat: p.lat, lng: p.lng }));
@@ -3294,18 +3333,21 @@ export default function BtFlowCompareMap({
         if (skipAuto) {
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
           pendingAutoPinAllRef.current = false;
+          // Queue pending fit in case the GoogleMap instance is not ready yet.
+          pendingFitCoordsRef.current = savedPinCoords;
           fitMapToCoordsRef.current?.(savedPinCoords);
-        } else if (hasKmzPinCoords(locations)) {
-          setShowKmzPanel(true);
-          setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
+        } else {
+          // Place pins whenever we have coordinates — including Locations List
+          // rows that were just geocoded (loc.lat/lng may still be empty, so
+          // hasKmzPinCoords alone is not enough and left the map empty).
+          if (hasKmzPinCoords(locations)) {
+            setShowKmzPanel(true);
+            setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
+          }
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
           pendingAutoPinAllRef.current = true;
           hydratedFitDoneRef.current = false;
-          fitMapToCoordsRef.current?.(scopeCoords);
-        } else {
-          setSelectedLocationKey(PICK_LOCATION_KEY);
-          pendingAutoPinAllRef.current = false;
-          hydratedFitDoneRef.current = false;
+          pendingFitCoordsRef.current = scopeCoords;
           fitMapToCoordsRef.current?.(scopeCoords);
         }
       } catch (err) {
@@ -3609,6 +3651,13 @@ export default function BtFlowCompareMap({
             approach: approach || null,
             key: `${approach || "clear"}-${Date.now()}`,
           });
+        }}
+        onIterateUnselectPin={(pinId) => {
+          if (!pinId) return;
+          toggleNodeSelection?.(pinId, false);
+        }}
+        onIterateUnselectAll={() => {
+          (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
       />
       <div
