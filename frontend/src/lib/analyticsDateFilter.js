@@ -132,6 +132,11 @@ export function formatAnalyticsDateLabel(dayKey) {
   return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 }
 
+/** True when a TRJ row carries a speed reading (null/empty = no data; 0 and negatives count). */
+export function hasTrjSpeedValue(speedValue) {
+  return speedValue != null && speedValue !== "";
+}
+
 /**
  * Weighted speed percentiles from TRJ-style rows (speed_value × count_value).
  * `valueAt(pct)` accepts an integer percentile rank from 0–100.
@@ -192,12 +197,13 @@ export function computeSpeedPercentilesFromRows(rows) {
   };
 }
 
-/** Format speed stats for display (max 2 decimal places). */
+/** Format speed stats for display (max 2 decimal places). Null/NaN → em dash; 0 and negatives shown as stored. */
 export function formatSpeedStat(value) {
-  if (value == null || !Number.isFinite(Number(value))) return "—";
+  if (value == null || value === "") return "—";
   const n = Number(value);
-  if (n < 0 || Object.is(n, -0)) return "—";
-  return n.toLocaleString("en-US", {
+  if (!Number.isFinite(n)) return "—";
+  const display = Object.is(n, -0) ? 0 : n;
+  return display.toLocaleString("en-US", {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
