@@ -7,7 +7,9 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
-_DELIV_ROWS_SQL = """
+from app.services.location_index import sql_location_index_equals
+
+_DELIV_ROWS_SQL = f"""
 SELECT
   j.interval_start,
   j.payload AS interval_payload,
@@ -28,7 +30,7 @@ WHERE j.trans_id = CAST(:trans_id AS uuid)
     CAST(:loc_id AS text) IS NULL
     OR CAST(:loc_id AS text) = ''
     OR j.loc_id = CAST(:loc_id AS uuid)
-    OR LOWER(COALESCE(l.loc_index, '')) = LOWER(COALESCE(:loc_index, ''))
+    OR {sql_location_index_equals("l.loc_index")}
   )
 ORDER BY j.interval_start NULLS LAST, o.movement NULLS LAST, o.trans_obj_id
 """
