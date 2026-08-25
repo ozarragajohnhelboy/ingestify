@@ -166,7 +166,8 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     });
     expect(applyBtFlowCompareAuth(data.authToken)).toBe(true);
     expect(sessionStorage.getItem("bt_jwt")).toBe("test-jwt-token");
-    // second consume should miss — one-shot handoff
-    expect(consumeBtFlowCompareStandaloneData(token)).toBeNull();
+    // localStorage is one-shot; sessionStorage keeps a sticky copy for refresh/remount
+    expect(localStorage.length).toBe(0);
+    expect(consumeBtFlowCompareStandaloneData(token)).toEqual(data);
   });
 });

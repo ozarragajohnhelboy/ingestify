@@ -315,17 +315,48 @@ export function readBtFlowCompareStandaloneToken(search = window.location.search
   return params.get(TOKEN_PARAM) || null;
 }
 
-/** Consume (read + remove) the stored Flow Compare data for a token. Null if missing/expired. */
+/**
+ * Consume the stored Flow Compare data for a token.
+ * localStorage is one-shot (removed after first read). A copy is kept in
+ * sessionStorage so the same All Flow tab can refresh / remount without losing
+ * the handoff (noopener tabs start with empty sessionStorage until this runs).
+ */
 export function consumeBtFlowCompareStandaloneData(token) {
   if (!token) return null;
   const key = `${STORAGE_PREFIX}${token}`;
   try {
-    const raw = localStorage.getItem(key);
+    let raw = null;
+    try {
+      raw = localStorage.getItem(key);
+      if (raw) {
+        localStorage.removeItem(key);
+        try {
+          sessionStorage.setItem(key, raw);
+        } catch {
+          // quota / private mode — localStorage handoff already consumed
+        }
+      }
+    } catch {
+      raw = null;
+    }
+    if (!raw) {
+      try {
+        raw = sessionStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    }
     if (!raw) return null;
-    localStorage.removeItem(key);
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
-    if (parsed.storedAt && Date.now() - parsed.storedAt > HANDOFF_TTL_MS) return null;
+    if (parsed.storedAt && Date.now() - parsed.storedAt > HANDOFF_TTL_MS) {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
     return {
       projectId: parsed.projectId || "",
       files: Array.isArray(parsed.files) ? parsed.files : [],

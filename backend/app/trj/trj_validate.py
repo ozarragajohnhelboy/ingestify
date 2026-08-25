@@ -8,12 +8,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import text as _sa_text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import get_engine
 from app.bt.bt_parse import floor_to_15_min
 from app.bt.bt_trans_object import sql_coalesce_speed
+from app.services.location_index import sql_location_index_equals, sql_path_contains_project_location
 from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 
 _INTERVAL_STEP = timedelta(minutes=15)
@@ -23,6 +24,37 @@ _MAX_RUN_HISTORY = 50
 # Loading per-file analytics rows for validation scales poorly on large runs.
 _MAX_FILES_WITH_ANALYTICS_ROWS = 75
 _MAX_TRAJECTORY_ROWS_FOR_ANALYTICS = 25_000
+
+_SQL_TRJ_LOC_INDEX_EQ = sql_location_index_equals("l.loc_index", param="location_id")
+_SQL_TRJ_EXTRA_LOC_EQ = sql_location_index_equals(
+    "d.payload->'extra_params'->>'location_id'",
+    param="location_id",
+)
+_SQL_TRJ_PREFIX_MATCH = sql_path_contains_project_location(
+    "d.payload->>'source_prefix'",
+    project_param="project_code",
+    loc_param="location_id",
+)
+_SQL_TRJ_FILE_PATH_MATCH = sql_path_contains_project_location(
+    "f.file_name",
+    project_param="project_code",
+    loc_param="location_id",
+)
+
+
+def _trj_sql(template: str) -> str:
+    return (
+        template.replace("__TRJ_LOC_INDEX_EQ__", _SQL_TRJ_LOC_INDEX_EQ)
+        .replace("__TRJ_EXTRA_LOC_EQ__", _SQL_TRJ_EXTRA_LOC_EQ)
+        .replace("__TRJ_PREFIX_MATCH__", _SQL_TRJ_PREFIX_MATCH)
+        .replace("__TRJ_FILE_PATH_MATCH__", _SQL_TRJ_FILE_PATH_MATCH)
+    )
+
+
+def text(statement: str, *args: Any, **kwargs: Any):
+    if isinstance(statement, str) and "__TRJ_" in statement:
+        statement = _trj_sql(statement)
+    return _sa_text(statement, *args, **kwargs)
 
 
 def _normalize_type_token(value: Any) -> str:
@@ -261,19 +293,19 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
                     AND f.trans_type = 'source_file'
                     AND f.source = 'trj'
                     AND l.proj_id = p.proj_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                   LIMIT 1
                 )
                 OR
-                d.payload->'extra_params'->>'location_id' = :location_id
-                OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                __TRJ_EXTRA_LOC_EQ__
+                OR __TRJ_PREFIX_MATCH__
                 OR EXISTS (
                   SELECT 1
                   FROM dim_job_trans f
                   WHERE f.parent_trans_id = d.trans_id
                     AND f.trans_type = 'source_file'
                     AND f.source = 'trj'
-                    AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    AND __TRJ_FILE_PATH_MATCH__
                   LIMIT 1
                 )
               )
@@ -298,14 +330,14 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
                   AND f.trans_type = 'source_file'
                   AND f.source = 'trj'
                   AND (
-                    POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    __TRJ_FILE_PATH_MATCH__
                     OR EXISTS (
                       SELECT 1
                       FROM tbl_job_trans t
                       JOIN dim_loc l ON l.loc_id = t.loc_id
                       WHERE t.trans_id = f.trans_id
                         AND l.proj_id = p.proj_id
-                        AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                        AND __TRJ_LOC_INDEX_EQ__
                       LIMIT 1
                     )
                   )
@@ -528,19 +560,19 @@ def _trj_run_history(conn: Any, *, project_code: str, location_id: str) -> list[
                     AND f.trans_type = 'source_file'
                     AND f.source = 'trj'
                     AND l.proj_id = p.proj_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                   LIMIT 1
                 )
                 OR
-                d.payload->'extra_params'->>'location_id' = :location_id
-                OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                __TRJ_EXTRA_LOC_EQ__
+                OR __TRJ_PREFIX_MATCH__
                 OR EXISTS (
                   SELECT 1
                   FROM dim_job_trans f
                   WHERE f.parent_trans_id = d.trans_id
                     AND f.trans_type = 'source_file'
                     AND f.source = 'trj'
-                    AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    AND __TRJ_FILE_PATH_MATCH__
                   LIMIT 1
                 )
               )
@@ -562,14 +594,14 @@ def _trj_run_history(conn: Any, *, project_code: str, location_id: str) -> list[
                   AND f.trans_type = 'source_file'
                   AND f.source = 'trj'
                   AND (
-                    POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    __TRJ_FILE_PATH_MATCH__
                     OR EXISTS (
                       SELECT 1
                       FROM tbl_job_trans t
                       JOIN dim_loc l ON l.loc_id = t.loc_id
                       WHERE t.trans_id = f.trans_id
                         AND l.proj_id = p.proj_id
-                        AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                        AND __TRJ_LOC_INDEX_EQ__
                       LIMIT 1
                     )
                   )
@@ -688,7 +720,7 @@ def _trj_files_for_run(
                   SELECT 1
                   FROM dim_loc l
                   WHERE l.loc_id = t.loc_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                 )
               )
             GROUP BY d.trans_id, d.file_name, d.created_at, d.capture_date, d.payload
@@ -739,7 +771,7 @@ def _interval_times_for_run(
                   SELECT 1
                   FROM dim_loc l
                   WHERE l.loc_id = t.loc_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                 )
               )
             ORDER BY t.interval_start
@@ -782,7 +814,7 @@ def _trj_analytics_rows_for_run(
                   SELECT 1
                   FROM dim_loc l
                   WHERE l.loc_id = t.loc_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                 )
               )
             GROUP BY d.trans_id, t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
@@ -843,7 +875,7 @@ def _trj_analytics_rows_aggregated_for_run(
                   SELECT 1
                   FROM dim_loc l
                   WHERE l.loc_id = t.loc_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                 )
               )
             GROUP BY t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
@@ -907,7 +939,7 @@ def _invalid_type_code_summaries_for_run(
                   SELECT 1
                   FROM dim_loc l
                   WHERE l.loc_id = t.loc_id
-                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    AND __TRJ_LOC_INDEX_EQ__
                 )
               )
             GROUP BY d.trans_id
