@@ -19,6 +19,7 @@ import {
   formatAnalyticsDateLabel,
   formatPercentileCardLabel,
   formatSpeedStat,
+  hasTrjSpeedValue,
   hasNoWeekdaysSelected,
   intervalDateKey,
   isAllWeekdays,
@@ -126,8 +127,29 @@ describe("analyticsDateFilter", () => {
     expect(computeSpeedPercentilesFromRows([]).valueAt(50)).toBeNull();
     expect(formatSpeedStat(27.125)).toBe("27.13");
     expect(formatSpeedStat(null)).toBe("—");
-    expect(formatSpeedStat(-0)).toBe("—");
-    expect(formatSpeedStat(-3)).toBe("—");
+    expect(formatSpeedStat(-0)).toBe("0");
+    expect(formatSpeedStat(0)).toBe("0");
+    expect(formatSpeedStat(-3)).toBe("-3");
+    expect(formatSpeedStat(-1)).toBe("-1");
+  });
+
+  it("treats only null/empty speed as missing (0 and negatives are valid)", () => {
+    expect(hasTrjSpeedValue(null)).toBe(false);
+    expect(hasTrjSpeedValue(undefined)).toBe(false);
+    expect(hasTrjSpeedValue("")).toBe(false);
+    expect(hasTrjSpeedValue(0)).toBe(true);
+    expect(hasTrjSpeedValue(-1)).toBe(true);
+    expect(hasTrjSpeedValue(-0)).toBe(true);
+    expect(hasTrjSpeedValue(42)).toBe(true);
+    expect(hasTrjSpeedValue("0")).toBe(true);
+
+    const stats = computeSpeedPercentilesFromRows([
+      { speed_value: 0, count_value: 5 },
+      { speed_value: -1, count_value: 5 },
+    ]);
+    expect(stats.sampleSize).toBe(10);
+    expect(stats.avg).toBe(-0.5);
+    expect(stats.p50).toBe(-1);
   });
 
   it("exposes preset percentile dropdown helpers", () => {

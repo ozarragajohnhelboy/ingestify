@@ -32,6 +32,7 @@ import {
   availableDatesFromRows,
   ALL_WEEKDAYS,
   computeSpeedPercentilesFromRows,
+  hasTrjSpeedValue,
   DEFAULT_SPEED_PERCENTILE_RANK,
   formatPercentileCardLabel,
   formatSpeedStat,
@@ -1672,8 +1673,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
   }, [dateFilter]);
 
+  const hasSpeedData = useMemo(
+    () => rows.some((r) => hasTrjSpeedValue(r.speed_value)),
+    [rows],
+  );
+
   const speedPercentiles = useMemo(
-    () => computeSpeedPercentilesFromRows(rows.filter((r) => Number.isFinite(Number(r.speed_value)))),
+    () => computeSpeedPercentilesFromRows(rows.filter((r) => hasTrjSpeedValue(r.speed_value))),
     [rows],
   );
 
@@ -2342,8 +2348,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const minutes = intervalMinutes;
     const byBucket = new Map(); // bucket ts -> counts[] per bin
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value) || !r.interval_start) continue;
       const speed = Number(r.speed_value);
-      if (!r.interval_start || !Number.isFinite(speed)) continue;
+      if (!Number.isFinite(speed)) continue;
       const bin = speedDistBinIndex(speed);
       if (bin < 0) continue;
       const bucket = bucketTsToInterval(r.interval_start, minutes);
@@ -2402,6 +2409,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       return point;
     });
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value)) continue;
       const speed = Number(r.speed_value);
       if (!Number.isFinite(speed)) continue;
       const idx = speedDistBinIndex(speed);
@@ -2420,6 +2428,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const speedDistData = useMemo(() => {
     const points = SPEED_DIST_BINS.map((b) => ({ label: b.label, All: 0 }));
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value)) continue;
       const speed = Number(r.speed_value);
       if (!Number.isFinite(speed)) continue;
       const idx = speedDistBinIndex(speed);
@@ -4224,7 +4233,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {[
                   { id: "volume", label: "Volume" },
                   { id: "class", label: "Class", disabled: classTypeKeys.length === 0 },
-                  { id: "speed", label: "Speed", disabled: speedDistHeatmap.rows.length === 0 },
+                  { id: "speed", label: "Speed", disabled: !hasSpeedData },
                 ].map((tab) => {
                   const active = overviewTab === tab.id;
                   const disabled = Boolean(tab.disabled);
@@ -4660,18 +4669,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               )}
 
-              {overviewTab === "speed" && speedDistHeatmap.rows.length > 0 && (
+              {overviewTab === "speed" && hasSpeedData && (
                 <>
-                <SpeedDistHeatmaps
-                  d={d}
-                  card={card}
-                  secTitle={secTitle}
-                  heatGradient={heatGradient}
-                  missingCellBg={missingCellBg}
-                  accentColor={accentColor}
-                  speedDist={speedDistHeatmap}
-                  layout="horizontal"
-                />
+                {speedDistHeatmap.rows.length > 0 ? (
+                  <SpeedDistHeatmaps
+                    d={d}
+                    card={card}
+                    secTitle={secTitle}
+                    heatGradient={heatGradient}
+                    missingCellBg={missingCellBg}
+                    accentColor={accentColor}
+                    speedDist={speedDistHeatmap}
+                    layout="horizontal"
+                  />
+                ) : null}
 
                 {/* Speed Distribution — volume by speed, one line per FHWA class */}
                 <div className={`${card} p-3 sm:p-4`}>
@@ -4839,7 +4850,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               )}
 
               {/* Speed Distribution (volume by speed bin) */}
-              {speedVolumeData.length > 0 && (
+              {hasSpeedData && (
                       <div className={`${card} p-4`}>
                   <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
