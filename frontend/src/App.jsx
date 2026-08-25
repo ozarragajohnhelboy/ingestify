@@ -501,7 +501,11 @@ export default function App() {
           }`}
           aria-hidden={!(isUnifiedAnalyticsTab && !showHomeUpload)}
         >
-          <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
+          <UnifiedAnalyticsDashboard
+            d={u.d}
+            theme={u.theme}
+            active={isUnifiedAnalyticsTab && !showHomeUpload}
+          />
         </section>
       ) : null}
       {showHomeUpload ? (

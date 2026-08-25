@@ -1003,6 +1003,7 @@ export function BtDataVisualPanel({
   onEnsureDbValidation,
   theme,
   d,
+  active = true,
 }) {
   const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
   const dbCheckEnabled = BT_DB_CHECK_ENABLED;
@@ -1077,7 +1078,7 @@ export function BtDataVisualPanel({
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = !error && files.length > 0 && !isQualityView;
+    const ready = active && !error && files.length > 0 && !isQualityView;
     if (!ready) {
       clearFileSidebar();
       return;
@@ -1103,6 +1104,7 @@ export function BtDataVisualPanel({
     publishFileSidebar,
     clearFileSidebar,
     isQualityView,
+    active,
   ]);
 
   useEffect(() => {

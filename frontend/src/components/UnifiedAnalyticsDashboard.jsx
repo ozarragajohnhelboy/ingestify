@@ -68,7 +68,7 @@ const TAB_META = {
   deliverable: { id: "deliverable", label: "Deliverable", badge: "DLV" },
 };
 
-export default function UnifiedAnalyticsDashboard({ d, theme }) {
+export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
   const [projectId, setProjectId] = useState("");
   const [projectIdNotApplicable, setProjectIdNotApplicable] = useState(false);
   const [locationId, setLocationId] = useState("");
@@ -612,6 +612,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
               onRecheck={onSearch}
               theme={theme}
               d={d}
+              active={active}
             />
           ) : null}
 
