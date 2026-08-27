@@ -34,6 +34,49 @@ import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountR
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
+import { trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
+
+function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
+  if (!files?.length) return null;
+  const allInvalid = !validCount;
+  return (
+    <div
+      className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
+        allInvalid ? theme.errBox : theme.warning
+      }`}
+    >
+      <p className="font-semibold">
+        {files.length} invalid TRJ file{files.length === 1 ? "" : "s"} flagged
+        {allInvalid ? "." : " and will be excluded from processing."}
+      </p>
+      <p className={`mt-1 text-xs ${theme.textSub}`}>
+        {allInvalid
+          ? "Process stays disabled until at least one valid TRJ file is available."
+          : "These files will be skipped. Enter Project ID and Location / Custom ID, then Process the remaining valid files. Analytics will show missing files or timestamps for the skipped intervals."}
+      </p>
+      <ul className="mt-3 max-h-56 space-y-2 overflow-y-auto">
+        {files.map((file) => (
+          <li
+            key={file.object_name || file.file_name}
+            className={`rounded-lg border px-3 py-2 ${
+              d ? "border-red-700/50 bg-red-950/30" : "border-red-300 bg-red-50"
+            }`}
+          >
+            <p className={`font-mono text-xs break-all ${theme.text}`}>{file.file_name}</p>
+            {file.object_name && file.object_name !== file.file_name ? (
+              <p className={`mt-0.5 font-mono text-[11px] break-all ${theme.textMuted}`}>
+                {file.object_name}
+              </p>
+            ) : null}
+            <p className={`mt-1 text-xs leading-snug ${d ? "text-red-100/95" : "text-red-900"}`}>
+              {trjInvalidReasonLabel(file.reason)}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function BackToUploadButton({ onClick, label = "Back to Upload" }) {
   return (
@@ -330,11 +373,21 @@ export default function RawUploadWorkspace({
                   )}
                 </p>
                 <ul className={`mt-3 max-h-40 space-y-1 overflow-y-auto text-xs font-mono ${u.theme.text}`}>
-                  {u.trjLocalItems.map((item) => (
-                    <li key={item.relativePath} className="break-all">
-                      {item.relativePath}
-                    </li>
-                  ))}
+                  {u.trjLocalItems.map((item) => {
+                    const invalid = (u.trjInvalidFiles || []).some(
+                      (file) =>
+                        file.object_name === item.relativePath || file.file_name === item.relativePath,
+                    );
+                    return (
+                      <li
+                        key={item.relativePath}
+                        className={`break-all ${invalid ? (u.d ? "text-red-300" : "text-red-700") : ""}`}
+                      >
+                        {item.relativePath}
+                        {invalid ? " — invalid" : ""}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -464,6 +517,10 @@ export default function RawUploadWorkspace({
                             <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                               Use letters, numbers, and hyphens only.
                             </p>
+                          ) : !value.trim() && u.trjSourceReady && u.trjFilesReady ? (
+                            <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                              Required to enable Process. Invalid TRJ files will be skipped automatically.
+                            </p>
                           ) : null}
                         </div>
                       );
@@ -477,67 +534,57 @@ export default function RawUploadWorkspace({
                   <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
-              {u.isTrjUpload && !u.trjLocalMode && u.trjSourcePrefix && u.trjDetection.status !== "invalid" && (
+              {u.isTrjUpload && !u.trjLocalMode && u.trjSourcePrefix && u.trjDetection.status !== "idle" && (
                 <div
                   className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
-                    u.trjDetection.status === "ready"
+                    u.trjDetection.status === "ready" && !(u.trjInvalidFiles?.length > 0)
                       ? u.theme.success
-                      : u.trjDetection.status === "empty" || u.trjDetection.status === "error" || u.trjDetection.status === "invalid"
+                      : u.trjDetection.status === "empty" ||
+                          u.trjDetection.status === "error" ||
+                          u.trjDetection.status === "invalid" ||
+                          (u.trjDetection.count === 0 && u.trjInvalidFiles?.length > 0)
                         ? u.theme.errBox
                         : u.theme.warning
                   }`}
                 >
-                  {u.trjDetection.status === "invalid" ? (
-                    <div className="space-y-2">
-                      <p className="font-semibold">
-                        {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
-                      </p>
-                      <div>
-                        <p className="font-semibold">
-                          {u.trjDetection.invalidFiles.length} invalid TRJ file
-                          {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found:
-                        </p>
-                        <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-xs">
-                          {u.trjDetection.invalidFiles.map((file) => (
-                            <li key={file.object_name || file.file_name} className="font-mono break-all">
-                              {file.file_name} - {file.reason || "cannot decode TRJ payload"}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-                  ) : u.trjDetection.status === "ready" && u.trjDetection.folderCounts?.length > 0 ? (
+                  {u.trjDetection.status === "ready" && u.trjDetection.folderCounts?.length > 0 ? (
                     <div className="space-y-1">
                       {u.trjDetection.folderCounts.map((row) => (
                         <p key={row.folder}>
-                          {row.folder} folder: {row.trj_file_count} TRJ file
+                          {row.folder} folder: {row.trj_file_count} valid TRJ file
                           {row.trj_file_count === 1 ? "" : "s"}
                         </p>
                       ))}
                       <p className="font-semibold">
-                        {u.trjDetection.count} total TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
-                        {u.trjDetection.invalidFiles?.length > 0 ? (
+                        {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} will be processed.
+                        {u.trjInvalidFiles?.length > 0 ? (
                           <>
                             {" "}
                             <span className={u.d ? "text-red-300" : "text-red-600"}>
-                              {u.trjDetection.invalidFiles.length} invalid TRJ file
-                              {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
+                              {u.trjInvalidFiles.length} invalid TRJ file
+                              {u.trjInvalidFiles.length === 1 ? "" : "s"} listed below will be skipped.
                             </span>
                           </>
                         ) : null}
                       </p>
                     </div>
-                  ) : u.trjDetection.status === "ready" && u.trjDetection.invalidFiles?.length > 0 ? (
-                    <span className="font-semibold">
-                      {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.{" "}
-                      <span className={u.d ? "text-red-300" : "text-red-600"}>
-                        {u.trjDetection.invalidFiles.length} invalid TRJ file
-                        {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
-                      </span>
-                    </span>
                   ) : u.trjDetection.status === "ready" && u.trjDetection.count > 0 ? (
                     <span className="font-semibold">
-                      {u.trjDetection.count} TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
+                      {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} will be processed.
+                      {u.trjInvalidFiles?.length > 0 ? (
+                        <>
+                          {" "}
+                          <span className={u.d ? "text-red-300" : "text-red-600"}>
+                            {u.trjInvalidFiles.length} invalid TRJ file
+                            {u.trjInvalidFiles.length === 1 ? "" : "s"} listed below will be skipped.
+                          </span>
+                        </>
+                      ) : null}
+                    </span>
+                  ) : u.trjDetection.status === "invalid" || (u.trjDetection.count === 0 && u.trjInvalidFiles?.length > 0) ? (
+                    <span className="font-semibold">
+                      No valid TRJ files detected. {u.trjInvalidFiles.length} invalid TRJ file
+                      {u.trjInvalidFiles.length === 1 ? "" : "s"} listed below.
                     </span>
                   ) : (
                     u.trjDetection.message ||
@@ -547,6 +594,14 @@ export default function RawUploadWorkspace({
                   )}
                 </div>
               )}
+              {u.isTrjUpload && (u.trjInvalidFiles?.length > 0) ? (
+                <TrjInvalidFilesPanel
+                  files={u.trjInvalidFiles}
+                  validCount={u.trjDetection.count}
+                  d={u.d}
+                  theme={u.theme}
+                />
+              ) : null}
             </div>
             ) : null}
 
@@ -1661,9 +1716,13 @@ export default function RawUploadWorkspace({
                     Use Retry to stop the interrupted run and start a new TRJ process from zero.
                   </p>
                 )}
-                {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationIds.some((value) => String(value || "").trim())) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until Project ID and Location / Custom ID use only letters, numbers, and hyphens.
+                    {!u.locationIdsValid && u.locationIds.some((value) => !String(value || "").trim())
+                      ? "Process stays disabled until Location / Custom ID is entered. Invalid TRJ files are skipped and do not block Process."
+                      : !u.projectIdValid && !u.projectId.trim()
+                        ? "Process stays disabled until Project ID is entered. Invalid TRJ files are skipped and do not block Process."
+                        : "Process stays disabled until Project ID and Location / Custom ID use only letters, numbers, and hyphens."}
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (
@@ -1679,9 +1738,14 @@ export default function RawUploadWorkspace({
                     Process stays disabled because no TRJ files were found in the selected GCS folder.
                   </p>
                 )}
-                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.invalidFiles?.length > 0 && (
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjInvalidFiles?.length > 0 && u.trjDetection.count > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until invalid TRJ files are removed or replaced.
+                    Invalid TRJ files listed above will be skipped. Process continues with the remaining valid files.
+                  </p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjInvalidFiles?.length > 0 && !(u.trjDetection.count > 0) && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Process stays disabled because every TRJ file in the selected folder is invalid.
                   </p>
                 )}
                 {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.isDeliverableUpload && !u.destinationReady && (u.projectId.trim() || u.locationId?.trim()) && (
