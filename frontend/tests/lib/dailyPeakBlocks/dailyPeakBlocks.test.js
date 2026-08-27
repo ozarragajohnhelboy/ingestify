@@ -5,6 +5,7 @@ import {
   computeDailyPeakBlockCol,
   computeDailyPeakBlockCols,
   DAILY_PEAK_BLOCKS,
+  DAILY_PEAK_NO_DATA_NOTE,
   dailyPeakBlocksForMode,
   dailyPeakLegendItemsForPeriod,
   dailyPeakWinsForMinute,
@@ -174,7 +175,7 @@ describe("dailyPeakBlocks", () => {
   it("omits uncovered blocks and blocks without volume from legend peaks", () => {
     const blocks = DAILY_PEAK_BLOCKS.map((blockDef) => ({
       key: blockDef.key,
-      note: blockDef.note,
+      note: blockDef.key === "noonPeak" ? DAILY_PEAK_NO_DATA_NOTE : blockDef.note,
       covered: blockDef.key !== "noonPeak",
       cols: {
         TOTAL: blockDef.key === "noonPeak"

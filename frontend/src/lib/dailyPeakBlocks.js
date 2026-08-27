@@ -12,6 +12,9 @@
 
  */
 
+/** Shown when a peak-hours block has no interval data in its period. */
+export const DAILY_PEAK_NO_DATA_NOTE = "N/A";
+
 /** User-facing period labels (12–10, 10–2, 2–12). Bounds use exclusive end at 10 AM / 2 PM / midnight. */
 export const DAILY_PEAK_BLOCKS = [
 

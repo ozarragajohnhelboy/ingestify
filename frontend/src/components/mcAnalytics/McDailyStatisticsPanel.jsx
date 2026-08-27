@@ -4,7 +4,7 @@ import {
 } from "recharts";
 import { ChartTip, instantTooltipProps } from "./McChartPrimitives.jsx";
 import { buildMissingFileSpans } from "./utils.js";
-import { dailyPeakLegendItems } from "../../lib/dailyPeakBlocks.js";
+import { dailyPeakLegendItems, DAILY_PEAK_NO_DATA_NOTE } from "../../lib/dailyPeakBlocks.js";
 import { paginateDailyStatistics } from "../../lib/analyticsDailyStatsPagination.js";
 import DailyStatsPaginationControls from "../analytics/DailyStatsPaginationControls.jsx";
 import PeakModeToggle from "../analytics/PeakModeToggle.jsx";
@@ -186,7 +186,7 @@ export default function McDailyStatisticsPanel({
                               <span className={`font-bold uppercase tracking-wide ${d ? "text-slate-300" : "text-slate-600"}`}>
                                 {blk.label}
                               </span>
-                              <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.note}</span>
+                              <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}</span>
                               {pinnedRange?.key === blk.key && (
                                 <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"}`}>
                                   pinned
