@@ -45,6 +45,7 @@ import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
 import {
   buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
+  DAILY_PEAK_NO_DATA_NOTE,
   dailyPeakBlocksForMode,
   dailyPeakLegendItems,
   dailyPeakWinsForSlot,
@@ -2703,7 +2704,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 })
               ),
             })
-            : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: blockDef.note, peakStart: null, peakStartMinutes: null };
+            : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: DAILY_PEAK_NO_DATA_NOTE, peakStart: null, peakStartMinutes: null };
           return {
             key: blockDef.key,
             label: blockDef.label,
@@ -5412,7 +5413,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                           <span className={`font-bold uppercase tracking-wide ${d ? "text-slate-300" : "text-slate-600"}`}>
                                             {blk.label}
                                           </span>
-                                          <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.note}</span>
+                                          <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}</span>
                                         </span>
                                       </td>
                                     </tr>
