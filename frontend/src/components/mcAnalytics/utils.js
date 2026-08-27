@@ -2,6 +2,7 @@
 import {
   buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
+  DAILY_PEAK_NO_DATA_NOTE,
   dailyPeakBlocksForMode,
   dailyPeakWinsForSlot,
   formatPeakHourRangeFromSlots,
@@ -1031,7 +1032,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
               })
             ),
           })
-          : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: blockDef.note, peakStart: null, peakStartMinutes: null };
+          : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: DAILY_PEAK_NO_DATA_NOTE, peakStart: null, peakStartMinutes: null };
         return {
           key: blockDef.key,
           label: blockDef.label,

@@ -418,6 +418,8 @@ export default function App() {
           projectId={u.projectId.trim()}
           locationId={u.locationId.trim()}
           locationIds={u.locationIds}
+          invalidFiles={u.trjInvalidFiles || []}
+          validCount={u.trjDetection?.count || 0}
           onConfirm={async () => {
             setShowTrjProcessConfirm(false);
             const blocked = await u.warnIfTrjAlreadyInDb({ forProcess: true });

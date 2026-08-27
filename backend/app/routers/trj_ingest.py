@@ -68,6 +68,7 @@ class TrjIngestRequest(BaseModel):
     # RUST_INGEST_BIN). Any other value, or omission, uses the existing
     # Python pipeline — see app/trj/ingestify/rust_bridge.py.
     engine: str | None = None
+    skip_object_names: list[str] | None = None
 
 
 class TrjExistingMatch(BaseModel):
@@ -196,6 +197,7 @@ class TrjValidationIssueItem(BaseModel):
     expected: str | None = None
     actual: str | None = None
     detail: str | None = None
+    covered_intervals: list[str] = Field(default_factory=list)
 
 
 class TrjValidationFileIssues(BaseModel):
@@ -611,6 +613,7 @@ async def ingest_trj_endpoint(
             created_by=resolve_request_created_by(request),
             runtime=runtime,
             engine=body.engine,
+            skip_object_names=body.skip_object_names,
         )
 
         logger.info(
@@ -669,6 +672,7 @@ async def ingest_trj_stream_endpoint(
                 progress_callback=progress_callback,
                 cancel_check=lambda: disconnected["flag"],
                 engine=body.engine,
+                skip_object_names=body.skip_object_names,
             )
             await queue.put(("result", result))
         except BaseException as exc:
