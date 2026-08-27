@@ -5,6 +5,7 @@ import {
   availableWeekdaysFromDateKeys,
   ANALYTICS_DATE_PAGE_SIZE,
   ANALYTICS_DATE_SEARCH_THRESHOLD,
+  ANALYTICS_FILTERS_BUTTON_LABEL,
   btIntervalDateKey,
   buildAnalyticsDateOptions,
   clampBtDateScopedRange,
@@ -305,6 +306,7 @@ describe("analyticsDateFilter", () => {
     expect(summary.rangeLabel).toContain("Oct 15");
     expect(formatAnalyticsAllDatesLabel(1)).toBe("All dates");
     expect(formatAnalyticsAllDatesLabel(12)).toBe("All dates (12)");
+    expect(ANALYTICS_FILTERS_BUTTON_LABEL).toBe("Date Filters");
     expect(summarizeAnalyticsDates(["2025-10-01"]).rangeLabel).toBe(
       formatAnalyticsDateLabel("2025-10-01"),
     );

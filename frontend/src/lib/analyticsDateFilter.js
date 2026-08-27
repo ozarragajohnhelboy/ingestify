@@ -117,6 +117,9 @@ export function summarizeAnalyticsDates(availableDates) {
   return { total, first, last, rangeLabel };
 }
 
+/** Toolbar button label for the shared analytics filter popover (BT / TRJ / MetroCount). */
+export const ANALYTICS_FILTERS_BUTTON_LABEL = "Date Filters";
+
 /** Label for the global "all dates" filter value. */
 export function formatAnalyticsAllDatesLabel(totalDates) {
   const total = Number(totalDates) || 0;

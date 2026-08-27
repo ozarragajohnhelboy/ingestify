@@ -19,6 +19,12 @@ describe("AnalyticsDateAndDayFilters layout", () => {
     expect(dayIdx).toBeGreaterThan(dateIdx);
     expect(intervalIdx).toBeGreaterThan(dayIdx);
   });
+
+  it("labels the filter toolbar button Date Filters", () => {
+    const src = readFileSync(componentPath, "utf8");
+    expect(src).toContain("ANALYTICS_FILTERS_BUTTON_LABEL");
+    expect(src).toContain("<span>{ANALYTICS_FILTERS_BUTTON_LABEL}</span>");
+  });
 });
 
 describe("analyticsFilterActiveCount", () => {
