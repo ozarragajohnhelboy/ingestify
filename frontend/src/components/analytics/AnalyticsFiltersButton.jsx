@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_DAYS_OF_WEEK,
   ALL_WEEKDAYS,
   availableWeekdaysFromDateKeys,
+  ANALYTICS_FILTERS_BUTTON_LABEL,
   formatAnalyticsDateLabel,
   formatAnalyticsAllDatesLabel,
   isAllWeekdays,
@@ -12,6 +13,7 @@ import {
   shouldResetWeekdaysWhenDateFilterOpens,
   weekdayForAnalyticsDateFilter,
 } from "../../lib/analyticsDateFilter.js";
+import { beginWindowScrollLock, usePreserveWindowScrollCallback } from "../../lib/preserveWindowScroll.js";
 import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
 import {
   allowedIntervalPresets,
@@ -88,7 +90,7 @@ export function AnalyticsFiltersToggle({ d, open, onToggle, activeCount = 0, cla
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
           <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
         </svg>
-        <span>Filters</span>
+        <span>{ANALYTICS_FILTERS_BUTTON_LABEL}</span>
       </button>
     </div>
   );
@@ -105,6 +107,7 @@ export function AnalyticsFiltersMenu({
   className = "",
 }) {
   const rootRef = useRef(null);
+  const preserveReset = usePreserveWindowScrollCallback(onReset);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -132,18 +135,19 @@ export function AnalyticsFiltersMenu({
       />
       {open ? (
         <div
+          onPointerDownCapture={beginWindowScrollLock}
           className={`absolute right-0 top-full mt-1.5 z-30 w-80 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
             d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className={`text-[9px] font-bold uppercase tracking-wider ${d ? "text-blue-400" : "text-blue-600"}`}>
-              Data Filters
+              Filters
             </span>
             {onReset ? (
               <button
                 type="button"
-                onClick={onReset}
+                onClick={preserveReset}
                 className={`text-[9px] px-1.5 py-0.5 rounded border font-semibold transition-colors ${
                   d ? "border-slate-700 text-slate-400 hover:text-red-400"
                     : "border-slate-300 text-slate-500 hover:text-red-600"
@@ -488,8 +492,14 @@ export function AnalyticsDateAndDayFilters({
     [dateFilter],
   );
   const prevDateFilterRef = useRef(dateFilter);
+  const preserveDateChange = usePreserveWindowScrollCallback(onDateChange);
+  const preserveDaysChange = usePreserveWindowScrollCallback(onDaysChange);
+  const preserveTimeChange = usePreserveWindowScrollCallback(onTimeIntervalChange);
+  const preserveFromChange = usePreserveWindowScrollCallback(onDateRangeFromChange);
+  const preserveToChange = usePreserveWindowScrollCallback(onDateRangeToChange);
+  const preserveRangeReset = usePreserveWindowScrollCallback(onDateRangeReset);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prevDateFilter = prevDateFilterRef.current;
     prevDateFilterRef.current = dateFilter;
     if (!onDaysChange) return;
@@ -498,13 +508,13 @@ export function AnalyticsDateAndDayFilters({
     }
   }, [dateFilter, onDaysChange]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onDaysChange || lockedWeekday != null) return;
     const next = pruneSelectedWeekdays(selectedDays, availableWeekdays);
     if (next !== selectedDays) onDaysChange(next);
   }, [availableWeekdays, selectedDays, onDaysChange, lockedWeekday]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onDaysChange || lockedWeekday == null) return;
     const locked = [lockedWeekday];
     const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
@@ -516,7 +526,7 @@ export function AnalyticsDateAndDayFilters({
       <AnalyticsDateFilterField
         availableDates={availableDates}
         value={dateFilter}
-        onChange={onDateChange}
+        onChange={preserveDateChange}
         d={d}
         compact
       />
@@ -529,15 +539,15 @@ export function AnalyticsDateAndDayFilters({
           toOptions={dateRangeToOptions ?? []}
           startIndex={dateRangeStartIndex}
           endIndex={dateRangeEndIndex}
-          onFromChange={onDateRangeFromChange}
-          onToChange={onDateRangeToChange}
-          onReset={onDateRangeReset}
+          onFromChange={preserveFromChange}
+          onToChange={preserveToChange}
+          onReset={preserveRangeReset}
           rangeActive={dateRangeActive}
         />
       ) : null}
       <AnalyticsDayOfWeekFilterField
         selectedDays={selectedDays}
-        onChange={onDaysChange}
+        onChange={preserveDaysChange}
         d={d}
         compact
         availableWeekdays={availableWeekdays}
@@ -546,7 +556,7 @@ export function AnalyticsDateAndDayFilters({
       {onTimeIntervalChange ? (
         <AnalyticsIntervalFilterField
           value={timeInterval ?? intervalMinutesToPreset(minIntervalMinutes)}
-          onChange={onTimeIntervalChange}
+          onChange={preserveTimeChange}
           minIntervalMinutes={minIntervalMinutes}
           d={d}
           compact

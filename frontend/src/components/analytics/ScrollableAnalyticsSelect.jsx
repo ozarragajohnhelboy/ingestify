@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePreserveWindowScrollCallback, scrollContainerItemIntoView } from "../../lib/preserveWindowScroll.js";
 
 /**
  * Compact dropdown with a capped visible list height — avoids rendering thousands
@@ -18,6 +19,7 @@ export default function ScrollableAnalyticsSelect({
   const rootRef = useRef(null);
   const listRef = useRef(null);
   const selected = options.find((opt) => String(opt.value) === String(value));
+  const notifyChange = usePreserveWindowScrollCallback(onChange);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -39,7 +41,7 @@ export default function ScrollableAnalyticsSelect({
     if (!open) return undefined;
     const id = window.requestAnimationFrame(() => {
       const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
-      selectedEl?.scrollIntoView({ block: "nearest" });
+      scrollContainerItemIntoView(listRef.current, selectedEl);
     });
     return () => window.cancelAnimationFrame(id);
   }, [open, value]);
@@ -92,7 +94,7 @@ export default function ScrollableAnalyticsSelect({
                   role="option"
                   aria-selected={active}
                   onClick={() => {
-                    onChange?.(opt.value);
+                    notifyChange(opt.value);
                     setOpen(false);
                   }}
                   className={`w-full px-3 py-2 text-left text-[11px] truncate ${optionCls}`}

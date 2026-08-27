@@ -42,6 +42,7 @@ import {
   weekdayFromIso,
 } from "../lib/analyticsDateFilter.js";
 import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
+import { usePreserveScrollAction } from "../lib/preserveWindowScroll.js";
 import {
   buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
@@ -1318,6 +1319,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Bikes are non-FHWA and excluded from every chart by default; toggling this
   // on includes them in volume, class, speed, distribution and peak hours.
   const [includeBikes, setIncludeBikes] = useState(false);
+  const preserveScroll = usePreserveScrollAction();
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
   const [dateFilter, setDateFilter] = useState("all");
@@ -3801,7 +3803,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             </span>
             <select
               value={activeFile?.id ?? ""}
-              onChange={(e) => { setFileId(e.target.value); setZoneFilter("all"); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
+              onChange={(e) => {
+                preserveScroll(() => {
+                  setFileId(e.target.value);
+                  setZoneFilter("all");
+                  setMovement("all");
+                  setLane("all");
+                  setClassType("all");
+                  setDirection("all");
+                });
+              }}
               className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               {analyticsRows.map((f) => (
@@ -3819,7 +3830,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <button
                 key={zone}
                 type="button"
-                onClick={() => setZoneFilter(zone)}
+                onClick={() => preserveScroll(() => setZoneFilter(zone))}
                 className={`${chipBase} ${zoneFilter === zone ? chipOn : chipOff}`}
               >
                 {zone === "all" ? "All" : `Zone ${zone}`}
@@ -3833,7 +3844,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Dir</span>
             {["all", ...movements].map((m) => (
-              <button key={m} onClick={() => setMovement(m)} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>
+              <button key={m} onClick={() => preserveScroll(() => setMovement(m))} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>
                 {m === "all" ? "All" : m}
               </button>
             ))}
@@ -3845,7 +3856,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Lane</span>
             {["all", ...lanes.map(String)].map((l) => (
-              <button key={l} onClick={() => setLane(l)} className={`${chipBase} ${lane === l ? chipOn : chipOff}`}>
+              <button key={l} onClick={() => preserveScroll(() => setLane(l))} className={`${chipBase} ${lane === l ? chipOn : chipOff}`}>
                 {l === "all" ? "All" : `L${l}`}
               </button>
             ))}
@@ -3858,7 +3869,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Class</span>
             <select
               value={classType}
-              onChange={(e) => setClassType(e.target.value)}
+              onChange={(e) => preserveScroll(() => setClassType(e.target.value))}
               className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               <option value="all">All Classes</option>
@@ -3875,7 +3886,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Traffic Dir</span>
             {["all", ...directions.map(String)].map((dir) => (
-              <button key={dir} onClick={() => setDirection(dir)} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
+              <button key={dir} onClick={() => preserveScroll(() => setDirection(dir))} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
                 {dir === "all" ? "Both" : `Dir ${dir}`}
               </button>
             ))}
@@ -3892,7 +3903,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             <input
               type="checkbox"
               checked={includeBikes}
-              onChange={() => setIncludeBikes((v) => !v)}
+              onChange={() => preserveScroll(() => setIncludeBikes((v) => !v))}
               className="accent-blue-500"
             />
             Include bikes

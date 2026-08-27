@@ -12,6 +12,7 @@ import {
 } from "../analytics/AnalyticsFiltersButton.jsx";
 import { ALL_WEEKDAYS } from "../../lib/analyticsDateFilter.js";
 import { intervalMinutesToPreset } from "../../lib/analyticsIntervalFilter.js";
+import { usePreserveScrollAction } from "../../lib/preserveWindowScroll.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -275,6 +276,7 @@ export default function McFilterBar({
   const [exportLoading,    setExportLoading]    = useState(false);
   const [rawExportLoading, setRawExportLoading]  = useState(false);
   const [rawExportFormat,  setRawExportFormat]   = useState("txt");
+  const preserveScroll = usePreserveScrollAction();
 
   const resolvedTransId = resolveMcTransId(activeFile);
   const fileOptions = analyticsRows.map((row) => ({
@@ -701,14 +703,16 @@ export default function McFilterBar({
               <select
                 value={activeFileName}
                 onChange={(e) => {
-                  const selectedName = e.target.value;
-                  const firstVersion = fileOptions
-                    .filter((option) => option.fileName === selectedName)
-                    .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
-                  if (!firstVersion) return;
-                  setFileId(firstVersion.id);
-                  setMovement("all"); setLane("all"); setClassType("all");
-                  setDirection("all"); setDateFilter("all");
+                  preserveScroll(() => {
+                    const selectedName = e.target.value;
+                    const firstVersion = fileOptions
+                      .filter((option) => option.fileName === selectedName)
+                      .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
+                    if (!firstVersion) return;
+                    setFileId(firstVersion.id);
+                    setMovement("all"); setLane("all"); setClassType("all");
+                    setDirection("all"); setDateFilter("all");
+                  });
                 }}
                 className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
                   d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
@@ -732,7 +736,7 @@ export default function McFilterBar({
                 {movementFilterOptions.map((m) => (
                   <button
                     key={m}
-                    onClick={() => setMovement(m)}
+                    onClick={() => preserveScroll(() => setMovement(m))}
                     className={`text-[10px] font-semibold px-2.5 py-0.5 rounded border transition-all ${
                       movement === m
                         ? "bg-blue-600 border-blue-500 text-white"
@@ -755,7 +759,7 @@ export default function McFilterBar({
                 {["all", ...lanes.map(String)].map((l) => (
                   <button
                     key={l}
-                    onClick={() => setLane(l)}
+                    onClick={() => preserveScroll(() => setLane(l))}
                     className={`text-[10px] font-semibold px-2 py-0.5 rounded border transition-all ${
                       lane === l
                         ? "bg-blue-600 border-blue-500 text-white"
@@ -776,7 +780,7 @@ export default function McFilterBar({
               <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">FHWA Class</label>
               <select
                 value={classType}
-                onChange={(e) => setClassType(e.target.value)}
+                onChange={(e) => preserveScroll(() => setClassType(e.target.value))}
                 className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
                   d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
                 }`}

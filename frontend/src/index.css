@@ -16,6 +16,10 @@
   --text-muted: #3a5878;
 }
 
+html {
+  overflow-anchor: none;
+}
+
 body {
   margin: 0;
   padding: 0;
@@ -24,6 +28,7 @@ body {
   min-height: 100vh;
   font-family: "IBM Plex Sans", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  overflow-anchor: none;
 }
 
 #root {
