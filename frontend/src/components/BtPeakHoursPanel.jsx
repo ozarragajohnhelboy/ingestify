@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { buildBtPeakHoursModel } from "../lib/peakStatsTable.js";
+import { DAILY_PEAK_NO_DATA_NOTE } from "../lib/dailyPeakBlocks.js";
 import { ChartTip, instantTooltipProps } from "./mcAnalytics/McChartPrimitives.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
 
@@ -278,7 +279,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                             {blk.label}
                           </span>
                           <span className={`shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
-                            · {blk.note}
+                            · {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
                           </span>
                           {pinnedRange?.key === blk.key ? (
                             <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${

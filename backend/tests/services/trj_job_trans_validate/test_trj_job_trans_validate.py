@@ -91,6 +91,19 @@ def test_trj_file_issues_flags_invalid_type_codes() -> None:
     assert "missing a vehicle type code" in issues["invalid_type_codes"][0]["detail"]
 
 
+def test_one_skipped_trj_file_is_one_missing_file_window() -> None:
+    issues = _find_missing_trj_file_windows(
+        [
+            datetime(2026, 6, 16, 6, 10, 57),
+            datetime(2026, 6, 16, 7, 10, 57),
+        ]
+    )
+    assert len(issues) == 1
+    assert issues[0]["interval"] == "06/16/2026 06:30"
+    assert issues[0]["covered_intervals"] == ["06/16/2026 06:30", "06/16/2026 06:45"]
+    assert issues[0]["detail"] == "Missing file coverage from 06:30 to 07:00."
+
+
 def test_trj_missing_file_window_expands_to_two_15_minute_intervals() -> None:
     issues = _find_missing_trj_file_windows(
         [
@@ -100,14 +113,12 @@ def test_trj_missing_file_window_expands_to_two_15_minute_intervals() -> None:
     )
     assert [item["interval"] for item in issues] == [
         "03/14/2026 05:30",
-        "03/14/2026 05:45",
         "03/14/2026 06:00",
-        "03/14/2026 06:15",
         "03/14/2026 06:30",
-        "03/14/2026 06:45",
         "03/14/2026 07:00",
-        "03/14/2026 07:15",
     ]
+    assert issues[0]["covered_intervals"] == ["03/14/2026 05:30", "03/14/2026 05:45"]
+    assert issues[0]["detail"] == "Missing file coverage from 05:30 to 06:00."
 
 
 def test_trj_missing_interval_can_identify_source_file_window() -> None:

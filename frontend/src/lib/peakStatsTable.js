@@ -1,5 +1,6 @@
 import {
   buildDailyPeakLegendPeaks,
+  DAILY_PEAK_NO_DATA_NOTE,
   dailyPeakBlocksForMode,
   dailyPeakLegendItemsForPeriod,
   dailyPeakWinsForMinute,
@@ -570,7 +571,7 @@ export function computeBtPeakBlockCols(intervalRows, groups, colIds, blockDef, i
   );
   const covered = inRange.length > 0;
   if (!covered) {
-    return { covered: false, cols: {}, note: blockDef.note, peakStartMinutes: null };
+    return { covered: false, cols: {}, note: DAILY_PEAK_NO_DATA_NOTE, peakStartMinutes: null };
   }
 
   const rowsByMinute = new Map(

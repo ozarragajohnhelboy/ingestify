@@ -427,5 +427,6 @@ describe("peakStatsTable", () => {
       15,
     );
     expect(empty.covered).toBe(false);
+    expect(empty.note).toBe("N/A");
   });
 });

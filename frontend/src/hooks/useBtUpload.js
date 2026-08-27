@@ -2633,6 +2633,7 @@ export function useBtUpload(shell = {}) {
     isBtUpload,
     trjProgress: 0,
     trjDetection: { status: "idle", count: 0, totalCount: 0, folderCounts: [], invalidFiles: [], message: "", sourcePrefix: "" },
+    trjInvalidFiles: [],
     trjFilesReady: false,
     trjSourceReady: false,
     trjBrowse: { status: "idle", folders: [], objects: [], message: "" },
