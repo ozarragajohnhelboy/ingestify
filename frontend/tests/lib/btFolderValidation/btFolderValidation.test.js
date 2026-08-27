@@ -17,6 +17,7 @@ import {
   preUploadDataQualityResultFromCsvValidation,
   findMissingClassificationsAcrossLocations,
   findMisspelledClassificationsInUpload,
+  buildLocationClassificationMatrix,
   normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
@@ -858,6 +859,26 @@ describe("pre-upload data quality parity", () => {
     expect(emptyCategory?.items?.[0]).toMatch(/Empty \(3 cells\)/);
   });
 
+  it("collapses repeated non-empty data quality details per file", () => {
+    const payload = {
+      results: [{
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues: {
+          decimal_count_cells: [
+            { time: "01/01/2024 08:00", column: "NL", value: "1.5", line: 2 },
+            { time: "01/01/2024 09:00", column: "NL", value: "2.5", line: 3 },
+          ],
+        },
+        issue_counts: { decimal_count_cells: 2 },
+      }],
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    const category = alert?.categories?.find((cat) => /decimal count cells/i.test(cat.name));
+    expect(category?.items).toHaveLength(1);
+    expect(category?.items?.[0]).toMatch(/\+1 more/);
+  });
+
   it("returns false when structured issue counts are all zero", () => {
     const clean = {
       results: [{
@@ -1060,6 +1081,32 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(misspelledAlert?.technical).toMatch(/Expected Bikes/);
   });
 
+  it("truncates long misspelling alert lists", () => {
+    const project = "26-450017";
+    const rows = Array.from({ length: 11 }, (_, index) => ({
+      loc: String(index + 1).padStart(3, "0"),
+      fileName: `${project} Biks-${String(index + 1).padStart(3, "0")}.csv`,
+      token: "Biks",
+      expected: "Bikes",
+    }));
+    const alert = formatMisspelledClassificationAlert(rows);
+    expect(alert?.categories?.[0]?.items).toHaveLength(10);
+    expect(alert?.summary).toMatch(/11 misspelled classification keyword/);
+    expect(alert?.summary).toMatch(/locations/);
+    expect(alert?.technical).toMatch(/\+1 more/);
+  });
+
+  it("formats missing classification alerts across multiple locations", () => {
+    const gaps = [
+      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
+      { loc: "003", type: "HT", exampleFileName: "26-340108 HT-003.csv" },
+    ];
+    const alert = formatMissingClassificationAlert(gaps);
+    expect(alert?.categories?.[0]?.items).toHaveLength(2);
+    expect(alert?.summary).toMatch(/2 classification file/);
+    expect(alert?.summary).toMatch(/2 locations/);
+  });
+
   it("flags Bik against Bike uploads without false missing-file flags", () => {
     const project = "26-450017";
     const scenario = [
@@ -1129,6 +1176,38 @@ describe("findMissingClassificationsAcrossLocations", () => {
     ];
     expect(findMisspelledClassificationsInUpload(items)).toEqual([]);
     expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
+
+  it("builds a location classification matrix from plottable uploads", () => {
+    const items = [
+      ...locFiles("001", ["Bikes", "Cars"]),
+      ...locFiles("002", ["Bikes"]),
+    ];
+    const matrix = buildLocationClassificationMatrix(items);
+    expect(matrix.get("001")?.get(normalizeClassificationTypeKey("Bikes"))?.fileName).toMatch(/Bikes-001/);
+    expect(matrix.get("002")?.has(normalizeClassificationTypeKey("Cars"))).toBe(false);
+  });
+
+  it("skips misspelling when the same typo token appears on multiple files", () => {
+    const project = "26-780068";
+    const scenario = [
+      ...locFiles("001", ["S Bikesdfgs"], project),
+      ...locFiles("002", ["S Bikesdfgs"], project),
+    ];
+    expect(findMisspelledClassificationsInUpload(scenario)).toEqual([]);
+  });
+});
+
+describe("csvTextHasMeaningfulCounts", () => {
+  it("returns false for header-only, blank, or non-TIME CSV text", () => {
+    expect(csvTextHasMeaningfulCounts("")).toBe(false);
+    expect(csvTextHasMeaningfulCounts("DATE,NL\n1,2")).toBe(false);
+    expect(csvTextHasMeaningfulCounts("TIME,NL")).toBe(false);
+    expect(csvTextHasMeaningfulCounts("TIME,NL\n12/4/2023 7:00,0\n")).toBe(false);
+  });
+
+  it("returns true when any count cell is non-zero", () => {
+    expect(csvTextHasMeaningfulCounts("TIME,NL\n12/4/2023 7:00,2\n")).toBe(true);
   });
 });
 
