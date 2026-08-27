@@ -208,6 +208,7 @@ async def _ingest_trj_work_items_async(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     engine: str | None = None,
+    pre_skipped_objects: list[str] | None = None,
 ) -> dict[str, Any]:
     """Shared concurrent ingest pipeline for GCS blobs and local file bytes.
 
@@ -241,6 +242,7 @@ async def _ingest_trj_work_items_async(
 
     ingested_objects: list[str] = []
     skipped_objects: list[str] = []
+    pre_skipped = [item for item in (pre_skipped_objects or []) if item]
     total_rows = 0
     stage_totals_s = {"read": 0.0, "parse": 0.0, "db": 0.0}
     timed_file_count = 0
@@ -509,7 +511,7 @@ async def _ingest_trj_work_items_async(
     else:
         read_ms = parse_ms = rust_ms = write_db_ms = 0
 
-    skipped_messages = skipped_objects
+    skipped_messages = [*pre_skipped, *skipped_objects]
     if len(ingested_objects) == 0:
         message = "No TRJ files were ingested."
     elif skipped_messages:
@@ -541,7 +543,7 @@ async def _ingest_trj_work_items_async(
         "ingested_objects": ingested_objects,
         "skipped_file_count": len(skipped_messages),
         "skipped_objects": skipped_messages,
-        "total_detected_trj_file_count": total_files,
+        "total_detected_trj_file_count": total_files + len(pre_skipped),
         "run_id": run_trans_id,
         "run_trans_id": run_trans_id,
         "timings": {
@@ -573,6 +575,7 @@ async def ingest_trj_files_async(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     engine: str | None = None,
+    skip_object_names: list[str] | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
@@ -645,10 +648,29 @@ async def ingest_trj_files_async(
         )
 
     blobs_by_name: dict[str, Any] = {}
+    pre_skipped_objects: list[str] = []
+    seen_skipped: set[str] = set()
+    skip_names = {
+        str(name or "").strip().replace("\\", "/")
+        for name in (skip_object_names or [])
+        if str(name or "").strip()
+    }
     for prefix in source_prefix_values:
         for blob in find_trj_blobs(source_prefix=prefix):
-            if int(getattr(blob, "size", 0) or 0) > 0:
-                blobs_by_name[str(blob.name)] = blob
+            object_name = str(blob.name)
+            normalized_name = object_name.replace("\\", "/")
+            size = int(getattr(blob, "size", 0) or 0)
+            skip_reason = None
+            if size <= 0:
+                skip_reason = "empty TRJ file"
+            elif normalized_name in skip_names:
+                skip_reason = "excluded as invalid TRJ file"
+            if skip_reason:
+                if object_name not in seen_skipped:
+                    seen_skipped.add(object_name)
+                    pre_skipped_objects.append(f"{object_name}: {skip_reason}")
+                continue
+            blobs_by_name[object_name] = blob
     blobs = sorted(blobs_by_name.values(), key=lambda b: str(b.name))
     if not blobs:
         raise FileNotFoundError(
@@ -668,6 +690,7 @@ async def ingest_trj_files_async(
         progress_callback=progress_callback,
         cancel_check=cancel_check,
         engine=engine,
+        pre_skipped_objects=pre_skipped_objects,
     )
 
 

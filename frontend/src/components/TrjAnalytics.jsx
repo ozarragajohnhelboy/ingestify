@@ -53,6 +53,7 @@ import {
   peakWindowSlots,
 } from "../lib/dailyPeakBlocks.js";
 import { buildMissingFileSpans, buildMissingFileGapLineValues } from "../lib/analyticsGapSpans.js";
+import { countTrjMissingFileWindows, trjMissingFileIsoKeys } from "../lib/trjMissingFiles.js";
 import {
   filterAnalyticsRows,
   isTrjLargeUpload,
@@ -1753,14 +1754,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
   // Sourced from the DB validation, NOT from absent rows — a present file with
   // an empty interval is a real zero, not a gap.
-  const missingFileKeys = useMemo(() => {
-    const keys = new Set();
-    for (const item of activeValidationResult?.run_issues?.missing_intervals || []) {
-      const iso = validationIntervalIso(item?.interval);
-      if (iso) keys.add(iso);
-    }
-    return keys;
-  }, [activeValidationResult]);
+  const missingFileKeys = useMemo(
+    () => trjMissingFileIsoKeys(activeValidationResult?.run_issues?.missing_intervals),
+    [activeValidationResult],
+  );
 
   // ── Issues mapped to their 15-minute interval ──────────────────────
   // Each validation issue that carries an `interval` is bucketed by its ISO
@@ -2869,14 +2866,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         return { ...day, coverage: tracked ? Math.round((day.present / tracked) * 100) : 0 };
       });
     const tracked = present + empty + missing;
+    const missingSlotTs = new Set(
+      rowsOut.flatMap((day) => day.slots.filter((slot) => slot?.status === "missing").map((slot) => slot.ts)),
+    );
     return {
       rows: rowsOut,
       present,
       empty,
       missing,
+      missingFiles: countTrjMissingFileWindows(
+        activeValidationResult?.run_issues?.missing_intervals,
+        missingSlotTs,
+      ),
       coverage: tracked ? Math.round((present / tracked) * 100) : 0,
     };
-  }, [qualityAnalyticsActive, rows, missingFileKeys]);
+  }, [qualityAnalyticsActive, rows, missingFileKeys, activeValidationResult]);
 
   // ── Data Quality Analysis ──────────────────────────────────────────
   const dataQuality = useMemo(() => {
@@ -3255,7 +3259,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return () => window.clearTimeout(timer);
   }, [volumeChart.data, timeInterval, chartTab, overviewTab]);
 
-  const volumeMissingCount = volumeChart.data.filter((point) => point.missingFile).length;
+  const volumeMissingCount = volumeChartRenderSpans.length;
   // Series currently visible on the chart: "All" (aggregate count) plus each
   // toggled-on direction. The amber overlays are scoped to these (so a
   // direction's flat-zero line only draws once that direction is toggled on).
@@ -5660,7 +5664,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.missing.toLocaleString()} missing file</span>
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>
+                        {(coverageWithIssues.missingFiles > 0
+                          ? coverageWithIssues.missingFiles
+                          : coverageWithIssues.missing
+                        ).toLocaleString()} missing file
+                      </span>
                     </span>
                     {coverageWithIssues.issueCounts.anomaly > 0 && (
                       <span className="inline-flex items-center gap-1.5">

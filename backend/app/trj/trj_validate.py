@@ -229,26 +229,54 @@ def _find_source_file_for_interval(files: list[dict[str, Any]], interval_start: 
     return candidates[0][1]
 
 
-def _find_missing_trj_file_windows(times: list[datetime]) -> list[dict[str, str]]:
+def _trj_file_window_intervals(file_start: datetime) -> list[datetime]:
+    start = _norm_interval(file_start)
+    return [start, start + _INTERVAL_STEP]
+
+
+def _find_missing_trj_file_windows(times: list[datetime]) -> list[dict[str, Any]]:
+    """One issue per missing 30-minute TRJ file, not per 15-minute analytics slot.
+
+    Charts still need both 15-minute slots inside the file window so a skipped
+    file does not look like a real zero. Those slots are listed on
+    ``covered_intervals``; the issue itself counts as a single missing file.
+    """
     if len(times) < 2:
         return []
     ordered = sorted({_norm_interval(t) for t in times})
-    missing: list[dict[str, str]] = []
+    missing: list[dict[str, Any]] = []
     for idx in range(len(ordered) - 1):
         cur = ordered[idx]
         nxt = ordered[idx + 1]
         expected_file = cur + _TRJ_FILE_STEP
         while expected_file < nxt:
-            for offset in (timedelta(0), _INTERVAL_STEP):
-                interval = expected_file + offset
-                missing.append(
-                    {
-                        "interval": _fmt_interval(interval),
-                        "detail": f"Missing file coverage from {_fmt_time(interval)} to {_fmt_time(interval + _INTERVAL_STEP)}.",
-                    }
-                )
+            covered = _trj_file_window_intervals(expected_file)
+            window_end = expected_file + _TRJ_FILE_STEP
+            missing.append(
+                {
+                    "interval": _fmt_interval(expected_file),
+                    "detail": (
+                        f"Missing file coverage from {_fmt_time(expected_file)} "
+                        f"to {_fmt_time(window_end)}."
+                    ),
+                    "covered_intervals": [_fmt_interval(slot) for slot in covered],
+                }
+            )
             expected_file += _TRJ_FILE_STEP
     return missing
+
+
+def _missing_file_interval_labels(missing_file_issues: list[dict[str, Any]]) -> set[str]:
+    labels: set[str] = set()
+    for item in missing_file_issues:
+        covered = item.get("covered_intervals")
+        if isinstance(covered, list) and covered:
+            labels.update(str(label) for label in covered if label)
+            continue
+        interval = item.get("interval")
+        if interval:
+            labels.add(str(interval))
+    return labels
 
 
 def _coerce_datetime(value: Any) -> datetime | None:
@@ -1210,8 +1238,10 @@ def validate_latest_trj_job_trans(
         for ts in (_coerce_datetime(file_row.get("capture_date")) for file_row in files)
         if ts is not None
     ]
+    missing_file_issues = _find_missing_trj_file_windows(capture_times)[:_MAX_ISSUES_PER_SECTION]
+    missing_file_labels = _missing_file_interval_labels(missing_file_issues)
     run_issues = {
-        "missing_intervals": _find_missing_trj_file_windows(capture_times)[:_MAX_ISSUES_PER_SECTION],
+        "missing_intervals": missing_file_issues,
         "db_missing_intervals": [
             {
                 "interval": _fmt_interval(interval),
@@ -1221,6 +1251,7 @@ def validate_latest_trj_job_trans(
                 ),
             }
             for interval in _find_missing_interval_datetimes(interval_times)[:_MAX_ISSUES_PER_SECTION]
+            if _fmt_interval(interval) not in missing_file_labels
         ],
         "files_without_capture_time": [
             {"file_name": file_row["file_name"], "detail": "TRJ filename did not provide a parseable interval."}
