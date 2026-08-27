@@ -34,6 +34,7 @@ import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountR
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
+import { BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
 
 function BackToUploadButton({ onClick, label = "Back to Upload" }) {
   return (
@@ -1542,40 +1543,83 @@ export default function RawUploadWorkspace({
 
             {u.bannerAlert && (
               <div
-                className={`rounded-xl border px-4 py-3 text-sm ${
-                  u.bannerAlert.severity === "warning" ? u.theme.warning : u.theme.errBox
+                className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
+                  u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
+                    ? u.theme.warning
+                    : u.theme.errBox
                 }`}
               >
-                <div className="flex gap-2">
-                  <span className="font-bold flex-shrink-0">!</span>
+                <div className="flex gap-2 sm:gap-3">
+                  <span
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                      u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
+                        ? u.d
+                          ? "bg-amber-500/20 text-amber-200"
+                          : "bg-amber-200 text-amber-900"
+                        : u.d
+                          ? "bg-red-500/20 text-red-300"
+                          : "bg-red-100 text-red-800"
+                    }`}
+                  >
+                    !
+                  </span>
                   <div className="min-w-0 flex-1 space-y-2">
-                    {(() => {
-                      const findings = uploadAlertFindingLines(u.bannerAlert);
-                      if (findings.length <= 1) {
-                        return <p className="leading-relaxed">{findings[0] || u.bannerAlert.summary}</p>;
-                      }
-                      return (
-                        <ul className="space-y-1.5 leading-relaxed list-disc pl-4">
-                          {findings.map((line, idx) => (
-                            <li key={idx}>{line}</li>
-                          ))}
-                        </ul>
-                      );
-                    })()}
-                    {u.bannerAlert.technical ? (
-                      <details className={`text-xs ${u.theme.textMuted}`}>
-                        <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                          Technical details (for support)
-                        </summary>
-                        <pre
-                          className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
-                            u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
-                          }`}
-                        >
-                          {u.bannerAlert.technical}
-                        </pre>
-                      </details>
-                    ) : null}
+                    {u.isBtUpload && u.bannerAlert.locationReport ? (
+                      <BtPreUploadValidationPanel
+                        report={u.bannerAlert.locationReport}
+                        isDark={u.d}
+                      />
+                    ) : (
+                      <>
+                        {u.bannerAlert.summary ? (
+                          <p className="leading-relaxed">{u.bannerAlert.summary}</p>
+                        ) : null}
+                        {Array.isArray(u.bannerAlert.categories) && u.bannerAlert.categories.length ? (
+                          <div className="space-y-3">
+                            {u.bannerAlert.categories.map((category) => (
+                              <div key={category.name}>
+                                <p className="font-semibold">{category.name}</p>
+                                <ul className="mt-1 list-disc space-y-1 pl-4 leading-relaxed">
+                                  {category.items.map((item, idx) => (
+                                    <li key={`${category.name}-${idx}`}>{item}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          (() => {
+                            const findings = uploadAlertFindingLines(u.bannerAlert);
+                            if (findings.length <= 1) {
+                              return findings[0] ? (
+                                <p className="leading-relaxed">{findings[0]}</p>
+                              ) : null;
+                            }
+                            return (
+                              <ul className="list-disc space-y-1.5 pl-4 leading-relaxed">
+                                {findings.map((line, idx) => (
+                                  <li key={idx}>{line}</li>
+                                ))}
+                              </ul>
+                            );
+                          })()
+                        )}
+                        {u.bannerAlert.technical ? (
+                          <details className={`text-xs ${u.theme.textMuted}`}>
+                            <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
+                              Technical details (for support)
+                            </summary>
+                            <pre
+                              className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
+                                u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
+                              }`}
+                            >
+                              {u.bannerAlert.technical}
+                            </pre>
+                          </details>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

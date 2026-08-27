@@ -12,6 +12,7 @@ import {
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { extractLocIndexForTree } from "./btFileTree.js";
+import { resolveBtClassificationToken } from "./btClassificationKeywords.js";
 import {
   normalizeClassificationTypeKey,
   parseVehicleTypeTokenFromFileName,
@@ -264,6 +265,32 @@ export function csvTextHasTimeHeader(text) {
   return false;
 }
 
+/** True when a manual-count CSV has at least one non-empty, non-zero count cell. */
+export function csvTextHasMeaningfulCounts(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 2 || !csvTextHasTimeHeader(lines[0])) return false;
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const cols = lines[i].split(",");
+    for (let j = 1; j < cols.length; j += 1) {
+      const cell = cols[j]?.trim();
+      if (!cell) continue;
+      const n = Number(cell);
+      if (!Number.isNaN(n) && n !== 0) return true;
+    }
+  }
+  return false;
+}
+
+async function readCsvTextSample(file, maxBytes = LOCAL_READ_MAX_BYTES) {
+  const readLen = Math.min(file.size, maxBytes);
+  const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
  * Scans every selected .csv — not only Flowed/csv plottable ones — so batch folders
@@ -328,12 +355,15 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
  */
 export function formatLocalCsvValidationAlert(failures) {
   if (!failures.length) return null;
+  const items = failures.slice(0, 5).map((f) => formatLocFileItem(locFromFileName(f.label), f.label, f.error));
   const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
   const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
-  return {
+  return uploadAlertFromCategories({
+    severity: undefined,
     summary: `${failures.length} manual-count CSV file(s) are empty or corrupted.${more}`,
+    categories: [{ name: "Empty or Corrupted CSV", items }],
     technical: lines.join("\n"),
-  };
+  });
 }
 
 /**
@@ -347,6 +377,8 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
 
   const hashes = await sha256HexOfFiles(rows.map((row) => row.file));
   const byHash = new Map();
+  /** @type {Map<string, File>} */
+  const fileByLabel = new Map();
 
   for (let index = 0; index < rows.length; index += 1) {
     const hash = String(hashes[index] || "").trim().toLowerCase();
@@ -357,6 +389,7 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
       getBaseName(row.relativePath || "") ||
       row.generatedPath ||
       "CSV file";
+    fileByLabel.set(label.toLowerCase(), row.file);
     const bucket = byHash.get(hash) || [];
     if (!bucket.some((entry) => entry.toLowerCase() === label.toLowerCase())) {
       bucket.push(label);
@@ -367,6 +400,11 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
   const groups = [];
   for (const [content_hash, files] of byHash.entries()) {
     if (files.length < 2) continue;
+    const sampleFile = fileByLabel.get(files[0].toLowerCase());
+    if (sampleFile) {
+      const text = await readCsvTextSample(sampleFile);
+      if (!csvTextHasMeaningfulCounts(text)) continue;
+    }
     groups.push({ files: [...files].sort((a, b) => a.localeCompare(b)), content_hash });
   }
   groups.sort((a, b) => a.files[0].localeCompare(b.files[0]));
@@ -374,10 +412,67 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
 }
 
 /**
- * @param {{ files: string[]; content_hash?: string }[]} groups
+ * @param {string | null | undefined} loc
+ * @param {string} fileName
+ * @param {string} [detail]
  */
+export function formatLocFileItem(loc, fileName, detail) {
+  const base = loc ? `Location ${loc} · ${fileName}` : fileName;
+  return detail ? `${base} (${detail})` : base;
+}
+
+/** @param {{ name: string; items: string[] }[]} categories */
+function uploadAlertFromCategories({ severity = "warning", summary, categories, technical }) {
+  const present = (categories || []).filter((cat) => cat.items?.length);
+  if (!present.length && !summary) return null;
+  return {
+    severity,
+    summary: summary || null,
+    categories: present,
+    technical: technical || null,
+    findings: present.flatMap((cat) => [cat.name, ...cat.items.map((item) => `- ${item}`)]),
+  };
+}
+
+function locFromFileName(fileName, objectName = fileName) {
+  const loc = extractLocIndexForTree({ object_name: objectName, file_name: fileName });
+  return loc && loc !== "unknown" ? loc : null;
+}
+
+/** Collapse repeated rows for the same file into one alert line per category. */
+function summarizeDataQualityRowsByFile(rows, sectionKey) {
+  /** @type {Map<string, { row: object; count: number }>} */
+  const byFile = new Map();
+  for (const row of rows) {
+    const bucket = byFile.get(row.fileName);
+    if (!bucket) byFile.set(row.fileName, { row, count: 1 });
+    else bucket.count += 1;
+  }
+  return [...byFile.values()].map(({ row, count }) => {
+    let detail =
+      row.detail && row.detail !== "—" ? String(row.detail) : `${row.time} · ${row.column}`;
+    if (count > 1) {
+      if (sectionKey === "empty_cells" && /^empty$/i.test(detail.trim())) {
+        detail = `Empty (${count} cells)`;
+      } else {
+        detail = `${detail} (+${count - 1} more)`;
+      }
+    }
+    return { ...row, detail };
+  });
+}
+
+/** @param {{ files: string[]; content_hash?: string }[]} groups */
 export function formatDuplicateContentAlert(groups) {
   if (!groups?.length) return null;
+  const items = groups.slice(0, 6).flatMap((group) => {
+    const [first, ...rest] = group.files;
+    if (!rest.length) return [first];
+    return rest.map((name) => {
+      const loc = locFromFileName(name);
+      return formatLocFileItem(loc, name, `same content as ${first}`);
+    });
+  });
   const lines = groups.slice(0, 6).map((group) => {
     const [first, ...rest] = group.files;
     return rest.length ? `${rest.join(", ")} — same content as ${first}` : first;
@@ -385,33 +480,78 @@ export function formatDuplicateContentAlert(groups) {
   const more = groups.length > 6 ? `\n(+${groups.length - 6} more groups)` : "";
   const fileCount = groups.reduce((sum, group) => sum + group.files.length, 0);
   const groupLabel = groups.length === 1 ? "1 set" : `${groups.length} sets`;
-  return {
-    severity: "warning",
+  return uploadAlertFromCategories({
     summary: `${fileCount} manual-count CSV file(s) in ${groupLabel} share the same data under different filenames.`,
+    categories: [{ name: "Duplicate Content", items }],
     technical: `${lines.join("\n")}${more}`,
-  };
+  });
 }
 
-/**
- * Build location → classification map from plottable manual-count CSVs.
- * @returns {Map<string, Map<string, string>>} locIndex → (type → fileName)
- */
-export function buildLocationClassificationMatrix(fileItems, options = {}) {
-  const rows = plottableCsvUploadRows(fileItems, options);
-  const byLoc = new Map();
-
-  for (const row of rows) {
+/** @param {(meta: { loc: string; fileName: string; type: string }) => void} fn */
+function forEachPlottableCsvType(fileItems, options, fn) {
+  for (const row of plottableCsvUploadRows(fileItems, options)) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
     const loc = extractLocIndexForTree({ object_name: generatedPath, file_name: fileName });
     const type = parseVehicleTypeTokenFromFileName(fileName);
     if (!loc || loc === "unknown" || !type) continue;
-
-    if (!byLoc.has(loc)) byLoc.set(loc, new Map());
-    byLoc.get(loc).set(type, fileName);
+    fn({ loc, fileName, type });
   }
+}
 
-  return byLoc;
+/** @returns {{ byLoc: Map, misspellings: object[], locs: Set<string> }} */
+function collectClassificationUploadMeta(fileItems, options = {}) {
+  const byLoc = new Map();
+  const misspellings = [];
+  const locs = new Set();
+  /** @type {Map<string, number>} */
+  const uploadTokenCounts = new Map();
+
+  forEachPlottableCsvType(fileItems, options, ({ type }) => {
+    uploadTokenCounts.set(type, (uploadTokenCounts.get(type) || 0) + 1);
+  });
+
+  forEachPlottableCsvType(fileItems, options, ({ loc, fileName, type }) => {
+    locs.add(loc);
+    const resolution = resolveBtClassificationToken(type, { uploadTokenCounts });
+    if (resolution.status === "misspelled") {
+      misspellings.push({
+        loc,
+        fileName,
+        token: resolution.token,
+        expected: resolution.suggestedDisplay,
+        canonicalKey: resolution.canonicalKey,
+        typoKey: normalizeClassificationTypeKey(type),
+      });
+      return;
+    }
+    if (resolution.status === "invalid") return;
+    if (!byLoc.has(loc)) byLoc.set(loc, new Map());
+    byLoc.get(loc).set(resolution.canonicalKey, {
+      fileName,
+      displayName: resolution.displayName,
+    });
+  });
+
+  return { byLoc, misspellings, locs };
+}
+
+/** @returns {Map<string, Map<string, { fileName: string; displayName: string }>>} */
+export function buildLocationClassificationMatrix(fileItems, options = {}) {
+  return collectClassificationUploadMeta(fileItems, options).byLoc;
+}
+
+/** @returns {{ loc: string; fileName: string; token: string; expected: string; canonicalKey: string }[]} */
+export function findMisspelledClassificationsInUpload(fileItems, options = {}) {
+  return collectClassificationUploadMeta(fileItems, options).misspellings.map(
+    ({ loc, fileName, token, expected, canonicalKey }) => ({
+      loc,
+      fileName,
+      token,
+      expected,
+      canonicalKey,
+    }),
+  );
 }
 
 /**
@@ -420,9 +560,21 @@ export function buildLocationClassificationMatrix(fileItems, options = {}) {
  * @returns {{ loc: string; type: string; exampleFileName: string }[]}
  */
 export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
-  const byLoc = buildLocationClassificationMatrix(fileItems, options);
-  const locs = [...byLoc.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const { byLoc, misspellings, locs: locSet } = collectClassificationUploadMeta(fileItems, options);
+  const locs = [...locSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (locs.length < 2) return [];
+
+  const typoNormKeys = new Set(misspellings.map((m) => m.typoKey));
+  const misspelledTokens = new Set(misspellings.map((m) => m.token.toLowerCase()));
+
+  /** @type {Map<string, Set<string>>} */
+  const misspelledKeysByLoc = new Map();
+  for (const row of misspellings) {
+    if (!misspelledKeysByLoc.has(row.loc)) misspelledKeysByLoc.set(row.loc, new Set());
+    const keys = misspelledKeysByLoc.get(row.loc);
+    keys.add(row.canonicalKey);
+    keys.add(row.typoKey);
+  }
 
   /** @type {Map<string, Map<string, number>>} */
   const displayCountsByKey = new Map();
@@ -431,18 +583,19 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 
   for (const loc of locs) {
     const keys = new Set();
-    for (const type of byLoc.get(loc).keys()) {
-      const key = normalizeClassificationTypeKey(type);
-      if (!key) continue;
+    for (const [key, entry] of (byLoc.get(loc) || new Map()).entries()) {
+      if (!key || typoNormKeys.has(key)) continue;
       keys.add(key);
       if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
       const counts = displayCountsByKey.get(key);
-      counts.set(type, (counts.get(type) || 0) + 1);
+      const displayName = entry.displayName || key;
+      if (misspelledTokens.has(displayName.toLowerCase())) continue;
+      counts.set(displayName, (counts.get(displayName) || 0) + 1);
     }
     presentKeysByLoc.set(loc, keys);
   }
 
-  const allKeys = [...displayCountsByKey.keys()];
+  const allKeys = [...displayCountsByKey.keys()].filter((key) => !typoNormKeys.has(key));
   if (allKeys.length === 0) return [];
 
   const displayNameForKey = (key) => preferredClassificationDisplayName(displayCountsByKey.get(key));
@@ -450,8 +603,8 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 
   const projectPrefix = (() => {
     for (const typeMap of byLoc.values()) {
-      for (const fileName of typeMap.values()) {
-        const match = String(fileName).match(/^(\d{2}-\d{6})\s+/i);
+      for (const entry of typeMap.values()) {
+        const match = String(entry.fileName || "").match(/^(\d{2}-\d{6})\s+/i);
         if (match) return match[1];
       }
     }
@@ -461,12 +614,16 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
   const gaps = [];
   for (const loc of locs) {
     const present = presentKeysByLoc.get(loc);
+    const misspelledKeys = misspelledKeysByLoc.get(loc) || new Set();
     for (const key of sortedKeys) {
       if (present.has(key)) continue;
+      if (misspelledKeys.has(key)) continue;
       const type = displayNameForKey(key);
+      if (!type || misspelledTokens.has(type.toLowerCase())) continue;
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
+      if ([...misspelledTokens].some((token) => exampleFileName.toLowerCase().includes(token))) continue;
       gaps.push({ loc, type, exampleFileName });
     }
   }
@@ -475,21 +632,42 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 }
 
 /**
+ * @param {{ loc: string; fileName: string; token: string; expected: string }[]} rows
+ */
+export function formatMisspelledClassificationAlert(rows) {
+  if (!rows?.length) return null;
+  const items = rows
+    .slice(0, 10)
+    .map((row) => formatLocFileItem(row.loc, row.fileName, `expected ${row.expected}`));
+  const lines = rows.slice(0, 10).map(
+    (row) =>
+      `Location ${row.loc}: Misspelled Classification: ${row.token} in ${row.fileName} (Expected ${row.expected})`,
+  );
+  const more = rows.length > 10 ? `\n(+${rows.length - 10} more)` : "";
+  const locCount = new Set(rows.map((row) => row.loc)).size;
+  const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
+  return uploadAlertFromCategories({
+    summary: `${rows.length} misspelled classification keyword(s) at ${locLabel}. Fix filenames before relying on missing-file checks.`,
+    categories: [{ name: "Misspelled Classification", items }],
+    technical: `${lines.join("\n")}${more}`,
+  });
+}
+
+/**
  * @param {{ loc: string; type: string; exampleFileName: string }[]} gaps
  */
 export function formatMissingClassificationAlert(gaps) {
   if (!gaps?.length) return null;
-  const lines = gaps.slice(0, 10).map(
-    (gap) => `Location ${gap.loc}: missing ${gap.type} (expected e.g. ${gap.exampleFileName})`,
-  );
+  const items = gaps.slice(0, 10).map((gap) => formatLocFileItem(gap.loc, gap.exampleFileName));
+  const lines = gaps.slice(0, 10).map((gap) => `Location ${gap.loc}: Missing File: ${gap.exampleFileName}`);
   const more = gaps.length > 10 ? `\n(+${gaps.length - 10} more)` : "";
   const locCount = new Set(gaps.map((g) => g.loc)).size;
   const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
-  return {
-    severity: "warning",
+  return uploadAlertFromCategories({
     summary: `${gaps.length} classification file(s) appear to be missing across ${locLabel}. Each location should include the same vehicle/classification types found elsewhere in this upload.`,
+    categories: [{ name: "Missing File", items }],
     technical: `${lines.join("\n")}${more}`,
-  };
+  });
 }
 
 /**
@@ -604,6 +782,15 @@ export function formatBtPreUploadDataQualityAlert(data) {
 
   const breakdown = model.issueBreakdown.filter((item) => item.count > 0);
   const filesWithIssues = model.filesWithIssues || 0;
+  const categories = breakdown.slice(0, 6).map((item) => ({
+    name: item.label,
+    items: summarizeDataQualityRowsByFile(model.detailRowsByKey[item.key] || [], item.key)
+      .slice(0, 5)
+      .map((row) => {
+        const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
+        return formatLocFileItem(locFromFileName(row.fileName), row.fileName, detail);
+      }),
+  }));
   const categoryLines = breakdown.map((item) => `${item.label}: ${item.count.toLocaleString()}`);
   const sampleRows = breakdown
     .flatMap((item) => (model.detailRowsByKey[item.key] || []).slice(0, 2))
@@ -612,16 +799,14 @@ export function formatBtPreUploadDataQualityAlert(data) {
       const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
       return `${row.fileName}: ${detail}`;
     });
-
   const moreCategories = breakdown.length > 6 ? `\n(+${breakdown.length - 6} more categories)` : "";
   const moreSamples = sampleRows.length >= 8 ? `\n(+more issues)` : "";
 
-  return {
-    severity: "warning",
+  return uploadAlertFromCategories({
     summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}. You can still upload — the same checks appear in Data Quality after upload.`,
-    findings: categoryLines.slice(0, 6),
+    categories,
     technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
-  };
+  });
 }
 
 /**
@@ -633,16 +818,20 @@ export function formatBtPreUploadDataQualityAlert(data) {
 export function formatCsvWarningsAlert(data) {
   const flagged = (data?.results || []).filter((r) => (r.warnings || []).length);
   if (!flagged.length) return null;
+  const items = flagged.slice(0, 5).map((r) => {
+    const fileName = r.object_name.split("/").pop();
+    return formatLocFileItem(locFromFileName(fileName, r.object_name), fileName, (r.warnings || []).join(" "));
+  });
   const lines = flagged.slice(0, 5).map((r) => {
     const name = r.object_name.split("/").pop();
     return `${name}: ${(r.warnings || []).join(" ")}`;
   });
   const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
-  return {
-    severity: "warning",
+  return uploadAlertFromCategories({
     summary: `${flagged.length} manual-count CSV file(s) contain missing or unplottable values (empty counts, invalid TIME format, special characters, or non-numeric counts). Empty counts are stored as null; invalid rows and cells are skipped.`,
+    categories: [{ name: "Data Quality", items }],
     technical: `${lines.join("\n")}${more}`,
-  };
+  });
 }
 
 /**
@@ -651,6 +840,9 @@ export function formatCsvWarningsAlert(data) {
  */
 export function uploadAlertFindingLines(alert) {
   if (!alert) return [];
+  if (Array.isArray(alert.categories) && alert.categories.length) {
+    return alert.categories.flatMap((cat) => [cat.name, ...cat.items.map((item) => `- ${item}`)]);
+  }
   if (Array.isArray(alert.findings) && alert.findings.length) {
     return alert.findings.map((line) => String(line || "").trim()).filter(Boolean);
   }
@@ -661,18 +853,23 @@ export function uploadAlertFindingLines(alert) {
 }
 
 /**
- * @param {({ severity?: string; summary: string; technical?: string; findings?: string[] } | null)[]} alerts
+ * @param {({ severity?: string; summary: string; technical?: string; findings?: string[]; categories?: { name: string; items: string[] }[] } | null)[]} alerts
  */
 export function mergeUploadAlerts(alerts) {
   const present = alerts.filter(Boolean);
   if (!present.length) return null;
-  const findings = present.flatMap((alert) => uploadAlertFindingLines(alert));
+  const categories = present.flatMap((alert) => alert.categories || []);
+  const summaries = present.map((alert) => alert.summary).filter(Boolean);
+  const findings = categories.length
+    ? categories.flatMap((cat) => [cat.name, ...cat.items.map((item) => `- ${item}`)])
+    : present.flatMap((alert) => uploadAlertFindingLines(alert));
   if (present.length === 1) {
-    return { ...present[0], findings };
+    return { ...present[0], categories, findings };
   }
   return {
     severity: present.some((a) => a.severity !== "warning") ? undefined : "warning",
-    summary: findings.join("\n"),
+    summary: summaries.join(" "),
+    categories,
     findings,
     technical: present
       .map((a) => a.technical)
@@ -687,14 +884,20 @@ export function mergeUploadAlerts(alerts) {
 export function formatCsvValidationAlert(data) {
   const bad = (data?.results || []).filter((r) => !r.ok);
   if (!bad.length) return null;
+  const items = bad.slice(0, 5).map((r) => {
+    const fileName = r.object_name.split("/").pop();
+    return formatLocFileItem(locFromFileName(fileName, r.object_name), fileName, (r.errors || [])[0] || "Invalid CSV");
+  });
   const lines = bad.slice(0, 5).map((r) => {
     const name = r.object_name.split("/").pop();
     const err = (r.errors || [])[0] || "Invalid CSV";
     return `${name}: ${err}`;
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
-  return {
+  return uploadAlertFromCategories({
+    severity: undefined,
     summary: `${bad.length} manual-count CSV file(s) are empty or corrupted.${more}`,
+    categories: [{ name: "Invalid CSV", items }],
     technical: lines.join("\n"),
-  };
+  });
 }

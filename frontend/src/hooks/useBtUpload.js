@@ -84,16 +84,27 @@ import {
   formatBtPreUploadDataQualityAlert,
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
+  formatMisspelledClassificationAlert,
   mergeUploadAlerts,
   formatMalformedProjectIdAlert,
   findDuplicateContentGroupsAmongPlottableCsvs,
   findMissingClassificationsAcrossLocations,
+  findMisspelledClassificationsInUpload,
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
+import { buildBtPreUploadLocationReport } from "../lib/btPreUploadValidationModel.js";
 import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
+
+function withBtLocationReport(alert, reportInput) {
+  if (!alert) return null;
+  const locationReport = buildBtPreUploadLocationReport(reportInput);
+  if (!locationReport) return alert;
+  const { technical: _technical, ...rest } = alert;
+  return { ...rest, locationReport };
+}
 
 function mergeDataVisualFiles(existing, incoming) {
   const seen = new Set(existing.map((file) => `${file.object_name}::${file.trans_id || ""}`));
@@ -1159,7 +1170,12 @@ export function useBtUpload(shell = {}) {
       const localFailures = await validatePlottableCsvsLocally(items, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       if (localFailures.length) {
-        setBannerAlert(formatLocalCsvValidationAlert(localFailures));
+        const localAlert = formatLocalCsvValidationAlert(localFailures);
+        setBannerAlert(
+          withBtLocationReport(localAlert, {
+            blockingCategories: localAlert?.categories,
+          }),
+        );
         setCsvValidationOk(false);
         return;
       }
@@ -1169,7 +1185,11 @@ export function useBtUpload(shell = {}) {
       const alert = formatCsvValidationAlert(data);
       if (alert) {
         setCsvValidationOk(false);
-        setBannerAlert(alert);
+        setBannerAlert(
+          withBtLocationReport(alert, {
+            blockingCategories: alert.categories,
+          }),
+        );
         return;
       }
 
@@ -1178,14 +1198,22 @@ export function useBtUpload(shell = {}) {
       });
       if (gen !== csvValidationGen.current) return;
       const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, { filePickMode });
       const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
+      const merged = mergeUploadAlerts([
+        formatMisspelledClassificationAlert(misspelledClassifications),
+        formatMissingClassificationAlert(classificationGaps),
+        dataQualityAlert,
+        formatDuplicateContentAlert(duplicateGroups),
+      ]);
       setCsvValidationOk(true);
       setBannerAlert(
-        mergeUploadAlerts([
-          dataQualityAlert,
-          formatDuplicateContentAlert(duplicateGroups),
-          formatMissingClassificationAlert(classificationGaps),
-        ]),
+        withBtLocationReport(merged, {
+          misspellings: misspelledClassifications,
+          gaps: classificationGaps,
+          duplicateGroups,
+          dataQualityCategories: dataQualityAlert?.categories,
+        }),
       );
     } catch (err) {
       if (gen !== csvValidationGen.current) return;
