@@ -14,14 +14,30 @@ export function restoreWindowScroll(position) {
   window.scrollTo(position.x, position.y);
 }
 
+function itemOffsetInContainer(container, item) {
+  if (typeof container.getBoundingClientRect === "function" && typeof item.getBoundingClientRect === "function") {
+    const cRect = container.getBoundingClientRect();
+    const iRect = item.getBoundingClientRect();
+    return {
+      top: container.scrollTop + (iRect.top - cRect.top),
+      height: iRect.height || item.offsetHeight || 0,
+    };
+  }
+  return { top: item.offsetTop, height: item.offsetHeight || 0 };
+}
+
 /** Scroll a list container so an item is visible without moving the page. */
 export function scrollContainerItemIntoView(container, item, { block = "nearest" } = {}) {
   if (!container || !item) return;
-  const itemTop = item.offsetTop;
-  const itemBottom = itemTop + item.offsetHeight;
+  const { top: itemTop, height } = itemOffsetInContainer(container, item);
+  const itemBottom = itemTop + height;
   const viewTop = container.scrollTop;
   const viewBottom = viewTop + container.clientHeight;
 
+  if (block === "center") {
+    container.scrollTop = Math.max(0, itemTop - (container.clientHeight - height) / 2);
+    return;
+  }
   if (block === "start" || (block === "nearest" && itemTop < viewTop)) {
     container.scrollTop = itemTop;
     return;

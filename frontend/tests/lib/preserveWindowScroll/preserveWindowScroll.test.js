@@ -87,4 +87,34 @@ describe("preserveWindowScroll", () => {
     scrollContainerItemIntoView(container, item);
     expect(container.scrollTop).toBe(44);
   });
+
+  it("centers an item in the container when requested", () => {
+    const container = {
+      clientHeight: 100,
+      scrollTop: 0,
+    };
+    const item = {
+      offsetTop: 120,
+      offsetHeight: 20,
+    };
+
+    scrollContainerItemIntoView(container, item, { block: "center" });
+    expect(container.scrollTop).toBe(80);
+  });
+
+  it("uses getBoundingClientRect when offsetParent is not the scroll container", () => {
+    const container = {
+      clientHeight: 100,
+      scrollTop: 10,
+      getBoundingClientRect: () => ({ top: 50, height: 100 }),
+    };
+    const item = {
+      offsetTop: 400,
+      offsetHeight: 20,
+      getBoundingClientRect: () => ({ top: 150, height: 20 }),
+    };
+
+    scrollContainerItemIntoView(container, item, { block: "start" });
+    expect(container.scrollTop).toBe(110);
+  });
 });

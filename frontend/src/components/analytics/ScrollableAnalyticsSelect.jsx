@@ -41,7 +41,7 @@ export default function ScrollableAnalyticsSelect({
     if (!open) return undefined;
     const id = window.requestAnimationFrame(() => {
       const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
-      scrollContainerItemIntoView(listRef.current, selectedEl);
+      scrollContainerItemIntoView(listRef.current, selectedEl, { block: "center" });
     });
     return () => window.cancelAnimationFrame(id);
   }, [open, value]);

@@ -102,6 +102,24 @@ export function filterAnalyticsDateOptions(
   };
 }
 
+/**
+ * How many date rows to load so the current selection is in the list
+ * (plus one extra page of later dates for nearby context).
+ */
+export function visibleCountForSelectedAnalyticsDate(
+  options,
+  value,
+  { pageSize = ANALYTICS_DATE_PAGE_SIZE } = {},
+) {
+  const size = Math.max(1, Number(pageSize) || ANALYTICS_DATE_PAGE_SIZE);
+  if (!value || value === "all") return size;
+  const index = (options || []).findIndex((opt) => opt.dayKey === value);
+  if (index < 0) return size;
+  const needed = index + 1;
+  if (needed <= size) return size;
+  return needed + size;
+}
+
 /** Summary for date-filter UI copy (total count + span). */
 export function summarizeAnalyticsDates(availableDates) {
   const dates = availableDates || [];
