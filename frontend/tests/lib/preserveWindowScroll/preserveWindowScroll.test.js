@@ -117,4 +117,18 @@ describe("preserveWindowScroll", () => {
     scrollContainerItemIntoView(container, item, { block: "start" });
     expect(container.scrollTop).toBe(110);
   });
+
+  it("does not move when the selected item is already visible", () => {
+    const container = { clientHeight: 100, scrollTop: 40 };
+    const item = { offsetTop: 50, offsetHeight: 20 };
+    scrollContainerItemIntoView(container, item);
+    expect(container.scrollTop).toBe(40);
+  });
+
+  it("ignores missing container or item", () => {
+    const container = { clientHeight: 100, scrollTop: 8 };
+    scrollContainerItemIntoView(null, { offsetTop: 1, offsetHeight: 1 });
+    scrollContainerItemIntoView(container, null);
+    expect(container.scrollTop).toBe(8);
+  });
 });
