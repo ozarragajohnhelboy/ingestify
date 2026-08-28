@@ -56,7 +56,7 @@ export function buildBtPreUploadLocationReport(input = {}) {
       fileName: row.fileName,
       token: row.token,
       expected: row.expected,
-      description: `Keyword in \`${row.fileName}\` doesn't match a known vehicle class. This can also cause the missing-file check below to false-positive.`,
+      description: `\`${row.fileName}\` contains an unknown vehicle class, which may trigger extra missing-file warnings.`,
     });
   }
 
