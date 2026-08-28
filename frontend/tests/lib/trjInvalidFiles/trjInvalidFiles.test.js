@@ -1,20 +1,56 @@
 import { describe, expect, it } from "vitest";
 import {
+  CORRUPT_TRJ_REASON,
+  EMPTY_TRJ_REASON,
+  inspectTrjBytes,
   normalizeTrjInvalidFiles,
   partitionLocalTrjItems,
+  trjInvalidFileKindLabel,
   trjInvalidReasonLabel,
   trjSkipObjectNames,
   trjSkippedObjectLabels,
   trjValidFilesReady,
 } from "@/lib/trjInvalidFiles.js";
 
+function validTrjBytes() {
+  return Uint8Array.from([0xa1, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x73, 0x80]);
+}
+
+function fullCorruptBytes() {
+  return Uint8Array.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0x78, 0x20, 0x54, 0x72, 0x61, 0x51]);
+}
+
+function mildCorruptBytes() {
+  const valid = validTrjBytes();
+  return valid.subarray(0, 4);
+}
+
 describe("trjInvalidReasonLabel", () => {
   it("explains empty files", () => {
     expect(trjInvalidReasonLabel("empty TRJ file")).toBe("Empty TRJ file (0 bytes).");
   });
 
+  it("explains corrupted files", () => {
+    expect(trjInvalidReasonLabel("corrupted TRJ file")).toBe("Corrupted TRJ file.");
+    expect(trjInvalidFileKindLabel("Corrupted TRJ file.")).toBe("corrupted");
+    expect(trjInvalidFileKindLabel("empty TRJ file")).toBe("invalid");
+  });
+
   it("falls back when the backend omits a reason", () => {
     expect(trjInvalidReasonLabel("")).toBe("Cannot decode TRJ payload.");
+  });
+});
+
+describe("inspectTrjBytes", () => {
+  it("accepts a structured CBOR TRJ with a zones array", () => {
+    expect(inspectTrjBytes(validTrjBytes())).toBeNull();
+    expect(inspectTrjBytes(new TextEncoder().encode(JSON.stringify({ zones: [] })))).toBeNull();
+  });
+
+  it("flags empty, fully corrupted, and truncated TRJ payloads", () => {
+    expect(inspectTrjBytes(new Uint8Array())).toBe(EMPTY_TRJ_REASON);
+    expect(inspectTrjBytes(fullCorruptBytes())).toBe(CORRUPT_TRJ_REASON);
+    expect(inspectTrjBytes(mildCorruptBytes())).toBe(CORRUPT_TRJ_REASON);
   });
 });
 
@@ -47,10 +83,10 @@ describe("normalizeTrjInvalidFiles", () => {
 });
 
 describe("partitionLocalTrjItems", () => {
-  it("flags empty local TRJ files and keeps valid ones", () => {
-    const valid = { relativePath: "ok.trj", file: new File(["cbor"], "ok.trj") };
+  it("flags empty local TRJ files and keeps valid ones", async () => {
+    const valid = { relativePath: "ok.trj", file: new File([validTrjBytes()], "ok.trj") };
     const empty = { relativePath: "bad.trj", file: new File([], "bad.trj") };
-    const result = partitionLocalTrjItems([valid, empty]);
+    const result = await partitionLocalTrjItems([valid, empty]);
     expect(result.validItems).toEqual([valid]);
     expect(result.invalidFiles).toEqual([
       {
@@ -59,6 +95,25 @@ describe("partitionLocalTrjItems", () => {
         reason: "Empty TRJ file (0 bytes).",
       },
     ]);
+  });
+
+  it("flags fully and mildly corrupted local TRJ files for skip", async () => {
+    const valid = { relativePath: "ok.trj", file: new File([validTrjBytes()], "ok.trj") };
+    const full = {
+      relativePath: "20260122_023450B_mp4_FULL_CORRUPT.trj",
+      file: new File([fullCorruptBytes()], "20260122_023450B_mp4_FULL_CORRUPT.trj"),
+    };
+    const mild = {
+      relativePath: "20260122_023450B_mp4_MILD_CORRUPT.trj",
+      file: new File([mildCorruptBytes()], "20260122_023450B_mp4_MILD_CORRUPT.trj"),
+    };
+    const result = await partitionLocalTrjItems([valid, full, mild]);
+    expect(result.validItems).toEqual([valid]);
+    expect(result.invalidFiles.map((file) => file.file_name)).toEqual([
+      "20260122_023450B_mp4_FULL_CORRUPT.trj",
+      "20260122_023450B_mp4_MILD_CORRUPT.trj",
+    ]);
+    expect(result.invalidFiles.every((file) => file.reason === "Corrupted TRJ file.")).toBe(true);
   });
 });
 

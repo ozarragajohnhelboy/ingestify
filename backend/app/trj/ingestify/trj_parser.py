@@ -154,6 +154,10 @@ def _count_like(value: Any) -> int | None:
     return _as_int(value)
 
 
+EMPTY_TRJ_REASON = "empty TRJ file"
+CORRUPT_TRJ_REASON = "corrupted TRJ file"
+
+
 def _looks_like_structured_trj_bytes(raw: bytes) -> bool:
     stripped = raw[:64].lstrip()
     if not stripped:
@@ -161,6 +165,25 @@ def _looks_like_structured_trj_bytes(raw: bytes) -> bool:
     if stripped.startswith((b"{", b"[")):
         return True
     return (stripped[0] >> 5) == 5
+
+
+def inspect_trj_file_bytes(raw: bytes, *, filename: str = "file.trj") -> str | None:
+    """Return a skip reason for empty/corrupt TRJ bytes, or None when parseable."""
+    if not raw:
+        return EMPTY_TRJ_REASON
+    looks_structured = _looks_like_structured_trj_bytes(raw)
+    try:
+        payload = load_trj_payload_bytes(raw, suffix=Path(filename).suffix)
+        if isinstance(payload, dict):
+            validate_trj_payload_schema(payload)
+            return None
+    except Exception:
+        payload = None
+    if looks_structured:
+        return CORRUPT_TRJ_REASON
+    if _parse_marker_row_dicts(raw, filename=filename or "file.trj"):
+        return None
+    return CORRUPT_TRJ_REASON
 
 
 def _build_structured_row_dicts(object_name: str | None, payload: dict, file_start: datetime | None) -> list[dict[str, Any]]:
@@ -307,6 +330,7 @@ def parse_trj_form_rows_from_bytes(
     include_raw_segment_b64: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     suffix = Path(filename).suffix
+    looks_structured = _looks_like_structured_trj_bytes(raw)
     structured_rows: list[dict[str, Any]] | None = None
     parse_error: Exception | None = None
     try:
@@ -316,16 +340,21 @@ def parse_trj_form_rows_from_bytes(
         parse_error = exc
         structured_rows = None
 
-    if structured_rows:
+    if looks_structured:
+        if parse_error is not None:
+            raise parse_error
+        return _row_dicts_to_form_rows(structured_rows or []), "structured_trj"
+
+    if structured_rows is not None:
         return _row_dicts_to_form_rows(structured_rows), "structured_trj"
 
     marker_rows = _parse_marker_row_dicts(raw, filename=filename)
     if marker_rows:
         return _row_dicts_to_form_rows(marker_rows), "marker_trj"
 
-    if parse_error is not None and _looks_like_structured_trj_bytes(raw):
+    if parse_error is not None:
         raise parse_error
-    return [], None
+    raise ValueError(CORRUPT_TRJ_REASON)
 
 
 @dataclass
@@ -375,8 +404,9 @@ def build_trj_upload_form(
     if not str(filename).lower().endswith(".trj"):
         form.validation_errors.append("Only .trj files are supported")
         return form
-    if not file_bytes:
-        form.validation_errors.append("Empty file")
+    inspect_reason = inspect_trj_file_bytes(file_bytes, filename=filename)
+    if inspect_reason:
+        form.validation_errors.append(inspect_reason)
         return form
 
     form.detected_format = "structured_trj" if _looks_like_structured_trj_bytes(file_bytes) else "marker_trj"
@@ -386,8 +416,8 @@ def build_trj_upload_form(
             filename=filename,
             include_raw_segment_b64=include_raw_segment_b64,
         )
-    except Exception as exc:
-        form.validation_errors.append(f"TRJ parse failed: {exc}")
+    except Exception:
+        form.validation_errors.append(CORRUPT_TRJ_REASON)
         return form
 
     if detected:

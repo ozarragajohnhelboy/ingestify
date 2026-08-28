@@ -21,6 +21,7 @@ from app.services.vehicle_type_lookup import VehicleTypeResolver
 from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
 from app.trj.ingestify import rust_bridge
 from app.trj.ingestify.runtime import IngestifyRuntime, build_trj_form_from_bytes_worker, get_ingestify_runtime
+from app.trj.ingestify.trj_parser import inspect_trj_file_bytes
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
 from app.trj.trj_jobs import (
     _normalize_prefix,
@@ -602,13 +603,18 @@ async def ingest_trj_files_async(
                 }
             )
         work_items: list[tuple[str, bytes | None, Any | None]] = []
+        pre_skipped_objects: list[str] = []
         for name, data in local_files:
             object_name = str(name or "").strip()
-            if not object_name or not data:
+            if not object_name:
+                continue
+            skip_reason = inspect_trj_file_bytes(data or b"", filename=object_name)
+            if skip_reason:
+                pre_skipped_objects.append(f"{object_name}: {skip_reason}")
                 continue
             work_items.append((object_name, data, None))
         if not work_items:
-            raise FileNotFoundError("No TRJ files were provided for local ingest.")
+            raise FileNotFoundError("No valid TRJ files were provided for local ingest.")
         final_source_prefix = _normalize_prefix(source_prefix) or "local"
         return await _ingest_trj_work_items_async(
             project_id=project_id,
@@ -622,6 +628,7 @@ async def ingest_trj_files_async(
             progress_callback=progress_callback,
             cancel_check=cancel_check,
             engine=engine,
+            pre_skipped_objects=pre_skipped_objects,
         )
 
     source_prefix_values = [
