@@ -2325,17 +2325,20 @@ function FlowCompareMapSidebar({
     </div>
   );
 
+  const iterateSidebar = legsMode && iterateMode;
+  const scrollCls = d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light";
+
   return (
     <aside
-      className={`flex h-full w-[min(300px,34vw)] shrink-0 flex-col border-r ${theme.divider} ${
+      className={`flex h-full min-h-0 w-[min(300px,34vw)] shrink-0 flex-col overflow-hidden border-r ${theme.divider} ${
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
       <div
-        className={`flex flex-col gap-3.5 px-3.5 py-3 ${
-          legsMode && iterateMode
-            ? "min-h-0 flex-1 overflow-hidden"
-            : "shrink-0"
+        className={`flex min-h-0 flex-1 flex-col gap-3.5 px-3.5 py-3 ${
+          iterateSidebar
+            ? "overflow-hidden"
+            : `overflow-y-auto overscroll-contain ${scrollCls}`
         }`}
       >
         {sidebarFilters ? (
@@ -2447,7 +2450,7 @@ function FlowCompareMapSidebar({
       </div>
 
       {!legsMode ? (
-        <div className={`flex min-h-0 max-h-[40%] flex-1 flex-col border-t px-3.5 py-2 ${theme.divider}`}>
+        <div className={`flex h-[min(40%,16rem)] min-h-[8rem] shrink-0 flex-col border-t px-3.5 py-2 ${theme.divider}`}>
           <SidebarContextPreview
             pins={pins}
             labels={labels}

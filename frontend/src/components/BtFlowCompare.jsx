@@ -5,6 +5,11 @@ import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
+  useVisualViewportBox,
+  visualViewportFillStyle,
+  visualViewportModalStyle,
+} from "../lib/visualViewportBox.js";
+import {
   activePeriodsForRange,
   collectFlowCompareTypes,
   detectFlowType,
@@ -579,6 +584,7 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
 /* ─── Modal ─────────────────────────────────────────────────────────── */
 export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d, variant = "modal" }) {
   const isPage = variant === "page";
+  const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const files = useMemo(() => result?.files || [], [result]);
 
   const availableTimes = useMemo(() => {
@@ -1574,7 +1580,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const shell = (
     <>
-      <div className={`relative flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
+      <div className={`relative flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-2xl"
           style={{
@@ -1722,7 +1728,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   if (isPage) {
     return (
-      <div className={`flex h-screen w-screen flex-col overflow-hidden ${theme.bg}`}>
+      <div
+        className={`flex min-h-0 flex-col overflow-hidden ${theme.bg}`}
+        style={visualViewportFillStyle(viewport)}
+      >
         {shell}
       </div>
     );
@@ -1730,11 +1739,16 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
+      className="z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      style={{
+        ...visualViewportFillStyle(viewport),
+        background: "rgba(0,0,0,0.6)",
+        backdropFilter: "blur(3px)",
+      }}
     >
       <div
-        className={`flex h-[92vh] w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
+        className={`flex w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
+        style={visualViewportModalStyle(viewport)}
         onClick={(e) => e.stopPropagation()}
       >
         {shell}

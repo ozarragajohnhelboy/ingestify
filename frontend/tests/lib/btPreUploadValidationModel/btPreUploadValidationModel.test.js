@@ -27,6 +27,8 @@ describe("buildBtPreUploadLocationReport", () => {
       tag: "FIX FILENAME",
       token: "S Bik",
       expected: "S Bike",
+      description:
+        "`26-780068 S Bik-001.csv` contains an unknown vehicle class, which may trigger extra missing-file warnings.",
     });
     expect(report.locations[0].issues[1]).toMatchObject({
       kind: "missing",
