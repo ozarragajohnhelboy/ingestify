@@ -17,6 +17,7 @@ import {
   filterRowsByAnalyticsFilters,
   filterRowsByDateFilter,
   formatAnalyticsAllDatesLabel,
+  visibleCountForSelectedAnalyticsDate,
   formatAnalyticsDateLabel,
   formatPercentileCardLabel,
   formatSpeedStat,
@@ -289,6 +290,17 @@ describe("analyticsDateFilter", () => {
       "2025-10-14",
       "2025-10-15",
     ]);
+
+    expect(visibleCountForSelectedAnalyticsDate(options, "all")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "2025-10-03")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "missing")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    const many = buildAnalyticsDateOptions(
+      Array.from({ length: 80 }, (_, i) => `2025-01-${String(i + 1).padStart(2, "0")}`),
+    );
+    expect(visibleCountForSelectedAnalyticsDate(many, many[69].dayKey)).toBe(70 + ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(null, "2025-10-01", { pageSize: 10 })).toBe(10);
+    expect(visibleCountForSelectedAnalyticsDate(options, "", { pageSize: 0 })).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "2025-10-03", { pageSize: Number.NaN })).toBe(ANALYTICS_DATE_PAGE_SIZE);
   });
 
   it("summarizes date spans and all-dates labels", () => {

@@ -35,7 +35,7 @@ import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js"
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
 import { BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
-import { trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
+import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
 function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
   if (!files?.length) return null;
@@ -47,7 +47,7 @@ function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
       }`}
     >
       <p className="font-semibold">
-        {files.length} invalid TRJ file{files.length === 1 ? "" : "s"} flagged
+        {files.length} invalid or corrupted TRJ file{files.length === 1 ? "" : "s"} flagged
         {allInvalid ? "." : " and will be excluded from processing."}
       </p>
       <p className={`mt-1 text-xs ${theme.textSub}`}>
@@ -373,6 +373,11 @@ export default function RawUploadWorkspace({
                     <>{u.trjLocalItems.length} file{u.trjLocalItems.length === 1 ? "" : "s"} selected</>
                   )}
                 </p>
+                {u.trjDetection.status === "checking" ? (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Checking files for empty or corrupted TRJ payloads…
+                  </p>
+                ) : null}
                 <ul className={`mt-3 max-h-40 space-y-1 overflow-y-auto text-xs font-mono ${u.theme.text}`}>
                   {u.trjLocalItems.map((item) => {
                     const invalid = (u.trjInvalidFiles || []).some(
@@ -385,7 +390,12 @@ export default function RawUploadWorkspace({
                         className={`break-all ${invalid ? (u.d ? "text-red-300" : "text-red-700") : ""}`}
                       >
                         {item.relativePath}
-                        {invalid ? " — invalid" : ""}
+                        {invalid ? ` — ${trjInvalidFileKindLabel(
+                          (u.trjInvalidFiles || []).find(
+                            (file) =>
+                              file.object_name === item.relativePath || file.file_name === item.relativePath,
+                          )?.reason,
+                        )}` : ""}
                       </li>
                     );
                   })}
@@ -1775,7 +1785,9 @@ export default function RawUploadWorkspace({
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "checking" && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Checking GCS before processing.</p>
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    {u.trjLocalMode ? "Checking TRJ files before processing." : "Checking GCS before processing."}
+                  </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "empty" && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>

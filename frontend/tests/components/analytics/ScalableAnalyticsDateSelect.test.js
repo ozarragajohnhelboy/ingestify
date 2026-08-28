@@ -18,4 +18,13 @@ describe("ScalableAnalyticsDateSelect scroll preservation", () => {
     expect(src).toContain("holdWindowScrollLock");
     expect(src).toContain("releaseWindowScrollLock");
   });
+
+  it("opens the list scrolled to the currently selected date", () => {
+    const src = readFileSync(componentPath, "utf8");
+    expect(src).toContain("visibleCountForSelectedAnalyticsDate");
+    expect(src).toContain("scrollContainerItemIntoView");
+    expect(src).toContain('aria-selected={value === "all"}');
+    expect(src).toContain("aria-selected={value === dayKey}");
+    expect(src).toContain('{ block: "center" }');
+  });
 });

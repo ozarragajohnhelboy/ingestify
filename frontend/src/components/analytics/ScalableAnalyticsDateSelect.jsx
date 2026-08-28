@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_DATE_PAGE_SIZE,
   ANALYTICS_DATE_SEARCH_THRESHOLD,
@@ -7,8 +7,13 @@ import {
   formatAnalyticsAllDatesLabel,
   formatAnalyticsDateLabel,
   summarizeAnalyticsDates,
+  visibleCountForSelectedAnalyticsDate,
 } from "../../lib/analyticsDateFilter.js";
-import { holdWindowScrollLock, releaseWindowScrollLock } from "../../lib/preserveWindowScroll.js";
+import {
+  holdWindowScrollLock,
+  releaseWindowScrollLock,
+  scrollContainerItemIntoView,
+} from "../../lib/preserveWindowScroll.js";
 
 /**
  * Date picker that stays responsive with large date lists (search + scroll to load more).
@@ -38,6 +43,11 @@ export default function ScalableAnalyticsDateSelect({
     () => filterAnalyticsDateOptions(dateOptions, query, { visibleCount }),
     [dateOptions, query, visibleCount],
   );
+  const visibleCountForValue = useCallback(
+    (nextValue = value) => visibleCountForSelectedAnalyticsDate(dateOptions, nextValue),
+    [dateOptions, value],
+  );
+
   const resetListView = useCallback(() => {
     setVisibleCount(ANALYTICS_DATE_PAGE_SIZE);
     setQuery("");
@@ -78,15 +88,23 @@ export default function ScalableAnalyticsDateSelect({
     return () => window.cancelAnimationFrame(id);
   }, [open, useSearchable]);
 
+  useLayoutEffect(() => {
+    if (!open || !useSearchable) return;
+    if (String(query || "").trim()) return;
+    const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
+    scrollContainerItemIntoView(listRef.current, selectedEl, { block: "center" });
+  }, [open, useSearchable, value, query]);
+
   useEffect(() => {
     setOpen(false);
     resetListView();
   }, [availableDates, resetListView]);
 
   useEffect(() => {
-    setVisibleCount(ANALYTICS_DATE_PAGE_SIZE);
-    if (listRef.current) listRef.current.scrollTop = 0;
-  }, [query]);
+    const searching = Boolean(String(query || "").trim());
+    setVisibleCount(searching ? ANALYTICS_DATE_PAGE_SIZE : visibleCountForValue());
+    if (searching && listRef.current) listRef.current.scrollTop = 0;
+  }, [query, visibleCountForValue]);
 
   useEffect(() => {
     if (!open || !useSearchable || !filteredResult.hasMore) return undefined;
@@ -189,6 +207,7 @@ export default function ScalableAnalyticsDateSelect({
           if (open) closeDropdown();
           else {
             holdWindowScrollLock();
+            setVisibleCount(visibleCountForValue());
             setOpen(true);
           }
         }}
@@ -229,10 +248,12 @@ export default function ScalableAnalyticsDateSelect({
           </div>
           <div
             ref={listRef}
-            className={`max-h-48 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
+            className={`relative max-h-48 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
           >
             <button
               type="button"
+              role="option"
+              aria-selected={value === "all"}
               onClick={() => pickDate("all")}
               className={`w-full text-left px-3 py-1.5 text-[11px] font-medium ${
                 value === "all"
@@ -246,6 +267,8 @@ export default function ScalableAnalyticsDateSelect({
               <button
                 key={dayKey}
                 type="button"
+                role="option"
+                aria-selected={value === dayKey}
                 onClick={() => pickDate(dayKey)}
                 className={`w-full text-left px-3 py-1.5 text-[11px] ${
                   value === dayKey

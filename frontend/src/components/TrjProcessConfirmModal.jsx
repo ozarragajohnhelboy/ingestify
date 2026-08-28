@@ -53,7 +53,7 @@ export default function TrjProcessConfirmModal({
         {skipped.length > 0 ? (
           <div className={`rounded-xl border px-4 py-3 ${theme.warning}`}>
             <p className={`text-sm font-semibold ${theme.text}`}>
-              {skipped.length} invalid TRJ file{skipped.length === 1 ? "" : "s"} will be skipped
+              {skipped.length} invalid or corrupted TRJ file{skipped.length === 1 ? "" : "s"} will be skipped
               {validCount > 0 ? `. ${validCount} valid file${validCount === 1 ? "" : "s"} will be processed.` : "."}
             </p>
             <p className={`mt-1 text-xs ${theme.textSub}`}>
