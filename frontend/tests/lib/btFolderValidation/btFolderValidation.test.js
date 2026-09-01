@@ -17,6 +17,7 @@ import {
   preUploadDataQualityResultFromCsvValidation,
   findMissingClassificationsAcrossLocations,
   findMisspelledClassificationsInUpload,
+  findMisspelledClassificationsInAllFlowFiles,
   buildLocationClassificationMatrix,
   normalizeClassificationTypeKey,
   mergeUploadAlerts,
@@ -1195,6 +1196,50 @@ describe("findMissingClassificationsAcrossLocations", () => {
       ...locFiles("002", ["S Bikesdfgs"], project),
     ];
     expect(findMisspelledClassificationsInUpload(scenario)).toEqual([]);
+  });
+});
+
+describe("findMisspelledClassificationsInAllFlowFiles", () => {
+  const flowFile = (loc, type, project = "26-450017") => ({
+    file_name: `${project} ${type}-${loc}.csv`,
+    object_name: `Flowed/csv/${project}/${loc}/${project} ${type}-${loc}.csv`,
+    movements: ["NL", "NT"],
+  });
+
+  it("detects misspelled vehicle classes from All Flow API file records", () => {
+    const files = [
+      flowFile("001", "Biks"),
+      flowFile("002", "Bikes"),
+      flowFile("003", "Bikes"),
+    ];
+    expect(findMisspelledClassificationsInAllFlowFiles(files)).toMatchObject([
+      {
+        loc: "001",
+        token: "Biks",
+        expected: "Bikes",
+        fileName: "26-450017 Biks-001.csv",
+      },
+    ]);
+  });
+
+  it("ignores peds-only files that All Flow excludes", () => {
+    const files = [
+      {
+        file_name: "26-450017 Peds-001.csv",
+        object_name: "Flowed/csv/26-450017/001/26-450017 Peds-001.csv",
+        movements: ["NEB", "NWB"],
+      },
+      flowFile("002", "Bikes"),
+    ];
+    expect(findMisspelledClassificationsInAllFlowFiles(files)).toEqual([]);
+  });
+
+  it("formats an All Flow warning alert", () => {
+    const rows = findMisspelledClassificationsInAllFlowFiles([flowFile("001", "Biks")]);
+    const alert = formatMisspelledClassificationAlert(rows, { context: "allFlow" });
+    expect(alert?.summary).toMatch(/unknown or misspelled vehicle class/i);
+    expect(alert?.categories?.[0]?.name).toBe("Unknown vehicle class");
+    expect(alert?.technical).toMatch(/Expected Bikes/);
   });
 });
 

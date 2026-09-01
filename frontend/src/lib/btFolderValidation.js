@@ -14,6 +14,7 @@ import {
 import { extractLocIndexForTree } from "./btFileTree.js";
 import { resolveBtClassificationToken } from "./btClassificationKeywords.js";
 import {
+  isFlowCompareFile,
   normalizeClassificationTypeKey,
   parseVehicleTypeTokenFromFileName,
   preferredClassificationDisplayName,
@@ -555,6 +556,19 @@ export function findMisspelledClassificationsInUpload(fileItems, options = {}) {
 }
 
 /**
+ * Misspelled vehicle-class tokens among project BT files loaded into All Flow.
+ * @param {object[]} btFiles API file records ({ file_name, object_name, movements? })
+ */
+export function findMisspelledClassificationsInAllFlowFiles(btFiles) {
+  const items = (btFiles || [])
+    .filter(isFlowCompareFile)
+    .map((file) => ({
+      relativePath: String(file.object_name || file.file_name || "").replace(/\\/g, "/"),
+    }));
+  return findMisspelledClassificationsInUpload(items);
+}
+
+/**
  * Find classification types that appear in the upload but are missing at one or more locations.
  * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
  * @returns {{ loc: string; type: string; exampleFileName: string }[]}
@@ -633,9 +647,11 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 
 /**
  * @param {{ loc: string; fileName: string; token: string; expected: string }[]} rows
+ * @param {{ context?: "upload" | "allFlow" }} [options]
  */
-export function formatMisspelledClassificationAlert(rows) {
+export function formatMisspelledClassificationAlert(rows, options = {}) {
   if (!rows?.length) return null;
+  const { context = "upload" } = options;
   const items = rows
     .slice(0, 10)
     .map((row) => formatLocFileItem(row.loc, row.fileName, `expected ${row.expected}`));
@@ -646,9 +662,13 @@ export function formatMisspelledClassificationAlert(rows) {
   const more = rows.length > 10 ? `\n(+${rows.length - 10} more)` : "";
   const locCount = new Set(rows.map((row) => row.loc)).size;
   const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
+  const categoryName = context === "allFlow" ? "Unknown vehicle class" : "Misspelled Classification";
+  const summary = context === "allFlow"
+    ? `${rows.length} unknown or misspelled vehicle class(es) at ${locLabel}. Correct filenames before using All Flow.`
+    : `${rows.length} misspelled classification keyword(s) at ${locLabel}. Fix filenames before relying on missing-file checks.`;
   return uploadAlertFromCategories({
-    summary: `${rows.length} misspelled classification keyword(s) at ${locLabel}. Fix filenames before relying on missing-file checks.`,
-    categories: [{ name: "Misspelled Classification", items }],
+    summary,
+    categories: [{ name: categoryName, items }],
     technical: `${lines.join("\n")}${more}`,
   });
 }
