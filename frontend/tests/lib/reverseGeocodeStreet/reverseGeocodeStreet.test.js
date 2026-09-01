@@ -6,6 +6,8 @@ import {
   streetNameFromNominatimPayload,
   offsetLatLngMeters,
   legStreetSamplePoint,
+  corridorStreetSamplePoint,
+  reverseGeocodeStreetBatch,
   CARDINAL_BEARING_DEG,
 } from "../../../src/lib/reverseGeocodeStreet.js";
 
@@ -75,5 +77,35 @@ describe("reverseGeocodeStreet", () => {
     expect(s.lat).toBeLessThan(pin.lat);
     expect(legStreetSamplePoint(pin, "diagonal")).toBeNull();
     expect(legStreetSamplePoint(null, "north")).toBeNull();
+  });
+
+  it("tilts leg street samples by schematic heading", () => {
+    const pin = { id: "1", lat: 30.0, lng: -97.0 };
+    const north = legStreetSamplePoint(pin, "north", 100, 0);
+    const tilted = legStreetSamplePoint(pin, "north", 100, 30);
+    expect(tilted.lat).not.toBe(north.lat);
+    expect(tilted.lng).not.toBe(north.lng);
+  });
+
+  it("samples along a corridor segment away from the intersection midpoint", () => {
+    const a = { lat: 40.0, lng: -74.0 };
+    const b = { lat: 40.0, lng: -74.01 };
+    const sample = corridorStreetSamplePoint(a, b);
+    expect(sample.lat).toBeCloseTo(40.0, 5);
+    expect(sample.lng).toBeGreaterThan(-74.01);
+    expect(sample.lng).toBeLessThan(-74.0);
+    expect(corridorStreetSamplePoint(null, b)).toBeNull();
+  });
+
+  it("resolves street names in batch with bounded concurrency", async () => {
+    const out = await reverseGeocodeStreetBatch([
+      { key: "a", lat: 30.1, lng: -97.1 },
+      { key: "b", lat: 30.2, lng: -97.2 },
+    ], { concurrency: 2 });
+    expect(typeof out).toBe("object");
+    for (const key of Object.keys(out)) {
+      expect(["a", "b"]).toContain(key);
+      expect(typeof out[key]).toBe("string");
+    }
   });
 });

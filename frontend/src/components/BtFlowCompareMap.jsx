@@ -3820,6 +3820,8 @@ export default function BtFlowCompareMap({
               onCloseHistoryChange={setCloseHistory}
               closeHistoryApiRef={closeHistoryApiRef}
               boundPulse={legsBoundPulse}
+              projectLocations={projectLocations}
+              mapsReady={isLoaded}
               theme={theme}
               d={d}
             />

@@ -577,6 +577,64 @@ export function firstStreetSegment(value) {
   return text;
 }
 
+/** Map loc_index → dim_loc row for street-name lookups in Grid View. */
+export function buildLocationStreetLookup(projectLocations) {
+  const map = new Map();
+  for (const loc of projectLocations || []) {
+    const code = normalizeLocIndex(loc?.loc_index);
+    if (code) map.set(code, loc);
+  }
+  return map;
+}
+
+function pinLocationCode(pin) {
+  return normalizeLocIndex(
+    pin?.locIndex ?? pin?.loc_index ?? pin?.label ?? pin?.locationKey,
+  );
+}
+
+/** Resolve a project location row for a plotted pin. */
+export function lookupLocationRow(pin, locByIndex) {
+  const code = pinLocationCode(pin);
+  if (!code || !locByIndex) return null;
+  return locByIndex.get(code) || null;
+}
+
+function bearingIsMostlyEastWest(bearing) {
+  const b = ((Number(bearing) % 360) + 360) % 360;
+  return (b >= 45 && b < 135) || (b >= 225 && b < 315);
+}
+
+/**
+ * Street along a pin approach from the locations list (NS street for N/S legs,
+ * EW street for E/W legs). Matches Map View intersection labels.
+ */
+export function streetNameForPinApproach(pin, side, locByIndex) {
+  const loc = lookupLocationRow(pin, locByIndex);
+  if (!loc) return "";
+  if (side === "north" || side === "south") {
+    return firstStreetSegment(loc.loc_street_ns || loc.street_ns);
+  }
+  return firstStreetSegment(loc.loc_street_ew || loc.street_ew);
+}
+
+/**
+ * Street name for a corridor dashed link between two pins, using NS/EW fields
+ * from the locations list and geographic bearing (same source as Map View).
+ */
+export function streetNameForCorridorPair(pinA, pinB, locByIndex) {
+  if (!pinA || !pinB) return "";
+  const ew = bearingIsMostlyEastWest(bearingDeg(pinA, pinB));
+  const pick = (pin) => {
+    const loc = lookupLocationRow(pin, locByIndex);
+    if (!loc) return "";
+    return ew
+      ? firstStreetSegment(loc.loc_street_ew || loc.street_ew)
+      : firstStreetSegment(loc.loc_street_ns || loc.street_ns);
+  };
+  return pick(pinA) || pick(pinB);
+}
+
 export function formatLocationAddress(loc) {
   const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
   const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
@@ -1402,14 +1460,24 @@ function isLocCornerChord(a, b, via, locA, locB, locVia) {
  * Edge A–B survives when B is A's nearest in that bearing and A is B's nearest
  * in the opposite cardinal.
  */
-function filterMutualNearestCardinal(edges) {
+function filterMutualNearestCardinal(edges, locOf = new Map()) {
   if (!edges.length) return edges;
-  /** @type {Map<string, { otherId: string, dist: number }>} */
+  /** @type {Map<string, { otherId: string, dist: number, consecutive: boolean }>} */
   const best = new Map();
   const consider = (fromId, cardinal, otherId, dist) => {
     const key = `${fromId}:${cardinal}`;
+    const fromLoc = locOf.get(fromId) ?? null;
+    const otherLoc = locOf.get(otherId) ?? null;
+    const consecutive = fromLoc != null && otherLoc != null && Math.abs(fromLoc - otherLoc) === 1;
     const cur = best.get(key);
-    if (!cur || dist < cur.dist) best.set(key, { otherId, dist });
+    if (!cur) {
+      best.set(key, { otherId, dist, consecutive });
+      return;
+    }
+    const better =
+      (consecutive && !cur.consecutive)
+      || (consecutive === cur.consecutive && dist < cur.dist);
+    if (better) best.set(key, { otherId, dist, consecutive });
   };
   for (const edge of edges) {
     const cardAB = bearingToCardinal(bearingDeg(edge.a, edge.b));
@@ -1456,7 +1524,129 @@ function corridorPairKey(idA, idB) {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
-export function findCorridorNeighborPairs(pins) {
+const CARDINAL_CENTER = { north: 0, east: 90, south: 180, west: 270 };
+
+function streetsEqual(a, b) {
+  const x = String(a || "").trim().toLowerCase();
+  const y = String(b || "").trim().toLowerCase();
+  return Boolean(x) && x === y;
+}
+
+function bearingNearCardinal(bearing, cardinal, toleranceDeg = 55) {
+  const b = ((Number(bearing) % 360) + 360) % 360;
+  const center = CARDINAL_CENTER[cardinal];
+  let delta = Math.abs(b - center);
+  if (delta > 180) delta = 360 - delta;
+  return delta <= toleranceDeg;
+}
+
+/** True when `other` lies on the geographic side indicated by `card` from `pin`. */
+function pinOnCardinalSide(pin, other, card) {
+  const midLat = (pin.lat + other.lat) / 2;
+  const metersPerDegLng = Math.cos((midLat * Math.PI) / 180) * 111320;
+  const dLat = (other.lat - pin.lat) * 111320;
+  const dLng = (other.lng - pin.lng) * metersPerDegLng;
+  if (card === "south") return dLat < -8;
+  if (card === "north") return dLat > 8;
+  if (card === "east") return dLng > 8;
+  if (card === "west") return dLng < -8;
+  return false;
+}
+
+/** Another plotted pin sits on the corridor axis between `pin` and `other`. */
+function hasPinOnCorridorBetween(pin, other, list, distBetween) {
+  const distPO = distBetween(pin, other);
+  if (distPO < 8) return false;
+  for (const via of list) {
+    if (via.id === pin.id || via.id === other.id) continue;
+    if (pinOnCorridorBetween(via, pin, other, distPO)) return true;
+  }
+  return false;
+}
+
+function streetFacingGeometryOk(pin, other, card, locOf) {
+  const locA = locOf.get(pin.id);
+  const locB = locOf.get(other.id);
+  const consecutive = locA != null && locB != null && Math.abs(locA - locB) === 1;
+  if (consecutive || corridorAxisAligned(pin, other)) return true;
+  // Jogged N–S streets only (e.g. 012 south ↔ 020 north on Park St).
+  if (card !== "north" && card !== "south") return false;
+  const ab = pairAxisMeters(pin, other);
+  if (ab.horizontal) return false;
+  return ab.crossM <= allowedCrossTrackM(ab.alongM) * 2.5;
+}
+
+/**
+ * Add corridor links when facing legs share the same street name from the
+ * locations list — even when geographic mutual-nearest or loc-hop filters drop them.
+ */
+function addStreetFacingCorridorPairs(edges, list, locByIndex, locOf, distBetween) {
+  if (!locByIndex?.size || !list.length) return edges;
+  const keys = new Set(edges.map((e) => e.key));
+  const extra = [];
+
+  for (const pin of list) {
+    for (const card of CARDINAL_ORDER) {
+      const pinStreet = streetNameForPinApproach(pin, card, locByIndex);
+      if (!pinStreet) continue;
+      const opp = CARDINAL_OPPOSITE[card];
+
+      let best = null;
+      let bestDist = Infinity;
+
+      for (const other of list) {
+        if (other.id === pin.id) continue;
+        const otherStreet = streetNameForPinApproach(other, opp, locByIndex);
+        if (!streetsEqual(pinStreet, otherStreet)) continue;
+        if (!pinOnCardinalSide(pin, other, card)) continue;
+        if (!bearingNearCardinal(bearingDeg(pin, other), card)) continue;
+        if (hasPinOnCorridorBetween(pin, other, list, distBetween)) continue;
+        if (!streetFacingGeometryOk(pin, other, card, locOf)) continue;
+
+        const locA = locOf.get(pin.id);
+        const locB = locOf.get(other.id);
+        const dist = distBetween(pin, other);
+        const cap = neighborDistanceCap(locA, locB);
+        if (dist > cap || dist < 8) continue;
+
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = other;
+        }
+      }
+
+      if (!best) continue;
+      const key = neighborPairKey(pin.id, best.id);
+      if (keys.has(key)) {
+        const existing = edges.find((e) => e.key === key)
+          || extra.find((e) => e.key === key);
+        if (existing && !existing.approachA) {
+          if (existing.a.id === pin.id) {
+            existing.approachA = card;
+            existing.approachB = opp;
+          } else if (existing.b.id === pin.id) {
+            existing.approachB = card;
+            existing.approachA = opp;
+          }
+        }
+        continue;
+      }
+      keys.add(key);
+      extra.push({
+        a: pin,
+        b: best,
+        dist: bestDist,
+        key,
+        approachA: card,
+        approachB: opp,
+      });
+    }
+  }
+
+  return extra.length ? [...edges, ...extra] : edges;
+}
+
+export function findCorridorNeighborPairs(pins, options = {}) {
   const list = (pins || []).filter(
     (p) => p && p.id != null && Number.isFinite(p.lat) && Number.isFinite(p.lng),
   );
@@ -1502,15 +1692,24 @@ export function findCorridorNeighborPairs(pins) {
     }
   }
 
+  const { locByIndex } = options;
+
   // Huge maps: keep proximity + alignment links, skip O(C·degree) via/loc filtering.
   if (list.length > CORRIDOR_FULL_VIA_MAX_PINS) {
-    return filterMutualNearestCardinal(candidates);
+    return addStreetFacingCorridorPairs(
+      filterMutualNearestCardinal(candidates, locOf),
+      list,
+      locByIndex,
+      locOf,
+      distBetween,
+    );
   }
 
   const drop = new Set();
   for (const edge of candidates) {
     const locA = locOf.get(edge.a.id);
     const locB = locOf.get(edge.b.id);
+    const consecutiveLoc = locA != null && locB != null && Math.abs(locA - locB) === 1;
     if (locA != null && locB != null && Math.abs(locA - locB) > 1) {
       const lo = Math.min(locA, locB);
       const hi = Math.max(locA, locB);
@@ -1540,11 +1739,21 @@ export function findCorridorNeighborPairs(pins) {
         dViaA > neighborDistanceCap(viaLoc, locA)
         || dViaB > neighborDistanceCap(viaLoc, locB)
       ) continue;
-      if (turningAngleDeg(via, edge.a, edge.b) > 145) drop.add(edge.key);
+      if (turningAngleDeg(via, edge.a, edge.b) > 145 && !consecutiveLoc) drop.add(edge.key);
     }
   }
 
-  return filterMutualNearestCardinal(candidates.filter((e) => !drop.has(e.key)));
+  const filtered = filterMutualNearestCardinal(
+    candidates.filter((e) => !drop.has(e.key)),
+    locOf,
+  );
+  return addStreetFacingCorridorPairs(
+    filtered,
+    list,
+    locByIndex,
+    locOf,
+    distBetween,
+  );
 }
 
 export function findCardinalNeighborPairs(pins) {
