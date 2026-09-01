@@ -1781,3 +1781,53 @@ export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
   }
   return [...groups.values()];
 }
+
+/** Comparison badges for an adjacent pin pair (corridor / broken line). */
+export function badgesForPinPair(badges, pinAId, pinBId) {
+  const a = String(pinAId || "");
+  const b = String(pinBId || "");
+  if (!a || !b) return [];
+  return (badges || []).filter(
+    (badge) => (badge.aPinId === a && badge.bPinId === b) || (badge.aPinId === b && badge.bPinId === a),
+  );
+}
+
+const COMPARE_BOUNDS_BY_LEG_SIDE = {
+  north: ["NB", "SB"],
+  south: ["NB", "SB"],
+  east: ["EB", "WB"],
+  west: ["EB", "WB"],
+};
+
+/**
+ * Badges for a pin leg that faces a corridor neighbor.
+ * When `partnerPinId` is set, limits to that pair; otherwise any partner on that side.
+ */
+export function badgesForPinLegSide(badges, pinId, side, partnerPinId = null) {
+  const pid = String(pinId || "");
+  if (!pid || !side) return [];
+  const allowed = new Set(COMPARE_BOUNDS_BY_LEG_SIDE[side] || []);
+  let list = (badges || []).filter((b) => b.aPinId === pid || b.bPinId === pid);
+  if (partnerPinId) list = badgesForPinPair(list, pid, partnerPinId);
+  return list.filter((b) => allowed.has(comparisonBadgeBoundLabel(b)));
+}
+
+/** Map pin id → { north|south|east|west: neighborPinId } from corridor edges. */
+export function buildCorridorNeighborsByPinSide(pins) {
+  const out = {};
+  const cardinalOf = (br) => {
+    const b = ((Number(br) % 360) + 360) % 360;
+    if (b >= 315 || b < 45) return "north";
+    if (b < 135) return "east";
+    if (b < 225) return "south";
+    return "west";
+  };
+  for (const { a, b } of findCorridorNeighborPairs(pins || [])) {
+    if (!a?.id || !b?.id) continue;
+    if (!out[a.id]) out[a.id] = {};
+    if (!out[b.id]) out[b.id] = {};
+    out[a.id][cardinalOf(bearingDeg(a, b))] = b.id;
+    out[b.id][cardinalOf(bearingDeg(b, a))] = a.id;
+  }
+  return out;
+}

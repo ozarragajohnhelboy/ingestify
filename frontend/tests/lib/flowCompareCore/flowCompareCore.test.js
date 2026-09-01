@@ -34,6 +34,9 @@ import {
   takeNextPinCode,
   comparisonBadgeBoundLabel,
   comparisonBadgesForPin,
+  badgesForPinPair,
+  badgesForPinLegSide,
+  buildCorridorNeighborsByPinSide,
   sortComparisonBadgesByBound,
   groupPinComparisonsByPartner,
   findCorridorNeighborPairs,
@@ -397,6 +400,29 @@ describe("flowCompareCore", () => {
     ];
     const groupsAfter = groupPinComparisonsByPartner(afterDrag, "001", (id) => id);
     expect(groupsAfter.map((g) => g.partnerId)).toEqual(["003"]);
+  });
+
+  it("filters comparison badges for corridor pairs and leg sides", () => {
+    const badges = [
+      { id: "1", aPinId: "a", bPinId: "b", aSlot: "ET", bSlot: "WT", cmp: { text: "1" } },
+      { id: "2", aPinId: "a", bPinId: "b", aSlot: "EL", bSlot: "WL", cmp: { text: "2" } },
+      { id: "3", aPinId: "a", bPinId: "c", aSlot: "ST", bSlot: "NT", cmp: { text: "3" } },
+    ];
+    expect(badgesForPinPair(badges, "a", "b")).toHaveLength(2);
+    expect(badgesForPinPair(badges, "b", "a")).toHaveLength(2);
+    expect(badgesForPinLegSide(badges, "a", "east", "b").map((b) => b.id)).toEqual(["1", "2"]);
+    expect(badgesForPinLegSide(badges, "a", "north", "c").map((b) => b.id)).toEqual(["3"]);
+    expect(badgesForPinLegSide(badges, "a", "west", "b")).toEqual([]);
+  });
+
+  it("builds corridor neighbor sides from geographic pairs", () => {
+    const pins = [
+      { id: "w", lat: 30.0, lng: -97.001, locIndex: "001" },
+      { id: "e", lat: 30.0, lng: -97.0, locIndex: "002" },
+    ];
+    const map = buildCorridorNeighborsByPinSide(pins);
+    expect(map.w?.east).toBe("e");
+    expect(map.e?.west).toBe("w");
   });
 
   it("finds location groups that share nearly the same coordinates", () => {

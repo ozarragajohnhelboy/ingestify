@@ -3816,6 +3816,7 @@ export default function BtFlowCompareMap({
               onCloseHistoryChange={setCloseHistory}
               closeHistoryApiRef={closeHistoryApiRef}
               boundPulse={legsBoundPulse}
+              comparisonBadges={badges}
               theme={theme}
               d={d}
             />
