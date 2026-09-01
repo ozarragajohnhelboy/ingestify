@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   clearStreetGeocodeCache,
   streetCacheKey,
@@ -98,14 +98,37 @@ describe("reverseGeocodeStreet", () => {
   });
 
   it("resolves street names in batch with bounded concurrency", async () => {
-    const out = await reverseGeocodeStreetBatch([
-      { key: "a", lat: 30.1, lng: -97.1 },
-      { key: "b", lat: 30.2, lng: -97.2 },
-    ], { concurrency: 2 });
-    expect(typeof out).toBe("object");
-    for (const key of Object.keys(out)) {
-      expect(["a", "b"]).toContain(key);
-      expect(typeof out[key]).toBe("string");
+    const prevWindow = globalThis.window;
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      google: {
+        maps: {
+          Geocoder: class {
+            geocode(_req, cb) {
+              cb(
+                [{
+                  address_components: [
+                    { long_name: "Batch Street", types: ["route"] },
+                  ],
+                }],
+                "OK",
+              );
+            }
+          },
+        },
+      },
+    });
+
+    try {
+      const out = await reverseGeocodeStreetBatch([
+        { key: "a", lat: 30.1, lng: -97.1 },
+        { key: "b", lat: 30.2, lng: -97.2 },
+      ], { concurrency: 2, googleOnly: true });
+      expect(out).toEqual({ a: "Batch Street", b: "Batch Street" });
+    } finally {
+      if (prevWindow === undefined) vi.unstubAllGlobals();
+      else globalThis.window = prevWindow;
     }
   });
 });
