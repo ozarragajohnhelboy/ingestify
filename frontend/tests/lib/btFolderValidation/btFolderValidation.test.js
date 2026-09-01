@@ -10,6 +10,9 @@ import {
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
+  formatMisspelledClassificationAlert,
+  buildLocationClassificationMatrix,
+  findMisspelledClassificationsInUpload,
   preUploadHasDataQualityIssues,
   preUploadDataQualityResultFromCsvValidation,
   findMissingClassificationsAcrossLocations,
@@ -871,6 +874,86 @@ describe("findMissingClassificationsAcrossLocations", () => {
     const gaps = findMissingClassificationsAcrossLocations(items);
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
+  });
+});
+
+describe("findMisspelledClassificationsInUpload", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+  });
+
+  it("returns misspelled classification tokens from plottable CSVs", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikesdfgs-001.csv",
+        ...csvFile("26-340108 Bikesdfgs-001.csv"),
+      },
+      {
+        relativePath: "26-340108/002/26-340108 Cars-002.csv",
+        ...csvFile("26-340108 Cars-002.csv"),
+      },
+    ];
+    const rows = findMisspelledClassificationsInUpload(items);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      loc: "001",
+      fileName: "26-340108 Bikesdfgs-001.csv",
+      token: "Bikesdfgs",
+      expected: "Bikes",
+    });
+    expect(rows[0].canonicalKey).toBeTruthy();
+  });
+
+  it("returns empty when all classification tokens are valid", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikes-001.csv",
+        ...csvFile("26-340108 Bikes-001.csv"),
+      },
+    ];
+    expect(findMisspelledClassificationsInUpload(items)).toEqual([]);
+  });
+});
+
+describe("formatMisspelledClassificationAlert", () => {
+  it("returns null for empty rows", () => {
+    expect(formatMisspelledClassificationAlert([])).toBeNull();
+    expect(formatMisspelledClassificationAlert(null)).toBeNull();
+  });
+
+  it("formats a user-facing warning for misspelled classifications", () => {
+    const alert = formatMisspelledClassificationAlert([
+      {
+        loc: "001",
+        fileName: "26-340108 Bikesdfgs-001.csv",
+        token: "Bikesdfgs",
+        expected: "Bikes",
+      },
+    ]);
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/misspelled classification/i);
+    expect(alert?.technical).toMatch(/Bikesdfgs/);
+    expect(alert?.technical).toMatch(/Expected Bikes/);
+  });
+});
+
+describe("buildLocationClassificationMatrix", () => {
+  it("builds a location to classification map from plottable CSVs", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikes-001.csv",
+        file: new File(["TIME\n08:00,1"], "26-340108 Bikes-001.csv", { type: "text/csv" }),
+      },
+      {
+        relativePath: "26-340108/002/26-340108 Cars-002.csv",
+        file: new File(["TIME\n08:00,1"], "26-340108 Cars-002.csv", { type: "text/csv" }),
+      },
+    ];
+    const matrix = buildLocationClassificationMatrix(items);
+    expect(matrix.get("001")?.size).toBe(1);
+    expect(matrix.get("002")?.size).toBe(1);
+    const bikeEntry = [...matrix.get("001").values()][0];
+    expect(bikeEntry.fileName).toBe("26-340108 Bikes-001.csv");
   });
 });
 
