@@ -1425,14 +1425,32 @@ export function corridorAxisAligned(a, b, maxCrossTrackM = ALIGN_CROSS_TRACK_M) 
 }
 
 /** Via sits on the A–B corridor (same axis as A–B, between the endpoints). */
-function pinOnCorridorBetween(via, a, b, distAB) {
+function pinOnCorridorBetween(via, a, b, distAB, maxCrossTrackM = ALIGN_CROSS_TRACK_M) {
   if (!via || distAB < 8) return false;
-  if (!corridorAxisAligned(a, b)) return false;
-  if (!corridorAxisAligned(via, a) || !corridorAxisAligned(via, b)) return false;
+  if (!corridorAxisAligned(a, b, maxCrossTrackM)) return false;
+  if (!corridorAxisAligned(via, a, maxCrossTrackM) || !corridorAxisAligned(via, b, maxCrossTrackM)) {
+    return false;
+  }
   const ab = pairAxisMeters(a, b);
   const va = pairAxisMeters(via, a);
   const vb = pairAxisMeters(via, b);
   if (va.horizontal !== ab.horizontal || vb.horizontal !== ab.horizontal) return false;
+  const dA = haversineMeters(via, a);
+  const dB = haversineMeters(via, b);
+  if (dA < 8 || dB < 8) return false;
+  if (dA >= distAB || dB >= distAB) return false;
+  return true;
+}
+
+/** Tight corridor check for street-facing hops — no jog allowance on cross-track. */
+function pinOnStrictCorridorBetween(via, a, b, distAB) {
+  if (!via || distAB < 8) return false;
+  const ab = pairAxisMeters(a, b);
+  if (ab.crossM > ALIGN_CROSS_TRACK_M) return false;
+  const va = pairAxisMeters(via, a);
+  const vb = pairAxisMeters(via, b);
+  if (va.horizontal !== ab.horizontal || vb.horizontal !== ab.horizontal) return false;
+  if (va.crossM > ALIGN_CROSS_TRACK_M || vb.crossM > ALIGN_CROSS_TRACK_M) return false;
   const dA = haversineMeters(via, a);
   const dB = haversineMeters(via, b);
   if (dA < 8 || dB < 8) return false;
@@ -1559,7 +1577,7 @@ function hasPinOnCorridorBetween(pin, other, list, distBetween) {
   if (distPO < 8) return false;
   for (const via of list) {
     if (via.id === pin.id || via.id === other.id) continue;
-    if (pinOnCorridorBetween(via, pin, other, distPO)) return true;
+    if (pinOnStrictCorridorBetween(via, pin, other, distPO)) return true;
   }
   return false;
 }

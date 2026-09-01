@@ -635,9 +635,10 @@ describe("flowCompareCore", () => {
       { loc_index: "012", loc_street_ns: "Park St", loc_street_ew: "Greene St" },
     ]);
     const p5 = { id: "p5", locIndex: "005", lat: 34.01, lng: -81.03 };
-    const p8 = { id: "p8", locIndex: "008", lat: 34.005, lng: -81.033 };
+    const p8 = { id: "p8", locIndex: "008", lat: 34.005, lng: -81.038 };
     const p7 = { id: "p7", locIndex: "007", lat: 34.005, lng: -81.027 };
     const p12 = { id: "p12", locIndex: "012", lat: 34.0, lng: -81.03 };
+    expect(corridorAxisAligned(p8, p12)).toBe(false);
     const pairs = findCorridorNeighborPairs([p5, p8, p7, p12], { locByIndex });
     const edge = pairs.find((e) => e.key === "p12|p5");
     expect(edge).toBeTruthy();
@@ -654,8 +655,9 @@ describe("flowCompareCore", () => {
       { loc_index: "012", loc_street_ns: "Croom St", loc_street_ew: "Guthrie St" },
     ]);
     const loc005 = { id: "p5", locIndex: "005", lat: 40.002, lng: -74.003 };
-    const loc008 = { id: "p8", locIndex: "008", lat: 40.000, lng: -74.006 };
+    const loc008 = { id: "p8", locIndex: "008", lat: 39.997, lng: -74.006 };
     const loc012 = { id: "p12", locIndex: "012", lat: 40.000, lng: -74.003 };
+    expect(corridorAxisAligned(loc008, loc012)).toBe(false);
     const pairs = findCorridorNeighborPairs([loc005, loc008, loc012], { locByIndex });
     const edge = pairs.find((e) => e.key === "p12|p5");
     expect(edge).toBeTruthy();
@@ -670,7 +672,7 @@ describe("flowCompareCore", () => {
       { loc_index: "020", loc_street_ns: "Park St", loc_street_ew: "US 76/Blossom St" },
     ]);
     const loc012 = { id: "p12", locIndex: "012", lat: 34.010, lng: -81.030 };
-    const loc020 = { id: "p20", locIndex: "020", lat: 34.000, lng: -81.028 };
+    const loc020 = { id: "p20", locIndex: "020", lat: 34.000, lng: -81.026 };
     expect(corridorAxisAligned(loc012, loc020)).toBe(false);
     const pairs = findCorridorNeighborPairs([loc012, loc020], { locByIndex });
     expect(pairs.map((e) => e.key)).toEqual(["p12|p20"]);
