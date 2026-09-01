@@ -102,6 +102,24 @@ export function filterAnalyticsDateOptions(
   };
 }
 
+/**
+ * How many date rows to load so the current selection is in the list
+ * (plus one extra page of later dates for nearby context).
+ */
+export function visibleCountForSelectedAnalyticsDate(
+  options,
+  value,
+  { pageSize = ANALYTICS_DATE_PAGE_SIZE } = {},
+) {
+  const size = Math.max(1, Number(pageSize) || ANALYTICS_DATE_PAGE_SIZE);
+  if (!value || value === "all") return size;
+  const index = (options || []).findIndex((opt) => opt.dayKey === value);
+  if (index < 0) return size;
+  const needed = index + 1;
+  if (needed <= size) return size;
+  return needed + size;
+}
+
 /** Summary for date-filter UI copy (total count + span). */
 export function summarizeAnalyticsDates(availableDates) {
   const dates = availableDates || [];
@@ -117,6 +135,9 @@ export function summarizeAnalyticsDates(availableDates) {
   return { total, first, last, rangeLabel };
 }
 
+/** Toolbar button label for the shared analytics filter popover (BT / TRJ / MetroCount). */
+export const ANALYTICS_FILTERS_BUTTON_LABEL = "Date Filters";
+
 /** Label for the global "all dates" filter value. */
 export function formatAnalyticsAllDatesLabel(totalDates) {
   const total = Number(totalDates) || 0;
@@ -130,6 +151,11 @@ export function formatAnalyticsDateLabel(dayKey) {
   const [y, m, d] = dayKey.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d, 12));
   return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+}
+
+/** True when a TRJ row carries a speed reading (null/empty = no data; 0 and negatives count). */
+export function hasTrjSpeedValue(speedValue) {
+  return speedValue != null && speedValue !== "";
 }
 
 /**
@@ -192,12 +218,13 @@ export function computeSpeedPercentilesFromRows(rows) {
   };
 }
 
-/** Format speed stats for display (max 2 decimal places). */
+/** Format speed stats for display (max 2 decimal places). Null/NaN → em dash; 0 and negatives shown as stored. */
 export function formatSpeedStat(value) {
-  if (value == null || !Number.isFinite(Number(value))) return "—";
+  if (value == null || value === "") return "—";
   const n = Number(value);
-  if (n < 0 || Object.is(n, -0)) return "—";
-  return n.toLocaleString("en-US", {
+  if (!Number.isFinite(n)) return "—";
+  const display = Object.is(n, -0) ? 0 : n;
+  return display.toLocaleString("en-US", {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });

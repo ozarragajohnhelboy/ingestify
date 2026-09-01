@@ -5,6 +5,7 @@ import {
   availableWeekdaysFromDateKeys,
   ANALYTICS_DATE_PAGE_SIZE,
   ANALYTICS_DATE_SEARCH_THRESHOLD,
+  ANALYTICS_FILTERS_BUTTON_LABEL,
   btIntervalDateKey,
   buildAnalyticsDateOptions,
   clampBtDateScopedRange,
@@ -16,9 +17,11 @@ import {
   filterRowsByAnalyticsFilters,
   filterRowsByDateFilter,
   formatAnalyticsAllDatesLabel,
+  visibleCountForSelectedAnalyticsDate,
   formatAnalyticsDateLabel,
   formatPercentileCardLabel,
   formatSpeedStat,
+  hasTrjSpeedValue,
   hasNoWeekdaysSelected,
   intervalDateKey,
   isAllWeekdays,
@@ -126,8 +129,29 @@ describe("analyticsDateFilter", () => {
     expect(computeSpeedPercentilesFromRows([]).valueAt(50)).toBeNull();
     expect(formatSpeedStat(27.125)).toBe("27.13");
     expect(formatSpeedStat(null)).toBe("—");
-    expect(formatSpeedStat(-0)).toBe("—");
-    expect(formatSpeedStat(-3)).toBe("—");
+    expect(formatSpeedStat(-0)).toBe("0");
+    expect(formatSpeedStat(0)).toBe("0");
+    expect(formatSpeedStat(-3)).toBe("-3");
+    expect(formatSpeedStat(-1)).toBe("-1");
+  });
+
+  it("treats only null/empty speed as missing (0 and negatives are valid)", () => {
+    expect(hasTrjSpeedValue(null)).toBe(false);
+    expect(hasTrjSpeedValue(undefined)).toBe(false);
+    expect(hasTrjSpeedValue("")).toBe(false);
+    expect(hasTrjSpeedValue(0)).toBe(true);
+    expect(hasTrjSpeedValue(-1)).toBe(true);
+    expect(hasTrjSpeedValue(-0)).toBe(true);
+    expect(hasTrjSpeedValue(42)).toBe(true);
+    expect(hasTrjSpeedValue("0")).toBe(true);
+
+    const stats = computeSpeedPercentilesFromRows([
+      { speed_value: 0, count_value: 5 },
+      { speed_value: -1, count_value: 5 },
+    ]);
+    expect(stats.sampleSize).toBe(10);
+    expect(stats.avg).toBe(-0.5);
+    expect(stats.p50).toBe(-1);
   });
 
   it("exposes preset percentile dropdown helpers", () => {
@@ -266,6 +290,17 @@ describe("analyticsDateFilter", () => {
       "2025-10-14",
       "2025-10-15",
     ]);
+
+    expect(visibleCountForSelectedAnalyticsDate(options, "all")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "2025-10-03")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "missing")).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    const many = buildAnalyticsDateOptions(
+      Array.from({ length: 80 }, (_, i) => `2025-01-${String(i + 1).padStart(2, "0")}`),
+    );
+    expect(visibleCountForSelectedAnalyticsDate(many, many[69].dayKey)).toBe(70 + ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(null, "2025-10-01", { pageSize: 10 })).toBe(10);
+    expect(visibleCountForSelectedAnalyticsDate(options, "", { pageSize: 0 })).toBe(ANALYTICS_DATE_PAGE_SIZE);
+    expect(visibleCountForSelectedAnalyticsDate(options, "2025-10-03", { pageSize: Number.NaN })).toBe(ANALYTICS_DATE_PAGE_SIZE);
   });
 
   it("summarizes date spans and all-dates labels", () => {
@@ -283,6 +318,7 @@ describe("analyticsDateFilter", () => {
     expect(summary.rangeLabel).toContain("Oct 15");
     expect(formatAnalyticsAllDatesLabel(1)).toBe("All dates");
     expect(formatAnalyticsAllDatesLabel(12)).toBe("All dates (12)");
+    expect(ANALYTICS_FILTERS_BUTTON_LABEL).toBe("Date Filters");
     expect(summarizeAnalyticsDates(["2025-10-01"]).rangeLabel).toBe(
       formatAnalyticsDateLabel("2025-10-01"),
     );

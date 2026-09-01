@@ -32,6 +32,7 @@ import {
   availableDatesFromRows,
   ALL_WEEKDAYS,
   computeSpeedPercentilesFromRows,
+  hasTrjSpeedValue,
   DEFAULT_SPEED_PERCENTILE_RANK,
   formatPercentileCardLabel,
   formatSpeedStat,
@@ -41,9 +42,11 @@ import {
   weekdayFromIso,
 } from "../lib/analyticsDateFilter.js";
 import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
+import { usePreserveScrollAction } from "../lib/preserveWindowScroll.js";
 import {
   buildDailyPeakLegendPeaks,
   computeDailyPeakBlockCols,
+  DAILY_PEAK_NO_DATA_NOTE,
   dailyPeakBlocksForMode,
   dailyPeakLegendItems,
   dailyPeakWinsForSlot,
@@ -51,6 +54,7 @@ import {
   peakWindowSlots,
 } from "../lib/dailyPeakBlocks.js";
 import { buildMissingFileSpans, buildMissingFileGapLineValues } from "../lib/analyticsGapSpans.js";
+import { countTrjMissingFileWindows, trjMissingFileIsoKeys } from "../lib/trjMissingFiles.js";
 import {
   filterAnalyticsRows,
   isTrjLargeUpload,
@@ -1315,6 +1319,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Bikes are non-FHWA and excluded from every chart by default; toggling this
   // on includes them in volume, class, speed, distribution and peak hours.
   const [includeBikes, setIncludeBikes] = useState(false);
+  const preserveScroll = usePreserveScrollAction();
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
   const [dateFilter, setDateFilter] = useState("all");
@@ -1672,8 +1677,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
   }, [dateFilter]);
 
+  const hasSpeedData = useMemo(
+    () => rows.some((r) => hasTrjSpeedValue(r.speed_value)),
+    [rows],
+  );
+
   const speedPercentiles = useMemo(
-    () => computeSpeedPercentilesFromRows(rows.filter((r) => Number.isFinite(Number(r.speed_value)))),
+    () => computeSpeedPercentilesFromRows(rows.filter((r) => hasTrjSpeedValue(r.speed_value))),
     [rows],
   );
 
@@ -1746,14 +1756,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
   // Sourced from the DB validation, NOT from absent rows — a present file with
   // an empty interval is a real zero, not a gap.
-  const missingFileKeys = useMemo(() => {
-    const keys = new Set();
-    for (const item of activeValidationResult?.run_issues?.missing_intervals || []) {
-      const iso = validationIntervalIso(item?.interval);
-      if (iso) keys.add(iso);
-    }
-    return keys;
-  }, [activeValidationResult]);
+  const missingFileKeys = useMemo(
+    () => trjMissingFileIsoKeys(activeValidationResult?.run_issues?.missing_intervals),
+    [activeValidationResult],
+  );
 
   // ── Issues mapped to their 15-minute interval ──────────────────────
   // Each validation issue that carries an `interval` is bucketed by its ISO
@@ -2342,8 +2348,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const minutes = intervalMinutes;
     const byBucket = new Map(); // bucket ts -> counts[] per bin
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value) || !r.interval_start) continue;
       const speed = Number(r.speed_value);
-      if (!r.interval_start || !Number.isFinite(speed)) continue;
+      if (!Number.isFinite(speed)) continue;
       const bin = speedDistBinIndex(speed);
       if (bin < 0) continue;
       const bucket = bucketTsToInterval(r.interval_start, minutes);
@@ -2402,6 +2409,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       return point;
     });
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value)) continue;
       const speed = Number(r.speed_value);
       if (!Number.isFinite(speed)) continue;
       const idx = speedDistBinIndex(speed);
@@ -2420,6 +2428,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const speedDistData = useMemo(() => {
     const points = SPEED_DIST_BINS.map((b) => ({ label: b.label, All: 0 }));
     for (const r of rows) {
+      if (!hasTrjSpeedValue(r.speed_value)) continue;
       const speed = Number(r.speed_value);
       if (!Number.isFinite(speed)) continue;
       const idx = speedDistBinIndex(speed);
@@ -2694,7 +2703,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 })
               ),
             })
-            : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: blockDef.note, peakStart: null, peakStartMinutes: null };
+            : { cols: Object.fromEntries(cols.map((c) => [c, null])), note: DAILY_PEAK_NO_DATA_NOTE, peakStart: null, peakStartMinutes: null };
           return {
             key: blockDef.key,
             label: blockDef.label,
@@ -2859,14 +2868,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         return { ...day, coverage: tracked ? Math.round((day.present / tracked) * 100) : 0 };
       });
     const tracked = present + empty + missing;
+    const missingSlotTs = new Set(
+      rowsOut.flatMap((day) => day.slots.filter((slot) => slot?.status === "missing").map((slot) => slot.ts)),
+    );
     return {
       rows: rowsOut,
       present,
       empty,
       missing,
+      missingFiles: countTrjMissingFileWindows(
+        activeValidationResult?.run_issues?.missing_intervals,
+        missingSlotTs,
+      ),
       coverage: tracked ? Math.round((present / tracked) * 100) : 0,
     };
-  }, [qualityAnalyticsActive, rows, missingFileKeys]);
+  }, [qualityAnalyticsActive, rows, missingFileKeys, activeValidationResult]);
 
   // ── Data Quality Analysis ──────────────────────────────────────────
   const dataQuality = useMemo(() => {
@@ -3245,7 +3261,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return () => window.clearTimeout(timer);
   }, [volumeChart.data, timeInterval, chartTab, overviewTab]);
 
-  const volumeMissingCount = volumeChart.data.filter((point) => point.missingFile).length;
+  const volumeMissingCount = volumeChartRenderSpans.length;
   // Series currently visible on the chart: "All" (aggregate count) plus each
   // toggled-on direction. The amber overlays are scoped to these (so a
   // direction's flat-zero line only draws once that direction is toggled on).
@@ -3787,7 +3803,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             </span>
             <select
               value={activeFile?.id ?? ""}
-              onChange={(e) => { setFileId(e.target.value); setZoneFilter("all"); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
+              onChange={(e) => {
+                preserveScroll(() => {
+                  setFileId(e.target.value);
+                  setZoneFilter("all");
+                  setMovement("all");
+                  setLane("all");
+                  setClassType("all");
+                  setDirection("all");
+                });
+              }}
               className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               {analyticsRows.map((f) => (
@@ -3805,7 +3830,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <button
                 key={zone}
                 type="button"
-                onClick={() => setZoneFilter(zone)}
+                onClick={() => preserveScroll(() => setZoneFilter(zone))}
                 className={`${chipBase} ${zoneFilter === zone ? chipOn : chipOff}`}
               >
                 {zone === "all" ? "All" : `Zone ${zone}`}
@@ -3819,7 +3844,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Dir</span>
             {["all", ...movements].map((m) => (
-              <button key={m} onClick={() => setMovement(m)} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>
+              <button key={m} onClick={() => preserveScroll(() => setMovement(m))} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>
                 {m === "all" ? "All" : m}
               </button>
             ))}
@@ -3831,7 +3856,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Lane</span>
             {["all", ...lanes.map(String)].map((l) => (
-              <button key={l} onClick={() => setLane(l)} className={`${chipBase} ${lane === l ? chipOn : chipOff}`}>
+              <button key={l} onClick={() => preserveScroll(() => setLane(l))} className={`${chipBase} ${lane === l ? chipOn : chipOff}`}>
                 {l === "all" ? "All" : `L${l}`}
               </button>
             ))}
@@ -3844,7 +3869,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Class</span>
             <select
               value={classType}
-              onChange={(e) => setClassType(e.target.value)}
+              onChange={(e) => preserveScroll(() => setClassType(e.target.value))}
               className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               <option value="all">All Classes</option>
@@ -3861,7 +3886,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Traffic Dir</span>
             {["all", ...directions.map(String)].map((dir) => (
-              <button key={dir} onClick={() => setDirection(dir)} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
+              <button key={dir} onClick={() => preserveScroll(() => setDirection(dir))} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
                 {dir === "all" ? "Both" : `Dir ${dir}`}
               </button>
             ))}
@@ -3878,7 +3903,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             <input
               type="checkbox"
               checked={includeBikes}
-              onChange={() => setIncludeBikes((v) => !v)}
+              onChange={() => preserveScroll(() => setIncludeBikes((v) => !v))}
               className="accent-blue-500"
             />
             Include bikes
@@ -4224,7 +4249,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {[
                   { id: "volume", label: "Volume" },
                   { id: "class", label: "Class", disabled: classTypeKeys.length === 0 },
-                  { id: "speed", label: "Speed", disabled: speedDistHeatmap.rows.length === 0 },
+                  { id: "speed", label: "Speed", disabled: !hasSpeedData },
                 ].map((tab) => {
                   const active = overviewTab === tab.id;
                   const disabled = Boolean(tab.disabled);
@@ -4660,18 +4685,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               )}
 
-              {overviewTab === "speed" && speedDistHeatmap.rows.length > 0 && (
+              {overviewTab === "speed" && hasSpeedData && (
                 <>
-                <SpeedDistHeatmaps
-                  d={d}
-                  card={card}
-                  secTitle={secTitle}
-                  heatGradient={heatGradient}
-                  missingCellBg={missingCellBg}
-                  accentColor={accentColor}
-                  speedDist={speedDistHeatmap}
-                  layout="horizontal"
-                />
+                {speedDistHeatmap.rows.length > 0 ? (
+                  <SpeedDistHeatmaps
+                    d={d}
+                    card={card}
+                    secTitle={secTitle}
+                    heatGradient={heatGradient}
+                    missingCellBg={missingCellBg}
+                    accentColor={accentColor}
+                    speedDist={speedDistHeatmap}
+                    layout="horizontal"
+                  />
+                ) : null}
 
                 {/* Speed Distribution — volume by speed, one line per FHWA class */}
                 <div className={`${card} p-3 sm:p-4`}>
@@ -4839,7 +4866,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               )}
 
               {/* Speed Distribution (volume by speed bin) */}
-              {speedVolumeData.length > 0 && (
+              {hasSpeedData && (
                       <div className={`${card} p-4`}>
                   <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
@@ -5401,7 +5428,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                           <span className={`font-bold uppercase tracking-wide ${d ? "text-slate-300" : "text-slate-600"}`}>
                                             {blk.label}
                                           </span>
-                                          <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.note}</span>
+                                          <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}</span>
                                         </span>
                                       </td>
                                     </tr>
@@ -5648,7 +5675,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.missing.toLocaleString()} missing file</span>
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>
+                        {(coverageWithIssues.missingFiles > 0
+                          ? coverageWithIssues.missingFiles
+                          : coverageWithIssues.missing
+                        ).toLocaleString()} missing file
+                      </span>
                     </span>
                     {coverageWithIssues.issueCounts.anomaly > 0 && (
                       <span className="inline-flex items-center gap-1.5">

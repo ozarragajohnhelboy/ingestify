@@ -20,6 +20,12 @@ import {
 } from "../lib/uploadClassification.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
+import {
+  partitionLocalTrjItems,
+  trjSkipObjectNames,
+  trjSkippedObjectLabels,
+  trjValidFilesReady,
+} from "../lib/trjInvalidFiles.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
 
@@ -190,13 +196,18 @@ export function useTrjUpload({
   const locationIdValid = isTrjIdInput(locationId);
   const locationIdsValid = locationIds.every((value) => isTrjIdInput(value));
   const destinationReady = projectIdValid && locationIdsValid;
+  const [localTrjPartition, setLocalTrjPartition] = useState({ validItems: [], invalidFiles: [] });
+  const localTrjItemsRef = useRef(trjLocalItems);
+  localTrjItemsRef.current = trjLocalItems;
+  const trjInvalidFiles = trjLocalMode ? localTrjPartition.invalidFiles : (trjDetection.invalidFiles || []);
   const trjSourceReady = trjLocalMode ? trjLocalItems.length > 0 : trjSourcePrefixes.length > 0;
   const trjSourcePrefix = trjLocalMode ? folderLabel : (trjSourcePrefixes[0] || "");
   const trjFilesReady = trjLocalMode
-    ? trjLocalItems.length > 0
-    : trjDetection.status === "ready" &&
-      trjDetection.count > 0 &&
-      trjDetection.invalidFiles.length === 0;
+    ? trjDetection.status !== "checking" && localTrjPartition.validItems.length > 0
+    : trjValidFilesReady({
+        validCount: trjDetection.count,
+        detectionStatus: trjDetection.status,
+      });
 
   const trjBrowseCrumbs = useMemo(() => {
     const parts = trjBrowsePrefix.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -361,9 +372,10 @@ export function useTrjUpload({
     setTrjLocalMode(true);
     setTrjLocalItems(items);
     setFolderLabel(rootName);
+    setLocalTrjPartition({ validItems: [], invalidFiles: [] });
     setTrjDetection({
-      status: "ready",
-      count: items.length,
+      status: "checking",
+      count: 0,
       totalCount: items.length,
       folderCounts: [],
       invalidFiles: [],
@@ -371,6 +383,48 @@ export function useTrjUpload({
       sourcePrefix: rootName,
     });
   };
+
+  useEffect(() => {
+    if (!trjLocalMode) {
+      setLocalTrjPartition({ validItems: [], invalidFiles: [] });
+      return undefined;
+    }
+    const items = trjLocalItems;
+    let cancelled = false;
+    setTrjDetection((previous) => ({
+      ...previous,
+      status: "checking",
+      totalCount: items.length,
+    }));
+    partitionLocalTrjItems(items).then((result) => {
+      if (cancelled || localTrjItemsRef.current !== items) return;
+      setLocalTrjPartition(result);
+      setTrjDetection({
+        status: result.validItems.length > 0 ? "ready" : result.invalidFiles.length > 0 ? "invalid" : "empty",
+        count: result.validItems.length,
+        totalCount: items.length,
+        folderCounts: [],
+        invalidFiles: result.invalidFiles,
+        message: "",
+        sourcePrefix: folderLabel,
+      });
+    }).catch(() => {
+      if (cancelled || localTrjItemsRef.current !== items) return;
+      setLocalTrjPartition({ validItems: [], invalidFiles: [] });
+      setTrjDetection({
+        status: "error",
+        count: 0,
+        totalCount: items.length,
+        folderCounts: [],
+        invalidFiles: [],
+        message: "Could not check local TRJ files.",
+        sourcePrefix: folderLabel,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [trjLocalMode, trjLocalItems, folderLabel]);
 
   const setTrjZoneLocationId = (zoneIndex, value) => {
     if (zoneIndex === 0) {
@@ -1122,6 +1176,7 @@ export function useTrjUpload({
       location_ids: [...locationIds],
       source_prefix: trjSourcePrefixes[0],
       source_prefixes: trjSourcePrefixes,
+      skip_object_names: trjSkipObjectNames(trjInvalidFiles),
       engine: TRJ_INGEST_ENGINE,
     };
     if (!destinationReady || !trjSourceReady || !trjFilesReady || (!forceRetry && (loading || trjRetryContext))) return;
@@ -1158,7 +1213,7 @@ export function useTrjUpload({
       if (trjLocalMode) {
         setTrjStatusLabel("Processing local TRJ files...");
         const data = await ingestTrjFromLocal(
-          trjLocalItems,
+          localTrjPartition.validItems,
           {
             project_id: projectId.trim(),
             location_id: locationId.trim(),
@@ -1171,7 +1226,15 @@ export function useTrjUpload({
           (progress) => handleTrjProgressStatus(progress),
         );
         if (waitGeneration !== trjWaitGenerationRef.current) return;
-        await handleTrjIngestSuccess(data);
+        await handleTrjIngestSuccess({
+          ...data,
+          skipped_objects: [
+            ...trjSkippedObjectLabels(localTrjPartition.invalidFiles),
+            ...(data.skipped_objects || []),
+          ],
+          skipped_file_count:
+            (data.skipped_file_count || 0) + localTrjPartition.invalidFiles.length,
+        });
         return;
       }
 
@@ -1328,6 +1391,7 @@ export function useTrjUpload({
     uploadWaitingForReconnect,
     onRetryAfterNetworkTimeout,
     trjDetection,
+    trjInvalidFiles,
     trjFilesReady,
     trjSourceReady,
     trjBrowse,

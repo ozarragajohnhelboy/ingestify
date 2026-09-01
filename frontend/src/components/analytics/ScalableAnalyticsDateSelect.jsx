@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_DATE_PAGE_SIZE,
   ANALYTICS_DATE_SEARCH_THRESHOLD,
@@ -7,7 +7,13 @@ import {
   formatAnalyticsAllDatesLabel,
   formatAnalyticsDateLabel,
   summarizeAnalyticsDates,
+  visibleCountForSelectedAnalyticsDate,
 } from "../../lib/analyticsDateFilter.js";
+import {
+  holdWindowScrollLock,
+  releaseWindowScrollLock,
+  scrollContainerItemIntoView,
+} from "../../lib/preserveWindowScroll.js";
 
 /**
  * Date picker that stays responsive with large date lists (search + scroll to load more).
@@ -31,10 +37,15 @@ export default function ScalableAnalyticsDateSelect({
   const rootRef = useRef(null);
   const listRef = useRef(null);
   const loadMoreRef = useRef(null);
+  const searchRef = useRef(null);
 
   const filteredResult = useMemo(
     () => filterAnalyticsDateOptions(dateOptions, query, { visibleCount }),
     [dateOptions, query, visibleCount],
+  );
+  const visibleCountForValue = useCallback(
+    (nextValue = value) => visibleCountForSelectedAnalyticsDate(dateOptions, nextValue),
+    [dateOptions, value],
   );
 
   const resetListView = useCallback(() => {
@@ -44,8 +55,13 @@ export default function ScalableAnalyticsDateSelect({
   }, []);
 
   const closeDropdown = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && rootRef.current?.contains(active)) {
+      active.blur();
+    }
     setOpen(false);
     resetListView();
+    releaseWindowScrollLock();
   }, [resetListView]);
 
   useEffect(() => {
@@ -65,14 +81,30 @@ export default function ScalableAnalyticsDateSelect({
   }, [open, closeDropdown]);
 
   useEffect(() => {
-    setOpen(false);
-    resetListView();
-  }, [availableDates, value, resetListView]);
+    if (!open || !useSearchable) return undefined;
+    const id = window.requestAnimationFrame(() => {
+      searchRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, useSearchable]);
+
+  useLayoutEffect(() => {
+    if (!open || !useSearchable) return;
+    if (String(query || "").trim()) return;
+    const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
+    scrollContainerItemIntoView(listRef.current, selectedEl, { block: "center" });
+  }, [open, useSearchable, value, query]);
 
   useEffect(() => {
-    setVisibleCount(ANALYTICS_DATE_PAGE_SIZE);
-    if (listRef.current) listRef.current.scrollTop = 0;
-  }, [query]);
+    setOpen(false);
+    resetListView();
+  }, [availableDates, resetListView]);
+
+  useEffect(() => {
+    const searching = Boolean(String(query || "").trim());
+    setVisibleCount(searching ? ANALYTICS_DATE_PAGE_SIZE : visibleCountForValue());
+    if (searching && listRef.current) listRef.current.scrollTop = 0;
+  }, [query, visibleCountForValue]);
 
   useEffect(() => {
     if (!open || !useSearchable || !filteredResult.hasMore) return undefined;
@@ -110,7 +142,12 @@ export default function ScalableAnalyticsDateSelect({
       <select
         id={id}
         value={value}
-        onChange={(e) => onChange?.(e.target.value)}
+        onPointerDown={holdWindowScrollLock}
+        onBlur={releaseWindowScrollLock}
+        onChange={(e) => {
+          onChange?.(e.target.value);
+          releaseWindowScrollLock();
+        }}
         className={`${selectCls} ${className}`}
       >
         <option value="all">{allDatesLabel}</option>
@@ -162,13 +199,17 @@ export default function ScalableAnalyticsDateSelect({
   })();
 
   return (
-    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
+    <div ref={rootRef} className={`relative min-w-0 ${className}`} onPointerDownCapture={holdWindowScrollLock}>
       <button
         id={id}
         type="button"
         onClick={() => {
           if (open) closeDropdown();
-          else setOpen(true);
+          else {
+            holdWindowScrollLock();
+            setVisibleCount(visibleCountForValue());
+            setOpen(true);
+          }
         }}
         className={`${selectCls} text-left flex items-center justify-between gap-2`}
         aria-haspopup="listbox"
@@ -195,11 +236,11 @@ export default function ScalableAnalyticsDateSelect({
           </div>
           <div className={`p-2 border-b ${d ? "border-slate-700" : "border-slate-200"}`}>
             <input
+              ref={searchRef}
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search all dates…"
-              autoFocus
               className={`w-full text-[11px] rounded-md border px-2 py-1 outline-none ${
                 d ? "bg-slate-800 border-slate-600 text-slate-100 placeholder:text-slate-500" : "bg-white border-slate-300 text-slate-800"
               }`}
@@ -207,10 +248,12 @@ export default function ScalableAnalyticsDateSelect({
           </div>
           <div
             ref={listRef}
-            className={`max-h-48 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
+            className={`relative max-h-48 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
           >
             <button
               type="button"
+              role="option"
+              aria-selected={value === "all"}
               onClick={() => pickDate("all")}
               className={`w-full text-left px-3 py-1.5 text-[11px] font-medium ${
                 value === "all"
@@ -224,6 +267,8 @@ export default function ScalableAnalyticsDateSelect({
               <button
                 key={dayKey}
                 type="button"
+                role="option"
+                aria-selected={value === dayKey}
                 onClick={() => pickDate(dayKey)}
                 className={`w-full text-left px-3 py-1.5 text-[11px] ${
                   value === dayKey

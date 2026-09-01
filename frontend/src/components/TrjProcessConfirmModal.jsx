@@ -1,4 +1,17 @@
-export default function TrjProcessConfirmModal({ projectId, locationId, locationIds = [], onConfirm, onCancel, d, theme }) {
+import { trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
+
+export default function TrjProcessConfirmModal({
+  projectId,
+  locationId,
+  locationIds = [],
+  invalidFiles = [],
+  validCount = 0,
+  onConfirm,
+  onCancel,
+  d,
+  theme,
+}) {
+  const skipped = Array.isArray(invalidFiles) ? invalidFiles : [];
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -37,6 +50,24 @@ export default function TrjProcessConfirmModal({ projectId, locationId, location
             )}
           </div>
         </div>
+        {skipped.length > 0 ? (
+          <div className={`rounded-xl border px-4 py-3 ${theme.warning}`}>
+            <p className={`text-sm font-semibold ${theme.text}`}>
+              {skipped.length} invalid or corrupted TRJ file{skipped.length === 1 ? "" : "s"} will be skipped
+              {validCount > 0 ? `. ${validCount} valid file${validCount === 1 ? "" : "s"} will be processed.` : "."}
+            </p>
+            <p className={`mt-1 text-xs ${theme.textSub}`}>
+              Analytics will show missing files or timestamps for the skipped intervals.
+            </p>
+            <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto text-xs">
+              {skipped.map((file) => (
+                <li key={file.object_name || file.file_name} className={`font-mono break-all ${theme.text}`}>
+                  {file.file_name} — {trjInvalidReasonLabel(file.reason)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div className="flex gap-3 pt-2">
           <button
             type="button"

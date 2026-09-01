@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { usePreserveWindowScrollCallback, scrollContainerItemIntoView } from "../lib/preserveWindowScroll.js";
 import { BtVolumeLineChart, BtVolumeMultiLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
@@ -81,6 +82,7 @@ function ScrollableSelect({
     ? groups.flatMap((group) => group.options)
     : options;
   const selected = flatOptions.find((opt) => String(opt.value) === String(value));
+  const notifyChange = usePreserveWindowScrollCallback(onChange);
 
   useEffect(() => {
     if (!open) return;
@@ -103,7 +105,7 @@ function ScrollableSelect({
     if (!open) return undefined;
     const id = window.requestAnimationFrame(() => {
       const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
-      selectedEl?.scrollIntoView({ block: "nearest" });
+      scrollContainerItemIntoView(listRef.current, selectedEl);
     });
     return () => window.cancelAnimationFrame(id);
   }, [open, value]);
@@ -147,7 +149,7 @@ function ScrollableSelect({
           aria-selected={active}
           title={warn ? "Non-standard TIME format" : undefined}
           onClick={() => {
-            onChange(opt.value);
+            notifyChange(opt.value);
             setOpen(false);
           }}
           className={`w-full px-3 py-2 text-left text-sm truncate ${optionCls}`}
@@ -1003,6 +1005,7 @@ export function BtDataVisualPanel({
   onEnsureDbValidation,
   theme,
   d,
+  active = true,
 }) {
   const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
   const dbCheckEnabled = BT_DB_CHECK_ENABLED;
@@ -1077,7 +1080,7 @@ export function BtDataVisualPanel({
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = !error && files.length > 0 && !isQualityView;
+    const ready = active && !error && files.length > 0 && !isQualityView;
     if (!ready) {
       clearFileSidebar();
       return;
@@ -1103,6 +1106,7 @@ export function BtDataVisualPanel({
     publishFileSidebar,
     clearFileSidebar,
     isQualityView,
+    active,
   ]);
 
   useEffect(() => {
