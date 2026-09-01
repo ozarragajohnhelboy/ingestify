@@ -410,9 +410,12 @@ describe("flowCompareCore", () => {
     ];
     expect(badgesForPinPair(badges, "a", "b")).toHaveLength(2);
     expect(badgesForPinPair(badges, "b", "a")).toHaveLength(2);
+    // E–W legs (east and west) both surface EB/WB corridor badges for the same partner.
     expect(badgesForPinLegSide(badges, "a", "east", "b").map((b) => b.id)).toEqual(["1", "2"]);
+    expect(badgesForPinLegSide(badges, "a", "west", "b").map((b) => b.id)).toEqual(["1", "2"]);
+    // N–S legs surface NB/SB; no horizontal badges for a vertical partner.
     expect(badgesForPinLegSide(badges, "a", "north", "c").map((b) => b.id)).toEqual(["3"]);
-    expect(badgesForPinLegSide(badges, "a", "west", "b")).toEqual([]);
+    expect(badgesForPinLegSide(badges, "a", "west", "c")).toEqual([]);
   });
 
   it("builds corridor neighbor sides from geographic pairs", () => {
