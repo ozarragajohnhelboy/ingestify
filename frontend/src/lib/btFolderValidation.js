@@ -472,6 +472,7 @@ function collectClassificationUploadMeta(fileItems, options = {}) {
     byLoc.get(loc).set(resolution.canonicalKey, {
       fileName,
       displayName: resolution.displayName,
+      token: type,
     });
   });
 
@@ -533,7 +534,7 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
       keys.add(key);
       if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
       const counts = displayCountsByKey.get(key);
-      const displayName = entry.displayName || key;
+      const displayName = entry.token || entry.displayName || key;
       if (misspelledTokens.has(displayName.toLowerCase())) continue;
       counts.set(displayName, (counts.get(displayName) || 0) + 1);
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   clearStreetGeocodeCache,
   streetCacheKey,
@@ -80,12 +80,15 @@ describe("reverseGeocodeStreet", () => {
   });
 
   it("reports Google geocoder availability from window.google", () => {
-    const prev = global.window?.google;
-    expect(isGoogleGeocoderAvailable()).toBe(false);
-    global.window.google = { maps: { Geocoder: class {} } };
-    notifyGoogleGeocoderReady();
-    expect(isGoogleGeocoderAvailable()).toBe(true);
-    if (prev === undefined) delete global.window.google;
-    else global.window.google = prev;
+    const win = {};
+    vi.stubGlobal("window", win);
+    try {
+      expect(isGoogleGeocoderAvailable()).toBe(false);
+      win.google = { maps: { Geocoder: class {} } };
+      notifyGoogleGeocoderReady();
+      expect(isGoogleGeocoderAvailable()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
