@@ -7,6 +7,8 @@ import {
   offsetLatLngMeters,
   legStreetSamplePoint,
   CARDINAL_BEARING_DEG,
+  isGoogleGeocoderAvailable,
+  notifyGoogleGeocoderReady,
 } from "../../../src/lib/reverseGeocodeStreet.js";
 
 describe("reverseGeocodeStreet", () => {
@@ -75,5 +77,15 @@ describe("reverseGeocodeStreet", () => {
     expect(s.lat).toBeLessThan(pin.lat);
     expect(legStreetSamplePoint(pin, "diagonal")).toBeNull();
     expect(legStreetSamplePoint(null, "north")).toBeNull();
+  });
+
+  it("reports Google geocoder availability from window.google", () => {
+    const prev = global.window?.google;
+    expect(isGoogleGeocoderAvailable()).toBe(false);
+    global.window.google = { maps: { Geocoder: class {} } };
+    notifyGoogleGeocoderReady();
+    expect(isGoogleGeocoderAvailable()).toBe(true);
+    if (prev === undefined) delete global.window.google;
+    else global.window.google = prev;
   });
 });
