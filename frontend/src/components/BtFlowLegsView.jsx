@@ -28,6 +28,9 @@ import {
   startSlotValues,
   bearingDeg,
   findCorridorNeighborPairs,
+  locationRowKey,
+  normalizeLocIndex,
+  streetNameForApproach,
 } from "../lib/flowCompareCore.js";
 import { reverseGeocodeStreetName, legStreetSamplePoint } from "../lib/reverseGeocodeStreet.js";
 import {
@@ -380,17 +383,25 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
   return out;
 }
 
+function corridorStreetFromLocations(pinLocById, aId, fromSide, bId, toSide) {
+  const fromLoc = pinLocById?.[aId];
+  const toLoc = pinLocById?.[bId];
+  return streetNameForApproach(fromLoc, fromSide) || streetNameForApproach(toLoc, toSide) || "";
+}
+
 /**
  * Dashed links between pins that share a corridor (not merely nearest-east).
  * Which sides pair stays fixed by geographic bearing; endpoints sit on the
  * rotated tip of that same named leg so the line always meets the road end.
- * Street labels come from reverse-geocoding the geographic midpoint
- * (Google Geocoder when available, else OSM Nominatim).
+ * Street labels prefer project location street fields; otherwise reverse-geocode
+ * the geographic midpoint (Google Geocoder when available, else OSM Nominatim).
  */
 function NeighborLegConnectors({
   pins,
   positionsById,
   headingByPinId = {},
+  pinLocById = {},
+  mapsReady = false,
   width,
   height,
 }) {
@@ -429,6 +440,10 @@ function NeighborLegConnectors({
       if (!p1 || !p2) return null;
       return {
         key,
+        aId: a.id,
+        bId: b.id,
+        fromSide,
+        toSide,
         x1: p1.x,
         y1: p1.y,
         x2: p2.x,
@@ -449,24 +464,43 @@ function NeighborLegConnectors({
     let cancelled = false;
     const snapshot = segments.map((s) => ({
       key: s.key,
+      aId: s.aId,
+      bId: s.bId,
+      fromSide: s.fromSide,
+      toSide: s.toSide,
       midLat: s.midLat,
       midLng: s.midLng,
     }));
     const run = async () => {
       const next = {};
+      for (const s of snapshot) {
+        const known = corridorStreetFromLocations(
+          pinLocById,
+          s.aId,
+          s.fromSide,
+          s.bId,
+          s.toSide,
+        );
+        if (known) next[s.key] = known;
+      }
+      if (Object.keys(next).length && !cancelled) {
+        setStreetByKey((prev) => ({ ...prev, ...next }));
+      }
+      const pending = snapshot.filter((s) => !next[s.key]);
+      if (!pending.length) return;
       await Promise.all(
-        snapshot.map(async (s) => {
+        pending.map(async (s) => {
           const name = await reverseGeocodeStreetName(s.midLat, s.midLng);
           if (name) next[s.key] = name;
         }),
       );
-      if (!cancelled) setStreetByKey(next);
+      if (!cancelled) setStreetByKey((prev) => ({ ...prev, ...next }));
     };
     run();
     return () => {
       cancelled = true;
     };
-  }, [segments]);
+  }, [segments, pinLocById, mapsReady]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -564,6 +598,8 @@ function LegApproachStreetLabels({
   pins,
   positionsById,
   headingByPinId = {},
+  pinLocById = {},
+  mapsReady = false,
   width,
   height,
 }) {
@@ -607,6 +643,7 @@ function LegApproachStreetLabels({
         if (!sample || !tip) continue;
         out.push({
           key: linkKey,
+          pinId: pin.id,
           side,
           x: tip.x,
           y: tip.y,
@@ -634,24 +671,35 @@ function LegApproachStreetLabels({
     let cancelled = false;
     const snapshot = labels.map((s) => ({
       key: s.key,
+      pinId: s.pinId,
+      side: s.side,
       lat: s.lat,
       lng: s.lng,
     }));
     const run = async () => {
       const next = {};
+      for (const s of snapshot) {
+        const known = streetNameForApproach(pinLocById?.[s.pinId], s.side);
+        if (known) next[s.key] = known;
+      }
+      if (Object.keys(next).length && !cancelled) {
+        setStreetByKey((prev) => ({ ...prev, ...next }));
+      }
+      const pending = snapshot.filter((s) => !next[s.key]);
+      if (!pending.length) return;
       await Promise.all(
-        snapshot.map(async (s) => {
+        pending.map(async (s) => {
           const name = await reverseGeocodeStreetName(s.lat, s.lng);
           if (name) next[s.key] = name;
         }),
       );
-      if (!cancelled) setStreetByKey(next);
+      if (!cancelled) setStreetByKey((prev) => ({ ...prev, ...next }));
     };
     run();
     return () => {
       cancelled = true;
     };
-  }, [labels]);
+  }, [labels, pinLocById, mapsReady]);
 
   if (!labels.length || !width || !height) return null;
 
@@ -1384,6 +1432,8 @@ export function BtFlowLegsView({
   onCloseHistoryChange = null,
   closeHistoryApiRef = null,
   boundPulse = null,
+  projectLocations = [],
+  mapsReady = false,
   theme,
   d,
 }) {
@@ -1457,6 +1507,24 @@ export function BtFlowLegsView({
       })),
     [pins, labels],
   );
+
+  const pinLocById = useMemo(() => {
+    const locByKey = new Map();
+    for (const loc of projectLocations || []) {
+      const key = locationRowKey(loc);
+      if (key) locByKey.set(key, loc);
+      const norm = normalizeLocIndex(loc?.loc_index);
+      if (norm) locByKey.set(norm, loc);
+    }
+    const out = {};
+    for (const pin of geoPins) {
+      const code = String(labels[pin.id] || "").trim();
+      if (!code) continue;
+      const loc = locByKey.get(code) || locByKey.get(normalizeLocIndex(code));
+      if (loc) out[pin.id] = loc;
+    }
+    return out;
+  }, [projectLocations, geoPins, labels]);
 
   const geo = useMemo(() => {
     if (!geoPins.length) return null;
@@ -2226,6 +2294,8 @@ export function BtFlowLegsView({
               pins={geoPins}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
+              pinLocById={pinLocById}
+              mapsReady={mapsReady}
               width={canvasSize.w}
               height={canvasSize.h}
             />
@@ -2233,6 +2303,8 @@ export function BtFlowLegsView({
               pins={geoPins}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
+              pinLocById={pinLocById}
+              mapsReady={mapsReady}
               width={canvasSize.w}
               height={canvasSize.h}
             />

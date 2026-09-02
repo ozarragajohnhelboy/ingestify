@@ -577,6 +577,16 @@ export function firstStreetSegment(value) {
   return text;
 }
 
+/** Street name for a schematic approach from a project location row. */
+export function streetNameForApproach(loc, side) {
+  if (!loc || !side) return "";
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  if (side === "north" || side === "south") return ns;
+  if (side === "east" || side === "west") return ew;
+  return "";
+}
+
 export function formatLocationAddress(loc) {
   const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
   const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
