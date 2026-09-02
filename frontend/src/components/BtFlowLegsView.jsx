@@ -729,6 +729,8 @@ function LegApproachStreetLabels({
   positionsById,
   headingByPinId = {},
   pinLocById = {},
+  legsWithVolumeByPinId = null,
+  confirmedLegsByPinId = {},
   width,
   height,
 }) {
@@ -763,10 +765,11 @@ function LegApproachStreetLabels({
 
     const out = [];
     for (const pin of list) {
-      // Dangling labels are NOT driven by CSV / confirmed legs — every
-      // cardinal without a corridor dash gets a reverse-geocoded name.
+      const withVolume = legsWithVolumeByPinId?.get(pin.id);
+      const confirmed = new Set(confirmedLegsByPinId?.[pin.id] || []);
       const heading = Number(headingByPinId?.[pin.id]) || 0;
       for (const side of ["north", "south", "east", "west"]) {
+        if (withVolume && !withVolume.has(side) && !confirmed.has(side)) continue;
         const linkKey = `${pin.id}:${side}`;
         if (linked.has(linkKey)) continue;
         const streetHint = streetNameForPinApproach(pin, side, locByIndex);
@@ -794,6 +797,8 @@ function LegApproachStreetLabels({
     locByIndex,
     positionsById,
     headingByPinId,
+    legsWithVolumeByPinId,
+    confirmedLegsByPinId,
   ]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
@@ -1715,6 +1720,30 @@ export function BtFlowLegsView({
     [geoPins, locByIndex],
   );
 
+  /** Physical legs with All Flow volume — drives 3-leg street label suppression. */
+  const legsWithVolumeByPinId = useMemo(() => {
+    if (!flowTypeSelected) return null;
+    const map = new Map();
+    for (const pin of geoPins) {
+      const file = pinFileMap?.[pin.id];
+      const geometryFile = pinGeometryFileMap?.[pin.id] || file;
+      if (!geometryFile) continue;
+      const travel = locationTravelApproaches(geometryFile);
+      const fromTravel = new Set(physicalSidesFromTravel(travel));
+      const slotValues = file && fromMin != null && toMin != null
+        ? startSlotValues(file, fromMin, toMin)
+        : null;
+      const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
+      map.set(
+        pin.id,
+        new Set(["north", "south", "east", "west"].filter(
+          (side) => fromTravel.has(side) || fromSlots.has(side),
+        )),
+      );
+    }
+    return map;
+  }, [geoPins, pinFileMap, pinGeometryFileMap, fromMin, toMin, flowTypeSelected]);
+
   const corridorNeighborsByPinSide = useMemo(
     () => buildCorridorNeighborsByPinSide(geoPins),
     [geoPins],
@@ -2529,6 +2558,8 @@ export function BtFlowLegsView({
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
               pinLocById={pinLocById}
+              legsWithVolumeByPinId={legsWithVolumeByPinId}
+              confirmedLegsByPinId={confirmedLegsByPinId}
               width={canvasSize.w}
               height={canvasSize.h}
             />
