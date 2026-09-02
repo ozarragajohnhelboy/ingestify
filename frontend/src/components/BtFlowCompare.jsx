@@ -1,14 +1,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
+import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
-import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
-  useVisualViewportBox,
-  visualViewportFillStyle,
-  visualViewportModalStyle,
-} from "../lib/visualViewportBox.js";
+  findMisspelledClassificationsInAllFlowFiles,
+  formatMisspelledClassificationAlert,
+} from "../lib/btFolderValidation.js";
+import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
   activePeriodsForRange,
   collectFlowCompareTypes,
@@ -584,7 +584,6 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
 /* ─── Modal ─────────────────────────────────────────────────────────── */
 export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d, variant = "modal" }) {
   const isPage = variant === "page";
-  const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const files = useMemo(() => result?.files || [], [result]);
 
   const availableTimes = useMemo(() => {
@@ -644,6 +643,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [vehicleClassAlertDismissed, setVehicleClassAlertDismissed] = useState(false);
   const [mapSessionKey, setMapSessionKey] = useState(0);
   /** Undo stack: { type: 'clear', ...snapshot } | { type: 'move', pinId, lat, lng, inScope } */
   const undoStackRef = useRef([]);
@@ -1076,6 +1076,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       return Boolean(t) && !isFlowCompareSkipType(t);
     });
   }, [files]);
+
+  const vehicleClassAlert = useMemo(() => {
+    const rows = findMisspelledClassificationsInAllFlowFiles(files);
+    return formatMisspelledClassificationAlert(rows, { context: "allFlow" });
+  }, [files]);
+
+  useEffect(() => {
+    setVehicleClassAlertDismissed(false);
+  }, [projectId, files]);
 
   const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
 
@@ -1580,7 +1589,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const shell = (
     <>
-      <div className={`relative flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
+      <div className={`relative flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-2xl"
           style={{
@@ -1649,6 +1658,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {!vehicleClassAlertDismissed && vehicleClassAlert ? (
+          <AllFlowVehicleClassAlert
+            alert={vehicleClassAlert}
+            theme={theme}
+            d={d}
+            onDismiss={() => setVehicleClassAlertDismissed(true)}
+          />
+        ) : null}
         {!hasFlowCompareFiles ? (
           <div className="flex flex-1 items-center justify-center px-5 py-10">
             <div className={`max-w-sm rounded-xl border px-5 py-6 text-center shadow-sm ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-slate-50"}`}>
@@ -1728,10 +1745,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   if (isPage) {
     return (
-      <div
-        className={`flex min-h-0 flex-col overflow-hidden ${theme.bg}`}
-        style={visualViewportFillStyle(viewport)}
-      >
+      <div className={`flex h-screen w-screen flex-col overflow-hidden ${theme.bg}`}>
         {shell}
       </div>
     );
@@ -1739,16 +1753,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   return (
     <div
-      className="z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
-      style={{
-        ...visualViewportFillStyle(viewport),
-        background: "rgba(0,0,0,0.6)",
-        backdropFilter: "blur(3px)",
-      }}
+      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
     >
       <div
-        className={`flex w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
-        style={visualViewportModalStyle(viewport)}
+        className={`flex h-[92vh] w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
         onClick={(e) => e.stopPropagation()}
       >
         {shell}

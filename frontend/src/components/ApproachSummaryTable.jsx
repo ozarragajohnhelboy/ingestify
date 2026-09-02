@@ -56,6 +56,8 @@ export function ApproachSummaryTable({
   className = "",
   onBoundSelect = null,
   showFigureLegend = false,
+  /** When true, clicks bubble to a parent card (Iterate Mode summary list). */
+  allowParentFocus = false,
 }) {
   const summary = approachMovementSummary(file, fromMin, toMin);
   const figureMode = typeof onBoundSelect === "function";
@@ -94,7 +96,9 @@ export function ApproachSummaryTable({
   const cellPad = compact ? "px-1.5 py-1 text-[11px]" : "px-2 py-1.5 text-xs";
 
   const pickBound = (row, e) => {
-    e?.stopPropagation?.();
+    if (!allowParentFocus) {
+      e?.stopPropagation?.();
+    }
     e?.preventDefault?.();
     // Figure mode: click same bound again to unselect (through arrows only).
     if (figureMode && bound === row.bound) {
@@ -108,7 +112,11 @@ export function ApproachSummaryTable({
   };
 
   return (
-    <div className={className} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+    <div
+      className={className}
+      onMouseDown={allowParentFocus ? undefined : (e) => e.stopPropagation()}
+      onClick={allowParentFocus ? undefined : (e) => e.stopPropagation()}
+    >
       <div className="mb-2 flex flex-wrap gap-1">
         {summary.map((row) => {
           const on = bound != null && row.bound === bound;
@@ -116,10 +124,10 @@ export function ApproachSummaryTable({
             <button
               key={row.bound}
               type="button"
-              onMouseDown={(e) => {
+              onMouseDown={allowParentFocus ? undefined : (e) => {
                 e.stopPropagation();
               }}
-              onPointerDown={(e) => {
+              onPointerDown={allowParentFocus ? undefined : (e) => {
                 e.stopPropagation();
               }}
               onClick={(e) => pickBound(row, e)}

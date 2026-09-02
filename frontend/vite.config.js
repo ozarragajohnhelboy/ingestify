@@ -61,7 +61,7 @@ export default defineConfig({
   test: {
     environment: "node",
     setupFiles: ["./vitest.setup.js"],
-    include: ["tests/**/*.test.js", "src/**/*.test.js"],
+    include: ["tests/**/*.test.js", "tests/**/*.test.jsx", "src/**/*.test.js"],
     coverage: {
       provider: "v8",
       include: COVERAGE_INCLUDE,

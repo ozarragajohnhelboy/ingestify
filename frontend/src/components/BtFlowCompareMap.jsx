@@ -37,6 +37,7 @@ import {
   mergeKmzOverridesIntoCoords,
 } from "../lib/kmzPinCoords.js";
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
+import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
 import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
@@ -2705,6 +2706,10 @@ export default function BtFlowCompareMap({
     googleMapsApiKey: apiKey,
   });
 
+  useEffect(() => {
+    if (isLoaded) notifyGoogleGeocoderReady();
+  }, [isLoaded]);
+
   const badgePinLabel = useCallback(
     (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
     [pinDisplayNames, labels],
@@ -3853,6 +3858,7 @@ export default function BtFlowCompareMap({
               onCloseHistoryChange={setCloseHistory}
               closeHistoryApiRef={closeHistoryApiRef}
               boundPulse={legsBoundPulse}
+              comparisonBadges={badges}
               projectLocations={projectLocations}
               mapsReady={isLoaded}
               theme={theme}

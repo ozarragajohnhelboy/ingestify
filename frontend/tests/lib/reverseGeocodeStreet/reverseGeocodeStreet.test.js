@@ -9,6 +9,8 @@ import {
   corridorStreetSamplePoint,
   reverseGeocodeStreetBatch,
   CARDINAL_BEARING_DEG,
+  isGoogleGeocoderAvailable,
+  notifyGoogleGeocoderReady,
 } from "../../../src/lib/reverseGeocodeStreet.js";
 
 describe("reverseGeocodeStreet", () => {
@@ -129,6 +131,19 @@ describe("reverseGeocodeStreet", () => {
     } finally {
       if (prevWindow === undefined) vi.unstubAllGlobals();
       else globalThis.window = prevWindow;
+    }
+  });
+
+  it("reports Google geocoder availability from window.google", () => {
+    const win = {};
+    vi.stubGlobal("window", win);
+    try {
+      expect(isGoogleGeocoderAvailable()).toBe(false);
+      win.google = { maps: { Geocoder: class {} } };
+      notifyGoogleGeocoderReady();
+      expect(isGoogleGeocoderAvailable()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

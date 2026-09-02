@@ -577,6 +577,16 @@ export function firstStreetSegment(value) {
   return text;
 }
 
+/** Street name for a schematic approach from a project location row. */
+export function streetNameForApproach(loc, side) {
+  if (!loc || !side) return "";
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  if (side === "north" || side === "south") return ns;
+  if (side === "east" || side === "west") return ew;
+  return "";
+}
+
 /** Map loc_index → dim_loc row for street-name lookups in Grid View. */
 export function buildLocationStreetLookup(projectLocations) {
   const map = new Map();
@@ -610,12 +620,7 @@ function bearingIsMostlyEastWest(bearing) {
  * EW street for E/W legs). Matches Map View intersection labels.
  */
 export function streetNameForPinApproach(pin, side, locByIndex) {
-  const loc = lookupLocationRow(pin, locByIndex);
-  if (!loc) return "";
-  if (side === "north" || side === "south") {
-    return firstStreetSegment(loc.loc_street_ns || loc.street_ns);
-  }
-  return firstStreetSegment(loc.loc_street_ew || loc.street_ew);
+  return streetNameForApproach(lookupLocationRow(pin, locByIndex), side);
 }
 
 /**
@@ -1981,8 +1986,11 @@ export function iterateLocHeader(code, fallbackLabel = "") {
 
 /** Badges that involve this pin (as either side of an adjacent pair). */
 export function comparisonBadgesForPin(badges, pinId) {
-  if (!pinId || !badges?.length) return [];
-  return badges.filter((badge) => badge.aPinId === pinId || badge.bPinId === pinId);
+  const pid = String(pinId || "");
+  if (!pid || !badges?.length) return [];
+  return badges.filter(
+    (badge) => String(badge.aPinId) === pid || String(badge.bPinId) === pid,
+  );
 }
 
 /**
@@ -1990,9 +1998,10 @@ export function comparisonBadgesForPin(badges, pinId) {
  * Recomputes whenever pins move — partners follow current adjacency.
  */
 export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
+  const pid = String(pinId || "");
   const groups = new Map();
   for (const badge of comparisonBadgesForPin(badges, pinId)) {
-    const partnerId = badge.aPinId === pinId ? badge.bPinId : badge.aPinId;
+    const partnerId = String(badge.aPinId) === pid ? badge.bPinId : badge.aPinId;
     let group = groups.get(partnerId);
     if (!group) {
       const partnerLabel = labelFor?.(partnerId) || partnerId || "?";
@@ -2007,4 +2016,57 @@ export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
     group.badges.push(badge);
   }
   return [...groups.values()];
+}
+
+/** Comparison badges for an adjacent pin pair (corridor / broken line). */
+export function badgesForPinPair(badges, pinAId, pinBId) {
+  const a = String(pinAId || "");
+  const b = String(pinBId || "");
+  if (!a || !b) return [];
+  return (badges || []).filter(
+    (badge) => (String(badge.aPinId) === a && String(badge.bPinId) === b)
+      || (String(badge.aPinId) === b && String(badge.bPinId) === a),
+  );
+}
+
+const COMPARE_BOUNDS_BY_LEG_SIDE = {
+  north: ["NB", "SB"],
+  south: ["NB", "SB"],
+  east: ["EB", "WB"],
+  west: ["EB", "WB"],
+};
+
+/**
+ * Badges for a pin leg that faces a corridor neighbor.
+ * When `partnerPinId` is set, limits to that pair; otherwise any partner on that side.
+ */
+export function badgesForPinLegSide(badges, pinId, side, partnerPinId = null) {
+  const pid = String(pinId || "");
+  if (!pid || !side) return [];
+  const allowed = new Set(COMPARE_BOUNDS_BY_LEG_SIDE[side] || []);
+  let list = (badges || []).filter(
+    (b) => String(b.aPinId) === pid || String(b.bPinId) === pid,
+  );
+  if (partnerPinId) list = badgesForPinPair(list, pid, partnerPinId);
+  return list.filter((b) => allowed.has(comparisonBadgeBoundLabel(b)));
+}
+
+/** Map pin id → { north|south|east|west: neighborPinId } from corridor edges. */
+export function buildCorridorNeighborsByPinSide(pins) {
+  const out = {};
+  const cardinalOf = (br) => {
+    const b = ((Number(br) % 360) + 360) % 360;
+    if (b >= 315 || b < 45) return "north";
+    if (b < 135) return "east";
+    if (b < 225) return "south";
+    return "west";
+  };
+  for (const { a, b } of findCorridorNeighborPairs(pins || [])) {
+    if (!a?.id || !b?.id) continue;
+    if (!out[a.id]) out[a.id] = {};
+    if (!out[b.id]) out[b.id] = {};
+    out[a.id][cardinalOf(bearingDeg(a, b))] = b.id;
+    out[b.id][cardinalOf(bearingDeg(b, a))] = a.id;
+  }
+  return out;
 }
