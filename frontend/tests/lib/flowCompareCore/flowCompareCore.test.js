@@ -9,6 +9,9 @@ import {
   formatLocationAddress,
   buildGeocodeQuery,
   firstStreetSegment,
+  buildLocationStreetLookup,
+  streetNameForCorridorPair,
+  streetNameForPinApproach,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
   hasKmzPinCoords,
@@ -226,6 +229,21 @@ describe("flowCompareCore", () => {
       loc_city: "Houston",
       loc_county: "Harris County",
     })).toBe("Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County");
+  });
+
+  it("picks NS/EW street names for grid corridor labels from the locations list", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "006", loc_street_ns: "Lincoln St", loc_street_ew: "Pendleton St" },
+      { loc_index: "005", loc_street_ns: "Park St", loc_street_ew: "Pendleton St" },
+      { loc_index: "008", loc_street_ns: "Lincoln St", loc_street_ew: "College St" },
+    ]);
+    const pin006 = { id: "p6", locIndex: "006", lat: 34.001, lng: -81.030 };
+    const pin005 = { id: "p5", locIndex: "005", lat: 34.001, lng: -81.028 };
+    const pin008 = { id: "p8", locIndex: "008", lat: 33.999, lng: -81.030 };
+    expect(streetNameForCorridorPair(pin006, pin005, locByIndex)).toBe("Pendleton St");
+    expect(streetNameForCorridorPair(pin006, pin008, locByIndex)).toBe("Lincoln St");
+    expect(streetNameForPinApproach(pin006, "north", locByIndex)).toBe("Lincoln St");
+    expect(streetNameForPinApproach(pin006, "east", locByIndex)).toBe("Pendleton St");
   });
 
   it("builds location scope bounds from geocoded coords", () => {
@@ -595,5 +613,86 @@ describe("flowCompareCore", () => {
     const pairs = findCorridorNeighborPairs(pins);
     expect(Array.isArray(pairs)).toBe(true);
     expect(pairs.length).toBeGreaterThan(0);
+  });
+
+  it("prefers consecutive loc neighbors over a closer non-consecutive pin", () => {
+    const a = { id: "a", locIndex: "001", lat: 40.0, lng: -74.000 };
+    const b = { id: "b", locIndex: "002", lat: 40.0, lng: -74.002 };
+    const c = { id: "c", locIndex: "003", lat: 40.0, lng: -74.004 };
+    const d = { id: "d", locIndex: "099", lat: 40.0, lng: -74.003 };
+    expect(haversineMeters(b, d)).toBeLessThan(haversineMeters(b, c));
+    const keys = findCorridorNeighborPairs([a, b, c, d]).map((e) => e.key).sort();
+    expect(keys).toContain("b|c");
+    expect(keys).not.toContain("b|d");
+    expect(keys).toEqual(["a|b", "b|c"]);
+  });
+
+  it("links 005–012 on Park St when offset pins sit on a parallel E–W street", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "005", loc_street_ns: "Park St", loc_street_ew: "Pendleton St" },
+      { loc_index: "008", loc_street_ns: "Lincoln St", loc_street_ew: "College St" },
+      { loc_index: "007", loc_street_ns: "Assembly St", loc_street_ew: "College St" },
+      { loc_index: "012", loc_street_ns: "Park St", loc_street_ew: "Greene St" },
+    ]);
+    const p5 = { id: "p5", locIndex: "005", lat: 34.01, lng: -81.03 };
+    const p8 = { id: "p8", locIndex: "008", lat: 34.005, lng: -81.038 };
+    const p7 = { id: "p7", locIndex: "007", lat: 34.005, lng: -81.027 };
+    const p12 = { id: "p12", locIndex: "012", lat: 34.0, lng: -81.03 };
+    expect(corridorAxisAligned(p8, p12)).toBe(false);
+    const pairs = findCorridorNeighborPairs([p5, p8, p7, p12], { locByIndex });
+    const edge = pairs.find((e) => e.key === "p12|p5");
+    expect(edge).toBeTruthy();
+    expect(edge.approachA).toBe("south");
+    expect(edge.approachB).toBe("north");
+    expect(pairs.map((e) => e.key)).toContain("p7|p8");
+    expect(pairs.map((e) => e.key)).not.toContain("p12|p8");
+  });
+
+  it("links facing legs on the same NS street when loc indexes are not consecutive", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "005", loc_street_ns: "Croom St", loc_street_ew: "Honolulu St" },
+      { loc_index: "008", loc_street_ns: "Lincoln Ave", loc_street_ew: "Lowell St" },
+      { loc_index: "012", loc_street_ns: "Croom St", loc_street_ew: "Guthrie St" },
+    ]);
+    const loc005 = { id: "p5", locIndex: "005", lat: 40.002, lng: -74.003 };
+    const loc008 = { id: "p8", locIndex: "008", lat: 39.997, lng: -74.006 };
+    const loc012 = { id: "p12", locIndex: "012", lat: 40.000, lng: -74.003 };
+    expect(corridorAxisAligned(loc008, loc012)).toBe(false);
+    const pairs = findCorridorNeighborPairs([loc005, loc008, loc012], { locByIndex });
+    const edge = pairs.find((e) => e.key === "p12|p5");
+    expect(edge).toBeTruthy();
+    expect(edge.approachA).toBe("south");
+    expect(edge.approachB).toBe("north");
+    expect(pairs.map((e) => e.key)).not.toContain("p12|p8");
+  });
+
+  it("links jogged N–S corridors when facing legs share Park St (012 south ↔ 020 north)", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "012", loc_street_ns: "Park St", loc_street_ew: "Greene St" },
+      { loc_index: "020", loc_street_ns: "Park St", loc_street_ew: "US 76/Blossom St" },
+    ]);
+    const loc012 = { id: "p12", locIndex: "012", lat: 34.010, lng: -81.030 };
+    const loc020 = { id: "p20", locIndex: "020", lat: 34.000, lng: -81.026 };
+    expect(corridorAxisAligned(loc012, loc020)).toBe(false);
+    const pairs = findCorridorNeighborPairs([loc012, loc020], { locByIndex });
+    expect(pairs.map((e) => e.key)).toEqual(["p12|p20"]);
+    expect(pairs[0].approachA).toBe("south");
+    expect(pairs[0].approachB).toBe("north");
+  });
+
+  it("does not street-skip an intermediate pin when facing street names differ (029–028–023)", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "029", loc_street_ns: "W 6th St", loc_street_ew: "Hill Top Rd" },
+      { loc_index: "028", loc_street_ns: "Banda St", loc_street_ew: "Mabini St" },
+      { loc_index: "023", loc_street_ns: "P. Garcia St", loc_street_ew: "Hill Top Rd" },
+    ]);
+    const p29 = { id: "p29", locIndex: "029", lat: 14.0, lng: 120.0 };
+    const p28 = { id: "p28", locIndex: "028", lat: 14.0, lng: 120.003 };
+    const p23 = { id: "p23", locIndex: "023", lat: 14.0, lng: 120.006 };
+    const keys = findCorridorNeighborPairs([p29, p28, p23], { locByIndex })
+      .map((e) => e.key)
+      .sort();
+    expect(keys).not.toContain("p23|p29");
+    expect(keys).toEqual(["p23|p28", "p28|p29"]);
   });
 });

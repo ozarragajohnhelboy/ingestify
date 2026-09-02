@@ -520,7 +520,7 @@ def ensure_vehicle_type_schema(conn: Connection) -> None:
     """dim_vehicle_type + tbl_trans_object vehicle_type / job_txn columns, FKs, indexes."""
     schema = schema_name()
     if not table_exists(conn, "dim_vehicle_type", schema):
-        conn.execute(
+    conn.execute(
             text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
                 """
                 CREATE TABLE IF NOT EXISTS dim_vehicle_type (
@@ -852,7 +852,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
         ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, ...)"),
         ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
     ]
-    conn.execute(
+        conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_direction")}

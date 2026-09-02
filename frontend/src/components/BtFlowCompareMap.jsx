@@ -613,6 +613,7 @@ function PinMarker({
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
   const [hovered, setHovered] = useState(false);
   const [compareOpen, setCompareOpen] = useState(true);
+  const hoverLeaveTimerRef = useRef(null);
   const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
 
   useEffect(() => {
@@ -624,8 +625,10 @@ function PinMarker({
   }, [displayName, pinCode, pin.id]);
 
   useEffect(() => {
-    if (isOpen) setHovered(false);
-  }, [isOpen]);
+    if (!iterateMode && isOpen) setHovered(false);
+  }, [iterateMode, isOpen]);
+
+  const showInfoBox = iterateMode ? hovered : isOpen;
 
   // New / changed partners — expand so the updated compare is visible.
   useEffect(() => {
@@ -641,7 +644,8 @@ function PinMarker({
         ? "#2563eb"
         : "#eab308";
   // Solo pins bounce on local hover; stacks alternate bounce via parent.
-  const showHoverFx = !isOpen && (
+  // Iterate Mode keeps bounce even while the hover info box is visible.
+  const showHoverFx = (iterateMode || !showInfoBox) && (
     isStackBounceActive || (hovered && !isInStack)
   );
 
@@ -673,19 +677,45 @@ function PinMarker({
     if (iterateMode) {
       if (!inScope) return;
       onCheckedChange?.(!checked);
-      // Keep / open the data box; close only via the X button.
-      onEnsureOpen?.();
       return;
     }
     onToggleOpen?.();
   };
+
+  const handlePinHoverEnter = () => {
+    if (hoverLeaveTimerRef.current) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+    setHovered(true);
+    onStackHoverEnter?.(pin);
+  };
+
+  const handlePinHoverLeave = () => {
+    if (!iterateMode) {
+      setHovered(false);
+      onStackHoverLeave?.(pin);
+      return;
+    }
+    hoverLeaveTimerRef.current = window.setTimeout(() => {
+      hoverLeaveTimerRef.current = null;
+      setHovered(false);
+      onStackHoverLeave?.(pin);
+    }, 120);
+  };
+
+  useEffect(() => () => {
+    if (hoverLeaveTimerRef.current) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+    }
+  }, []);
 
   return (
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
       zIndex={
-        isOpen || showHoverFx
+        showInfoBox || showHoverFx
           ? zIndex + (showHoverFx ? 800 : 500)
           : zIndex
       }
@@ -699,8 +729,10 @@ function PinMarker({
           overflow: "visible",
           pointerEvents: "auto",
         }}
+        onMouseEnter={iterateMode ? handlePinHoverEnter : undefined}
+        onMouseLeave={iterateMode ? handlePinHoverLeave : undefined}
       >
-        {isOpen && (
+        {showInfoBox && (
           <div
             style={{
               position: "absolute",
@@ -716,6 +748,8 @@ function PinMarker({
             onMouseDown={startPinInteraction}
             onMouseUp={endPinInteraction}
             onClick={stopMapClick}
+            onMouseEnter={iterateMode ? handlePinHoverEnter : undefined}
+            onMouseLeave={iterateMode ? handlePinHoverLeave : undefined}
           >
             <div className="overflow-hidden rounded-xl">
               <div className="h-[3px] w-full" style={{ background: pinColor }} aria-hidden />
@@ -739,24 +773,26 @@ function PinMarker({
                     </p>
                   ) : null}
                 </div>
-                <button
-                  type="button"
-                  onMouseDown={stopMapClick}
-                  onPointerDown={stopMapClick}
-                  onClick={(e) => {
-                    stopMapClick(e);
-                    onCloseOpen?.();
-                  }}
-                  title="Close"
-                  aria-label="Close pin details"
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sm font-bold transition-colors ${
-                    d
-                      ? "text-slate-400 hover:bg-[#122447] hover:text-slate-100"
-                      : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  }`}
-                >
-                  ×
-                </button>
+                {!iterateMode ? (
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      onCloseOpen?.();
+                    }}
+                    title="Close"
+                    aria-label="Close pin details"
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sm font-bold transition-colors ${
+                      d
+                        ? "text-slate-400 hover:bg-[#122447] hover:text-slate-100"
+                        : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    }`}
+                  >
+                    ×
+                  </button>
+                ) : null}
               </div>
 
               {hasComparisons ? (
@@ -914,22 +950,22 @@ function PinMarker({
             animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
           }}
           onClick={handlePinToggle}
-          onMouseEnter={() => {
+          onMouseEnter={iterateMode ? undefined : () => {
             if (!isOpen) setHovered(true);
             onStackHoverEnter?.(pin);
           }}
-          onMouseLeave={() => {
+          onMouseLeave={iterateMode ? undefined : () => {
             setHovered(false);
             onStackHoverLeave?.(pin);
           }}
           role="button"
           tabIndex={0}
-          aria-expanded={isOpen}
+          aria-expanded={showInfoBox}
           aria-label={
             iterateMode
               ? (checked
-                ? "Deselect pin for Iterate and show details"
-                : "Select pin for Iterate and show details")
+                ? "Deselect pin for Iterate"
+                : "Select pin for Iterate — hover for details")
               : isInStack
                 ? `Open pin info — ${stackCount} markers overlap`
                 : isOpen
@@ -938,7 +974,7 @@ function PinMarker({
           }
           title={
             iterateMode
-              ? (checked ? "Deselect for Iterate" : "Select for Iterate")
+              ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
               : isInStack
                 ? `${stackCount} markers overlap`
                 : "Open pin info"
@@ -953,7 +989,7 @@ function PinMarker({
           <PinSVG fillColor={pinColor} highlighted={showHoverFx} />
         </div>
 
-        {showStackHint && !isOpen ? (
+        {showStackHint && !showInfoBox ? (
           <div
             style={{
               position: "absolute",
@@ -974,7 +1010,7 @@ function PinMarker({
           </div>
         ) : null}
 
-        {!isOpen && shortLabel && (
+        {!showInfoBox && shortLabel && (
           <div
             style={{
               position: "absolute",
@@ -2326,7 +2362,6 @@ function FlowCompareMapSidebar({
   );
 
   const iterateSidebar = legsMode && iterateMode;
-  const scrollCls = d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light";
 
   return (
     <aside
@@ -2334,13 +2369,12 @@ function FlowCompareMapSidebar({
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
-      <div
-        className={`flex min-h-0 flex-1 flex-col gap-3.5 px-3.5 py-3 ${
-          iterateSidebar
-            ? "overflow-hidden"
-            : `overflow-y-auto overscroll-contain ${scrollCls}`
-        }`}
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden px-3.5 py-3">
+        <div
+          className={`flex shrink-0 flex-col gap-3.5 ${
+            iterateSidebar ? "min-h-0 flex-1 overflow-hidden" : ""
+          }`}
+        >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
@@ -2405,7 +2439,7 @@ function FlowCompareMapSidebar({
         ) : null}
 
         {!legsMode ? (
-          <section className="flex flex-col gap-2.5">
+          <section className="flex shrink-0 flex-col gap-2.5">
             <SectionHeader icon="◎" title="Map controls" />
             {showKmzPanel ? (
               <KmzExactPinsUpload
@@ -2443,32 +2477,33 @@ function FlowCompareMapSidebar({
         ) : null}
 
         {locationsError && !legsMode ? (
-          <p className={`text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
+          <p className={`shrink-0 text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
             {locationsError}
           </p>
         ) : null}
-      </div>
-
-      {!legsMode ? (
-        <div className={`flex h-[min(40%,16rem)] min-h-[8rem] shrink-0 flex-col border-t px-3.5 py-2 ${theme.divider}`}>
-          <SidebarContextPreview
-            pins={pins}
-            labels={labels}
-            pinDisplayNames={pinDisplayNames}
-            previewPinId={previewPinId}
-            onPreviewPinChange={onPreviewPinChange}
-            streetViewOpen={streetViewOpen}
-            streetViewPos={streetViewPos}
-            mapsReady={mapsReady}
-            streetPreviewExpanded={streetPreviewExpanded}
-            streetPreviewPose={streetPreviewPose}
-            onStreetPreviewPoseChange={onStreetPreviewPoseChange}
-            onExpandStreetPreview={onExpandStreetPreview}
-            theme={theme}
-            d={d}
-          />
         </div>
-      ) : null}
+
+        {!legsMode ? (
+          <div className={`flex min-h-0 flex-1 flex-col border-t pt-2 ${theme.divider}`}>
+            <SidebarContextPreview
+              pins={pins}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              previewPinId={previewPinId}
+              onPreviewPinChange={onPreviewPinChange}
+              streetViewOpen={streetViewOpen}
+              streetViewPos={streetViewPos}
+              mapsReady={mapsReady}
+              streetPreviewExpanded={streetPreviewExpanded}
+              streetPreviewPose={streetPreviewPose}
+              onStreetPreviewPoseChange={onStreetPreviewPoseChange}
+              onExpandStreetPreview={onExpandStreetPreview}
+              theme={theme}
+              d={d}
+            />
+          </div>
+        ) : null}
+      </div>
     </aside>
   );
 }
@@ -2539,6 +2574,7 @@ export default function BtFlowCompareMap({
       setIterateSummaryFocusId(null);
       return;
     }
+    setOpenPinIds(new Set());
     if (!selectedKeys?.length) {
       setIterateSummaryFocusId(null);
       return;
@@ -2989,8 +3025,9 @@ export default function BtFlowCompareMap({
 
   /** Open one location pin; close any open info box that would overlap it. */
   const openLocationInfoBox = useCallback((pinId, pinList) => {
+    if (iterateMode) return;
     setOpenPinIds((prev) => openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current));
-  }, []);
+  }, [iterateMode]);
 
   const autoPinForLocation = useCallback((key) => {
     if (!key || key === ALL_LOCATIONS_KEY) return;
@@ -3816,6 +3853,8 @@ export default function BtFlowCompareMap({
               onCloseHistoryChange={setCloseHistory}
               closeHistoryApiRef={closeHistoryApiRef}
               boundPulse={legsBoundPulse}
+              projectLocations={projectLocations}
+              mapsReady={isLoaded}
               theme={theme}
               d={d}
             />

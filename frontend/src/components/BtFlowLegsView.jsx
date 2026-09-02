@@ -27,9 +27,16 @@ import {
   estimateCorridorHeadingDeg,
   startSlotValues,
   bearingDeg,
+  buildLocationStreetLookup,
   findCorridorNeighborPairs,
+  streetNameForCorridorPair,
+  streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
-import { reverseGeocodeStreetName, legStreetSamplePoint } from "../lib/reverseGeocodeStreet.js";
+import {
+  corridorStreetSamplePoint,
+  legStreetSamplePoint,
+  reverseGeocodeStreetBatch,
+} from "../lib/reverseGeocodeStreet.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -389,6 +396,9 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
  */
 function NeighborLegConnectors({
   pins,
+  corridorPairs,
+  locByIndex,
+  mapsReady = false,
   positionsById,
   headingByPinId = {},
   width,
@@ -412,7 +422,7 @@ function NeighborLegConnectors({
       const center = positionsById[pinId];
       const tip = LEG_TIP[side];
       if (!center || !tip) return center;
-      const angle = Number(headingByPinId?.[pinId]) || 0;
+      const angle = normalizeHeadingDeg(Number(headingByPinId?.[pinId]) || 0);
       const at = rotateAboutCentre(tip, angle);
       const scale = NODE_PX / SVG_SIZE;
       return {
@@ -421,44 +431,46 @@ function NeighborLegConnectors({
       };
     };
 
-    return findCorridorNeighborPairs(list).map(({ a, b, key }) => {
-      const fromSide = cardinalOf(bearingDeg(a, b));
-      const toSide = cardinalOf(bearingDeg(b, a));
+    const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
+    return pairs.map(({ a, b, key, approachA, approachB }) => {
+      const fromSide = approachA ?? cardinalOf(bearingDeg(a, b));
+      const toSide = approachB ?? cardinalOf(bearingDeg(b, a));
       const p1 = tipAt(a.id, fromSide);
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
+      const sample = corridorStreetSamplePoint(a, b);
+      const streetHint = streetNameForCorridorPair(a, b, locByIndex);
       return {
         key,
         x1: p1.x,
         y1: p1.y,
         x2: p2.x,
         y2: p2.y,
-        midLat: (Number(a.lat) + Number(b.lat)) / 2,
-        midLng: (Number(a.lng) + Number(b.lng)) / 2,
+        midLat: sample?.lat ?? (Number(a.lat) + Number(b.lat)) / 2,
+        midLng: sample?.lng ?? (Number(a.lng) + Number(b.lng)) / 2,
+        streetHint,
       };
     }).filter(Boolean);
-  }, [pins, positionsById, headingByPinId]);
+  }, [pins, corridorPairs, locByIndex, positionsById, headingByPinId]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
 
   useEffect(() => {
-    if (!segments.length) {
+    const needsGeocode = segments.filter((s) => !s.streetHint);
+    if (!needsGeocode.length) {
       setStreetByKey({});
       return undefined;
     }
     let cancelled = false;
-    const snapshot = segments.map((s) => ({
+    const snapshot = needsGeocode.map((s) => ({
       key: s.key,
       midLat: s.midLat,
       midLng: s.midLng,
     }));
     const run = async () => {
-      const next = {};
-      await Promise.all(
-        snapshot.map(async (s) => {
-          const name = await reverseGeocodeStreetName(s.midLat, s.midLng);
-          if (name) next[s.key] = name;
-        }),
+      const next = await reverseGeocodeStreetBatch(
+        snapshot.map((s) => ({ key: s.key, lat: s.midLat, lng: s.midLng })),
+        { concurrency: 4, googleOnly: mapsReady },
       );
       if (!cancelled) setStreetByKey(next);
     };
@@ -466,7 +478,7 @@ function NeighborLegConnectors({
     return () => {
       cancelled = true;
     };
-  }, [segments]);
+  }, [segments, mapsReady]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -478,7 +490,7 @@ function NeighborLegConnectors({
       aria-hidden
     >
       {segments.map((s) => {
-        const street = streetByKey[s.key] || "";
+        const street = s.streetHint || streetByKey[s.key] || "";
         const mx = (s.x1 + s.x2) / 2;
         const my = (s.y1 + s.y2) / 2;
         const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
@@ -557,13 +569,17 @@ const CARDINAL_OF_BEARING = (br) => {
 
 /**
  * Street labels on approach tips that have no corridor dashed link.
- * Samples a point along the cardinal from the pin, reverse-geocodes,
- * and draws the same green pill style as corridor mid labels.
+ * Skips zero-volume legs on 3-leg intersections until the user confirms them.
  */
 function LegApproachStreetLabels({
   pins,
+  corridorPairs,
+  locByIndex,
+  mapsReady = false,
   positionsById,
   headingByPinId = {},
+  legsWithVolumeByPinId = null,
+  confirmedLegsByPinId = {},
   width,
   height,
 }) {
@@ -575,9 +591,10 @@ function LegApproachStreetLabels({
 
     /** Sides already covered by a corridor midpoint label. */
     const linked = new Set();
-    for (const { a, b } of findCorridorNeighborPairs(list)) {
-      linked.add(`${a.id}:${CARDINAL_OF_BEARING(bearingDeg(a, b))}`);
-      linked.add(`${b.id}:${CARDINAL_OF_BEARING(bearingDeg(b, a))}`);
+    const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
+    for (const { a, b, approachA, approachB } of pairs) {
+      linked.add(`${a.id}:${approachA ?? CARDINAL_OF_BEARING(bearingDeg(a, b))}`);
+      linked.add(`${b.id}:${approachB ?? CARDINAL_OF_BEARING(bearingDeg(b, a))}`);
     }
 
     const tipAt = (pinId, side) => {
@@ -597,12 +614,15 @@ function LegApproachStreetLabels({
 
     const out = [];
     for (const pin of list) {
-      // Dangling labels are NOT driven by CSV / confirmed legs — every
-      // cardinal without a corridor dash gets a reverse-geocoded name.
+      const withVolume = legsWithVolumeByPinId?.get(pin.id);
+      const confirmed = new Set(confirmedLegsByPinId?.[pin.id] || []);
+      const heading = Number(headingByPinId?.[pin.id]) || 0;
       for (const side of ["north", "south", "east", "west"]) {
+        if (withVolume && !withVolume.has(side) && !confirmed.has(side)) continue;
         const linkKey = `${pin.id}:${side}`;
         if (linked.has(linkKey)) continue;
-        const sample = legStreetSamplePoint(pin, side, 60);
+        const streetHint = streetNameForPinApproach(pin, side, locByIndex);
+        const sample = legStreetSamplePoint(pin, side, 60, heading);
         const tip = tipAt(pin.id, side);
         if (!sample || !tip) continue;
         out.push({
@@ -614,36 +634,39 @@ function LegApproachStreetLabels({
           cy: tip.cy,
           lat: sample.lat,
           lng: sample.lng,
+          streetHint,
         });
       }
     }
     return out;
   }, [
     pins,
+    corridorPairs,
+    locByIndex,
     positionsById,
     headingByPinId,
+    legsWithVolumeByPinId,
+    confirmedLegsByPinId,
   ]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
 
   useEffect(() => {
-    if (!labels.length) {
+    const needsGeocode = labels.filter((s) => !s.streetHint);
+    if (!needsGeocode.length) {
       setStreetByKey({});
       return undefined;
     }
     let cancelled = false;
-    const snapshot = labels.map((s) => ({
+    const snapshot = needsGeocode.map((s) => ({
       key: s.key,
       lat: s.lat,
       lng: s.lng,
     }));
     const run = async () => {
-      const next = {};
-      await Promise.all(
-        snapshot.map(async (s) => {
-          const name = await reverseGeocodeStreetName(s.lat, s.lng);
-          if (name) next[s.key] = name;
-        }),
+      const next = await reverseGeocodeStreetBatch(
+        snapshot.map((s) => ({ key: s.key, lat: s.lat, lng: s.lng })),
+        { concurrency: 4, googleOnly: mapsReady },
       );
       if (!cancelled) setStreetByKey(next);
     };
@@ -651,7 +674,7 @@ function LegApproachStreetLabels({
     return () => {
       cancelled = true;
     };
-  }, [labels]);
+  }, [labels, mapsReady]);
 
   if (!labels.length || !width || !height) return null;
 
@@ -663,7 +686,7 @@ function LegApproachStreetLabels({
       aria-hidden
     >
       {labels.map((s) => {
-        const street = streetByKey[s.key] || "";
+        const street = s.streetHint || streetByKey[s.key] || "";
         if (!street) return null;
         let angle = (Math.atan2(s.y - s.cy, s.x - s.cx) * 180) / Math.PI;
         if (angle > 90 || angle < -90) angle += 180;
@@ -1384,6 +1407,8 @@ export function BtFlowLegsView({
   onCloseHistoryChange = null,
   closeHistoryApiRef = null,
   boundPulse = null,
+  projectLocations = [],
+  mapsReady = false,
   theme,
   d,
 }) {
@@ -1451,12 +1476,48 @@ export function BtFlowLegsView({
   const geoPins = useMemo(
     () => pins
       .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-      .map((p) => ({
-        ...p,
-        label: String(labels[p.id] || "").trim(),
-      })),
+      .map((p) => {
+        const label = String(labels[p.id] || "").trim();
+        const base = { ...p, label };
+        if (p.locIndex != null || p.loc_index != null || !label) return base;
+        return { ...base, locIndex: label };
+      }),
     [pins, labels],
   );
+
+  const locByIndex = useMemo(
+    () => buildLocationStreetLookup(projectLocations),
+    [projectLocations],
+  );
+
+  const corridorPairs = useMemo(
+    () => findCorridorNeighborPairs(geoPins, { locByIndex }),
+    [geoPins, locByIndex],
+  );
+
+  /** Physical legs with All Flow volume — drives 3-leg street label suppression. */
+  const legsWithVolumeByPinId = useMemo(() => {
+    if (!flowTypeSelected) return null;
+    const map = new Map();
+    for (const pin of geoPins) {
+      const file = pinFileMap?.[pin.id];
+      const geometryFile = pinGeometryFileMap?.[pin.id] || file;
+      if (!geometryFile) continue;
+      const travel = locationTravelApproaches(geometryFile);
+      const fromTravel = new Set(physicalSidesFromTravel(travel));
+      const slotValues = file && fromMin != null && toMin != null
+        ? startSlotValues(file, fromMin, toMin)
+        : null;
+      const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
+      map.set(
+        pin.id,
+        new Set(["north", "south", "east", "west"].filter(
+          (side) => fromTravel.has(side) || fromSlots.has(side),
+        )),
+      );
+    }
+    return map;
+  }, [geoPins, pinFileMap, pinGeometryFileMap, fromMin, toMin, flowTypeSelected]);
 
   const geo = useMemo(() => {
     if (!geoPins.length) return null;
@@ -2224,6 +2285,9 @@ export function BtFlowLegsView({
           <>
             <NeighborLegConnectors
               pins={geoPins}
+              corridorPairs={corridorPairs}
+              locByIndex={locByIndex}
+              mapsReady={mapsReady}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
               width={canvasSize.w}
@@ -2231,8 +2295,13 @@ export function BtFlowLegsView({
             />
             <LegApproachStreetLabels
               pins={geoPins}
+              corridorPairs={corridorPairs}
+              locByIndex={locByIndex}
+              mapsReady={mapsReady}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
+              legsWithVolumeByPinId={legsWithVolumeByPinId}
+              confirmedLegsByPinId={confirmedLegsByPinId}
               width={canvasSize.w}
               height={canvasSize.h}
             />
