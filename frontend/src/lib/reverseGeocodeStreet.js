@@ -14,6 +14,39 @@ const inflight = new Map();
 let nominatimChain = Promise.resolve();
 let nominatimNextAt = 0;
 
+/** Resolvers waiting for Google Maps Geocoder to become available. */
+let googleReadyWaiters = [];
+
+export function isGoogleGeocoderAvailable() {
+  return Boolean(typeof window !== "undefined" && window.google?.maps?.Geocoder);
+}
+
+/** Call when the Google Maps JS API finishes loading. */
+export function notifyGoogleGeocoderReady() {
+  if (!isGoogleGeocoderAvailable()) return;
+  const waiters = googleReadyWaiters;
+  googleReadyWaiters = [];
+  for (const resolve of waiters) resolve(true);
+}
+
+function waitForGoogleGeocoder(timeoutMs = 8000) {
+  if (isGoogleGeocoderAvailable()) return Promise.resolve(true);
+  const ms = Math.max(0, Number(timeoutMs) || 0);
+  if (!ms) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      googleReadyWaiters = googleReadyWaiters.filter((fn) => fn !== done);
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => done(false), ms);
+    googleReadyWaiters.push(done);
+  });
+}
+
 const NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse";
 const NOMINATIM_UA = "bt-upload-app/all-flow-grid (ndsdata.com)";
 
@@ -162,8 +195,12 @@ function reverseViaGoogle(lat, lng) {
 /**
  * Resolve a display street name for a geographic point.
  * Returns "" when unknown. Results are cached by rounded lat/lng.
+ *
+ * @param {number} lat
+ * @param {number} lng
+ * @param {{ preferGoogleWaitMs?: number }} [opts] — wait briefly for Google before Nominatim
  */
-export async function reverseGeocodeStreetName(lat, lng) {
+export async function reverseGeocodeStreetName(lat, lng, opts = {}) {
   const la = Number(lat);
   const lo = Number(lng);
   if (!Number.isFinite(la) || !Number.isFinite(lo)) return "";
@@ -174,8 +211,14 @@ export async function reverseGeocodeStreetName(lat, lng) {
 
   if (inflight.has(key)) return inflight.get(key);
 
+  const preferGoogleWaitMs = Number(opts.preferGoogleWaitMs);
+  const waitMs = Number.isFinite(preferGoogleWaitMs) ? preferGoogleWaitMs : 8000;
+
   const job = (async () => {
     let name = "";
+    if (!isGoogleGeocoderAvailable() && waitMs > 0) {
+      await waitForGoogleGeocoder(waitMs);
+    }
     const googleName = await reverseViaGoogle(la, lo);
     if (googleName != null) {
       name = googleName;
@@ -203,4 +246,5 @@ export async function reverseGeocodeStreetName(lat, lng) {
 export function clearStreetGeocodeCache() {
   streetCache.clear();
   inflight.clear();
+  googleReadyWaiters = [];
 }

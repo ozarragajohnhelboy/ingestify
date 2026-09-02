@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   clearStreetGeocodeCache,
   streetCacheKey,
@@ -7,6 +7,8 @@ import {
   offsetLatLngMeters,
   legStreetSamplePoint,
   CARDINAL_BEARING_DEG,
+  isGoogleGeocoderAvailable,
+  notifyGoogleGeocoderReady,
 } from "../../../src/lib/reverseGeocodeStreet.js";
 
 describe("reverseGeocodeStreet", () => {
@@ -75,5 +77,18 @@ describe("reverseGeocodeStreet", () => {
     expect(s.lat).toBeLessThan(pin.lat);
     expect(legStreetSamplePoint(pin, "diagonal")).toBeNull();
     expect(legStreetSamplePoint(null, "north")).toBeNull();
+  });
+
+  it("reports Google geocoder availability from window.google", () => {
+    const win = {};
+    vi.stubGlobal("window", win);
+    try {
+      expect(isGoogleGeocoderAvailable()).toBe(false);
+      win.google = { maps: { Geocoder: class {} } };
+      notifyGoogleGeocoderReady();
+      expect(isGoogleGeocoderAvailable()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

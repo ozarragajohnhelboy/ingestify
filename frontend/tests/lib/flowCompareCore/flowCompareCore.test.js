@@ -9,6 +9,7 @@ import {
   formatLocationAddress,
   buildGeocodeQuery,
   firstStreetSegment,
+  streetNameForApproach,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
   hasKmzPinCoords,
@@ -229,6 +230,19 @@ describe("flowCompareCore", () => {
       loc_city: "Houston",
       loc_county: "Harris County",
     })).toBe("Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County");
+  });
+
+  it("maps schematic approach sides to NS/EW street fields", () => {
+    const loc = {
+      loc_street_ns: "Congress Ave",
+      loc_street_ew: "6th Street",
+    };
+    expect(streetNameForApproach(loc, "north")).toBe("Congress Ave");
+    expect(streetNameForApproach(loc, "south")).toBe("Congress Ave");
+    expect(streetNameForApproach(loc, "east")).toBe("6th Street");
+    expect(streetNameForApproach(loc, "west")).toBe("6th Street");
+    expect(streetNameForApproach(loc, "diagonal")).toBe("");
+    expect(streetNameForApproach(null, "north")).toBe("");
   });
 
   it("builds location scope bounds from geocoded coords", () => {
