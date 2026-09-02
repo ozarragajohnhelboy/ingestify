@@ -266,32 +266,6 @@ export function csvTextHasTimeHeader(text) {
   return false;
 }
 
-/** True when a manual-count CSV has at least one non-empty, non-zero count cell. */
-export function csvTextHasMeaningfulCounts(text) {
-  const lines = String(text || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length < 2 || !csvTextHasTimeHeader(lines[0])) return false;
-
-  for (let i = 1; i < lines.length; i += 1) {
-    const cols = lines[i].split(",");
-    for (let j = 1; j < cols.length; j += 1) {
-      const cell = cols[j]?.trim();
-      if (!cell) continue;
-      const n = Number(cell);
-      if (!Number.isNaN(n) && n !== 0) return true;
-    }
-  }
-  return false;
-}
-
-async function readCsvTextSample(file, maxBytes = LOCAL_READ_MAX_BYTES) {
-  const readLen = Math.min(file.size, maxBytes);
-  const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-}
-
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
  * Scans every selected .csv — not only Flowed/csv plottable ones — so batch folders
@@ -356,15 +330,12 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
  */
 export function formatLocalCsvValidationAlert(failures) {
   if (!failures.length) return null;
-  const items = failures.slice(0, 5).map((f) => formatLocFileItem(locFromFileName(f.label), f.label, f.error));
   const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
   const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
-  return uploadAlertFromCategories({
-    severity: undefined,
+  return {
     summary: `${failures.length} manual-count CSV file(s) are empty or corrupted.${more}`,
-    categories: [{ name: "Empty or Corrupted CSV", items }],
     technical: lines.join("\n"),
-  });
+  };
 }
 
 /**
@@ -378,8 +349,6 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
 
   const hashes = await sha256HexOfFiles(rows.map((row) => row.file));
   const byHash = new Map();
-  /** @type {Map<string, File>} */
-  const fileByLabel = new Map();
 
   for (let index = 0; index < rows.length; index += 1) {
     const hash = String(hashes[index] || "").trim().toLowerCase();
@@ -390,7 +359,6 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
       getBaseName(row.relativePath || "") ||
       row.generatedPath ||
       "CSV file";
-    fileByLabel.set(label.toLowerCase(), row.file);
     const bucket = byHash.get(hash) || [];
     if (!bucket.some((entry) => entry.toLowerCase() === label.toLowerCase())) {
       bucket.push(label);
@@ -401,11 +369,6 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
   const groups = [];
   for (const [content_hash, files] of byHash.entries()) {
     if (files.length < 2) continue;
-    const sampleFile = fileByLabel.get(files[0].toLowerCase());
-    if (sampleFile) {
-      const text = await readCsvTextSample(sampleFile);
-      if (!csvTextHasMeaningfulCounts(text)) continue;
-    }
     groups.push({ files: [...files].sort((a, b) => a.localeCompare(b)), content_hash });
   }
   groups.sort((a, b) => a.files[0].localeCompare(b.files[0]));
@@ -440,30 +403,9 @@ function locFromFileName(fileName, objectName = fileName) {
   return loc && loc !== "unknown" ? loc : null;
 }
 
-/** Collapse repeated rows for the same file into one alert line per category. */
-function summarizeDataQualityRowsByFile(rows, sectionKey) {
-  /** @type {Map<string, { row: object; count: number }>} */
-  const byFile = new Map();
-  for (const row of rows) {
-    const bucket = byFile.get(row.fileName);
-    if (!bucket) byFile.set(row.fileName, { row, count: 1 });
-    else bucket.count += 1;
-  }
-  return [...byFile.values()].map(({ row, count }) => {
-    let detail =
-      row.detail && row.detail !== "—" ? String(row.detail) : `${row.time} · ${row.column}`;
-    if (count > 1) {
-      if (sectionKey === "empty_cells" && /^empty$/i.test(detail.trim())) {
-        detail = `Empty (${count} cells)`;
-      } else {
-        detail = `${detail} (+${count - 1} more)`;
-      }
-    }
-    return { ...row, detail };
-  });
-}
-
-/** @param {{ files: string[]; content_hash?: string }[]} groups */
+/**
+ * @param {{ files: string[]; content_hash?: string }[]} groups
+ */
 export function formatDuplicateContentAlert(groups) {
   if (!groups?.length) return null;
   const items = groups.slice(0, 6).flatMap((group) => {
@@ -531,13 +473,17 @@ function collectClassificationUploadMeta(fileItems, options = {}) {
     byLoc.get(loc).set(resolution.canonicalKey, {
       fileName,
       displayName: resolution.displayName,
+      token: type,
     });
   });
 
   return { byLoc, misspellings, locs };
 }
 
-/** @returns {Map<string, Map<string, { fileName: string; displayName: string }>>} */
+/**
+ * Build location → classification map from plottable manual-count CSVs.
+ * @returns {Map<string, Map<string, { fileName: string; displayName: string }>>}
+ */
 export function buildLocationClassificationMatrix(fileItems, options = {}) {
   return collectClassificationUploadMeta(fileItems, options).byLoc;
 }
@@ -602,7 +548,7 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
       keys.add(key);
       if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
       const counts = displayCountsByKey.get(key);
-      const displayName = entry.displayName || key;
+      const displayName = entry.token || entry.displayName || key;
       if (misspelledTokens.has(displayName.toLowerCase())) continue;
       counts.set(displayName, (counts.get(displayName) || 0) + 1);
     }
@@ -802,15 +748,6 @@ export function formatBtPreUploadDataQualityAlert(data) {
 
   const breakdown = model.issueBreakdown.filter((item) => item.count > 0);
   const filesWithIssues = model.filesWithIssues || 0;
-  const categories = breakdown.slice(0, 6).map((item) => ({
-    name: item.label,
-    items: summarizeDataQualityRowsByFile(model.detailRowsByKey[item.key] || [], item.key)
-      .slice(0, 5)
-      .map((row) => {
-        const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
-        return formatLocFileItem(locFromFileName(row.fileName), row.fileName, detail);
-      }),
-  }));
   const categoryLines = breakdown.map((item) => `${item.label}: ${item.count.toLocaleString()}`);
   const sampleRows = breakdown
     .flatMap((item) => (model.detailRowsByKey[item.key] || []).slice(0, 2))
@@ -819,14 +756,16 @@ export function formatBtPreUploadDataQualityAlert(data) {
       const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
       return `${row.fileName}: ${detail}`;
     });
+
   const moreCategories = breakdown.length > 6 ? `\n(+${breakdown.length - 6} more categories)` : "";
   const moreSamples = sampleRows.length >= 8 ? `\n(+more issues)` : "";
 
-  return uploadAlertFromCategories({
+  return {
+    severity: "warning",
     summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}. You can still upload — the same checks appear in Data Quality after upload.`,
-    categories,
+    findings: categoryLines.slice(0, 6),
     technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
-  });
+  };
 }
 
 /**
@@ -838,20 +777,16 @@ export function formatBtPreUploadDataQualityAlert(data) {
 export function formatCsvWarningsAlert(data) {
   const flagged = (data?.results || []).filter((r) => (r.warnings || []).length);
   if (!flagged.length) return null;
-  const items = flagged.slice(0, 5).map((r) => {
-    const fileName = r.object_name.split("/").pop();
-    return formatLocFileItem(locFromFileName(fileName, r.object_name), fileName, (r.warnings || []).join(" "));
-  });
   const lines = flagged.slice(0, 5).map((r) => {
     const name = r.object_name.split("/").pop();
     return `${name}: ${(r.warnings || []).join(" ")}`;
   });
   const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
-  return uploadAlertFromCategories({
+  return {
+    severity: "warning",
     summary: `${flagged.length} manual-count CSV file(s) contain missing or unplottable values (empty counts, invalid TIME format, special characters, or non-numeric counts). Empty counts are stored as null; invalid rows and cells are skipped.`,
-    categories: [{ name: "Data Quality", items }],
     technical: `${lines.join("\n")}${more}`,
-  });
+  };
 }
 
 /**
@@ -860,9 +795,6 @@ export function formatCsvWarningsAlert(data) {
  */
 export function uploadAlertFindingLines(alert) {
   if (!alert) return [];
-  if (Array.isArray(alert.categories) && alert.categories.length) {
-    return alert.categories.flatMap((cat) => [cat.name, ...cat.items.map((item) => `- ${item}`)]);
-  }
   if (Array.isArray(alert.findings) && alert.findings.length) {
     return alert.findings.map((line) => String(line || "").trim()).filter(Boolean);
   }
@@ -873,23 +805,18 @@ export function uploadAlertFindingLines(alert) {
 }
 
 /**
- * @param {({ severity?: string; summary: string; technical?: string; findings?: string[]; categories?: { name: string; items: string[] }[] } | null)[]} alerts
+ * @param {({ severity?: string; summary: string; technical?: string; findings?: string[] } | null)[]} alerts
  */
 export function mergeUploadAlerts(alerts) {
   const present = alerts.filter(Boolean);
   if (!present.length) return null;
-  const categories = present.flatMap((alert) => alert.categories || []);
-  const summaries = present.map((alert) => alert.summary).filter(Boolean);
-  const findings = categories.length
-    ? categories.flatMap((cat) => [cat.name, ...cat.items.map((item) => `- ${item}`)])
-    : present.flatMap((alert) => uploadAlertFindingLines(alert));
+  const findings = present.flatMap((alert) => uploadAlertFindingLines(alert));
   if (present.length === 1) {
-    return { ...present[0], categories, findings };
+    return { ...present[0], findings };
   }
   return {
     severity: present.some((a) => a.severity !== "warning") ? undefined : "warning",
-    summary: summaries.join(" "),
-    categories,
+    summary: findings.join("\n"),
     findings,
     technical: present
       .map((a) => a.technical)
@@ -904,20 +831,14 @@ export function mergeUploadAlerts(alerts) {
 export function formatCsvValidationAlert(data) {
   const bad = (data?.results || []).filter((r) => !r.ok);
   if (!bad.length) return null;
-  const items = bad.slice(0, 5).map((r) => {
-    const fileName = r.object_name.split("/").pop();
-    return formatLocFileItem(locFromFileName(fileName, r.object_name), fileName, (r.errors || [])[0] || "Invalid CSV");
-  });
   const lines = bad.slice(0, 5).map((r) => {
     const name = r.object_name.split("/").pop();
     const err = (r.errors || [])[0] || "Invalid CSV";
     return `${name}: ${err}`;
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
-  return uploadAlertFromCategories({
-    severity: undefined,
+  return {
     summary: `${bad.length} manual-count CSV file(s) are empty or corrupted.${more}`,
-    categories: [{ name: "Invalid CSV", items }],
     technical: lines.join("\n"),
-  });
+  };
 }

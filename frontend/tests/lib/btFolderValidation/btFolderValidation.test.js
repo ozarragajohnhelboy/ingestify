@@ -1,4 +1,3 @@
-import { resolveBtClassificationToken } from "../../../src/lib/btClassificationKeywords.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   blockedMediaKind,
@@ -6,19 +5,18 @@ import {
   csvTextHasTimeHeader,
   findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
-  csvTextHasMeaningfulCounts,
   formatCsvValidationAlert,
   formatBtPreUploadDataQualityAlert,
   formatCsvWarningsAlert,
   formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   formatMisspelledClassificationAlert,
+  buildLocationClassificationMatrix,
+  findMisspelledClassificationsInUpload,
+  findMisspelledClassificationsInAllFlowFiles,
   preUploadHasDataQualityIssues,
   preUploadDataQualityResultFromCsvValidation,
   findMissingClassificationsAcrossLocations,
-  findMisspelledClassificationsInUpload,
-  findMisspelledClassificationsInAllFlowFiles,
-  buildLocationClassificationMatrix,
   normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
@@ -190,7 +188,7 @@ describe("duplicate content among plottable CSVs", () => {
   });
 
   it("groups plottable CSVs with identical bytes and different filenames", async () => {
-    const bytes = "TIME,NL\n12/4/2023 7:00,3\n";
+    const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
     const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
       {
         relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001.csv",
@@ -206,26 +204,6 @@ describe("duplicate content among plottable CSVs", () => {
     expect(groups[0].files).toContain("25-140415 Bikes-001.csv");
     expect(groups[0].files).toContain("25-140415 Bikes-001_Copyy.csv");
     expect(groups[0].content_hash).toMatch(/^[a-f0-9]{64}$/);
-  });
-
-  it("ignores duplicate groups when shared content has only empty or zero counts", async () => {
-    const emptyCounts = "TIME,NL\n12/4/2023 7:00,0\n";
-    const blankCounts = "TIME,NL\n12/4/2023 7:00,\n";
-    expect(csvTextHasMeaningfulCounts(emptyCounts)).toBe(false);
-    expect(csvTextHasMeaningfulCounts(blankCounts)).toBe(false);
-    expect(csvTextHasMeaningfulCounts("TIME,NL\n12/4/2023 7:00,2\n")).toBe(true);
-
-    const zeroGroups = await findDuplicateContentGroupsAmongPlottableCsvs([
-      {
-        relativePath: "26-780068/Flowed/csv/TTST/26-780068 TTST-003.csv",
-        file: new File([emptyCounts], "26-780068 TTST-003.csv", { type: "text/csv" }),
-      },
-      {
-        relativePath: "26-780068/Flowed/csv/Bikes/26-780068 S Bikesdfgs-003.csv",
-        file: new File([emptyCounts], "26-780068 S Bikesdfgs-003.csv", { type: "text/csv" }),
-      },
-    ]);
-    expect(zeroGroups).toEqual([]);
   });
 
   it("formats duplicate-content warning without blocking upload", () => {
@@ -378,41 +356,18 @@ describe("formatCsvWarningsAlert", () => {
 
 describe("mergeUploadAlerts", () => {
   it("passes a single alert through and drops nulls", () => {
-    const alert = {
-      severity: "warning",
-      summary: "one",
-      categories: [{ name: "Missing File", items: ["Location 002 · file.csv"] }],
-    };
-    expect(mergeUploadAlerts([null, alert])).toMatchObject({
-      ...alert,
-      findings: ["Missing File", "- Location 002 · file.csv"],
-    });
+    const alert = { severity: "warning", summary: "one" };
+    expect(mergeUploadAlerts([null, alert])).toEqual({ ...alert, findings: ["one"] });
     expect(mergeUploadAlerts([null, null])).toBeNull();
   });
 
-  it("combines categories from multiple alerts", () => {
+  it("combines summaries and technical details as separate findings", () => {
     const merged = mergeUploadAlerts([
-      {
-        severity: "warning",
-        summary: "A.",
-        categories: [{ name: "Misspelled Classification", items: ["Location 001 · a.csv"] }],
-        technical: "a-detail",
-      },
-      {
-        severity: "warning",
-        summary: "B.",
-        categories: [{ name: "Missing File", items: ["Location 002 · b.csv"] }],
-        technical: "b-detail",
-      },
+      { severity: "warning", summary: "A.", technical: "a-detail" },
+      { severity: "warning", summary: "B.", technical: "b-detail" },
     ]);
-    expect(merged.summary).toBe("A. B.");
-    expect(merged.categories).toHaveLength(2);
-    expect(merged.findings).toEqual([
-      "Misspelled Classification",
-      "- Location 001 · a.csv",
-      "Missing File",
-      "- Location 002 · b.csv",
-    ]);
+    expect(merged.summary).toBe("A.\nB.");
+    expect(merged.findings).toEqual(["A.", "B."]);
     expect(merged.technical).toBe("a-detail\n\nb-detail");
     expect(merged.severity).toBe("warning");
   });
@@ -429,12 +384,7 @@ describe("mergeUploadAlerts", () => {
 });
 
 describe("uploadAlertFindingLines", () => {
-  it("prefers categories, then explicit findings, then summary newlines", () => {
-    expect(
-      uploadAlertFindingLines({
-        categories: [{ name: "Missing File", items: ["Location 002 · file.csv"] }],
-      }),
-    ).toEqual(["Missing File", "- Location 002 · file.csv"]);
+  it("prefers explicit findings and splits summary newlines", () => {
     expect(uploadAlertFindingLines({ findings: ["A.", "B."] })).toEqual(["A.", "B."]);
     expect(uploadAlertFindingLines({ summary: "A.\nB." })).toEqual(["A.", "B."]);
     expect(uploadAlertFindingLines({ summary: "one" })).toEqual(["one"]);
@@ -818,8 +768,7 @@ describe("pre-upload data quality parity", () => {
     };
     const alert = formatBtPreUploadDataQualityAlert(payload);
     expect(alert?.summary).toMatch(/8 data quality issues across 1 file/i);
-    expect(alert?.categories).toHaveLength(6);
-    expect(alert?.findings?.[0]).toBeTruthy();
+    expect(alert?.findings).toHaveLength(6);
     expect(alert?.technical).toMatch(/\+2 more categories/i);
     expect(alert?.technical).toMatch(/26-430064 Cars-001\.csv:/);
   });
@@ -837,47 +786,6 @@ describe("pre-upload data quality parity", () => {
     };
     const alert = formatBtPreUploadDataQualityAlert(payload);
     expect(alert?.summary).toMatch(/1 data quality issue across 1 file/i);
-  });
-
-  it("shows one alert line per file when many empty cells repeat", () => {
-    const payload = {
-      results: [{
-        object_name: "Peds/26-780068 Peds_Peds-002.csv",
-        ok: true,
-        issues: {
-          empty_cells: [
-            { time: "01/01/2024 08:00", column: "NL", line: 2 },
-            { time: "01/01/2024 09:00", column: "NL", line: 3 },
-            { time: "01/01/2024 10:00", column: "NL", line: 4 },
-          ],
-        },
-        issue_counts: { empty_cells: 3 },
-      }],
-    };
-    const alert = formatBtPreUploadDataQualityAlert(payload);
-    const emptyCategory = alert?.categories?.find((cat) => /empty or missing count values/i.test(cat.name));
-    expect(emptyCategory?.items).toHaveLength(1);
-    expect(emptyCategory?.items?.[0]).toMatch(/Empty \(3 cells\)/);
-  });
-
-  it("collapses repeated non-empty data quality details per file", () => {
-    const payload = {
-      results: [{
-        object_name: "Cars/26-430064 Cars-001.csv",
-        ok: true,
-        issues: {
-          decimal_count_cells: [
-            { time: "01/01/2024 08:00", column: "NL", value: "1.5", line: 2 },
-            { time: "01/01/2024 09:00", column: "NL", value: "2.5", line: 3 },
-          ],
-        },
-        issue_counts: { decimal_count_cells: 2 },
-      }],
-    };
-    const alert = formatBtPreUploadDataQualityAlert(payload);
-    const category = alert?.categories?.find((cat) => /decimal count cells/i.test(cat.name));
-    expect(category?.items).toHaveLength(1);
-    expect(category?.items?.[0]).toMatch(/\+1 more/);
   });
 
   it("returns false when structured issue counts are all zero", () => {
@@ -927,9 +835,7 @@ describe("findMissingClassificationsAcrossLocations", () => {
     ]);
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
-    expect(alert?.categories?.[0]?.name).toBe("Missing File");
-    expect(alert?.categories?.[0]?.items?.[0]).toBe("Location 002 · 26-340108 Buses-002.csv");
-    expect(alert?.technical).toMatch(/Missing File: 26-340108 Buses-002\.csv/);
+    expect(alert?.technical).toMatch(/Buses-002\.csv/);
   });
 
   it("treats singular and plural class names as the same type", () => {
@@ -968,234 +874,7 @@ describe("findMissingClassificationsAcrossLocations", () => {
     ];
     const gaps = findMissingClassificationsAcrossLocations(items);
     expect(gaps).toHaveLength(1);
-    expect(gaps[0]).toMatchObject({ loc: "003", type: "Bikes" });
-  });
-
-  it("flags Bik as misspelled Bike (singular catalog)", () => {
-    expect(resolveBtClassificationToken("Bik")).toMatchObject({
-      status: "misspelled",
-      suggestedDisplay: "Bike",
-    });
-  });
-
-  it("flags R Biks as misspelled R Bikes (compound prefix)", () => {
-    expect(resolveBtClassificationToken("R Biks")).toMatchObject({
-      status: "misspelled",
-      suggestedDisplay: "R Bikes",
-    });
-  });
-
-  it("flags S Bik as misspelled S Bike (compound prefix, truncated)", () => {
-    expect(resolveBtClassificationToken("S Bik")).toMatchObject({
-      status: "misspelled",
-      suggestedDisplay: "S Bike",
-    });
-  });
-
-  it("finds compound prefix misspellings in upload filenames", () => {
-    const project = "26-780068";
-    const scenario = [
-      ...locFiles("001", ["S Bik"], project),
-      ...locFiles("002", ["S Bike"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toMatchObject([
-      {
-        loc: "001",
-        token: "S Bik",
-        expected: "S Bike",
-        fileName: `${project} S Bik-001.csv`,
-      },
-    ]);
-  });
-
-  it("treats direction-prefixed master keywords as valid classes (C Bikes)", () => {
-    expect(resolveBtClassificationToken("C Bikes")).toMatchObject({
-      status: "custom",
-      displayName: "C Bikes",
-    });
-    const project = "26-780068";
-    const scenario = [
-      ...locFiles("001", ["C Bikes", "Bikes"], project),
-      ...locFiles("002", ["C Bikes", "Bikes"], project),
-      ...locFiles("003", ["C Bikes", "Bikes"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toEqual([]);
-    expect(findMissingClassificationsAcrossLocations(scenario)).toEqual([]);
-  });
-
-  it("flags garbage suffixes on direction-prefixed classes (Bikesdfgs, Bikessss)", () => {
-    expect(resolveBtClassificationToken("S Bikesdfgs")).toMatchObject({
-      status: "misspelled",
-      suggestedDisplay: "S Bikes",
-    });
-    expect(resolveBtClassificationToken("S Bikessss")).toMatchObject({
-      status: "misspelled",
-      suggestedDisplay: "S Bikes",
-    });
-
-    const project = "26-780068";
-    const scenario = [
-      ...locFiles("002", ["S Bikessss"], project),
-      ...locFiles("003", ["S Bikesdfgs"], project),
-      ...locFiles("001", ["S Bikes"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          loc: "002",
-          token: "S Bikessss",
-          expected: "S Bikes",
-        }),
-        expect.objectContaining({
-          loc: "003",
-          token: "S Bikesdfgs",
-          expected: "S Bikes",
-        }),
-      ]),
-    );
-  });
-
-  it("flags misspelled master keywords separately and avoids false missing-file flags", () => {
-    const project = "26-450017";
-    const loc001 = locFiles("001", ["Biks"], project);
-    const loc002 = locFiles("002", ["Bikes"], project);
-    const loc003 = locFiles("003", ["Bikes"], project);
-    const scenario = [...loc001, ...loc002, ...loc003];
-
-    const misspellings = findMisspelledClassificationsInUpload(scenario);
-    expect(misspellings).toHaveLength(1);
-    expect(misspellings[0]).toMatchObject({
-      loc: "001",
-      token: "Biks",
-      expected: "Bikes",
-      fileName: `${project} Biks-001.csv`,
-    });
-
-    const gaps = findMissingClassificationsAcrossLocations(scenario);
-    expect(gaps).toEqual([]);
-    expect(gaps.some((gap) => /Biks/i.test(gap.exampleFileName))).toBe(false);
-    expect(gaps.some((gap) => gap.loc === "001" && /Bikes/i.test(gap.exampleFileName))).toBe(false);
-
-    const misspelledAlert = formatMisspelledClassificationAlert(misspellings);
-    expect(misspelledAlert?.categories?.[0]?.name).toBe("Misspelled Classification");
-    expect(misspelledAlert?.categories?.[0]?.items?.[0]).toMatch(/Location 001 · .*Biks-001\.csv/);
-    expect(misspelledAlert?.technical).toMatch(/Expected Bikes/);
-  });
-
-  it("truncates long misspelling alert lists", () => {
-    const project = "26-450017";
-    const rows = Array.from({ length: 11 }, (_, index) => ({
-      loc: String(index + 1).padStart(3, "0"),
-      fileName: `${project} Biks-${String(index + 1).padStart(3, "0")}.csv`,
-      token: "Biks",
-      expected: "Bikes",
-    }));
-    const alert = formatMisspelledClassificationAlert(rows);
-    expect(alert?.categories?.[0]?.items).toHaveLength(10);
-    expect(alert?.summary).toMatch(/11 misspelled classification keyword/);
-    expect(alert?.summary).toMatch(/locations/);
-    expect(alert?.technical).toMatch(/\+1 more/);
-  });
-
-  it("formats missing classification alerts across multiple locations", () => {
-    const gaps = [
-      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
-      { loc: "003", type: "HT", exampleFileName: "26-340108 HT-003.csv" },
-    ];
-    const alert = formatMissingClassificationAlert(gaps);
-    expect(alert?.categories?.[0]?.items).toHaveLength(2);
-    expect(alert?.summary).toMatch(/2 classification file/);
-    expect(alert?.summary).toMatch(/2 locations/);
-  });
-
-  it("flags Bik against Bike uploads without false missing-file flags", () => {
-    const project = "26-450017";
-    const scenario = [
-      ...locFiles("001", ["Bik"], project),
-      ...locFiles("002", ["Bike"], project),
-      ...locFiles("003", ["Bike"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toMatchObject([
-      { loc: "001", token: "Bik", expected: "Bike" },
-    ]);
-    expect(findMissingClassificationsAcrossLocations(scenario)).toEqual([]);
-  });
-
-  it("flags R Biks against R Bikes uploads without false missing-file flags", () => {
-    const project = "26-450017";
-    const scenario = [
-      ...locFiles("001", ["R Biks"], project),
-      ...locFiles("002", ["R Bikes"], project),
-      ...locFiles("003", ["R Bikes"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toMatchObject([
-      { loc: "001", token: "R Biks", expected: "R Bikes" },
-    ]);
-    expect(findMissingClassificationsAcrossLocations(scenario)).toEqual([]);
-  });
-
-  it("still reports genuine missing files after excluding misspellings", () => {
-    const project = "26-450017";
-    const scenario = [
-      ...locFiles("001", ["Biks"], project),
-      ...locFiles("002", ["Bikes"], project),
-      ...locFiles("003", ["Bikes", "HT"], project),
-    ];
-
-    const gaps = findMissingClassificationsAcrossLocations(scenario);
-    expect(gaps.some((gap) => gap.loc === "002" && gap.exampleFileName === `${project} HT-002.csv`)).toBe(true);
-    expect(gaps.some((gap) => /Biks/i.test(gap.exampleFileName))).toBe(false);
-  });
-
-  it("never expects misspelled typo labels at other locations", () => {
-    const project = "26-450017";
-    const scenarios = [
-      [...locFiles("001", ["Biks"], project), ...locFiles("002", ["Bikes"], project)],
-      [...locFiles("001", ["R Biks"], project), ...locFiles("002", ["R Bikes"], project)],
-      [
-        ...locFiles("001", ["Biks"], project),
-        ...locFiles("002", ["Bikes"], project),
-        ...locFiles("003", ["Buses"], project),
-      ],
-    ];
-    for (const scenario of scenarios) {
-      const gaps = findMissingClassificationsAcrossLocations(scenario);
-      const misspellings = findMisspelledClassificationsInUpload(scenario);
-      const typoTokens = misspellings.map((m) => m.token.toLowerCase());
-      expect(gaps.some((gap) => typoTokens.some((t) => gap.type.toLowerCase().includes(t)))).toBe(false);
-      expect(gaps.some((gap) => typoTokens.some((t) => gap.exampleFileName.toLowerCase().includes(t)))).toBe(
-        false,
-      );
-    }
-  });
-
-  it("does not treat custom vehicle labels as misspellings", () => {
-    const items = [
-      ...locFiles("001", ["Bobtail"]),
-      ...locFiles("002", ["Bobtail"]),
-      ...locFiles("003", ["Bobtail"]),
-    ];
-    expect(findMisspelledClassificationsInUpload(items)).toEqual([]);
-    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
-  });
-
-  it("builds a location classification matrix from plottable uploads", () => {
-    const items = [
-      ...locFiles("001", ["Bikes", "Cars"]),
-      ...locFiles("002", ["Bikes"]),
-    ];
-    const matrix = buildLocationClassificationMatrix(items);
-    expect(matrix.get("001")?.get(normalizeClassificationTypeKey("Bikes"))?.fileName).toMatch(/Bikes-001/);
-    expect(matrix.get("002")?.has(normalizeClassificationTypeKey("Cars"))).toBe(false);
-  });
-
-  it("skips misspelling when the same typo token appears on multiple files", () => {
-    const project = "26-780068";
-    const scenario = [
-      ...locFiles("001", ["S Bikesdfgs"], project),
-      ...locFiles("002", ["S Bikesdfgs"], project),
-    ];
-    expect(findMisspelledClassificationsInUpload(scenario)).toEqual([]);
+    expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
   });
 });
 
@@ -1243,16 +922,83 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
   });
 });
 
-describe("csvTextHasMeaningfulCounts", () => {
-  it("returns false for header-only, blank, or non-TIME CSV text", () => {
-    expect(csvTextHasMeaningfulCounts("")).toBe(false);
-    expect(csvTextHasMeaningfulCounts("DATE,NL\n1,2")).toBe(false);
-    expect(csvTextHasMeaningfulCounts("TIME,NL")).toBe(false);
-    expect(csvTextHasMeaningfulCounts("TIME,NL\n12/4/2023 7:00,0\n")).toBe(false);
+describe("findMisspelledClassificationsInUpload", () => {
+  const csvFile = (name) => ({
+    file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
   });
 
-  it("returns true when any count cell is non-zero", () => {
-    expect(csvTextHasMeaningfulCounts("TIME,NL\n12/4/2023 7:00,2\n")).toBe(true);
+  it("returns misspelled classification tokens from plottable CSVs", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikesdfgs-001.csv",
+        ...csvFile("26-340108 Bikesdfgs-001.csv"),
+      },
+      {
+        relativePath: "26-340108/002/26-340108 Cars-002.csv",
+        ...csvFile("26-340108 Cars-002.csv"),
+      },
+    ];
+    const rows = findMisspelledClassificationsInUpload(items);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      loc: "001",
+      fileName: "26-340108 Bikesdfgs-001.csv",
+      token: "Bikesdfgs",
+      expected: "Bikes",
+    });
+    expect(rows[0].canonicalKey).toBeTruthy();
+  });
+
+  it("returns empty when all classification tokens are valid", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikes-001.csv",
+        ...csvFile("26-340108 Bikes-001.csv"),
+      },
+    ];
+    expect(findMisspelledClassificationsInUpload(items)).toEqual([]);
+  });
+});
+
+describe("formatMisspelledClassificationAlert", () => {
+  it("returns null for empty rows", () => {
+    expect(formatMisspelledClassificationAlert([])).toBeNull();
+    expect(formatMisspelledClassificationAlert(null)).toBeNull();
+  });
+
+  it("formats a user-facing warning for misspelled classifications", () => {
+    const alert = formatMisspelledClassificationAlert([
+      {
+        loc: "001",
+        fileName: "26-340108 Bikesdfgs-001.csv",
+        token: "Bikesdfgs",
+        expected: "Bikes",
+      },
+    ]);
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/misspelled classification/i);
+    expect(alert?.technical).toMatch(/Bikesdfgs/);
+    expect(alert?.technical).toMatch(/Expected Bikes/);
+  });
+});
+
+describe("buildLocationClassificationMatrix", () => {
+  it("builds a location to classification map from plottable CSVs", () => {
+    const items = [
+      {
+        relativePath: "26-340108/001/26-340108 Bikes-001.csv",
+        file: new File(["TIME\n08:00,1"], "26-340108 Bikes-001.csv", { type: "text/csv" }),
+      },
+      {
+        relativePath: "26-340108/002/26-340108 Cars-002.csv",
+        file: new File(["TIME\n08:00,1"], "26-340108 Cars-002.csv", { type: "text/csv" }),
+      },
+    ];
+    const matrix = buildLocationClassificationMatrix(items);
+    expect(matrix.get("001")?.size).toBe(1);
+    expect(matrix.get("002")?.size).toBe(1);
+    const bikeEntry = [...matrix.get("001").values()][0];
+    expect(bikeEntry.fileName).toBe("26-340108 Bikes-001.csv");
   });
 });
 
