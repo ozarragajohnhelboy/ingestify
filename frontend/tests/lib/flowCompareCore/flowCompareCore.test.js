@@ -418,6 +418,18 @@ describe("flowCompareCore", () => {
     expect(badgesForPinLegSide(badges, "a", "west", "c")).toEqual([]);
   });
 
+  it("matches badge pin ids when one side is numeric and the other is a string", () => {
+    const badges = [
+      { id: "1", aPinId: 1, bPinId: "2", aSlot: "ET", bSlot: "WT", cmp: { text: "1" } },
+      { id: "2", aPinId: "2", bPinId: 3, aSlot: "EL", bSlot: "WL", cmp: { text: "2" } },
+    ];
+    expect(badgesForPinPair(badges, "1", "2")).toHaveLength(1);
+    expect(badgesForPinPair(badges, 2, 3)).toHaveLength(1);
+    expect(comparisonBadgesForPin(badges, "1")).toHaveLength(1);
+    expect(comparisonBadgesForPin(badges, 3)).toHaveLength(1);
+    expect(badgesForPinLegSide(badges, 1, "east", "2").map((b) => b.id)).toEqual(["1"]);
+  });
+
   it("builds corridor neighbor sides from geographic pairs", () => {
     const pins = [
       { id: "w", lat: 30.0, lng: -97.001, locIndex: "001" },

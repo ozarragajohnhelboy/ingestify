@@ -1754,8 +1754,11 @@ export function iterateLocHeader(code, fallbackLabel = "") {
 
 /** Badges that involve this pin (as either side of an adjacent pair). */
 export function comparisonBadgesForPin(badges, pinId) {
-  if (!pinId || !badges?.length) return [];
-  return badges.filter((badge) => badge.aPinId === pinId || badge.bPinId === pinId);
+  const pid = String(pinId || "");
+  if (!pid || !badges?.length) return [];
+  return badges.filter(
+    (badge) => String(badge.aPinId) === pid || String(badge.bPinId) === pid,
+  );
 }
 
 /**
@@ -1763,9 +1766,10 @@ export function comparisonBadgesForPin(badges, pinId) {
  * Recomputes whenever pins move — partners follow current adjacency.
  */
 export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
+  const pid = String(pinId || "");
   const groups = new Map();
   for (const badge of comparisonBadgesForPin(badges, pinId)) {
-    const partnerId = badge.aPinId === pinId ? badge.bPinId : badge.aPinId;
+    const partnerId = String(badge.aPinId) === pid ? badge.bPinId : badge.aPinId;
     let group = groups.get(partnerId);
     if (!group) {
       const partnerLabel = labelFor?.(partnerId) || partnerId || "?";
@@ -1788,7 +1792,8 @@ export function badgesForPinPair(badges, pinAId, pinBId) {
   const b = String(pinBId || "");
   if (!a || !b) return [];
   return (badges || []).filter(
-    (badge) => (badge.aPinId === a && badge.bPinId === b) || (badge.aPinId === b && badge.bPinId === a),
+    (badge) => (String(badge.aPinId) === a && String(badge.bPinId) === b)
+      || (String(badge.aPinId) === b && String(badge.bPinId) === a),
   );
 }
 
@@ -1807,7 +1812,9 @@ export function badgesForPinLegSide(badges, pinId, side, partnerPinId = null) {
   const pid = String(pinId || "");
   if (!pid || !side) return [];
   const allowed = new Set(COMPARE_BOUNDS_BY_LEG_SIDE[side] || []);
-  let list = (badges || []).filter((b) => b.aPinId === pid || b.bPinId === pid);
+  let list = (badges || []).filter(
+    (b) => String(b.aPinId) === pid || String(b.bPinId) === pid,
+  );
   if (partnerPinId) list = badgesForPinPair(list, pid, partnerPinId);
   return list.filter((b) => allowed.has(comparisonBadgeBoundLabel(b)));
 }
