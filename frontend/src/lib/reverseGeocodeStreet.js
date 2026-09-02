@@ -4,6 +4,8 @@
  * (same approach as the NDS platform prototype).
  */
 
+import { bearingDeg, haversineMeters } from "./flowCompareCore.js";
+
 /** @type {Map<string, string>} */
 const streetCache = new Map();
 
@@ -100,11 +102,30 @@ export function offsetLatLngMeters(lat, lng, bearingDeg, meters) {
 /**
  * Geographic sample point along a pin's approach, for reverse-geocoding a
  * leg street name when there is no corridor midpoint.
+ * @param {number} [schematicHeadingDeg] Per-pin road tilt (same units as grid heading).
  */
-export function legStreetSamplePoint(pin, side, meters = 45) {
-  const bearing = CARDINAL_BEARING_DEG[side];
-  if (bearing == null || !pin) return null;
+export function legStreetSamplePoint(pin, side, meters = 45, schematicHeadingDeg = 0) {
+  const base = CARDINAL_BEARING_DEG[side];
+  if (base == null || !pin) return null;
+  const tilt = Number(schematicHeadingDeg) || 0;
+  const bearing = ((base + tilt) % 360 + 360) % 360;
   return offsetLatLngMeters(pin.lat, pin.lng, bearing, meters);
+}
+
+/**
+ * Sample along a corridor segment away from the intersection center.
+ * Uses bearing from A toward B (~30% of span, 50–150 m).
+ */
+export function corridorStreetSamplePoint(a, b) {
+  const latA = Number(a?.lat);
+  const lngA = Number(a?.lng);
+  const latB = Number(b?.lat);
+  const lngB = Number(b?.lng);
+  if (![latA, lngA, latB, lngB].every(Number.isFinite)) return null;
+  const br = bearingDeg({ lat: latA, lng: lngA }, { lat: latB, lng: lngB });
+  const distM = haversineMeters({ lat: latA, lng: lngA }, { lat: latB, lng: lngB });
+  const sampleM = Math.min(Math.max(distM * 0.3, 50), 150);
+  return offsetLatLngMeters(latA, lngA, br, sampleM);
 }
 
 /** Pull a road name from a Nominatim reverse-geocode JSON body. */
@@ -195,10 +216,7 @@ function reverseViaGoogle(lat, lng) {
 /**
  * Resolve a display street name for a geographic point.
  * Returns "" when unknown. Results are cached by rounded lat/lng.
- *
- * @param {number} lat
- * @param {number} lng
- * @param {{ preferGoogleWaitMs?: number }} [opts] — wait briefly for Google before Nominatim
+ * @param {{ googleOnly?: boolean, preferGoogleWaitMs?: number }} [opts]
  */
 export async function reverseGeocodeStreetName(lat, lng, opts = {}) {
   const la = Number(lat);
@@ -211,25 +229,24 @@ export async function reverseGeocodeStreetName(lat, lng, opts = {}) {
 
   if (inflight.has(key)) return inflight.get(key);
 
-  const preferGoogleWaitMs = Number(opts.preferGoogleWaitMs);
-  const waitMs = Number.isFinite(preferGoogleWaitMs) ? preferGoogleWaitMs : 8000;
+  const { googleOnly = false, preferGoogleWaitMs } = opts;
+  const waitMs = Number.isFinite(Number(preferGoogleWaitMs)) ? Number(preferGoogleWaitMs) : 8000;
 
   const job = (async () => {
     let name = "";
-    if (!isGoogleGeocoderAvailable() && waitMs > 0) {
+    if (!googleOnly && !isGoogleGeocoderAvailable() && waitMs > 0) {
       await waitForGoogleGeocoder(waitMs);
     }
     const googleName = await reverseViaGoogle(la, lo);
     if (googleName != null) {
       name = googleName;
-    } else {
+    } else if (!googleOnly) {
       try {
         name = await reverseViaNominatim(la, lo);
       } catch {
         name = "";
       }
     }
-    // Only cache hits — empty failures may be rate-limits / transient.
     if (name) streetCache.set(key, name);
     return name;
   })();
@@ -240,6 +257,32 @@ export async function reverseGeocodeStreetName(lat, lng, opts = {}) {
   } finally {
     inflight.delete(key);
   }
+}
+
+/**
+ * Resolve many street names with bounded concurrency (avoids geocoder throttling).
+ * @param {{ key: string, lat: number, lng: number }[]} points
+ * @param {{ concurrency?: number }} [options]
+ * @returns {Promise<Record<string, string>>}
+ */
+export async function reverseGeocodeStreetBatch(points, options = {}) {
+  const list = Array.isArray(points) ? points : [];
+  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 4));
+  const geocodeOpts = { googleOnly: Boolean(options.googleOnly) };
+  const out = {};
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const idx = cursor;
+      cursor += 1;
+      const pt = list[idx];
+      if (!pt?.key) continue;
+      const name = await reverseGeocodeStreetName(pt.lat, pt.lng, geocodeOpts);
+      if (name) out[pt.key] = name;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, () => worker()));
+  return out;
 }
 
 /** Test helper — clear in-memory cache. */
