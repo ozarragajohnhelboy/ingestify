@@ -28,8 +28,16 @@ import {
   startSlotValues,
   bearingDeg,
   findCorridorNeighborPairs,
+  badgesForPinPair,
+  badgesForPinLegSide,
+  buildCorridorNeighborsByPinSide,
+  comparisonBadgeBoundLabel,
+  comparisonBadgeTooltip,
+  comparisonToneClass,
   locationRowKey,
   normalizeLocIndex,
+  resolvePinLocDisplay,
+  sortComparisonBadgesByBound,
   streetNameForApproach,
 } from "../lib/flowCompareCore.js";
 import { reverseGeocodeStreetName, legStreetSamplePoint } from "../lib/reverseGeocodeStreet.js";
@@ -383,6 +391,80 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
   return out;
 }
 
+function legArmHitRect(side) {
+  const halfW = 30;
+  const hubR = 40;
+  const tip = LEG_TIP[side];
+  if (!tip) return null;
+  if (side === "north" || side === "south") {
+    const sign = side === "north" ? -1 : 1;
+    const yHub = 200 + sign * hubR;
+    const y1 = Math.min(yHub, tip.y);
+    const y2 = Math.max(yHub, tip.y);
+    return { x: 200 - halfW, y: y1, w: halfW * 2, h: y2 - y1 };
+  }
+  const sign = side === "east" ? 1 : -1;
+  const xHub = 200 + sign * hubR;
+  const x1 = Math.min(xHub, tip.x);
+  const x2 = Math.max(xHub, tip.x);
+  return { x: x1, y: 200 - halfW, w: x2 - x1, h: halfW * 2 };
+}
+
+function GridComparisonTooltip({
+  x,
+  y,
+  title,
+  badges,
+  labels,
+  pinDisplayNames,
+  d,
+}) {
+  if (!badges?.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const labelFor = (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || pinId;
+  return (
+    <div
+      className={`pointer-events-none absolute z-[45] max-w-[16rem] rounded-lg border px-2.5 py-2 shadow-xl ring-1 ${
+        d ? "border-[#1e3052] bg-[#0a1525]/95 text-slate-100 ring-black/30" : "border-slate-200 bg-white/95 text-slate-900 ring-black/5"
+      }`}
+      style={{
+        left: x,
+        top: y,
+        transform: "translate(-50%, calc(-100% - 8px))",
+      }}
+      role="tooltip"
+    >
+      {title ? (
+        <p className={`mb-1.5 text-[10px] font-bold leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
+          {title}
+        </p>
+      ) : null}
+      <div className="flex flex-col gap-1">
+        {sortComparisonBadgesByBound(badges).map((badge) => {
+          const bound = comparisonBadgeBoundLabel(badge);
+          return (
+            <span
+              key={badge.id}
+              title={comparisonBadgeTooltip(badge, labelFor)}
+              className={`inline-flex w-fit items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+            >
+              {bound ? (
+                <span
+                  className={`shrink-0 rounded px-1 py-px text-[9px] font-bold uppercase tracking-wide ${
+                    d ? "bg-black/25 text-slate-100" : "bg-white/80 text-slate-800"
+                  }`}
+                >
+                  {bound}
+                </span>
+              ) : null}
+              <span>{badge.cmp.text}</span>
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function corridorStreetFromLocations(pinLocById, aId, fromSide, bId, toSide) {
   const fromLoc = pinLocById?.[aId];
   const toLoc = pinLocById?.[bId];
@@ -400,6 +482,10 @@ function NeighborLegConnectors({
   pins,
   positionsById,
   headingByPinId = {},
+  comparisonBadges = [],
+  labels = {},
+  pinDisplayNames = {},
+  onCompareHover = null,
   pinLocById = {},
   mapsReady = false,
   width,
@@ -442,6 +528,8 @@ function NeighborLegConnectors({
         key,
         aId: a.id,
         bId: b.id,
+        locA: String(labels?.[a.id] || a.label || "").trim(),
+        locB: String(labels?.[b.id] || b.label || "").trim(),
         fromSide,
         toSide,
         x1: p1.x,
@@ -452,7 +540,24 @@ function NeighborLegConnectors({
         midLng: (Number(a.lng) + Number(b.lng)) / 2,
       };
     }).filter(Boolean);
-  }, [pins, positionsById, headingByPinId]);
+  }, [pins, positionsById, headingByPinId, labels]);
+
+  const labelForLoc = useCallback((pinId, fallback = "") => {
+    const code = normalizeLocIndex(labels?.[pinId] || fallback);
+    return code ? `Loc ${code}` : resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || "Loc";
+  }, [labels, pinDisplayNames]);
+
+  const showSegmentCompare = useCallback((segment) => {
+    const badges = badgesForPinPair(comparisonBadges, segment.aId, segment.bId);
+    if (!badges.length) {
+      onCompareHover?.(null);
+      return;
+    }
+    const mx = (segment.x1 + segment.x2) / 2;
+    const my = (segment.y1 + segment.y2) / 2;
+    const title = `${labelForLoc(segment.aId, segment.locA)} ↔ ${labelForLoc(segment.bId, segment.locB)}`;
+    onCompareHover?.({ x: mx, y: my, title, badges });
+  }, [comparisonBadges, labelForLoc, onCompareHover]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
 
@@ -506,7 +611,7 @@ function NeighborLegConnectors({
 
   return (
     <svg
-      className="pointer-events-none absolute inset-0 z-[5] h-full w-full overflow-visible"
+      className="absolute inset-0 z-[5] h-full w-full overflow-visible"
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
       aria-hidden
@@ -537,8 +642,22 @@ function NeighborLegConnectors({
         // Sit just off the dash so the orange link is not covered.
         const offset = Math.max(7, Math.min(13, fontSize + 2));
         const showLabel = Boolean(street) && len >= 32;
+        const hasCompare = badgesForPinPair(comparisonBadges, s.aId, s.bId).length > 0;
         return (
           <g key={s.key}>
+            <line
+              x1={s.x1}
+              y1={s.y1}
+              x2={s.x2}
+              y2={s.y2}
+              stroke="transparent"
+              strokeWidth={Math.max(16, len * 0.22)}
+              strokeLinecap="round"
+              style={{ pointerEvents: hasCompare ? "stroke" : "none", cursor: hasCompare ? "help" : "default" }}
+              data-no-pan="1"
+              onMouseEnter={hasCompare ? () => showSegmentCompare(s) : undefined}
+              onMouseLeave={hasCompare ? () => onCompareHover?.(null) : undefined}
+            />
             <line
               x1={s.x1}
               y1={s.y1}
@@ -549,6 +668,7 @@ function NeighborLegConnectors({
               strokeDasharray="10 8"
               strokeLinecap="round"
               opacity="0.8"
+              style={{ pointerEvents: "none" }}
             />
             {showLabel ? (
               <g transform={`translate(${mx}, ${my}) rotate(${angle}) translate(0, ${-offset})`}>
@@ -766,6 +886,7 @@ function LegNode({
   pin,
   locCode,
   displayName,
+  labels = {},
   file,
   geometryFile = null,
   fromMin,
@@ -799,6 +920,9 @@ function LegNode({
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
+  corridorNeighbors = {},
+  comparisonBadges = [],
+  onCompareHover = null,
   uiScale = 1,
   left,
   top,
@@ -1079,6 +1203,28 @@ function LegNode({
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
   const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
 
+  const showLegCompare = useCallback((side) => {
+    const partnerId = corridorNeighbors?.[side];
+    if (!partnerId) return;
+    const badges = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId);
+    if (!badges.length) return;
+    const rotated = rotateAboutCentre(LEG_TIP[side], angleDeg);
+    const partnerCode = normalizeLocIndex(labels?.[partnerId] || "");
+    const title = partnerCode
+      ? `Compare with Loc ${partnerCode}`
+      : "Compare with neighbor";
+    onCompareHover?.({
+      localX: NODE_FRAME_PAD + rotated.x,
+      localY: NODE_FRAME_PAD + rotated.y,
+      title,
+      badges,
+    });
+  }, [angleDeg, comparisonBadges, corridorNeighbors, labels, onCompareHover, pin.id]);
+
+  const clearLegCompare = useCallback(() => {
+    onCompareHover?.(null);
+  }, [onCompareHover]);
+
   return (
     <div
       className={`absolute ${active ? "z-20" : "z-10"} ${disabled ? "opacity-55" : ""}`}
@@ -1196,6 +1342,39 @@ function LegNode({
           layer="roads"
           d={false}
         />
+        {!disabled && comparisonBadges?.length ? (
+          <svg
+            className="absolute inset-0 z-[4] h-full w-full overflow-visible"
+            viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+            aria-hidden
+            data-no-pan="1"
+          >
+            <g transform={`rotate(${angleDeg} 200 200)`}>
+              {sides.map((side) => {
+                const partnerId = corridorNeighbors?.[side];
+                if (!partnerId) return null;
+                const hasCompare = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId).length > 0;
+                if (!hasCompare) return null;
+                const hit = legArmHitRect(side);
+                if (!hit) return null;
+                return (
+                  <rect
+                    key={`leg-hit-${side}`}
+                    x={hit.x}
+                    y={hit.y}
+                    width={hit.w}
+                    height={hit.h}
+                    fill="transparent"
+                    style={{ pointerEvents: "auto", cursor: "help" }}
+                    data-no-pan="1"
+                    onMouseEnter={() => showLegCompare(side)}
+                    onMouseLeave={clearLegCompare}
+                  />
+                );
+              })}
+            </g>
+          </svg>
+        ) : null}
         {rows.length ? (
           <div
             className="pointer-events-none absolute inset-0 z-[8]"
@@ -1432,6 +1611,7 @@ export function BtFlowLegsView({
   onCloseHistoryChange = null,
   closeHistoryApiRef = null,
   boundPulse = null,
+  comparisonBadges = [],
   projectLocations = [],
   mapsReady = false,
   theme,
@@ -1440,6 +1620,7 @@ export function BtFlowLegsView({
   const [activePinId, setActivePinId] = useState(null);
   const [focusedPinId, setFocusedPinId] = useState(null);
   const [summaryPinId, setSummaryPinId] = useState(null);
+  const [compareHover, setCompareHover] = useState(null);
   const [arrowSize, setArrowSize] = useState(ARROW_SIZE_DEFAULT);
   /** Canvas camera. `animate` is off while dragging so panning feels direct. */
   const [view, setView] = useState(() => ({ ...DEFAULT_VIEW }));
@@ -1477,6 +1658,7 @@ export function BtFlowLegsView({
 
   const markUserCamera = useCallback(() => {
     userCameraRef.current = true;
+    setCompareHover(null);
   }, []);
 
   useLayoutEffect(() => {
@@ -1507,6 +1689,15 @@ export function BtFlowLegsView({
       })),
     [pins, labels],
   );
+
+  const corridorNeighborsByPinSide = useMemo(
+    () => buildCorridorNeighborsByPinSide(geoPins),
+    [geoPins],
+  );
+
+  const handleCorridorCompareHover = useCallback((tip) => {
+    setCompareHover(tip);
+  }, []);
 
   const pinLocById = useMemo(() => {
     const locByKey = new Map();
@@ -2294,6 +2485,10 @@ export function BtFlowLegsView({
               pins={geoPins}
               positionsById={positionsById}
               headingByPinId={effectiveHeadingByPinId}
+              comparisonBadges={comparisonBadges}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              onCompareHover={handleCorridorCompareHover}
               pinLocById={pinLocById}
               mapsReady={mapsReady}
               width={canvasSize.w}
@@ -2369,6 +2564,21 @@ export function BtFlowLegsView({
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
                 : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
+              labels={labels}
+              corridorNeighbors={corridorNeighborsByPinSide[pin.id] || {}}
+              comparisonBadges={comparisonBadges}
+              onCompareHover={(tip) => {
+                if (!tip) {
+                  setCompareHover(null);
+                  return;
+                }
+                setCompareHover({
+                  x: pos.x - NODE_FRAME_PX / 2 + tip.localX,
+                  y: pos.y - NODE_FRAME_PX / 2 + tip.localY,
+                  title: tip.title,
+                  badges: tip.badges,
+                });
+              }}
               uiScale={1}
               left={pos.x}
               top={pos.y}
@@ -2376,6 +2586,17 @@ export function BtFlowLegsView({
             />
           );
         })}
+        {compareHover ? (
+          <GridComparisonTooltip
+            x={compareHover.x}
+            y={compareHover.y}
+            title={compareHover.title}
+            badges={compareHover.badges}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            d={d}
+          />
+        ) : null}
       </div>
 
       {!flowTypeSelected ? (
