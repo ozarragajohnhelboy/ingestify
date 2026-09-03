@@ -5,6 +5,7 @@ import {
   extractLocIndexForTree,
   extractUploadBranchFolder,
   extractVehicleTypeForTree,
+  firstBtFileTreeIndex,
   isBtFileTreeFlat,
   isLikelyVehicleTypeFolder,
 } from "@/lib/btFileTree.js";
@@ -235,6 +236,20 @@ describe("buildBtFileTree", () => {
     );
     const loc001 = tree.children[0].children[0];
     expect(loc001.children.map((n) => n.name)).toEqual(["26-510022 Bikes-001.csv"]);
+  });
+
+  it("firstBtFileTreeIndex follows tree order, not raw files array order", () => {
+    const files = [
+      {
+        file_name: "25-150018 Cars-002.csv",
+        object_name: "Data Archive BT/Flowed/CSV/25-150018 Cars-002.csv",
+      },
+      {
+        file_name: "25-150018 Bikes-001.csv",
+        object_name: "Data Archive BT/Flowed/CSV/25-150018 Bikes-001.csv",
+      },
+    ];
+    expect(firstBtFileTreeIndex(files, { projectId: "25-150018" })).toBe(1);
   });
 });
 
