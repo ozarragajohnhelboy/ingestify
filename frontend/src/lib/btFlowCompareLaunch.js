@@ -12,6 +12,7 @@ import { fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
 import { hasKmzPinCoords } from "./flowCompareCore.js";
+import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 
 /**
@@ -238,13 +239,16 @@ export function latestBtAllFlowFiles(files) {
   const list = Array.isArray(files) ? files : [];
   if (!list.length) return [];
   const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
-  if (!snapshots.length) return list;
-  return filterFilesAsOfSnapshot(list, {
-    nameOf: (f) => f.object_name || f.file_name,
-    createdAtOf: (f) => f.created_at,
-    snapshotEpoch: snapshots[0].epoch,
-    collapseGcsAppend: true,
-  });
+  const latest = !snapshots.length
+    ? list
+    : filterFilesAsOfSnapshot(list, {
+      nameOf: (f) => f.object_name || f.file_name,
+      createdAtOf: (f) => f.created_at,
+      snapshotEpoch: snapshots[0].epoch,
+      collapseGcsAppend: true,
+    });
+  // Prefer Cars-002 over leftover Crs-002 after the user re-uploads a fix.
+  return dropSupersededMisspelledAllFlowFiles(latest);
 }
 
 /**

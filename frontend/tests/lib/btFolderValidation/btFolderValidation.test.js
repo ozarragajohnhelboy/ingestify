@@ -920,6 +920,21 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
     expect(alert?.categories?.[0]?.name).toBe("Unknown vehicle class");
     expect(alert?.technical).toMatch(/Expected Bikes/);
   });
+
+  it("clears the misspelling once a corrected sibling exists at the same loc", () => {
+    const files = [
+      flowFile("002", "Crs"),
+      flowFile("002", "Cars"),
+      flowFile("003", "Biks"),
+    ];
+    const rows = findMisspelledClassificationsInAllFlowFiles(files);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      loc: "003",
+      token: "Biks",
+      expected: "Bikes",
+    });
+  });
 });
 
 describe("findMisspelledClassificationsInUpload", () => {
