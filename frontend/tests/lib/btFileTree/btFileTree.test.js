@@ -19,6 +19,11 @@ describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
     expect(extractLocIndexForTree(file)).toBe("001");
     expect(extractVehicleTypeForTree(file)).toBe("Cars");
   });
+
+  it("returns unknown when the basename has no loc index token", () => {
+    expect(extractLocIndexForTree({ file_name: "summary.csv" })).toBe("unknown");
+    expect(extractVehicleTypeForTree({ file_name: "summary.csv" })).toBe("Other");
+  });
 });
 
 describe("extractCollisionBranchFolder", () => {
@@ -62,6 +67,23 @@ describe("extractCollisionBranchFolder", () => {
     ).toBe("wednesday");
   });
 
+  it("returns empty for shallow paths and skips flowed/export folders", () => {
+    expect(extractCollisionBranchFolder({ object_name: "file.csv" })).toBe("");
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "export/Flowed/CSV/Cars-001.csv",
+      }),
+    ).toBe("");
+  });
+
+  it("uses a single non-type folder directly under CSV as the branch", () => {
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Archive/CSV/wednesday/Cars-001.csv",
+      }),
+    ).toBe("wednesday");
+  });
+
   it("skips flexible type folders (Bobtail/SUV) under Day folders without CSV/", () => {
     expect(isLikelyVehicleTypeFolder("Bobtail", "25-480042 Bobtail-001.csv")).toBe(true);
     expect(isLikelyVehicleTypeFolder("Fork lift Tow", "25-480042 Fork lift Tow-001.csv")).toBe(true);
@@ -75,6 +97,20 @@ describe("extractCollisionBranchFolder", () => {
         object_name: "Day 2/SUV/25-480042 SUV-001.csv",
       }),
     ).toBe("Day 2");
+  });
+});
+
+describe("isLikelyVehicleTypeFolder", () => {
+  it("rejects empty folder or file names", () => {
+    expect(isLikelyVehicleTypeFolder("", "Cars-001.csv")).toBe(false);
+    expect(isLikelyVehicleTypeFolder("Cars", "")).toBe(false);
+  });
+
+  it("matches detected flow type names and peds/others aliases", () => {
+    expect(isLikelyVehicleTypeFolder("Cars", "25-150018 Cars-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Peds", "25-150018 Peds-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Others", "25-150018 Others-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Counted Data", "25-150018 Cars-001.csv")).toBe(false);
   });
 });
 
@@ -238,6 +274,10 @@ describe("buildBtFileTree", () => {
     expect(loc001.children.map((n) => n.name)).toEqual(["26-510022 Bikes-001.csv"]);
   });
 
+  it("falls back to index 0 when there are no files", () => {
+    expect(firstBtFileTreeIndex([], { projectId: "25-150018" })).toBe(0);
+  });
+
   it("firstBtFileTreeIndex follows tree order, not raw files array order", () => {
     const files = [
       {
@@ -260,5 +300,27 @@ describe("isBtFileTreeFlat", () => {
       { projectId: "25-150018" },
     );
     expect(isBtFileTreeFlat(tree)).toBe(true);
+  });
+
+  it("is false when day/branch folders nest files", () => {
+    const tree = buildBtFileTree(
+      [
+        {
+          file_name: "25-150018 Cars-001.csv",
+          object_name: "NorthGate/Flowed/CSV/25-150018 Cars-001.csv",
+        },
+        {
+          file_name: "25-150018 Cars-001.csv",
+          object_name: "SouthGate/Flowed/CSV/25-150018 Cars-001.csv",
+        },
+      ],
+      { projectId: "25-150018" },
+    );
+    expect(isBtFileTreeFlat(tree)).toBe(false);
+  });
+
+  it("treats missing or empty trees as flat", () => {
+    expect(isBtFileTreeFlat(null)).toBe(true);
+    expect(isBtFileTreeFlat({ children: [] })).toBe(true);
   });
 });
