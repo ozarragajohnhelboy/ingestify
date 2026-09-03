@@ -66,6 +66,7 @@ import {
   openPinIdsWithoutOverlap,
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
+import { readViewportScale, useViewportScale } from "../lib/visualViewportBox.js";
 
 /** Stable empty list for pins with no user-confirmed zero-volume legs. */
 const EMPTY_CONFIRMED_SIDES = [];
@@ -1994,6 +1995,10 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
   );
 }
 
+const SIDEBAR_WIDTH_PX = 300;
+const STREET_PREVIEW_MIN_PX = 192;
+const STREET_PREVIEW_H_PX = 224;
+
 function SidebarContextPreview({
   pins,
   labels,
@@ -2009,6 +2014,8 @@ function SidebarContextPreview({
   onExpandStreetPreview = null,
   theme,
   d,
+  stretch = true,
+  zoomScale = 1,
 }) {
   const selectCls = `w-full max-w-[4.75rem] rounded-lg border px-2 py-1 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
   const expandBtnCls = `shrink-0 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
@@ -2025,8 +2032,11 @@ function SidebarContextPreview({
     !streetViewOpen && previewPin && mapsReady && !streetPreviewExpanded && onExpandStreetPreview,
   );
 
+  const zoomedPreviewH = Math.round(STREET_PREVIEW_H_PX * Math.max(zoomScale, 1));
+  const zoomedPreviewMinH = Math.round(STREET_PREVIEW_MIN_PX * Math.max(zoomScale, 1));
+
   return (
-    <section className="flex h-full min-h-0 flex-col gap-2">
+    <section className={`flex min-w-0 flex-col gap-2 ${stretch ? "h-full min-h-0 flex-1" : "shrink-0"}`}>
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -2071,9 +2081,11 @@ function SidebarContextPreview({
       </div>
 
       <div
-        className={`min-h-0 flex-1 overflow-hidden rounded-xl border shadow-inner ${
-          d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
-        }`}
+        data-bt-street-preview=""
+        className={`min-w-0 overflow-hidden rounded-xl border shadow-inner ${
+          stretch ? "min-h-0 flex-1" : "w-full shrink-0"
+        } ${d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"}`}
+        style={stretch ? { minHeight: zoomedPreviewMinH } : { minHeight: zoomedPreviewMinH, height: zoomedPreviewH }}
       >
         {!mapsReady ? (
           <div className={`flex h-full items-center justify-center text-xs ${theme.textSub}`}>
@@ -2363,18 +2375,55 @@ function FlowCompareMapSidebar({
   );
 
   const iterateSidebar = legsMode && iterateMode;
+  const scrollCls = d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light";
+  const mapSidebar = !legsMode;
+  const viewportScale = useViewportScale();
+  const scrollRef = useRef(null);
+  const bodyRef = useRef(null);
+  const [compactScroll, setCompactScroll] = useState(() => readViewportScale() > 1.001);
+
+  useLayoutEffect(() => {
+    if (!mapSidebar) {
+      setCompactScroll(false);
+      return;
+    }
+    const scrollEl = scrollRef.current;
+    const bodyEl = bodyRef.current;
+    if (!scrollEl || !bodyEl) return;
+
+    const sync = () => {
+      const scale = Math.max(readViewportScale(), 1);
+      const previewMin = Math.round(STREET_PREVIEW_MIN_PX * scale);
+      const preview = bodyEl.querySelector("[data-bt-street-preview]");
+      const squashed = preview && preview.clientHeight > 0 && preview.clientHeight < previewMin - 2;
+      const overflow = bodyEl.scrollHeight > scrollEl.clientHeight + 1;
+      setCompactScroll(scale > 1.001 || overflow || squashed);
+    };
+
+    const ro = new ResizeObserver(sync);
+    ro.observe(scrollEl);
+    ro.observe(bodyEl);
+    sync();
+    return () => ro.disconnect();
+  }, [mapSidebar, legsMode, iterateMode, pins.length, showKmzPanel, sidebarFilters]);
+
+  const asideCls = `flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden border-r ${theme.divider} ${
+    d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
+  } ${compactScroll ? "" : "w-[min(300px,34vw)] min-w-0 max-w-full"}`;
 
   return (
-    <aside
-      className={`flex h-full min-h-0 w-[min(300px,34vw)] shrink-0 flex-col overflow-hidden border-r ${theme.divider} ${
-        d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
-      }`}
-    >
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden px-3.5 py-3">
+    <aside className={asideCls} style={compactScroll ? { width: SIDEBAR_WIDTH_PX } : undefined}>
+      <div
+        ref={scrollRef}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden px-3.5 py-3 ${
+          compactScroll || (!mapSidebar && !iterateSidebar)
+            ? `overflow-y-auto overscroll-contain ${scrollCls}`
+            : "overflow-hidden"
+        }`}
+      >
         <div
-          className={`flex shrink-0 flex-col gap-3.5 ${
-            iterateSidebar ? "min-h-0 flex-1 overflow-hidden" : ""
-          }`}
+          ref={bodyRef}
+          className={`flex flex-col gap-3.5 ${compactScroll ? "shrink-0" : "min-h-0 flex-1"}`}
         >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
@@ -2482,11 +2531,14 @@ function FlowCompareMapSidebar({
             {locationsError}
           </p>
         ) : null}
-        </div>
 
         {!legsMode ? (
-          <div className={`flex min-h-0 flex-1 flex-col border-t pt-2 ${theme.divider}`}>
+          <section className={`min-w-0 shrink-0 border-t pt-3 ${theme.divider} ${
+            compactScroll ? "" : "flex min-h-0 flex-1 flex-col"
+          }`}>
             <SidebarContextPreview
+              stretch={!compactScroll}
+              zoomScale={viewportScale}
               pins={pins}
               labels={labels}
               pinDisplayNames={pinDisplayNames}
@@ -2502,8 +2554,9 @@ function FlowCompareMapSidebar({
               theme={theme}
               d={d}
             />
-          </div>
+          </section>
         ) : null}
+        </div>
       </div>
     </aside>
   );
