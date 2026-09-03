@@ -1229,9 +1229,14 @@ function MapIteratePanel({
     const margin = 8;
     const w = el?.offsetWidth || 320;
     const h = el?.offsetHeight || 240;
+    const header = typeof document !== "undefined"
+      ? document.querySelector("[data-bt-flow-header]")
+      : null;
+    const headerBottom = header?.getBoundingClientRect?.()?.bottom;
+    const minTop = (Number.isFinite(headerBottom) ? headerBottom : 0) + margin;
     return {
       left: Math.min(Math.max(margin, left), window.innerWidth - w - margin),
-      top: Math.min(Math.max(margin, top), window.innerHeight - h - margin),
+      top: Math.min(Math.max(minTop, top), window.innerHeight - h - margin),
     };
   }, []);
 
@@ -1275,6 +1280,15 @@ function MapIteratePanel({
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
   }, [clampPanelPosition, fixedPos]);
+
+  useEffect(() => {
+    if (!fixedPos || minimized) return undefined;
+    const onResize = () => {
+      setFixedPos((prev) => (prev ? clampPanelPosition(prev.left, prev.top) : prev));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [clampPanelPosition, fixedPos, minimized]);
 
   const minimizePanel = useCallback(() => {
     setFixedPos(null);

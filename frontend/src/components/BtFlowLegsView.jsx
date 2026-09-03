@@ -30,8 +30,6 @@ import {
   buildLocationStreetLookup,
   findCorridorNeighborPairs,
   badgesForPinPair,
-  badgesForPinLegSide,
-  buildCorridorNeighborsByPinSide,
   comparisonBadgeBoundLabel,
   comparisonBadgeTooltip,
   comparisonToneClass,
@@ -112,6 +110,20 @@ function screenToWorld(sx, sy, v) {
   return {
     x: wxp * cos + wyp * sin,
     y: -wxp * sin + wyp * cos,
+  };
+}
+
+/** Inverse of screenToWorld — place a world point in canvas screen pixels. */
+function worldToScreen(wx, wy, v) {
+  const rad = viewAngleRad(v);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const k = v.k || 1;
+  const wxp = wx * cos - wy * sin;
+  const wyp = wx * sin + wy * cos;
+  return {
+    x: v.x + wxp * k,
+    y: v.y + wyp * k,
   };
 }
 
@@ -394,23 +406,35 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
   return out;
 }
 
-function legArmHitRect(side) {
-  const halfW = 30;
-  const hubR = 40;
-  const tip = LEG_TIP[side];
-  if (!tip) return null;
-  if (side === "north" || side === "south") {
-    const sign = side === "north" ? -1 : 1;
-    const yHub = 200 + sign * hubR;
-    const y1 = Math.min(yHub, tip.y);
-    const y2 = Math.max(yHub, tip.y);
-    return { x: 200 - halfW, y: y1, w: halfW * 2, h: y2 - y1 };
+/** Sit the compare tooltip beside a dash (perpendicular), not on the schematic. */
+function compareTooltipTransform(outDx, outDy) {
+  const absX = Math.abs(outDx);
+  const absY = Math.abs(outDy);
+  if (absX >= absY) {
+    return outDx >= 0
+      ? "translate(10px, -50%)"
+      : "translate(calc(-100% - 10px), -50%)";
   }
-  const sign = side === "east" ? 1 : -1;
-  const xHub = 200 + sign * hubR;
-  const x1 = Math.min(xHub, tip.x);
-  const x2 = Math.max(xHub, tip.x);
-  return { x: x1, y: 200 - halfW, w: x2 - x1, h: halfW * 2 };
+  return outDy >= 0
+    ? "translate(-50%, 10px)"
+    : "translate(-50%, calc(-100% - 10px))";
+}
+
+function dashCompareHoverPlacement(segment, offsetPx = 28) {
+  const dx = segment.x2 - segment.x1;
+  const dy = segment.y2 - segment.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  let px = -dy / len;
+  let py = dx / len;
+  if (px + py < 0) {
+    px = -px;
+    py = -py;
+  }
+  return {
+    x: (segment.x1 + segment.x2) / 2 + px * offsetPx,
+    y: (segment.y1 + segment.y2) / 2 + py * offsetPx,
+    transform: compareTooltipTransform(px, py),
+  };
 }
 
 function GridComparisonTooltip({
@@ -421,23 +445,24 @@ function GridComparisonTooltip({
   labels,
   pinDisplayNames,
   d,
+  transform = "translate(-50%, calc(-100% - 8px))",
 }) {
   if (!badges?.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const labelFor = (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || pinId;
   return (
     <div
-      className={`pointer-events-none absolute z-[45] max-w-[16rem] rounded-lg border px-2.5 py-2 shadow-xl ring-1 ${
+      className={`pointer-events-none absolute z-[45] w-max max-w-none rounded-lg border px-2.5 py-2 shadow-xl ring-1 ${
         d ? "border-[#1e3052] bg-[#0a1525]/95 text-slate-100 ring-black/30" : "border-slate-200 bg-white/95 text-slate-900 ring-black/5"
       }`}
       style={{
         left: x,
         top: y,
-        transform: "translate(-50%, calc(-100% - 8px))",
+        transform,
       }}
       role="tooltip"
     >
       {title ? (
-        <p className={`mb-1.5 text-[10px] font-bold leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
+        <p className={`mb-1.5 whitespace-nowrap text-[10px] font-bold leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
           {title}
         </p>
       ) : null}
@@ -448,7 +473,7 @@ function GridComparisonTooltip({
             <span
               key={badge.id}
               title={comparisonBadgeTooltip(badge, labelFor)}
-              className={`inline-flex w-fit items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+              className={`inline-flex w-max shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-none ${comparisonToneClass(badge.cmp.tone, d)}`}
             >
               {bound ? (
                 <span
@@ -459,7 +484,7 @@ function GridComparisonTooltip({
                   {bound}
                 </span>
               ) : null}
-              <span>{badge.cmp.text}</span>
+              <span className="whitespace-nowrap">{badge.cmp.text}</span>
             </span>
           );
         })}
@@ -562,10 +587,15 @@ function NeighborLegConnectors({
       onCompareHover?.(null);
       return;
     }
-    const mx = (segment.x1 + segment.x2) / 2;
-    const my = (segment.y1 + segment.y2) / 2;
+    const place = dashCompareHoverPlacement(segment);
     const title = `${labelForLoc(segment.aId, segment.locA)} ↔ ${labelForLoc(segment.bId, segment.locB)}`;
-    onCompareHover?.({ x: mx, y: my, title, badges });
+    onCompareHover?.({
+      x: place.x,
+      y: place.y,
+      title,
+      badges,
+      transform: place.transform,
+    });
   }, [comparisonBadges, labelForLoc, onCompareHover]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
@@ -938,9 +968,6 @@ function LegNode({
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
-  corridorNeighbors = {},
-  comparisonBadges = [],
-  onCompareHover = null,
   uiScale = 1,
   left,
   top,
@@ -1221,28 +1248,6 @@ function LegNode({
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
   const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
 
-  const showLegCompare = useCallback((side) => {
-    const partnerId = corridorNeighbors?.[side];
-    if (!partnerId) return;
-    const badges = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId);
-    if (!badges.length) return;
-    const rotated = rotateAboutCentre(LEG_TIP[side], angleDeg);
-    const partnerCode = normalizeLocIndex(labels?.[partnerId] || "");
-    const title = partnerCode
-      ? `Compare with Loc ${partnerCode}`
-      : "Compare with neighbor";
-    onCompareHover?.({
-      localX: NODE_FRAME_PAD + rotated.x,
-      localY: NODE_FRAME_PAD + rotated.y,
-      title,
-      badges,
-    });
-  }, [angleDeg, comparisonBadges, corridorNeighbors, labels, onCompareHover, pin.id]);
-
-  const clearLegCompare = useCallback(() => {
-    onCompareHover?.(null);
-  }, [onCompareHover]);
-
   return (
     <div
       className={`absolute ${active ? "z-20" : "z-10"} ${disabled ? "opacity-55" : ""}`}
@@ -1360,39 +1365,6 @@ function LegNode({
           layer="roads"
           d={false}
         />
-        {!disabled && comparisonBadges?.length ? (
-          <svg
-            className="absolute inset-0 z-[4] h-full w-full overflow-visible"
-            viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-            aria-hidden
-            data-no-pan="1"
-          >
-            <g transform={`rotate(${angleDeg} 200 200)`}>
-              {sides.map((side) => {
-                const partnerId = corridorNeighbors?.[side];
-                if (!partnerId) return null;
-                const hasCompare = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId).length > 0;
-                if (!hasCompare) return null;
-                const hit = legArmHitRect(side);
-                if (!hit) return null;
-                return (
-                  <rect
-                    key={`leg-hit-${side}`}
-                    x={hit.x}
-                    y={hit.y}
-                    width={hit.w}
-                    height={hit.h}
-                    fill="transparent"
-                    style={{ pointerEvents: "auto", cursor: "help" }}
-                    data-no-pan="1"
-                    onMouseEnter={() => showLegCompare(side)}
-                    onMouseLeave={clearLegCompare}
-                  />
-                );
-              })}
-            </g>
-          </svg>
-        ) : null}
         {rows.length ? (
           <div
             className="pointer-events-none absolute inset-0 z-[8]"
@@ -1743,11 +1715,6 @@ export function BtFlowLegsView({
     }
     return map;
   }, [geoPins, pinFileMap, pinGeometryFileMap, fromMin, toMin, flowTypeSelected]);
-
-  const corridorNeighborsByPinSide = useMemo(
-    () => buildCorridorNeighborsByPinSide(geoPins),
-    [geoPins],
-  );
 
   const handleCorridorCompareHover = useCallback((tip) => {
     setCompareHover(tip);
@@ -2625,20 +2592,6 @@ export function BtFlowLegsView({
                 : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
               labels={labels}
-              corridorNeighbors={corridorNeighborsByPinSide[pin.id] || {}}
-              comparisonBadges={comparisonBadges}
-              onCompareHover={(tip) => {
-                if (!tip) {
-                  setCompareHover(null);
-                  return;
-                }
-                setCompareHover({
-                  x: pos.x - NODE_FRAME_PX / 2 + tip.localX,
-                  y: pos.y - NODE_FRAME_PX / 2 + tip.localY,
-                  title: tip.title,
-                  badges: tip.badges,
-                });
-              }}
               uiScale={1}
               left={pos.x}
               top={pos.y}
@@ -2646,18 +2599,23 @@ export function BtFlowLegsView({
             />
           );
         })}
-        {compareHover ? (
+      </div>
+
+      {compareHover ? (() => {
+        const screen = worldToScreen(compareHover.x, compareHover.y, view);
+        return (
           <GridComparisonTooltip
-            x={compareHover.x}
-            y={compareHover.y}
+            x={screen.x}
+            y={screen.y}
             title={compareHover.title}
             badges={compareHover.badges}
             labels={labels}
             pinDisplayNames={pinDisplayNames}
             d={d}
+            transform={compareHover.transform}
           />
-        ) : null}
-      </div>
+        );
+      })() : null}
 
       {!flowTypeSelected ? (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-100/55 backdrop-blur-[1px]">

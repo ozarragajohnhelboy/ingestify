@@ -1589,7 +1589,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const shell = (
     <>
-      <div className={`relative flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
+      <div
+        data-bt-flow-header="1"
+        className={`relative z-40 flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}
+      >
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-2xl"
           style={{
