@@ -38,6 +38,7 @@ import {
 } from "../lib/kmzPinCoords.js";
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
+import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
 import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
@@ -2568,6 +2569,9 @@ export default function BtFlowCompareMap({
   const [legsBoundPulse, setLegsBoundPulse] = useState(null);
   const [iterateSummaryFocusId, setIterateSummaryFocusId] = useState(null);
   const [gridModalBoundApproach, setGridModalBoundApproach] = useState(null);
+  const gridCameraRef = useRef(null);
+  const [mapSyncRequest, setMapSyncRequest] = useState(null);
+  const prevViewModeRef = useRef(viewMode);
 
   // Keep sidebar Data Summary focus on a currently selected iterate pin.
   useEffect(() => {
@@ -2627,6 +2631,7 @@ export default function BtFlowCompareMap({
   const [scopeRadiusMeters, setScopeRadiusMeters] = useState(null);
   const selectedLocationKeyRef = useRef(PICK_LOCATION_KEY);
   const fitMapToCoordsRef = useRef(null);
+  const fitMapToLatLngBoundsRef = useRef(null);
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
@@ -2835,6 +2840,41 @@ export default function BtFlowCompareMap({
     clearArrowSelection();
   }, [viewMode, clearArrowSelection]);
 
+  // Keep map and grid viewports aligned when switching between them.
+  useEffect(() => {
+    const prev = prevViewModeRef.current;
+    if (prev === viewMode) return;
+    prevViewModeRef.current = viewMode;
+
+    if (viewMode !== "map") {
+      const mapInstance = mapRef.current;
+      if (mapInstance) {
+        triggerMapResize(mapInstance);
+        syncViewportState(mapInstance);
+      }
+      const bounds = normalizeLatLngBounds(mapInstance?.getBounds?.());
+      if (bounds) {
+        setMapSyncRequest({ token: Date.now(), bounds });
+      }
+      return;
+    }
+
+    setMapSyncRequest(null);
+    const cam = gridCameraRef.current?.getCameraState?.();
+    if (!cam) return;
+    const bounds = mapBoundsForGridView(cam);
+    const applyMapSync = () => {
+      const mapInstance = mapRef.current;
+      if (!mapInstance) return;
+      triggerMapResize(mapInstance);
+      if (bounds) {
+        fitMapToLatLngBoundsRef.current?.(bounds, { fromViewSync: true });
+      }
+    };
+    window.requestAnimationFrame(applyMapSync);
+    window.setTimeout(applyMapSync, 120);
+  }, [viewMode, triggerMapResize, syncViewportState]);
+
   const handleMapLoad = useCallback((mapInstance) => {
     mapRef.current = mapInstance;
     setMap(mapInstance);
@@ -2979,10 +3019,33 @@ export default function BtFlowCompareMap({
     if (mz != null) setZoom(mz);
   }, [navigateMapTo]);
 
+  const fitMapToLatLngBounds = useCallback((box, { fromViewSync = false } = {}) => {
+    const bounds = normalizeLatLngBounds(box);
+    if (!bounds) return;
+    if (!mapRef.current || !window.google?.maps) return;
+    const latLngBounds = new window.google.maps.LatLngBounds(
+      { lat: bounds.south, lng: bounds.west },
+      { lat: bounds.north, lng: bounds.east },
+    );
+    mapRef.current.fitBounds(latLngBounds, FIT_BOUNDS_PADDING);
+    let mz = mapRef.current.getZoom();
+    if (!fromViewSync && mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
+      mz = ALL_LOCATIONS_MIN_ZOOM;
+      mapRef.current.setZoom(mz);
+      const lat = (bounds.north + bounds.south) / 2;
+      const lng = (bounds.east + bounds.west) / 2;
+      mapRef.current.panTo({ lat, lng });
+    }
+    const mc = mapRef.current.getCenter();
+    if (mc) setCenter({ lat: mc.lat(), lng: mc.lng() });
+    if (mz != null) setZoom(mz);
+  }, []);
+
   useEffect(() => {
     fitMapToCoordsRef.current = fitMapToCoords;
+    fitMapToLatLngBoundsRef.current = fitMapToLatLngBounds;
     navigateMapToRef.current = navigateMapTo;
-  }, [fitMapToCoords, navigateMapTo]);
+  }, [fitMapToCoords, fitMapToLatLngBounds, navigateMapTo]);
 
   const resolveCoordForKey = useCallback((key) => {
     const map = locationCoordsByKeyRef.current;
@@ -3818,54 +3881,59 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
 
-        {viewMode !== "map" ? (
-          <div className="absolute inset-0 z-10">
-            <BtFlowLegsView
-              pins={pins}
-              labels={labels}
-              pinDisplayNames={pinDisplayNames}
-              pinFileMap={pinFileMap}
-              pinGeometryFileMap={pinGeometryFileMap}
-              flowTypeSelected={flowTypeSelected}
-              fromMin={fromMin}
-              toMin={toMin}
-              pinGridArrowsById={pinGridArrowsById}
-              setPinGridArrowsById={setPinGridArrowsById}
-              gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
-              setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
-              confirmedLegsByPinId={confirmedLegsByPinId}
-              setConfirmedLegsByPinId={setConfirmedLegsByPinId}
-              selectedKeys={selectedKeys}
-              toggleNodeSelection={toggleNodeSelection}
-              iterateMode={iterateMode}
-              onIterateFocus={(pinId) => {
-                if (pinId) setIterateSummaryFocusId(pinId);
-              }}
-              toolsApiRef={gridMapToolsRef}
-              onOpenTrafficFlow={(pinId) => {
-                setGridModalMode("exactMap");
-                setGridModalPinId(pinId);
-                setOpenPinIds(new Set());
-              }}
-              onSelectedIdsChange={(next) => {
-                setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
-              }}
-              onBounceIdChange={setBounceArrowId}
-              onActivePinChange={(pinId) => {
-                selectedArrowPinIdRef.current = pinId;
-                setSelectedArrowPinId(pinId);
-              }}
-              onCloseHistoryChange={setCloseHistory}
-              closeHistoryApiRef={closeHistoryApiRef}
-              boundPulse={legsBoundPulse}
-              comparisonBadges={badges}
-              projectLocations={projectLocations}
-              mapsReady={isLoaded}
-              theme={theme}
-              d={d}
-            />
-          </div>
-        ) : null}
+        <div
+          className={`absolute inset-0 z-10 ${
+            viewMode === "map" ? "invisible pointer-events-none" : ""
+          }`}
+          aria-hidden={viewMode === "map"}
+        >
+          <BtFlowLegsView
+            pins={pins}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            pinFileMap={pinFileMap}
+            pinGeometryFileMap={pinGeometryFileMap}
+            flowTypeSelected={flowTypeSelected}
+            fromMin={fromMin}
+            toMin={toMin}
+            pinGridArrowsById={pinGridArrowsById}
+            setPinGridArrowsById={setPinGridArrowsById}
+            gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
+            setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+            confirmedLegsByPinId={confirmedLegsByPinId}
+            setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            selectedKeys={selectedKeys}
+            toggleNodeSelection={toggleNodeSelection}
+            iterateMode={iterateMode}
+            onIterateFocus={(pinId) => {
+              if (pinId) setIterateSummaryFocusId(pinId);
+            }}
+            toolsApiRef={gridMapToolsRef}
+            cameraApiRef={gridCameraRef}
+            mapSyncRequest={mapSyncRequest}
+            onOpenTrafficFlow={(pinId) => {
+              setGridModalMode("exactMap");
+              setGridModalPinId(pinId);
+              setOpenPinIds(new Set());
+            }}
+            onSelectedIdsChange={(next) => {
+              setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
+            }}
+            onBounceIdChange={setBounceArrowId}
+            onActivePinChange={(pinId) => {
+              selectedArrowPinIdRef.current = pinId;
+              setSelectedArrowPinId(pinId);
+            }}
+            onCloseHistoryChange={setCloseHistory}
+            closeHistoryApiRef={closeHistoryApiRef}
+            boundPulse={legsBoundPulse}
+            comparisonBadges={badges}
+            projectLocations={projectLocations}
+            mapsReady={isLoaded}
+            theme={theme}
+            d={d}
+          />
+        </div>
 
         {viewMode === "map" && pins.length > 0 ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
