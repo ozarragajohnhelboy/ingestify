@@ -162,6 +162,38 @@ describe("executeResumableUpload", () => {
     ).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
   });
 
+  it("aborts in-flight uploads when a parent session signal is cancelled", async () => {
+    initResumableUpload.mockImplementation(async (_payload, _requestId, options) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (options?.signal?.aborted) {
+        const err = new DOMException("Aborted", "AbortError");
+        throw err;
+      }
+      return {
+        upload_url: "https://example.test/slow",
+        gcs_uri: "gs://bucket/slow.bin",
+      };
+    });
+
+    const controller = new AbortController();
+    const promise = executeResumableUpload(
+      [csvRow("slow.bin")],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      {
+        plotTypeFn: () => null,
+        isLocationsListFn: () => false,
+        signal: controller.signal,
+      },
+    );
+
+    controller.abort();
+    await expect(promise).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
+  });
+
   it("reports upload progress while chunks are transferred", async () => {
     uploadFileResumable.mockImplementation(async (_url, _file, options) => {
       options?.onProgress?.(4, 8);

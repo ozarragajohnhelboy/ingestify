@@ -1112,18 +1112,15 @@ export function useTrjUpload({
     });
   };
 
-  const handleTrjNetworkFailure = (err, requestId) => {
+  const handleTrjNetworkFailure = () => {
     setTrjConnectionOk(false);
     markNetworkInterruption();
     clearNetworkRetry();
     setTrjRetryContext(null);
-    setTrjStatusLabel("Network interruption detected. TRJ upload incomplete.");
+    setTrjStatusLabel("");
     setResult(null);
     setPostUploadMinimalUi(false);
-    setBannerAlert({
-      summary: "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).",
-      technical: `Request id: ${requestId}${err?.message ? `\n${err.message}` : ""}`,
-    });
+    setBannerAlert(null);
   };
 
   useEffect(() => {
@@ -1161,9 +1158,6 @@ export function useTrjUpload({
         setLoading(false);
         setCanceling(false);
       },
-      intervalMs: 700,
-      probeTimeoutMs: 900,
-      failuresBeforeLost: 3,
       probe: "app",
     });
   }, [isTrjUpload, loading, trjRetryContext]);

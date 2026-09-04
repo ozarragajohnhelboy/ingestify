@@ -9,6 +9,10 @@
 
 const DEFAULT_PROBE_TIMEOUT_MS = 1500;
 
+/** Active-upload watch: probe often with a short timeout for fast outage detection. */
+export const UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS = 300;
+export const UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS = 400;
+
 /** Public endpoints that return quickly and work with mode: "no-cors". */
 const INTERNET_PROBE_URLS = [
   "https://www.gstatic.com/generate_204",
@@ -103,8 +107,8 @@ export async function probeInternetConnectivity(timeoutMs = DEFAULT_PROBE_TIMEOU
 export function startUploadConnectivityWatch(options = {}) {
   const {
     onLost,
-    intervalMs = 700,
-    probeTimeoutMs = 900,
+    intervalMs = UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS,
+    probeTimeoutMs = UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS,
     failuresBeforeLost = 1,
     /** "internet" = public endpoints; "app" = /api/health (backend reachability). */
     probe = "internet",
@@ -118,6 +122,7 @@ export function startUploadConnectivityWatch(options = {}) {
   let probing = false;
   let failures = 0;
   let fired = false;
+  let timer = null;
 
   const fireLost = () => {
     if (stopped || fired) return;
@@ -129,10 +134,21 @@ export function startUploadConnectivityWatch(options = {}) {
     }
   };
 
+  const scheduleNext = (delayMs = intervalMs) => {
+    if (stopped || fired) return;
+    timer = window.setTimeout(() => {
+      void check();
+    }, Math.max(100, delayMs));
+  };
+
   const check = async () => {
-    if (stopped || fired || probing) return;
+    if (stopped || fired) return;
     if (!browserReportsOnline()) {
       fireLost();
+      return;
+    }
+    if (probing) {
+      scheduleNext();
       return;
     }
     probing = true;
@@ -141,25 +157,26 @@ export function startUploadConnectivityWatch(options = {}) {
       if (stopped || fired) return;
       if (ok) {
         failures = 0;
-        return;
+      } else {
+        failures += 1;
+        if (failures >= failuresBeforeLost) {
+          fireLost();
+          return;
+        }
       }
-      failures += 1;
-      if (failures >= failuresBeforeLost) fireLost();
     } finally {
       probing = false;
+      scheduleNext();
     }
   };
 
   const onOffline = () => fireLost();
   window.addEventListener("offline", onOffline);
   void check();
-  const timer = window.setInterval(() => {
-    void check();
-  }, Math.max(250, intervalMs));
 
   return () => {
     stopped = true;
-    window.clearInterval(timer);
+    if (timer != null) window.clearTimeout(timer);
     window.removeEventListener("offline", onOffline);
   };
 }

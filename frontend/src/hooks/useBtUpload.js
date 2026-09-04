@@ -67,9 +67,9 @@ import {
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   createNetworkWaitProgressHandler,
-  isRetryableNetworkError,
-  isNetworkInterruptionError,
+  isRawUploadNetworkFailure,
 } from "../lib/networkRetry.js";
+import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
 import {
@@ -167,6 +167,7 @@ async function runBtPlotSettlement({
   uploadLimits,
   onNetworkWait,
   onPlotChunkComplete,
+  signal,
 }) {
   if (isBtUpload && plotItems?.length) {
     return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, {
@@ -174,6 +175,7 @@ async function runBtPlotSettlement({
       plotBulkMaxItems: uploadLimits?.plot_bulk_max_items,
       onNetworkWait,
       onPlotChunkComplete,
+      signal,
     });
   }
   return { plotted: 0, failed: 0, failures: [] };
@@ -249,6 +251,7 @@ export function useBtUpload(shell = {}) {
   const lastMcUploadedNamesRef = useRef(new Set());
   const metrocountPrepareInFlightRef = useRef(false);
   const metrocountPendingExistingPromptRef = useRef(null);
+  const btUploadAbortRef = useRef(null);
 
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
@@ -1053,6 +1056,39 @@ export function useBtUpload(shell = {}) {
     },
     [markNetworkInterruption],
   );
+
+  const beginBtUploadSession = useCallback(() => {
+    const controller = new AbortController();
+    btUploadAbortRef.current = controller;
+    return controller;
+  }, []);
+
+  const abortBtUploadSession = useCallback(() => {
+    try {
+      btUploadAbortRef.current?.abort();
+    } catch {
+      /* ignore */
+    }
+    btUploadAbortRef.current = null;
+  }, []);
+
+  const handleBtNetworkLost = useCallback(() => {
+    abortBtUploadSession();
+    markNetworkInterruption();
+    setLoading(false);
+    setUploadProgress(null);
+    setRetryQueue([]);
+    setResult(null);
+    setBannerAlert(null);
+    clearNetworkRetry();
+  }, [abortBtUploadSession, markNetworkInterruption, clearNetworkRetry]);
+
+  useEffect(() => {
+    if (!isBtUpload || !loading) return undefined;
+    return startUploadConnectivityWatch({
+      onLost: handleBtNetworkLost,
+    });
+  }, [isBtUpload, loading, handleBtNetworkLost]);
 
   useEffect(() => {
     // Reconnect countdown flow is disabled for raw uploads.
@@ -2150,6 +2186,8 @@ export function useBtUpload(shell = {}) {
     }
 
     const bucketName = uploadLimits?.bucket ?? "";
+    const uploadSession = isBtUpload ? beginBtUploadSession() : null;
+    const uploadSignal = uploadSession?.signal ?? null;
 
     try {
       let limits = uploadLimits;
@@ -2237,6 +2275,7 @@ export function useBtUpload(shell = {}) {
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
         onNetworkWait,
+        signal: uploadSignal,
         ...(isBtUpload
           ? {
               plotTypeFn,
@@ -2279,6 +2318,7 @@ export function useBtUpload(shell = {}) {
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
           onNetworkWait,
+          signal: uploadSignal,
           onPlotChunkComplete: ({ files }) => {
             ingestDataVisualFromPlotChunk(files);
           },
@@ -2367,19 +2407,20 @@ export function useBtUpload(shell = {}) {
         setPostUploadMinimalUi(true);
       }
     } catch (err) {
-      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-      setBannerAlert({ summary, technical });
       setLoading(false);
       setUploadProgress(null);
-      if (isNetworkInterruptionError(err) || isRetryableNetworkError(err) || err?.code === "NETWORK_RETRY_TIMEOUT") {
+      if (isRawUploadNetworkFailure(err)) {
         markNetworkInterruption();
         setRetryQueue([]);
         setResult(null);
-        setBannerAlert({
-          summary: "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).",
-        });
+        setBannerAlert(null);
+      } else {
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        setBannerAlert({ summary, technical });
       }
       clearNetworkRetry();
+    } finally {
+      if (isBtUpload) btUploadAbortRef.current = null;
     }
   };
 
@@ -2458,6 +2499,8 @@ export function useBtUpload(shell = {}) {
     setLoading(true);
     setBannerAlert(null);
     const retried = [...retryQueue];
+    const uploadSession = beginBtUploadSession();
+    const uploadSignal = uploadSession.signal;
 
     try {
       let limits = uploadLimits;
@@ -2489,6 +2532,7 @@ export function useBtUpload(shell = {}) {
           : btPlotTypeFn ?? dbPlotType;
       const btRetryConfig = {
         onNetworkWait,
+        signal: uploadSignal,
         ...(isBtUpload
           ? {
               plotTypeFn: retryPlotTypeFn,
@@ -2560,6 +2604,7 @@ export function useBtUpload(shell = {}) {
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
           onNetworkWait,
+          signal: uploadSignal,
           onPlotChunkComplete: ({ files }) => {
             ingestDataVisualFromPlotChunk(files);
           },
@@ -2580,15 +2625,19 @@ export function useBtUpload(shell = {}) {
         setPostUploadMinimalUi(true);
       }
     } catch (err) {
-      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-      setBannerAlert({ summary, technical });
       setLoading(false);
       setUploadProgress(null);
-      if (isNetworkInterruptionError(err) || isRetryableNetworkError(err) || err?.code === "NETWORK_RETRY_TIMEOUT") {
+      if (isRawUploadNetworkFailure(err)) {
         markNetworkInterruption();
         setRetryQueue([]);
+        setBannerAlert(null);
+      } else {
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        setBannerAlert({ summary, technical });
       }
       clearNetworkRetry();
+    } finally {
+      btUploadAbortRef.current = null;
     }
   };
 

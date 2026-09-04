@@ -190,6 +190,56 @@ export function isRetryableNetworkError(err) {
   return false;
 }
 
+export function isRawUploadNetworkFailure(err) {
+  return (
+    isNetworkInterruptionError(err)
+    || isRetryableNetworkError(err)
+    || err?.code === "NETWORK_RETRY_TIMEOUT"
+  );
+}
+
+export function isRawUploadNetworkBanner(alert) {
+  if (!alert) return false;
+  const text = [
+    alert.summary,
+    alert.technical,
+    ...(Array.isArray(alert.findings) ? alert.findings : []),
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+  if (!text) return false;
+  return (
+    text.includes("network interruption")
+    || text.includes("network connection")
+    || text.includes("network issue")
+    || text.includes("network error")
+    || text.includes("no internet connection")
+    || text.includes("no network connection")
+    || text.includes("connection dropped")
+    || text.includes("connection lost")
+    || text.includes("connection to the upload service")
+    || text.includes("failed to fetch")
+    || text.includes("network retry timeout")
+    || text.includes("reconnect wait")
+    || text.includes("upload interrupted")
+  );
+}
+
+export function rawUploadNetworkPanelActive(u) {
+  return Boolean(
+    u?.networkInterruptionActive
+    ?? u?.networkRetryActive
+    ?? u?.metrocountNetworkIssueActive,
+  );
+}
+
+export function shouldShowRawUploadBannerAlert(u) {
+  if (!u?.bannerAlert) return false;
+  if (!rawUploadNetworkPanelActive(u)) return true;
+  return !isRawUploadNetworkBanner(u.bannerAlert);
+}
+
 /**
  * Retry `attemptFn` while the network is down, up to `windowMs` per outage.
  * Resumes immediately when the browser fires `online` during the wait.
