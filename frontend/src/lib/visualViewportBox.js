@@ -48,13 +48,23 @@ export function visualViewportModalStyle(box, fraction = 0.92) {
   };
 }
 
-function boxKey(box) {
-  return `${box.width}|${box.height}|${box.top}|${box.left}`;
+function boxKey(box, win = globalThis) {
+  return `${box.width}|${box.height}|${box.top}|${box.left}|${readViewportScale(win)}`;
 }
 
 function listen(target, type, fn) {
   target?.addEventListener?.(type, fn);
   return () => target?.removeEventListener?.(type, fn);
+}
+
+function bindViewportScale(onChange, win = globalThis) {
+  const sync = () => onChange(readViewportScale(win));
+  sync();
+  return [
+    listen(win, "resize", sync),
+    listen(win?.visualViewport, "resize", sync),
+    listen(win?.visualViewport, "scroll", sync),
+  ];
 }
 
 export function lockDocumentOverflow(doc = globalThis.document) {
@@ -76,7 +86,7 @@ export function subscribeVisualViewport(onChange, win = globalThis) {
   let last = "";
   const fire = () => {
     const box = readVisualViewportBox(win);
-    const key = boxKey(box);
+    const key = boxKey(box, win);
     if (key === last) return;
     last = key;
     onChange(box);
@@ -114,4 +124,28 @@ export function useVisualViewportBox({ lockOverflow = false } = {}) {
   useLayoutEffect(() => subscribeVisualViewport(setBox), []);
   useLayoutEffect(() => (lockOverflow ? lockDocumentOverflow() : undefined), [lockOverflow]);
   return box;
+}
+
+export function readViewportScale(win = globalThis) {
+  const scale = win?.visualViewport?.scale;
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+export function isViewportZoomedIn(win = globalThis) {
+  return readViewportScale(win) > 1.001;
+}
+
+/** Live browser zoom scale (1 = 100%). */
+export function useViewportScale() {
+  const [scale, setScale] = useState(() => readViewportScale());
+  useLayoutEffect(() => {
+    const off = bindViewportScale(setScale);
+    return () => off.forEach((fn) => fn());
+  }, []);
+  return scale;
+}
+
+/** True when browser zoom / scale is above 100%. */
+export function useViewportZoomedIn() {
+  return useViewportScale() > 1.001;
 }
