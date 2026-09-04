@@ -16,8 +16,6 @@ describe("connectivityProbe", () => {
     vi.stubGlobal("window", {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
-      setInterval: (fn, ms) => setInterval(fn, ms),
-      clearInterval: (id) => clearInterval(id),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     });
@@ -147,23 +145,19 @@ describe("connectivityProbe", () => {
     stop();
   });
 
-  it("startUploadConnectivityWatch invokes periodic checks and clears them on stop", async () => {
-    let intervalFn = null;
-    window.setInterval = vi.fn((fn) => {
-      intervalFn = fn;
-      return 123;
-    });
-    window.clearInterval = vi.fn();
+  it("startUploadConnectivityWatch chains probes and clears the timer on stop", async () => {
+    vi.useFakeTimers();
     fetch.mockResolvedValue({ status: 204 });
     const onLost = vi.fn();
-    const stop = startUploadConnectivityWatch({ onLost, probeTimeoutMs: 50, probe: "app" });
+    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 100, probeTimeoutMs: 50, probe: "app" });
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    intervalFn();
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(onLost).not.toHaveBeenCalled();
 
     stop();
-    expect(window.clearInterval).toHaveBeenCalledWith(123);
+    vi.useRealTimers();
   });
 
   it("startUploadConnectivityWatch fires onLost once even if callback throws", async () => {
@@ -181,5 +175,49 @@ describe("connectivityProbe", () => {
 
     expect(onLost).toHaveBeenCalledTimes(1);
     stop();
+  });
+
+  it("startUploadConnectivityWatch detects offline during a periodic check", async () => {
+    vi.useFakeTimers();
+    fetch.mockResolvedValue({ status: 204 });
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 100, probeTimeoutMs: 50, probe: "app" });
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    navigator.onLine = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("startUploadConnectivityWatch reschedules while a probe is still running", async () => {
+    vi.useFakeTimers();
+    let resolveProbe;
+    fetch.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveProbe = resolve;
+      }),
+    );
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 50, probeTimeoutMs: 5000, probe: "app" });
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    resolveProbe?.({ status: 204 });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(onLost).not.toHaveBeenCalled();
+
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("exports fast upload watch timing constants", async () => {
+    const mod = await import("@/lib/connectivityProbe.js");
+    expect(mod.UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS).toBeLessThanOrEqual(500);
+    expect(mod.UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS).toBeLessThanOrEqual(500);
   });
 });

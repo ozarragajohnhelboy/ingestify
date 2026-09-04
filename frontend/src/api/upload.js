@@ -295,10 +295,11 @@ export async function initResumableUpload(payload, requestId, options = {}) {
       async () => {
         const { data } = await api.post("/upload/resumable/init", payload, {
           headers: correlationHeaders(requestId),
+          signal: options.signal,
         });
         return data;
       },
-      { onWaiting: options.onNetworkWait, maxAttempts: 6 },
+      { onWaiting: options.onNetworkWait, maxAttempts: 6, signal: options.signal },
     );
   } catch (err) {
     if (isNetworkInterruptionError(err)) {
@@ -328,11 +329,11 @@ export const uploadFolderMultipart = (formData, requestId) =>
  * @param {{ onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
  */
 export async function plotUploadedFilesBulk(payload, requestId, options = {}) {
-  void options; // kept for call-site compatibility
   try {
     const { data } = await api.post("/upload/plot/bulk", payload, {
       headers: correlationHeaders(requestId),
       timeout: 60 * 60 * 1000,
+      signal: options.signal,
     });
     return data;
   } catch (err) {
@@ -363,6 +364,7 @@ export async function settleBulkPlotItems(
   const onProgress = options.onProgress;
   const onNetworkWait = options.onNetworkWait;
   const onPlotChunkComplete = options.onPlotChunkComplete;
+  const signal = options.signal;
   if (!plotItems?.length) {
     return { plotted: 0, failed: 0, failures: [] };
   }
@@ -375,6 +377,11 @@ export async function settleBulkPlotItems(
   const failures = [];
 
   for (let i = 0; i < chunks.length; i++) {
+    if (signal?.aborted) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
     const batch = chunks[i];
     const parseStart = 40 + Math.round((i / chunks.length) * 55);
     const parseEnd = 40 + Math.round(((i + 1) / chunks.length) * 55);
@@ -387,7 +394,7 @@ export async function settleBulkPlotItems(
         items: batch,
       },
       requestId,
-      { onNetworkWait }
+      { onNetworkWait, signal }
     );
 
     onProgress?.({
