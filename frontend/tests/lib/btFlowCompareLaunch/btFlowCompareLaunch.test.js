@@ -118,6 +118,34 @@ describe("latestBtAllFlowFiles", () => {
       "26-450017 Cars-002(11).csv",
     ]);
   });
+
+  it("drops a misspelled class file when a corrected sibling exists at the same loc", () => {
+    const files = [
+      {
+        file_name: "26-450017 Crs-002.csv",
+        object_name: "Flowed/csv/26-450017/002/26-450017 Crs-002.csv",
+        movements: ["NL", "NT"],
+        created_at: "2026-07-13T02:00:00+08:00",
+      },
+      {
+        file_name: "26-450017 Cars-002.csv",
+        object_name: "Flowed/csv/26-450017/002/26-450017 Cars-002.csv",
+        movements: ["NL", "NT"],
+        created_at: "2026-07-14T03:28:00+08:00",
+      },
+      {
+        file_name: "26-450017 Biks-003.csv",
+        object_name: "Flowed/csv/26-450017/003/26-450017 Biks-003.csv",
+        movements: ["NL", "NT"],
+        created_at: "2026-07-14T03:28:05+08:00",
+      },
+    ];
+    const latest = latestBtAllFlowFiles(files);
+    expect(latest.map((f) => f.file_name)).toEqual([
+      "26-450017 Cars-002.csv",
+      "26-450017 Biks-003.csv",
+    ]);
+  });
 });
 
 describe("uploadAndPlotKmz", () => {

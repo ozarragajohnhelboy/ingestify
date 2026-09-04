@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { Spinner } from "./icons.jsx";
@@ -12,6 +12,10 @@ const BtFlowCompareModal = lazy(() =>
  * BtFlowCompareLauncher. When loadAllLocations is set, fetches the full
  * project series here (so the opener can window.open sync and avoid popup
  * blockers). Fallback files from handoff are used if the fetch fails.
+ *
+ * Soft-reloads project files when the tab becomes visible again so corrected
+ * filenames (re-uploaded after a misspelling warning) sync into the banner
+ * and Flow Type list without forcing a full close/reopen.
  */
 export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations = false }) {
   const [isDarkMode] = useState(true);
@@ -23,38 +27,66 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   );
   const [loading, setLoading] = useState(() => Boolean(loadAllLocations));
   const [error, setError] = useState("");
+  const refreshInFlightRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
 
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
   }, [projectId]);
 
-  useEffect(() => {
+  const refreshFiles = useCallback(async ({ showSpinner = false } = {}) => {
     if (!loadAllLocations) {
       setResolvedFiles(fallbackFiles);
       setLoading(false);
       setError(fallbackFiles.length ? "" : "This All Flow session has expired or could not be loaded.");
-      return undefined;
+      return;
     }
-    let alive = true;
-    setLoading(true);
+    if (refreshInFlightRef.current) return;
+    const now = Date.now();
+    // Avoid hammering the API when focus + visibility both fire.
+    if (!showSpinner && now - lastRefreshAtRef.current < 1500) return;
+    refreshInFlightRef.current = true;
+    lastRefreshAtRef.current = now;
+    if (showSpinner) setLoading(true);
     setError("");
-    (async () => {
+    try {
       const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles);
-      if (!alive) return;
       setResolvedFiles(allFiles);
       if (!allFiles.length) {
         setError(
           "No BT files found for this project. Please reopen All Flow from the BT Analytics tab.",
         );
       }
+    } finally {
+      refreshInFlightRef.current = false;
       setLoading(false);
+    }
+  }, [projectId, loadAllLocations, fallbackFiles]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (!alive) return;
+      await refreshFiles({ showSpinner: true });
     })();
     return () => {
       alive = false;
     };
-    // fallbackFiles only used once at open — avoid re-fetch on array identity churn
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, loadAllLocations]);
+  }, [refreshFiles]);
+
+  useEffect(() => {
+    if (!loadAllLocations) return undefined;
+    const softReload = () => {
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      refreshFiles({ showSpinner: false });
+    };
+    document.addEventListener("visibilitychange", softReload);
+    window.addEventListener("focus", softReload);
+    return () => {
+      document.removeEventListener("visibilitychange", softReload);
+      window.removeEventListener("focus", softReload);
+    };
+  }, [loadAllLocations, refreshFiles]);
 
   const btResult = useMemo(() => ({ files: resolvedFiles }), [resolvedFiles]);
 
