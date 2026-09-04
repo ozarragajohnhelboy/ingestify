@@ -13,9 +13,13 @@ import {
   createNetworkWaitProgressHandler,
   formatNetworkWaitRemaining,
   isNetworkInterruptionError,
+  isRawUploadNetworkBanner,
+  isRawUploadNetworkFailure,
   isRetryableNetworkError,
   isTransientHttpStatus,
+  rawUploadNetworkPanelActive,
   retryDelayMsFromError,
+  shouldShowRawUploadBannerAlert,
   withNetworkRetryWindow,
   withTransientStatusRetry,
 } from "@/lib/networkRetry.js";
@@ -227,5 +231,34 @@ describe("networkRetry", () => {
     expect(
       retryDelayMsFromError({ response: { headers: { get: () => "3" } } }, 0),
     ).toBe(3000);
+  });
+
+  it("classifies raw upload network failures and banner copy", () => {
+    expect(isRawUploadNetworkFailure({ code: "NETWORK_INTERRUPTED" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ code: "NETWORK_RETRY_TIMEOUT" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ code: "ERR_NETWORK" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ response: { status: 400 } })).toBe(false);
+
+    expect(isRawUploadNetworkBanner({ summary: "Network interruption detected" })).toBe(true);
+    expect(isRawUploadNetworkBanner({ summary: "No internet connection" })).toBe(true);
+    expect(isRawUploadNetworkBanner({ findings: ["connection lost"] })).toBe(true);
+    expect(isRawUploadNetworkBanner({ summary: "All good" })).toBe(false);
+    expect(isRawUploadNetworkBanner(null)).toBe(false);
+
+    expect(rawUploadNetworkPanelActive({ networkInterruptionActive: true })).toBe(true);
+    expect(rawUploadNetworkPanelActive({ networkRetryActive: true })).toBe(true);
+    expect(rawUploadNetworkPanelActive({ metrocountNetworkIssueActive: true })).toBe(true);
+    expect(rawUploadNetworkPanelActive({})).toBe(false);
+
+    expect(shouldShowRawUploadBannerAlert({ bannerAlert: { summary: "x" } })).toBe(true);
+    expect(shouldShowRawUploadBannerAlert({
+      networkInterruptionActive: true,
+      bannerAlert: { summary: "Network interruption detected" },
+    })).toBe(false);
+    expect(shouldShowRawUploadBannerAlert({
+      networkInterruptionActive: true,
+      bannerAlert: { summary: "CSV validation failed" },
+    })).toBe(true);
+    expect(shouldShowRawUploadBannerAlert({ bannerAlert: null })).toBe(false);
   });
 });

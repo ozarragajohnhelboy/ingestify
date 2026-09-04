@@ -34,6 +34,7 @@ import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountR
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
+import { rawUploadNetworkPanelActive, shouldShowRawUploadBannerAlert } from "../lib/networkRetry.js";
 import { BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
 import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
@@ -1606,7 +1607,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.bannerAlert && (
+            {shouldShowRawUploadBannerAlert(u) && (
               <div
                 className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
                   u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
@@ -1636,9 +1637,6 @@ export default function RawUploadWorkspace({
                       />
                     ) : (
                       <>
-                        {u.bannerAlert.summary ? (
-                          <p className="leading-relaxed">{u.bannerAlert.summary}</p>
-                        ) : null}
                         {Array.isArray(u.bannerAlert.categories) && u.bannerAlert.categories.length ? (
                           <div className="space-y-3">
                             {u.bannerAlert.categories.map((category) => (
@@ -1714,7 +1712,7 @@ export default function RawUploadWorkspace({
                       u.isTrjUpload ? "Process" : "Upload"
                     )}
                   </button>
-                  {u.uploadWaitingForReconnect ? (
+                  {u.uploadWaitingForReconnect && !rawUploadNetworkPanelActive(u) ? (
                     <p className={`text-xs ${u.theme.textMuted}`}>
                       Upload is disabled until your internet connection is restored.
                     </p>
