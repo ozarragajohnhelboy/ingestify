@@ -28,6 +28,20 @@ export function screenToWorld(sx, sy, v) {
   };
 }
 
+/** Inverse of screenToWorld — place a world point in canvas screen pixels. */
+export function worldToScreen(wx, wy, v) {
+  const rad = viewAngleRad(v);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const k = v.k || 1;
+  const wxp = wx * cos - wy * sin;
+  const wyp = wx * sin + wy * cos;
+  return {
+    x: v.x + wxp * k,
+    y: v.y + wyp * k,
+  };
+}
+
 /** Keep a world point under a fixed screen point after changing k or r. */
 export function alignViewToScreen(worldX, worldY, sx, sy, v) {
   const rad = viewAngleRad(v);

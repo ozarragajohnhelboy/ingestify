@@ -7,6 +7,7 @@ import {
   pinsWithCenterInWorldBounds,
   screenToWorld,
   visibleWorldBounds,
+  worldToScreen,
 } from "../../../src/lib/flowViewSync.js";
 
 describe("flowViewSync", () => {
@@ -83,5 +84,14 @@ describe("flowViewSync", () => {
       bounds,
     );
     expect(visible.map((p) => p.id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("worldToScreen inverts screenToWorld", () => {
+    const view = { x: 40, y: -20, k: 1.4, r: 25 };
+    const world = { x: 210, y: 175 };
+    const screen = worldToScreen(world.x, world.y, view);
+    const roundTrip = screenToWorld(screen.x, screen.y, view);
+    expect(roundTrip.x).toBeCloseTo(world.x, 8);
+    expect(roundTrip.y).toBeCloseTo(world.y, 8);
   });
 });
