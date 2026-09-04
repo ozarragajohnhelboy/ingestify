@@ -137,7 +137,5 @@ export function buildBtPreUploadLocationReport(input = {}) {
   return {
     intro: INTRO,
     locations,
-    defaultExpandedLoc:
-      locations.find((row) => row.blockingCount > 0)?.loc || locations[0]?.loc || null,
   };
 }
