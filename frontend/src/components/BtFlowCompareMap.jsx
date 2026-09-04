@@ -1210,45 +1210,134 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
   );
 }
 
+const ITERATE_PANEL_SESSION_KEY = "bt-flow-iterate-panel";
+const ITERATE_PANEL_DEFAULT_W = 560;
+const ITERATE_PANEL_DEFAULT_H = 420;
+const ITERATE_PANEL_MIN_W = 300;
+const ITERATE_PANEL_MIN_H = 180;
+const ITERATE_PANEL_MAX_W = 920;
+/** Viewport anchor when the panel has not been dragged (matches bottom-3 right-16). */
+const ITERATE_PANEL_ANCHOR = { right: 64, bottom: 12 };
+
+function iteratePanelMaxHeight() {
+  return Math.max(ITERATE_PANEL_MIN_H, Math.round(window.innerHeight * 0.88));
+}
+
+function clampIteratePanelSize(w, h) {
+  const maxH = iteratePanelMaxHeight();
+  return {
+    w: Math.min(Math.max(ITERATE_PANEL_MIN_W, Math.round(w)), ITERATE_PANEL_MAX_W),
+    h: Math.min(Math.max(ITERATE_PANEL_MIN_H, Math.round(h)), maxH),
+  };
+}
+
+function readIteratePanelSession() {
+  try {
+    const raw = sessionStorage.getItem(ITERATE_PANEL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const size = clampIteratePanelSize(
+      Number(parsed.width) || ITERATE_PANEL_DEFAULT_W,
+      Number(parsed.height) || ITERATE_PANEL_DEFAULT_H,
+    );
+    const pos = parsed.pos && typeof parsed.pos === "object"
+      ? {
+        left: Number.isFinite(parsed.pos.left) ? parsed.pos.left : null,
+        top: Number.isFinite(parsed.pos.top) ? parsed.pos.top : null,
+      }
+      : null;
+    return { size, pos };
+  } catch {
+    return null;
+  }
+}
+
+function writeIteratePanelSession(size, pos) {
+  try {
+    sessionStorage.setItem(ITERATE_PANEL_SESSION_KEY, JSON.stringify({
+      width: size.w,
+      height: size.h,
+      pos: pos?.left != null && pos?.top != null ? { left: pos.left, top: pos.top } : null,
+    }));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
   theme,
   d,
 }) {
+  const saved = useMemo(() => readIteratePanelSession(), []);
   const [minimized, setMinimized] = useState(false);
-  const [fixedPos, setFixedPos] = useState(null);
+  const [fixedPos, setFixedPos] = useState(() => saved?.pos || null);
+  const [panelSize, setPanelSize] = useState(() => saved?.size || clampIteratePanelSize(
+    ITERATE_PANEL_DEFAULT_W,
+    ITERATE_PANEL_DEFAULT_H,
+  ));
   const panelRef = useRef(null);
   const dragRef = useRef(null);
+  const resizeRef = useRef(null);
+  const [resizing, setResizing] = useState(false);
 
   const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
-  const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
+  const shellCls = `relative flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
     d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
   }`;
 
-  const clampPanelPosition = useCallback((left, top) => {
-    const el = panelRef.current;
-    const margin = 8;
-    const w = el?.offsetWidth || 320;
-    const h = el?.offsetHeight || 240;
-    return {
-      left: Math.min(Math.max(margin, left), window.innerWidth - w - margin),
-      top: Math.min(Math.max(margin, top), window.innerHeight - h - margin),
-    };
+  const persistSession = useCallback((size, pos) => {
+    writeIteratePanelSession(size, pos);
   }, []);
+
+  const clampPanelPosition = useCallback((left, top, size = panelSize) => {
+    const margin = 8;
+    return {
+      left: Math.min(Math.max(margin, left), window.innerWidth - size.w - margin),
+      top: Math.min(Math.max(margin, top), window.innerHeight - size.h - margin),
+    };
+  }, [panelSize]);
+
+  const panelPositionStyle = useMemo(() => {
+    if (minimized) return {};
+    if (fixedPos?.left != null && fixedPos?.top != null) {
+      return {
+        position: "fixed",
+        left: fixedPos.left,
+        top: fixedPos.top,
+        zIndex: 50,
+      };
+    }
+    return {
+      position: "fixed",
+      right: ITERATE_PANEL_ANCHOR.right,
+      bottom: ITERATE_PANEL_ANCHOR.bottom,
+      zIndex: 50,
+    };
+  }, [fixedPos, minimized]);
+
+  const panelDimensionStyle = minimized
+    ? {}
+    : { width: panelSize.w, height: panelSize.h, maxWidth: "94vw", maxHeight: "88vh" };
 
   const onHeaderPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
     if (e.target?.closest?.("button")) return;
+    if (resizeRef.current) return;
     const el = panelRef.current;
     if (!el) return;
     e.preventDefault();
 
     const rect = el.getBoundingClientRect();
-    const startLeft = fixedPos?.left ?? rect.left;
-    const startTop = fixedPos?.top ?? rect.top;
+    let startLeft = fixedPos?.left ?? rect.left;
+    let startTop = fixedPos?.top ?? rect.top;
+    const nextPos = clampPanelPosition(startLeft, startTop);
     if (!fixedPos) {
-      setFixedPos(clampPanelPosition(startLeft, startTop));
+      startLeft = nextPos.left;
+      startTop = nextPos.top;
+      setFixedPos(nextPos);
     }
 
     dragRef.current = {
@@ -1259,12 +1348,13 @@ function MapIteratePanel({
     };
 
     const onMove = (ev) => {
-      if (!dragRef.current) return;
-      const dx = ev.clientX - dragRef.current.startX;
-      const dy = ev.clientY - dragRef.current.startY;
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
       setFixedPos(clampPanelPosition(
-        dragRef.current.startLeft + dx,
-        dragRef.current.startTop + dy,
+        drag.startLeft + dx,
+        drag.startTop + dy,
       ));
     };
     const onUp = () => {
@@ -1278,20 +1368,100 @@ function MapIteratePanel({
     window.addEventListener("pointercancel", onUp);
   }, [clampPanelPosition, fixedPos]);
 
+  const onResizePointerDown = useCallback((e, edges) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = panelRef.current;
+    if (!el) return;
+
+    const rect = el.getBoundingClientRect();
+    let anchorPos = fixedPos;
+    if (!anchorPos) {
+      anchorPos = clampPanelPosition(rect.left, rect.top);
+      setFixedPos(anchorPos);
+    }
+
+    resizeRef.current = {
+      edges,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: panelSize.w,
+      startH: panelSize.h,
+      startLeft: anchorPos.left,
+      startTop: anchorPos.top,
+      pointerId: e.pointerId,
+    };
+    setResizing(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }, [clampPanelPosition, fixedPos, panelSize]);
+
+  useEffect(() => {
+    if (!resizing) return undefined;
+
+    const onMove = (ev) => {
+      const r = resizeRef.current;
+      if (!r || r.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      const dx = ev.clientX - r.startX;
+      const dy = ev.clientY - r.startY;
+      let nextW = r.startW;
+      let nextH = r.startH;
+      let nextLeft = r.startLeft;
+      let nextTop = r.startTop;
+      if (r.edges.includes("e")) nextW = r.startW + dx;
+      if (r.edges.includes("s")) nextH = r.startH + dy;
+      if (r.edges.includes("w")) {
+        nextW = r.startW - dx;
+        nextLeft = r.startLeft + dx;
+      }
+      if (r.edges.includes("n")) {
+        nextH = r.startH - dy;
+        nextTop = r.startTop + dy;
+      }
+      const clamped = clampIteratePanelSize(nextW, nextH);
+      if (r.edges.includes("w")) {
+        nextLeft = r.startLeft + (r.startW - clamped.w);
+      }
+      if (r.edges.includes("n")) {
+        nextTop = r.startTop + (r.startH - clamped.h);
+      }
+      setPanelSize(clamped);
+      setFixedPos(clampPanelPosition(nextLeft, nextTop, clamped));
+    };
+
+    const onUp = (ev) => {
+      const r = resizeRef.current;
+      if (!r || r.pointerId !== ev.pointerId) return;
+      resizeRef.current = null;
+      setResizing(false);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [resizing, clampPanelPosition]);
+
+  useEffect(() => {
+    if (resizing) return;
+    persistSession(panelSize, fixedPos);
+  }, [panelSize, fixedPos, resizing, persistSession]);
+
   const minimizePanel = useCallback(() => {
-    setFixedPos(null);
     setMinimized(true);
   }, []);
-
-  const panelPositionStyle = fixedPos && !minimized
-    ? { position: "fixed", left: fixedPos.left, top: fixedPos.top, zIndex: 50 }
-    : null;
 
   const panelShellProps = {
     style: {
       pointerEvents: "auto",
       background: panelBg,
       ...panelPositionStyle,
+      ...panelDimensionStyle,
     },
   };
 
@@ -1300,8 +1470,64 @@ function MapIteratePanel({
     className: `flex shrink-0 cursor-grab items-start justify-between gap-2 border-b px-3 py-2 active:cursor-grabbing ${
       d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
     }`,
-    title: "Drag to move",
+    title: "Drag to move · drag edges or corners to resize",
   };
+
+  const resizeHandleCls = (cursor) => `absolute z-10 touch-none ${cursor} ${
+    d ? "hover:bg-sky-500/35" : "hover:bg-sky-400/45"
+  } ${resizing ? (d ? "bg-sky-500/45" : "bg-sky-400/55") : "bg-transparent"}`;
+
+  const cornerResizeHandle = (edges, positionCls, cursor, roundedCls) => (
+    <div
+      key={edges}
+      role="separator"
+      aria-label="Resize iterate panel"
+      title="Drag to resize"
+      onPointerDown={(e) => onResizePointerDown(e, edges)}
+      className={`${resizeHandleCls(cursor)} z-20 h-4 w-4 ${positionCls} ${roundedCls}`}
+    />
+  );
+
+  const resizeHandles = minimized ? null : (
+    <>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize iterate panel width"
+        title="Drag to resize width"
+        onPointerDown={(e) => onResizePointerDown(e, "w")}
+        className={`${resizeHandleCls("cursor-ew-resize")} bottom-3 left-0 top-3 w-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize iterate panel width"
+        title="Drag to resize width"
+        onPointerDown={(e) => onResizePointerDown(e, "e")}
+        className={`${resizeHandleCls("cursor-ew-resize")} bottom-3 right-0 top-3 w-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize iterate panel height"
+        title="Drag to resize height"
+        onPointerDown={(e) => onResizePointerDown(e, "n")}
+        className={`${resizeHandleCls("cursor-ns-resize")} left-3 right-3 top-0 h-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize iterate panel height"
+        title="Drag to resize height"
+        onPointerDown={(e) => onResizePointerDown(e, "s")}
+        className={`${resizeHandleCls("cursor-ns-resize")} bottom-0 left-3 right-3 h-1.5`}
+      />
+      {cornerResizeHandle("nw", "left-0 top-0", "cursor-nwse-resize", "rounded-tl-xl")}
+      {cornerResizeHandle("ne", "right-0 top-0", "cursor-nesw-resize", "rounded-tr-xl")}
+      {cornerResizeHandle("sw", "left-0 bottom-0", "cursor-nesw-resize", "rounded-bl-xl")}
+      {cornerResizeHandle("se", "right-0 bottom-0", "cursor-nwse-resize", "rounded-br-xl")}
+    </>
+  );
 
   if (selectedCount < 2) return null;
 
@@ -1313,7 +1539,7 @@ function MapIteratePanel({
     return (
       <div
         className={`${shellCls} w-auto`}
-        style={{ pointerEvents: "auto", background: panelBg }}
+        style={{ pointerEvents: "auto", background: panelBg, ...panelPositionStyle }}
       >
         <button
           type="button"
@@ -1336,7 +1562,7 @@ function MapIteratePanel({
       <div
         ref={panelRef}
         {...panelShellProps}
-        className={`${shellCls} w-[min(520px,92vw)]`}
+        className={shellCls}
       >
         <div {...headerDragProps}>
           <span className={`text-xs font-semibold ${theme.text}`}>Iterate</span>
@@ -1344,9 +1570,10 @@ function MapIteratePanel({
             ▼
           </button>
         </div>
-        <p className={`px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
+        <p className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
           Turn on Iterate Mode, then click two or more pins with matching flow data to see Iterate diffs.
         </p>
+        {resizeHandles}
       </div>
     );
   }
@@ -1355,7 +1582,7 @@ function MapIteratePanel({
     <div
       ref={panelRef}
       {...panelShellProps}
-      className={`${shellCls} max-h-[55vh] w-[min(560px,94vw)]`}
+      className={shellCls}
     >
       <div {...headerDragProps}>
         <div className="flex min-w-0 items-center gap-2">
@@ -1376,7 +1603,7 @@ function MapIteratePanel({
           ▼
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 space-y-3">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2 space-y-3">
         {iteratePairs.map((chain, i) => (
           <div
             key={chain.key || i}
@@ -1405,6 +1632,7 @@ function MapIteratePanel({
           </div>
         ))}
       </div>
+      {resizeHandles}
     </div>
   );
 }
@@ -2277,9 +2505,13 @@ function IterateModeSummariesPanel({
                 toMin={toMin}
                 d={d}
                 compact
+                allowParentFocus
                 onBoundSelect={
-                  on && onBoundSelect
-                    ? (approach) => onBoundSelect(e.id, approach)
+                  onBoundSelect
+                    ? (approach) => {
+                      onFocusPinId?.(e.id);
+                      onBoundSelect(e.id, approach);
+                    }
                     : null
                 }
               />
