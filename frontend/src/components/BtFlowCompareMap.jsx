@@ -15,6 +15,7 @@ import {
   comparisonToneClass,
   computeMapComparisonBadges,
   groupPinComparisonsByPartner,
+  buildLocationStreetLookup,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -2768,10 +2769,15 @@ export default function BtFlowCompareMap({
     [pinDisplayNames, labels],
   );
 
+  const locByIndex = useMemo(
+    () => buildLocationStreetLookup(projectLocations),
+    [projectLocations],
+  );
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots, labels);
-  }, [pins, cells, nodeSlots, labels]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, { locByIndex });
+  }, [pins, cells, nodeSlots, labels, locByIndex]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
