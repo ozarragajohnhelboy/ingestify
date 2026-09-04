@@ -15,6 +15,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/gcsResumable.js",
   "src/lib/uploadConstants.js",
   "src/lib/btFolderValidation.js",
+  "src/lib/btFileTree.js",
   "src/lib/homeUploadRouter.js",
   "src/lib/formatSignedPct.js",
   "src/lib/btVolumeAnomalies.js",
