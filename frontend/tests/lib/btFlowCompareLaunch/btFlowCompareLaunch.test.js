@@ -5,9 +5,40 @@ import {
   consumeBtFlowCompareStandaloneData,
   applyBtFlowCompareAuth,
   latestBtAllFlowFiles,
+  uploadAndPlotKmz,
   validateLocationsListPick,
   validateKmzPick,
 } from "@/lib/btFlowCompareLaunch.js";
+
+const fetchUploadLimits = vi.fn();
+const executeResumableUpload = vi.fn();
+const settleBulkPlotItems = vi.fn();
+const fetchProjectLocations = vi.fn();
+let connectivityWatchOnLost = null;
+
+vi.mock("@/api/upload.js", () => ({
+  fetchUploadLimits: (...args) => fetchUploadLimits(...args),
+  settleBulkPlotItems: (...args) => settleBulkPlotItems(...args),
+}));
+
+vi.mock("@/lib/executeResumableUpload.js", () => ({
+  newRequestId: () => "req-test",
+  executeResumableUpload: (...args) => executeResumableUpload(...args),
+}));
+
+vi.mock("@/api/ops.js", () => ({
+  fetchProjectLocations: (...args) => fetchProjectLocations(...args),
+  fetchBtAllFlow: vi.fn(),
+}));
+
+vi.mock("@/lib/connectivityProbe.js", () => ({
+  startUploadConnectivityWatch: ({ onLost }) => {
+    connectivityWatchOnLost = onLost;
+    return () => {
+      connectivityWatchOnLost = null;
+    };
+  },
+}));
 
 function fakeFile(name) {
   return { name, size: 10 };
@@ -114,6 +145,61 @@ describe("latestBtAllFlowFiles", () => {
       "26-450017 Cars-002.csv",
       "26-450017 Biks-003.csv",
     ]);
+  });
+});
+
+describe("uploadAndPlotKmz", () => {
+  beforeEach(() => {
+    fetchUploadLimits.mockReset();
+    executeResumableUpload.mockReset();
+    settleBulkPlotItems.mockReset();
+    fetchProjectLocations.mockReset();
+    fetchUploadLimits.mockResolvedValue({ max_concurrent_resumable: 1 });
+    executeResumableUpload.mockResolvedValue({
+      errorItems: [],
+      plotItems: [{ object_name: "26-450017 TMC Google Map.kmz" }],
+    });
+    settleBulkPlotItems.mockResolvedValue({ plotted: 1, failures: [] });
+    fetchProjectLocations.mockResolvedValue({
+      locations: [{ loc_index: "TMC-001", lat: 1, lng: 2 }],
+    });
+  });
+
+  it("passes an abort signal through upload and plot settlement", async () => {
+    const file = fakeFile("26-450017 TMC Google Map.kmz");
+    const result = await uploadAndPlotKmz(file, "26-450017");
+
+    expect(result.ok).toBe(true);
+    expect(executeResumableUpload).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.any(Object),
+      "req-test",
+      expect.stringContaining("26-450017"),
+      expect.any(Function),
+      "26-450017",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(settleBulkPlotItems).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.stringContaining("26-450017"),
+      "26-450017",
+      "req-test",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("aborts KMZ upload when connectivity watch reports a lost network", async () => {
+    executeResumableUpload.mockImplementation(async (_rows, _limits, _requestId, _prefix, _progress, _project, options) => {
+      connectivityWatchOnLost?.();
+      expect(options?.signal?.aborted).toBe(true);
+      const err = new DOMException("Aborted", "AbortError");
+      throw err;
+    });
+
+    const result = await uploadAndPlotKmz(fakeFile("26-450017 TMC Google Map.kmz"), "26-450017");
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/Aborted|Failed to upload/i);
+    expect(settleBulkPlotItems).not.toHaveBeenCalled();
   });
 });
 

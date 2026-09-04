@@ -98,22 +98,35 @@ export const ALL_LEG_SIDES = ["north", "south", "east", "west"];
 /** Opacity for a leg whose bound total is 0 and that the user has not confirmed. */
 const UNCONFIRMED_LEG_OPACITY = 0.2;
 
+/** How far past the road tip the N/S/E/W letter sits (px along the arm). */
+const LEG_TIP_LABEL_EXTRA_PX = 52;
+/**
+ * Confirm checkbox sits past the letter box (52 + half label + gap + half box)
+ * so a disabled-leg check never covers N/S/E/W.
+ */
+const LEG_CONFIRM_CHECKBOX_EXTRA_PX = 84;
+const LEG_CONFIRM_CHECKBOX_SIZE = 20;
+
 /**
  * Checkbox at the tip of a zero-volume leg. Drawn in schematic space (inside spin)
- * so it stays on the named arm when the roads tilt.
+ * so it stays on the named arm when the roads tilt. Counter-rotated like the
+ * letter so both stay screen-upright and do not overlap when the corridor leans.
  */
-function LegConfirmCheckbox({ side, checked, onToggle, d }) {
+function LegConfirmCheckbox({ side, checked, onToggle, angleDeg, d }) {
   const base = LEG_TIP[side];
   if (!base) return null;
-  // Past tip labels so checkboxes stay clear of N/S/E/W + In/Out chips.
-  const out = 1 + 40 / Math.hypot(base.x - 200, base.y - 200);
+  const dx = base.x - 200;
+  const dy = base.y - 200;
+  const len = Math.hypot(dx, dy) || 1;
   const at = {
-    x: 200 + (base.x - 200) * out,
-    y: 200 + (base.y - 200) * out,
+    x: 200 + (dx / len) * (len + LEG_CONFIRM_CHECKBOX_EXTRA_PX),
+    y: 200 + (dy / len) * (len + LEG_CONFIRM_CHECKBOX_EXTRA_PX),
   };
-  const s = 20;
+  const s = LEG_CONFIRM_CHECKBOX_SIZE;
+  const rot = -(Number(angleDeg) || 0);
   return (
     <g
+      transform={`translate(${at.x} ${at.y})`}
       style={{ pointerEvents: "auto", cursor: "pointer" }}
       data-no-pan="1"
       role="checkbox"
@@ -126,26 +139,28 @@ function LegConfirmCheckbox({ side, checked, onToggle, d }) {
       }}
     >
       <title>{checked ? "Leg confirmed — uncheck if it does not exist" : "No volume recorded — check if this leg exists"}</title>
-      <rect
-        x={at.x - s / 2}
-        y={at.y - s / 2}
-        width={s}
-        height={s}
-        rx={5}
-        fill={checked ? "#16a34a" : d ? "#0b1730" : "#ffffff"}
-        stroke={checked ? "#15803d" : "#94a3b8"}
-        strokeWidth="2"
-      />
-      {checked ? (
-        <path
-          d={`M ${at.x - 5} ${at.y} L ${at.x - 1} ${at.y + 4} L ${at.x + 5} ${at.y - 4}`}
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+      <g transform={`rotate(${rot})`}>
+        <rect
+          x={-s / 2}
+          y={-s / 2}
+          width={s}
+          height={s}
+          rx={5}
+          fill={checked ? "#16a34a" : d ? "#0b1730" : "#ffffff"}
+          stroke={checked ? "#15803d" : "#94a3b8"}
+          strokeWidth="2"
         />
-      ) : null}
+        {checked ? (
+          <path
+            d={`M ${-5} 0 L ${-1} 4 L ${5} ${-4}`}
+            fill="none"
+            stroke="#ffffff"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : null}
+      </g>
     </g>
   );
 }
@@ -161,7 +176,7 @@ function LegTipLabel({ side, angleDeg, d }) {
   const dx = tip.x - 200;
   const dy = tip.y - 200;
   const len = Math.hypot(dx, dy) || 1;
-  const extra = 52;
+  const extra = LEG_TIP_LABEL_EXTRA_PX;
   const at = {
     x: 200 + (dx / len) * (len + extra),
     y: 200 + (dy / len) * (len + extra),
@@ -380,6 +395,7 @@ export function IntersectionSchematic({
                   side={side}
                   checked={confirmed.has(side)}
                   onToggle={onToggleSide}
+                  angleDeg={angleDeg}
                   d={d}
                 />
               ))

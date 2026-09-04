@@ -11,6 +11,7 @@ import {
 import { fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
+import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
@@ -114,33 +115,53 @@ export async function uploadAndPlotKmz(file, projectId) {
     const requestId = newRequestId();
     const limits = await fetchUploadLimits(requestId);
     const row = { file, generatedPath: file.name, relativePath: file.name };
-    const { errorItems, plotItems } = await executeResumableUpload(
-      [row],
-      limits,
-      requestId,
-      destinationPrefix,
-      () => {},
-      projectId,
-      { plotTypeFn: dbPlotType, isLocationsListFn: isBtKmzPath },
-    );
-    if (errorItems.length) {
-      return {
-        ok: false,
-        error: errorItems[0]?.summary || "Failed to upload the KMZ file.",
-      };
-    }
-    if (!plotItems.length) {
-      return {
-        ok: false,
-        error: "That file was not recognized as a plottable KMZ/KML map.",
-      };
-    }
-    const plotResult = await settleBulkPlotItems(plotItems, destinationPrefix, projectId, requestId);
-    if (!plotResult.plotted) {
-      return {
-        ok: false,
-        error: plotResult.failures?.[0]?.reason || "The KMZ could not be plotted to the database.",
-      };
+    const uploadSession = new AbortController();
+    const stopConnectivityWatch = startUploadConnectivityWatch({
+      onLost: () => {
+        try {
+          uploadSession.abort();
+        } catch {
+          /* ignore */
+        }
+      },
+    });
+    try {
+      const { errorItems, plotItems } = await executeResumableUpload(
+        [row],
+        limits,
+        requestId,
+        destinationPrefix,
+        () => {},
+        projectId,
+        { plotTypeFn: dbPlotType, isLocationsListFn: isBtKmzPath, signal: uploadSession.signal },
+      );
+      if (errorItems.length) {
+        return {
+          ok: false,
+          error: errorItems[0]?.summary || "Failed to upload the KMZ file.",
+        };
+      }
+      if (!plotItems.length) {
+        return {
+          ok: false,
+          error: "That file was not recognized as a plottable KMZ/KML map.",
+        };
+      }
+      const plotResult = await settleBulkPlotItems(
+        plotItems,
+        destinationPrefix,
+        projectId,
+        requestId,
+        { signal: uploadSession.signal },
+      );
+      if (!plotResult.plotted) {
+        return {
+          ok: false,
+          error: plotResult.failures?.[0]?.reason || "The KMZ could not be plotted to the database.",
+        };
+      }
+    } finally {
+      stopConnectivityWatch();
     }
     const payload = await fetchProjectLocations(projectId);
     const locations = Array.isArray(payload?.locations) ? payload.locations : [];

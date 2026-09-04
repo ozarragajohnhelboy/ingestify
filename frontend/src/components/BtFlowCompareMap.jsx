@@ -15,6 +15,7 @@ import {
   comparisonToneClass,
   computeMapComparisonBadges,
   groupPinComparisonsByPartner,
+  buildLocationStreetLookup,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -38,6 +39,7 @@ import {
 } from "../lib/kmzPinCoords.js";
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
+import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
 import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
@@ -66,6 +68,7 @@ import {
   openPinIdsWithoutOverlap,
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
+import { readViewportScale, useViewportScale } from "../lib/visualViewportBox.js";
 
 /** Stable empty list for pins with no user-confirmed zero-volume legs. */
 const EMPTY_CONFIRMED_SIDES = [];
@@ -1208,45 +1211,139 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
   );
 }
 
+const ITERATE_PANEL_SESSION_KEY = "bt-flow-iterate-panel";
+const ITERATE_PANEL_DEFAULT_W = 560;
+const ITERATE_PANEL_DEFAULT_H = 420;
+const ITERATE_PANEL_MIN_W = 300;
+const ITERATE_PANEL_MIN_H = 180;
+const ITERATE_PANEL_MAX_W = 920;
+/** Viewport anchor when the panel has not been dragged (matches bottom-3 right-16). */
+const ITERATE_PANEL_ANCHOR = { right: 64, bottom: 12 };
+
+function iteratePanelMaxHeight() {
+  return Math.max(ITERATE_PANEL_MIN_H, Math.round(window.innerHeight * 0.88));
+}
+
+function clampIteratePanelSize(w, h) {
+  const maxH = iteratePanelMaxHeight();
+  return {
+    w: Math.min(Math.max(ITERATE_PANEL_MIN_W, Math.round(w)), ITERATE_PANEL_MAX_W),
+    h: Math.min(Math.max(ITERATE_PANEL_MIN_H, Math.round(h)), maxH),
+  };
+}
+
+function readIteratePanelSession() {
+  try {
+    const raw = sessionStorage.getItem(ITERATE_PANEL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const size = clampIteratePanelSize(
+      Number(parsed.width) || ITERATE_PANEL_DEFAULT_W,
+      Number(parsed.height) || ITERATE_PANEL_DEFAULT_H,
+    );
+    const pos = parsed.pos && typeof parsed.pos === "object"
+      ? {
+        left: Number.isFinite(parsed.pos.left) ? parsed.pos.left : null,
+        top: Number.isFinite(parsed.pos.top) ? parsed.pos.top : null,
+      }
+      : null;
+    return { size, pos };
+  } catch {
+    return null;
+  }
+}
+
+function writeIteratePanelSession(size, pos) {
+  try {
+    sessionStorage.setItem(ITERATE_PANEL_SESSION_KEY, JSON.stringify({
+      width: size.w,
+      height: size.h,
+      pos: pos?.left != null && pos?.top != null ? { left: pos.left, top: pos.top } : null,
+    }));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
   theme,
   d,
 }) {
+  const saved = useMemo(() => readIteratePanelSession(), []);
   const [minimized, setMinimized] = useState(false);
-  const [fixedPos, setFixedPos] = useState(null);
+  const [fixedPos, setFixedPos] = useState(() => saved?.pos || null);
+  const [panelSize, setPanelSize] = useState(() => saved?.size || clampIteratePanelSize(
+    ITERATE_PANEL_DEFAULT_W,
+    ITERATE_PANEL_DEFAULT_H,
+  ));
   const panelRef = useRef(null);
   const dragRef = useRef(null);
+  const resizeRef = useRef(null);
+  const [resizing, setResizing] = useState(false);
 
   const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
-  const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
+  const shellCls = `relative flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
     d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
   }`;
 
-  const clampPanelPosition = useCallback((left, top) => {
-    const el = panelRef.current;
-    const margin = 8;
-    const w = el?.offsetWidth || 320;
-    const h = el?.offsetHeight || 240;
-    return {
-      left: Math.min(Math.max(margin, left), window.innerWidth - w - margin),
-      top: Math.min(Math.max(margin, top), window.innerHeight - h - margin),
-    };
+  const persistSession = useCallback((size, pos) => {
+    writeIteratePanelSession(size, pos);
   }, []);
+
+  const clampPanelPosition = useCallback((left, top, size = panelSize) => {
+    const margin = 8;
+    const header = typeof document !== "undefined"
+      ? document.querySelector("[data-bt-flow-header]")
+      : null;
+    const headerBottom = header?.getBoundingClientRect?.()?.bottom;
+    const minTop = (Number.isFinite(headerBottom) ? headerBottom : 0) + margin;
+    return {
+      left: Math.min(Math.max(margin, left), window.innerWidth - size.w - margin),
+      top: Math.min(Math.max(minTop, top), window.innerHeight - size.h - margin),
+    };
+  }, [panelSize]);
+
+  const panelPositionStyle = useMemo(() => {
+    if (minimized) return {};
+    if (fixedPos?.left != null && fixedPos?.top != null) {
+      return {
+        position: "fixed",
+        left: fixedPos.left,
+        top: fixedPos.top,
+        zIndex: 50,
+      };
+    }
+    return {
+      position: "fixed",
+      right: ITERATE_PANEL_ANCHOR.right,
+      bottom: ITERATE_PANEL_ANCHOR.bottom,
+      zIndex: 50,
+    };
+  }, [fixedPos, minimized]);
+
+  const panelDimensionStyle = minimized
+    ? {}
+    : { width: panelSize.w, height: panelSize.h, maxWidth: "94vw", maxHeight: "88vh" };
 
   const onHeaderPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
     if (e.target?.closest?.("button")) return;
+    if (resizeRef.current) return;
     const el = panelRef.current;
     if (!el) return;
     e.preventDefault();
 
     const rect = el.getBoundingClientRect();
-    const startLeft = fixedPos?.left ?? rect.left;
-    const startTop = fixedPos?.top ?? rect.top;
+    let startLeft = fixedPos?.left ?? rect.left;
+    let startTop = fixedPos?.top ?? rect.top;
+    const nextPos = clampPanelPosition(startLeft, startTop);
     if (!fixedPos) {
-      setFixedPos(clampPanelPosition(startLeft, startTop));
+      startLeft = nextPos.left;
+      startTop = nextPos.top;
+      setFixedPos(nextPos);
     }
 
     dragRef.current = {
@@ -1257,12 +1354,13 @@ function MapIteratePanel({
     };
 
     const onMove = (ev) => {
-      if (!dragRef.current) return;
-      const dx = ev.clientX - dragRef.current.startX;
-      const dy = ev.clientY - dragRef.current.startY;
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
       setFixedPos(clampPanelPosition(
-        dragRef.current.startLeft + dx,
-        dragRef.current.startTop + dy,
+        drag.startLeft + dx,
+        drag.startTop + dy,
       ));
     };
     const onUp = () => {
@@ -1276,20 +1374,109 @@ function MapIteratePanel({
     window.addEventListener("pointercancel", onUp);
   }, [clampPanelPosition, fixedPos]);
 
+  const onResizePointerDown = useCallback((e, edges) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = panelRef.current;
+    if (!el) return;
+
+    const rect = el.getBoundingClientRect();
+    let anchorPos = fixedPos;
+    if (!anchorPos) {
+      anchorPos = clampPanelPosition(rect.left, rect.top);
+      setFixedPos(anchorPos);
+    }
+
+    resizeRef.current = {
+      edges,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: panelSize.w,
+      startH: panelSize.h,
+      startLeft: anchorPos.left,
+      startTop: anchorPos.top,
+      pointerId: e.pointerId,
+    };
+    setResizing(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }, [clampPanelPosition, fixedPos, panelSize]);
+
+  useEffect(() => {
+    if (!resizing) return undefined;
+
+    const onMove = (ev) => {
+      const r = resizeRef.current;
+      if (!r || r.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      const dx = ev.clientX - r.startX;
+      const dy = ev.clientY - r.startY;
+      let nextW = r.startW;
+      let nextH = r.startH;
+      let nextLeft = r.startLeft;
+      let nextTop = r.startTop;
+      if (r.edges.includes("e")) nextW = r.startW + dx;
+      if (r.edges.includes("s")) nextH = r.startH + dy;
+      if (r.edges.includes("w")) {
+        nextW = r.startW - dx;
+        nextLeft = r.startLeft + dx;
+      }
+      if (r.edges.includes("n")) {
+        nextH = r.startH - dy;
+        nextTop = r.startTop + dy;
+      }
+      const clamped = clampIteratePanelSize(nextW, nextH);
+      if (r.edges.includes("w")) {
+        nextLeft = r.startLeft + (r.startW - clamped.w);
+      }
+      if (r.edges.includes("n")) {
+        nextTop = r.startTop + (r.startH - clamped.h);
+      }
+      setPanelSize(clamped);
+      setFixedPos(clampPanelPosition(nextLeft, nextTop, clamped));
+    };
+
+    const onUp = (ev) => {
+      const r = resizeRef.current;
+      if (!r || r.pointerId !== ev.pointerId) return;
+      resizeRef.current = null;
+      setResizing(false);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [resizing, clampPanelPosition]);
+
+  useEffect(() => {
+    if (resizing) return;
+    persistSession(panelSize, fixedPos);
+  }, [panelSize, fixedPos, resizing, persistSession]);
+
+  useEffect(() => {
+    if (!fixedPos || minimized) return undefined;
+    const onResize = () => {
+      setFixedPos((prev) => (prev ? clampPanelPosition(prev.left, prev.top) : prev));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [clampPanelPosition, fixedPos, minimized]);
+
   const minimizePanel = useCallback(() => {
-    setFixedPos(null);
     setMinimized(true);
   }, []);
-
-  const panelPositionStyle = fixedPos && !minimized
-    ? { position: "fixed", left: fixedPos.left, top: fixedPos.top, zIndex: 50 }
-    : null;
 
   const panelShellProps = {
     style: {
       pointerEvents: "auto",
       background: panelBg,
       ...panelPositionStyle,
+      ...panelDimensionStyle,
     },
   };
 
@@ -1298,8 +1485,64 @@ function MapIteratePanel({
     className: `flex shrink-0 cursor-grab items-start justify-between gap-2 border-b px-3 py-2 active:cursor-grabbing ${
       d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
     }`,
-    title: "Drag to move",
+    title: "Drag to move · drag edges or corners to resize",
   };
+
+  const resizeHandleCls = (cursor) => `absolute z-10 touch-none ${cursor} ${
+    d ? "hover:bg-sky-500/35" : "hover:bg-sky-400/45"
+  } ${resizing ? (d ? "bg-sky-500/45" : "bg-sky-400/55") : "bg-transparent"}`;
+
+  const cornerResizeHandle = (edges, positionCls, cursor, roundedCls) => (
+    <div
+      key={edges}
+      role="separator"
+      aria-label="Resize iterate panel"
+      title="Drag to resize"
+      onPointerDown={(e) => onResizePointerDown(e, edges)}
+      className={`${resizeHandleCls(cursor)} z-20 h-4 w-4 ${positionCls} ${roundedCls}`}
+    />
+  );
+
+  const resizeHandles = minimized ? null : (
+    <>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize iterate panel width"
+        title="Drag to resize width"
+        onPointerDown={(e) => onResizePointerDown(e, "w")}
+        className={`${resizeHandleCls("cursor-ew-resize")} bottom-3 left-0 top-3 w-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize iterate panel width"
+        title="Drag to resize width"
+        onPointerDown={(e) => onResizePointerDown(e, "e")}
+        className={`${resizeHandleCls("cursor-ew-resize")} bottom-3 right-0 top-3 w-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize iterate panel height"
+        title="Drag to resize height"
+        onPointerDown={(e) => onResizePointerDown(e, "n")}
+        className={`${resizeHandleCls("cursor-ns-resize")} left-3 right-3 top-0 h-1.5`}
+      />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize iterate panel height"
+        title="Drag to resize height"
+        onPointerDown={(e) => onResizePointerDown(e, "s")}
+        className={`${resizeHandleCls("cursor-ns-resize")} bottom-0 left-3 right-3 h-1.5`}
+      />
+      {cornerResizeHandle("nw", "left-0 top-0", "cursor-nwse-resize", "rounded-tl-xl")}
+      {cornerResizeHandle("ne", "right-0 top-0", "cursor-nesw-resize", "rounded-tr-xl")}
+      {cornerResizeHandle("sw", "left-0 bottom-0", "cursor-nesw-resize", "rounded-bl-xl")}
+      {cornerResizeHandle("se", "right-0 bottom-0", "cursor-nwse-resize", "rounded-br-xl")}
+    </>
+  );
 
   if (selectedCount < 2) return null;
 
@@ -1311,7 +1554,7 @@ function MapIteratePanel({
     return (
       <div
         className={`${shellCls} w-auto`}
-        style={{ pointerEvents: "auto", background: panelBg }}
+        style={{ pointerEvents: "auto", background: panelBg, ...panelPositionStyle }}
       >
         <button
           type="button"
@@ -1334,7 +1577,7 @@ function MapIteratePanel({
       <div
         ref={panelRef}
         {...panelShellProps}
-        className={`${shellCls} w-[min(520px,92vw)]`}
+        className={shellCls}
       >
         <div {...headerDragProps}>
           <span className={`text-xs font-semibold ${theme.text}`}>Iterate</span>
@@ -1342,9 +1585,10 @@ function MapIteratePanel({
             ▼
           </button>
         </div>
-        <p className={`px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
+        <p className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
           Turn on Iterate Mode, then click two or more pins with matching flow data to see Iterate diffs.
         </p>
+        {resizeHandles}
       </div>
     );
   }
@@ -1353,7 +1597,7 @@ function MapIteratePanel({
     <div
       ref={panelRef}
       {...panelShellProps}
-      className={`${shellCls} max-h-[55vh] w-[min(560px,94vw)]`}
+      className={shellCls}
     >
       <div {...headerDragProps}>
         <div className="flex min-w-0 items-center gap-2">
@@ -1374,7 +1618,7 @@ function MapIteratePanel({
           ▼
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 space-y-3">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2 space-y-3">
         {iteratePairs.map((chain, i) => (
           <div
             key={chain.key || i}
@@ -1403,6 +1647,7 @@ function MapIteratePanel({
           </div>
         ))}
       </div>
+      {resizeHandles}
     </div>
   );
 }
@@ -1994,6 +2239,10 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
   );
 }
 
+const SIDEBAR_WIDTH_PX = 300;
+const STREET_PREVIEW_MIN_PX = 192;
+const STREET_PREVIEW_H_PX = 224;
+
 function SidebarContextPreview({
   pins,
   labels,
@@ -2009,6 +2258,8 @@ function SidebarContextPreview({
   onExpandStreetPreview = null,
   theme,
   d,
+  stretch = true,
+  zoomScale = 1,
 }) {
   const selectCls = `w-full max-w-[4.75rem] rounded-lg border px-2 py-1 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
   const expandBtnCls = `shrink-0 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
@@ -2025,8 +2276,11 @@ function SidebarContextPreview({
     !streetViewOpen && previewPin && mapsReady && !streetPreviewExpanded && onExpandStreetPreview,
   );
 
+  const zoomedPreviewH = Math.round(STREET_PREVIEW_H_PX * Math.max(zoomScale, 1));
+  const zoomedPreviewMinH = Math.round(STREET_PREVIEW_MIN_PX * Math.max(zoomScale, 1));
+
   return (
-    <section className="flex h-full min-h-0 flex-col gap-2">
+    <section className={`flex min-w-0 flex-col gap-2 ${stretch ? "h-full min-h-0 flex-1" : "shrink-0"}`}>
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -2071,9 +2325,11 @@ function SidebarContextPreview({
       </div>
 
       <div
-        className={`min-h-0 flex-1 overflow-hidden rounded-xl border shadow-inner ${
-          d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
-        }`}
+        data-bt-street-preview=""
+        className={`min-w-0 overflow-hidden rounded-xl border shadow-inner ${
+          stretch ? "min-h-0 flex-1" : "w-full shrink-0"
+        } ${d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"}`}
+        style={stretch ? { minHeight: zoomedPreviewMinH } : { minHeight: zoomedPreviewMinH, height: zoomedPreviewH }}
       >
         {!mapsReady ? (
           <div className={`flex h-full items-center justify-center text-xs ${theme.textSub}`}>
@@ -2264,9 +2520,13 @@ function IterateModeSummariesPanel({
                 toMin={toMin}
                 d={d}
                 compact
+                allowParentFocus
                 onBoundSelect={
-                  on && onBoundSelect
-                    ? (approach) => onBoundSelect(e.id, approach)
+                  onBoundSelect
+                    ? (approach) => {
+                      onFocusPinId?.(e.id);
+                      onBoundSelect(e.id, approach);
+                    }
                     : null
                 }
               />
@@ -2363,18 +2623,55 @@ function FlowCompareMapSidebar({
   );
 
   const iterateSidebar = legsMode && iterateMode;
+  const scrollCls = d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light";
+  const mapSidebar = !legsMode;
+  const viewportScale = useViewportScale();
+  const scrollRef = useRef(null);
+  const bodyRef = useRef(null);
+  const [compactScroll, setCompactScroll] = useState(() => readViewportScale() > 1.001);
+
+  useLayoutEffect(() => {
+    if (!mapSidebar) {
+      setCompactScroll(false);
+      return;
+    }
+    const scrollEl = scrollRef.current;
+    const bodyEl = bodyRef.current;
+    if (!scrollEl || !bodyEl) return;
+
+    const sync = () => {
+      const scale = Math.max(readViewportScale(), 1);
+      const previewMin = Math.round(STREET_PREVIEW_MIN_PX * scale);
+      const preview = bodyEl.querySelector("[data-bt-street-preview]");
+      const squashed = preview && preview.clientHeight > 0 && preview.clientHeight < previewMin - 2;
+      const overflow = bodyEl.scrollHeight > scrollEl.clientHeight + 1;
+      setCompactScroll(scale > 1.001 || overflow || squashed);
+    };
+
+    const ro = new ResizeObserver(sync);
+    ro.observe(scrollEl);
+    ro.observe(bodyEl);
+    sync();
+    return () => ro.disconnect();
+  }, [mapSidebar, legsMode, iterateMode, pins.length, showKmzPanel, sidebarFilters]);
+
+  const asideCls = `flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden border-r ${theme.divider} ${
+    d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
+  } ${compactScroll ? "" : "w-[min(300px,34vw)] min-w-0 max-w-full"}`;
 
   return (
-    <aside
-      className={`flex h-full min-h-0 w-[min(300px,34vw)] shrink-0 flex-col overflow-hidden border-r ${theme.divider} ${
-        d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
-      }`}
-    >
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden px-3.5 py-3">
+    <aside className={asideCls} style={compactScroll ? { width: SIDEBAR_WIDTH_PX } : undefined}>
+      <div
+        ref={scrollRef}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden px-3.5 py-3 ${
+          compactScroll || (!mapSidebar && !iterateSidebar)
+            ? `overflow-y-auto overscroll-contain ${scrollCls}`
+            : "overflow-hidden"
+        }`}
+      >
         <div
-          className={`flex shrink-0 flex-col gap-3.5 ${
-            iterateSidebar ? "min-h-0 flex-1 overflow-hidden" : ""
-          }`}
+          ref={bodyRef}
+          className={`flex flex-col gap-3.5 ${compactScroll ? "shrink-0" : "min-h-0 flex-1"}`}
         >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
@@ -2482,11 +2779,14 @@ function FlowCompareMapSidebar({
             {locationsError}
           </p>
         ) : null}
-        </div>
 
         {!legsMode ? (
-          <div className={`flex min-h-0 flex-1 flex-col border-t pt-2 ${theme.divider}`}>
+          <section className={`min-w-0 shrink-0 border-t pt-3 ${theme.divider} ${
+            compactScroll ? "" : "flex min-h-0 flex-1 flex-col"
+          }`}>
             <SidebarContextPreview
+              stretch={!compactScroll}
+              zoomScale={viewportScale}
               pins={pins}
               labels={labels}
               pinDisplayNames={pinDisplayNames}
@@ -2502,8 +2802,9 @@ function FlowCompareMapSidebar({
               theme={theme}
               d={d}
             />
-          </div>
+          </section>
         ) : null}
+        </div>
       </div>
     </aside>
   );
@@ -2568,6 +2869,9 @@ export default function BtFlowCompareMap({
   const [legsBoundPulse, setLegsBoundPulse] = useState(null);
   const [iterateSummaryFocusId, setIterateSummaryFocusId] = useState(null);
   const [gridModalBoundApproach, setGridModalBoundApproach] = useState(null);
+  const gridCameraRef = useRef(null);
+  const [mapSyncRequest, setMapSyncRequest] = useState(null);
+  const prevViewModeRef = useRef(viewMode);
 
   // Keep sidebar Data Summary focus on a currently selected iterate pin.
   useEffect(() => {
@@ -2627,6 +2931,7 @@ export default function BtFlowCompareMap({
   const [scopeRadiusMeters, setScopeRadiusMeters] = useState(null);
   const selectedLocationKeyRef = useRef(PICK_LOCATION_KEY);
   const fitMapToCoordsRef = useRef(null);
+  const fitMapToLatLngBoundsRef = useRef(null);
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
@@ -2715,10 +3020,15 @@ export default function BtFlowCompareMap({
     [pinDisplayNames, labels],
   );
 
+  const locByIndex = useMemo(
+    () => buildLocationStreetLookup(projectLocations),
+    [projectLocations],
+  );
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots, labels);
-  }, [pins, cells, nodeSlots, labels]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, { locByIndex });
+  }, [pins, cells, nodeSlots, labels, locByIndex]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
@@ -2834,6 +3144,41 @@ export default function BtFlowCompareMap({
     setGridModalBoundApproach(null);
     clearArrowSelection();
   }, [viewMode, clearArrowSelection]);
+
+  // Keep map and grid viewports aligned when switching between them.
+  useEffect(() => {
+    const prev = prevViewModeRef.current;
+    if (prev === viewMode) return;
+    prevViewModeRef.current = viewMode;
+
+    if (viewMode !== "map") {
+      const mapInstance = mapRef.current;
+      if (mapInstance) {
+        triggerMapResize(mapInstance);
+        syncViewportState(mapInstance);
+      }
+      const bounds = normalizeLatLngBounds(mapInstance?.getBounds?.());
+      if (bounds) {
+        setMapSyncRequest({ token: Date.now(), bounds });
+      }
+      return;
+    }
+
+    setMapSyncRequest(null);
+    const cam = gridCameraRef.current?.getCameraState?.();
+    if (!cam) return;
+    const bounds = mapBoundsForGridView(cam);
+    const applyMapSync = () => {
+      const mapInstance = mapRef.current;
+      if (!mapInstance) return;
+      triggerMapResize(mapInstance);
+      if (bounds) {
+        fitMapToLatLngBoundsRef.current?.(bounds, { fromViewSync: true });
+      }
+    };
+    window.requestAnimationFrame(applyMapSync);
+    window.setTimeout(applyMapSync, 120);
+  }, [viewMode, triggerMapResize, syncViewportState]);
 
   const handleMapLoad = useCallback((mapInstance) => {
     mapRef.current = mapInstance;
@@ -2979,10 +3324,33 @@ export default function BtFlowCompareMap({
     if (mz != null) setZoom(mz);
   }, [navigateMapTo]);
 
+  const fitMapToLatLngBounds = useCallback((box, { fromViewSync = false } = {}) => {
+    const bounds = normalizeLatLngBounds(box);
+    if (!bounds) return;
+    if (!mapRef.current || !window.google?.maps) return;
+    const latLngBounds = new window.google.maps.LatLngBounds(
+      { lat: bounds.south, lng: bounds.west },
+      { lat: bounds.north, lng: bounds.east },
+    );
+    mapRef.current.fitBounds(latLngBounds, FIT_BOUNDS_PADDING);
+    let mz = mapRef.current.getZoom();
+    if (!fromViewSync && mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
+      mz = ALL_LOCATIONS_MIN_ZOOM;
+      mapRef.current.setZoom(mz);
+      const lat = (bounds.north + bounds.south) / 2;
+      const lng = (bounds.east + bounds.west) / 2;
+      mapRef.current.panTo({ lat, lng });
+    }
+    const mc = mapRef.current.getCenter();
+    if (mc) setCenter({ lat: mc.lat(), lng: mc.lng() });
+    if (mz != null) setZoom(mz);
+  }, []);
+
   useEffect(() => {
     fitMapToCoordsRef.current = fitMapToCoords;
+    fitMapToLatLngBoundsRef.current = fitMapToLatLngBounds;
     navigateMapToRef.current = navigateMapTo;
-  }, [fitMapToCoords, navigateMapTo]);
+  }, [fitMapToCoords, fitMapToLatLngBounds, navigateMapTo]);
 
   const resolveCoordForKey = useCallback((key) => {
     const map = locationCoordsByKeyRef.current;
@@ -3818,54 +4186,59 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
 
-        {viewMode !== "map" ? (
-          <div className="absolute inset-0 z-10">
-            <BtFlowLegsView
-              pins={pins}
-              labels={labels}
-              pinDisplayNames={pinDisplayNames}
-              pinFileMap={pinFileMap}
-              pinGeometryFileMap={pinGeometryFileMap}
-              flowTypeSelected={flowTypeSelected}
-              fromMin={fromMin}
-              toMin={toMin}
-              pinGridArrowsById={pinGridArrowsById}
-              setPinGridArrowsById={setPinGridArrowsById}
-              gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
-              setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
-              confirmedLegsByPinId={confirmedLegsByPinId}
-              setConfirmedLegsByPinId={setConfirmedLegsByPinId}
-              selectedKeys={selectedKeys}
-              toggleNodeSelection={toggleNodeSelection}
-              iterateMode={iterateMode}
-              onIterateFocus={(pinId) => {
-                if (pinId) setIterateSummaryFocusId(pinId);
-              }}
-              toolsApiRef={gridMapToolsRef}
-              onOpenTrafficFlow={(pinId) => {
-                setGridModalMode("exactMap");
-                setGridModalPinId(pinId);
-                setOpenPinIds(new Set());
-              }}
-              onSelectedIdsChange={(next) => {
-                setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
-              }}
-              onBounceIdChange={setBounceArrowId}
-              onActivePinChange={(pinId) => {
-                selectedArrowPinIdRef.current = pinId;
-                setSelectedArrowPinId(pinId);
-              }}
-              onCloseHistoryChange={setCloseHistory}
-              closeHistoryApiRef={closeHistoryApiRef}
-              boundPulse={legsBoundPulse}
-              comparisonBadges={badges}
-              projectLocations={projectLocations}
-              mapsReady={isLoaded}
-              theme={theme}
-              d={d}
-            />
-          </div>
-        ) : null}
+        <div
+          className={`absolute inset-0 z-10 ${
+            viewMode === "map" ? "invisible pointer-events-none" : ""
+          }`}
+          aria-hidden={viewMode === "map"}
+        >
+          <BtFlowLegsView
+            pins={pins}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            pinFileMap={pinFileMap}
+            pinGeometryFileMap={pinGeometryFileMap}
+            flowTypeSelected={flowTypeSelected}
+            fromMin={fromMin}
+            toMin={toMin}
+            pinGridArrowsById={pinGridArrowsById}
+            setPinGridArrowsById={setPinGridArrowsById}
+            gridHeadingOffsetByPinId={gridHeadingOffsetByPinId}
+            setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
+            confirmedLegsByPinId={confirmedLegsByPinId}
+            setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            selectedKeys={selectedKeys}
+            toggleNodeSelection={toggleNodeSelection}
+            iterateMode={iterateMode}
+            onIterateFocus={(pinId) => {
+              if (pinId) setIterateSummaryFocusId(pinId);
+            }}
+            toolsApiRef={gridMapToolsRef}
+            cameraApiRef={gridCameraRef}
+            mapSyncRequest={mapSyncRequest}
+            onOpenTrafficFlow={(pinId) => {
+              setGridModalMode("exactMap");
+              setGridModalPinId(pinId);
+              setOpenPinIds(new Set());
+            }}
+            onSelectedIdsChange={(next) => {
+              setSelectedArrowIds(next instanceof Set ? next : new Set(next || []));
+            }}
+            onBounceIdChange={setBounceArrowId}
+            onActivePinChange={(pinId) => {
+              selectedArrowPinIdRef.current = pinId;
+              setSelectedArrowPinId(pinId);
+            }}
+            onCloseHistoryChange={setCloseHistory}
+            closeHistoryApiRef={closeHistoryApiRef}
+            boundPulse={legsBoundPulse}
+            comparisonBadges={badges}
+            projectLocations={projectLocations}
+            mapsReady={isLoaded}
+            theme={theme}
+            d={d}
+          />
+        </div>
 
         {viewMode === "map" && pins.length > 0 ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">

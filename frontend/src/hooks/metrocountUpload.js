@@ -286,9 +286,6 @@ async function processMetrocountBulkResilient(
 
   const stopConnectivityWatch = startUploadConnectivityWatch({
     onLost: markLostAndAbort,
-    intervalMs: 700,
-    probeTimeoutMs: 900,
-    failuresBeforeLost: 1,
   });
 
   try {
@@ -1128,10 +1125,9 @@ export async function uploadMetrocountQueue({
     if (isMetrocountNetworkRetryable(err) || isNetworkInterruptionError(err)) {
       uploadInterrupted = true;
       setNetworkIssue(true);
-      const interruptionSummary = "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).";
       setRetryQueue([]);
       setResult(null);
-      setBannerAlert({ summary: interruptionSummary });
+      setBannerAlert(null);
       return { aborted: false, interrupted: true };
     }
     // Terminal failure for the whole queue — show it now rather than leaving

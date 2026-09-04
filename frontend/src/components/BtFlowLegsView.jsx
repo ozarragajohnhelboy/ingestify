@@ -30,8 +30,6 @@ import {
   buildLocationStreetLookup,
   findCorridorNeighborPairs,
   badgesForPinPair,
-  badgesForPinLegSide,
-  buildCorridorNeighborsByPinSide,
   comparisonBadgeBoundLabel,
   comparisonBadgeTooltip,
   comparisonToneClass,
@@ -55,16 +53,20 @@ import {
   LEG_TIP,
   rotateAboutCentre,
 } from "./IntersectionSchematic.jsx";
+import {
+  alignViewToScreen,
+  DEFAULT_GRID_VIEW,
+  fitOverviewToPositions,
+  gridViewForMapBounds,
+  NODE_FRAME_PAD,
+  NODE_FRAME_PX,
+  NODE_PX,
+  screenToWorld,
+  worldToScreen,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from "../lib/flowViewSync.js";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
-
-/** On-canvas schematic draw size (px). SVG viewBox maps 1:1 at this size. */
-const NODE_PX = 400;
-/**
- * Extra padding around the schematic so the blue ring contains pulled-out
- * In/Out chips (and tip labels stay just outside / on the rim).
- */
-const NODE_FRAME_PAD = 36;
-const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
 
 /**
  * Keep schematics from overlapping: the geographic layout is scaled uniformly
@@ -88,90 +90,8 @@ const CLOSE_VIEW_FILL = 0.70;
  * Overview camera when entering Grid View: all schematics' bbox fills this
  * fraction of the viewport (lower = more zoomed out on entry).
  */
-const OVERVIEW_FILL = 0.72;
-/** Floor for zoom-out — deep enough for corridors, not empty-map distant. */
-const ZOOM_MIN = 0.28;
-const ZOOM_MAX = 6;
 const ZOOM_STEP = 1.18;
 const ARROW_SIZE_DEFAULT = 42;
-
-const DEFAULT_VIEW = { x: 0, y: 0, k: OVERVIEW_FILL, r: 0, animate: false };
-
-/** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
-function viewAngleRad(v) {
-  return ((Number(v?.r) || 0) * Math.PI) / 180;
-}
-
-function screenToWorld(sx, sy, v) {
-  const rad = viewAngleRad(v);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const k = v.k || 1;
-  const wxp = (sx - v.x) / k;
-  const wyp = (sy - v.y) / k;
-  return {
-    x: wxp * cos + wyp * sin,
-    y: -wxp * sin + wyp * cos,
-  };
-}
-
-/** Keep a world point under a fixed screen point after changing k or r. */
-function alignViewToScreen(worldX, worldY, sx, sy, v) {
-  const rad = viewAngleRad(v);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const k = v.k || 1;
-  const wxp = worldX * cos - worldY * sin;
-  const wyp = worldX * sin + worldY * cos;
-  return {
-    ...v,
-    x: sx - wxp * k,
-    y: sy - wyp * k,
-  };
-}
-
-/**
- * Camera that frames every leg schematic with margin (Grid View entry / exit close-view).
- */
-function fitOverviewToPositions(positionsById, canvasW, canvasH, {
-  animate = false,
-  fill = OVERVIEW_FILL,
-} = {}) {
-  const pts = Object.values(positionsById || {}).filter(
-    (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y),
-  );
-  if (!pts.length || canvasW < 1 || canvasH < 1) {
-    return {
-      ...DEFAULT_VIEW,
-      k: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, fill)),
-      animate,
-    };
-  }
-  const half = NODE_FRAME_PX / 2;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    minX = Math.min(minX, p.x - half);
-    maxX = Math.max(maxX, p.x + half);
-    minY = Math.min(minY, p.y - half);
-    maxY = Math.max(maxY, p.y + half);
-  }
-  const spanX = Math.max(maxX - minX, NODE_FRAME_PX);
-  const spanY = Math.max(maxY - minY, NODE_FRAME_PX);
-  const kFit = Math.min((canvasW * fill) / spanX, (canvasH * fill) / spanY);
-  const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(kFit) ? kFit : fill));
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  return alignViewToScreen(cx, cy, canvasW / 2, canvasH / 2, {
-    x: 0,
-    y: 0,
-    k,
-    r: 0,
-    animate,
-  });
-}
 
 function cloneLayouts(byId) {
   const out = {};
@@ -394,23 +314,35 @@ function layoutLegPositions(rawById, pinIds, canvasW, canvasH) {
   return out;
 }
 
-function legArmHitRect(side) {
-  const halfW = 30;
-  const hubR = 40;
-  const tip = LEG_TIP[side];
-  if (!tip) return null;
-  if (side === "north" || side === "south") {
-    const sign = side === "north" ? -1 : 1;
-    const yHub = 200 + sign * hubR;
-    const y1 = Math.min(yHub, tip.y);
-    const y2 = Math.max(yHub, tip.y);
-    return { x: 200 - halfW, y: y1, w: halfW * 2, h: y2 - y1 };
+/** Sit the compare tooltip beside a dash (perpendicular), not on the schematic. */
+function compareTooltipTransform(outDx, outDy) {
+  const absX = Math.abs(outDx);
+  const absY = Math.abs(outDy);
+  if (absX >= absY) {
+    return outDx >= 0
+      ? "translate(10px, -50%)"
+      : "translate(calc(-100% - 10px), -50%)";
   }
-  const sign = side === "east" ? 1 : -1;
-  const xHub = 200 + sign * hubR;
-  const x1 = Math.min(xHub, tip.x);
-  const x2 = Math.max(xHub, tip.x);
-  return { x: x1, y: 200 - halfW, w: x2 - x1, h: halfW * 2 };
+  return outDy >= 0
+    ? "translate(-50%, 10px)"
+    : "translate(-50%, calc(-100% - 10px))";
+}
+
+function dashCompareHoverPlacement(segment, offsetPx = 28) {
+  const dx = segment.x2 - segment.x1;
+  const dy = segment.y2 - segment.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  let px = -dy / len;
+  let py = dx / len;
+  if (px + py < 0) {
+    px = -px;
+    py = -py;
+  }
+  return {
+    x: (segment.x1 + segment.x2) / 2 + px * offsetPx,
+    y: (segment.y1 + segment.y2) / 2 + py * offsetPx,
+    transform: compareTooltipTransform(px, py),
+  };
 }
 
 function GridComparisonTooltip({
@@ -421,23 +353,24 @@ function GridComparisonTooltip({
   labels,
   pinDisplayNames,
   d,
+  transform = "translate(-50%, calc(-100% - 8px))",
 }) {
   if (!badges?.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const labelFor = (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || pinId;
   return (
     <div
-      className={`pointer-events-none absolute z-[45] max-w-[16rem] rounded-lg border px-2.5 py-2 shadow-xl ring-1 ${
+      className={`pointer-events-none absolute z-[45] w-max max-w-none rounded-lg border px-2.5 py-2 shadow-xl ring-1 ${
         d ? "border-[#1e3052] bg-[#0a1525]/95 text-slate-100 ring-black/30" : "border-slate-200 bg-white/95 text-slate-900 ring-black/5"
       }`}
       style={{
         left: x,
         top: y,
-        transform: "translate(-50%, calc(-100% - 8px))",
+        transform,
       }}
       role="tooltip"
     >
       {title ? (
-        <p className={`mb-1.5 text-[10px] font-bold leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
+        <p className={`mb-1.5 whitespace-nowrap text-[10px] font-bold leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
           {title}
         </p>
       ) : null}
@@ -448,7 +381,7 @@ function GridComparisonTooltip({
             <span
               key={badge.id}
               title={comparisonBadgeTooltip(badge, labelFor)}
-              className={`inline-flex w-fit items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+              className={`inline-flex w-max shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-none ${comparisonToneClass(badge.cmp.tone, d)}`}
             >
               {bound ? (
                 <span
@@ -459,7 +392,7 @@ function GridComparisonTooltip({
                   {bound}
                 </span>
               ) : null}
-              <span>{badge.cmp.text}</span>
+              <span className="whitespace-nowrap">{badge.cmp.text}</span>
             </span>
           );
         })}
@@ -473,6 +406,12 @@ function corridorStreetFromLocations(pinLocById, aId, fromSide, bId, toSide) {
   const toLoc = pinLocById?.[bId];
   return streetNameForApproach(fromLoc, fromSide) || streetNameForApproach(toLoc, toSide) || "";
 }
+
+/**
+ * Hover target for corridor dash compare tooltips — kept tight to the visible
+ * stroke so percentages don't appear when the cursor is merely near the link.
+ */
+const CORRIDOR_DASH_HIT_PX = 7;
 
 /**
  * Dashed links between pins that share a corridor (not merely nearest-east).
@@ -562,10 +501,15 @@ function NeighborLegConnectors({
       onCompareHover?.(null);
       return;
     }
-    const mx = (segment.x1 + segment.x2) / 2;
-    const my = (segment.y1 + segment.y2) / 2;
+    const place = dashCompareHoverPlacement(segment);
     const title = `${labelForLoc(segment.aId, segment.locA)} ↔ ${labelForLoc(segment.bId, segment.locB)}`;
-    onCompareHover?.({ x: mx, y: my, title, badges });
+    onCompareHover?.({
+      x: place.x,
+      y: place.y,
+      title,
+      badges,
+      transform: place.transform,
+    });
   }, [comparisonBadges, labelForLoc, onCompareHover]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
@@ -658,7 +602,7 @@ function NeighborLegConnectors({
               x2={s.x2}
               y2={s.y2}
               stroke="transparent"
-              strokeWidth={Math.max(16, len * 0.22)}
+              strokeWidth={CORRIDOR_DASH_HIT_PX}
               strokeLinecap="round"
               style={{ pointerEvents: hasCompare ? "stroke" : "none", cursor: hasCompare ? "help" : "default" }}
               data-no-pan="1"
@@ -938,9 +882,6 @@ function LegNode({
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
-  corridorNeighbors = {},
-  comparisonBadges = [],
-  onCompareHover = null,
   uiScale = 1,
   left,
   top,
@@ -1221,28 +1162,6 @@ function LegNode({
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
   const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
 
-  const showLegCompare = useCallback((side) => {
-    const partnerId = corridorNeighbors?.[side];
-    if (!partnerId) return;
-    const badges = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId);
-    if (!badges.length) return;
-    const rotated = rotateAboutCentre(LEG_TIP[side], angleDeg);
-    const partnerCode = normalizeLocIndex(labels?.[partnerId] || "");
-    const title = partnerCode
-      ? `Compare with Loc ${partnerCode}`
-      : "Compare with neighbor";
-    onCompareHover?.({
-      localX: NODE_FRAME_PAD + rotated.x,
-      localY: NODE_FRAME_PAD + rotated.y,
-      title,
-      badges,
-    });
-  }, [angleDeg, comparisonBadges, corridorNeighbors, labels, onCompareHover, pin.id]);
-
-  const clearLegCompare = useCallback(() => {
-    onCompareHover?.(null);
-  }, [onCompareHover]);
-
   return (
     <div
       className={`absolute ${active ? "z-20" : "z-10"} ${disabled ? "opacity-55" : ""}`}
@@ -1360,39 +1279,6 @@ function LegNode({
           layer="roads"
           d={false}
         />
-        {!disabled && comparisonBadges?.length ? (
-          <svg
-            className="absolute inset-0 z-[4] h-full w-full overflow-visible"
-            viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-            aria-hidden
-            data-no-pan="1"
-          >
-            <g transform={`rotate(${angleDeg} 200 200)`}>
-              {sides.map((side) => {
-                const partnerId = corridorNeighbors?.[side];
-                if (!partnerId) return null;
-                const hasCompare = badgesForPinLegSide(comparisonBadges, pin.id, side, partnerId).length > 0;
-                if (!hasCompare) return null;
-                const hit = legArmHitRect(side);
-                if (!hit) return null;
-                return (
-                  <rect
-                    key={`leg-hit-${side}`}
-                    x={hit.x}
-                    y={hit.y}
-                    width={hit.w}
-                    height={hit.h}
-                    fill="transparent"
-                    style={{ pointerEvents: "auto", cursor: "help" }}
-                    data-no-pan="1"
-                    onMouseEnter={() => showLegCompare(side)}
-                    onMouseLeave={clearLegCompare}
-                  />
-                );
-              })}
-            </g>
-          </svg>
-        ) : null}
         {rows.length ? (
           <div
             className="pointer-events-none absolute inset-0 z-[8]"
@@ -1632,6 +1518,8 @@ export function BtFlowLegsView({
   comparisonBadges = [],
   projectLocations = [],
   mapsReady = false,
+  mapSyncRequest = null,
+  cameraApiRef = null,
   theme,
   d,
 }) {
@@ -1641,7 +1529,7 @@ export function BtFlowLegsView({
   const [compareHover, setCompareHover] = useState(null);
   const [arrowSize, setArrowSize] = useState(ARROW_SIZE_DEFAULT);
   /** Canvas camera. `animate` is off while dragging so panning feels direct. */
-  const [view, setView] = useState(() => ({ ...DEFAULT_VIEW }));
+  const [view, setView] = useState(() => ({ ...DEFAULT_GRID_VIEW }));
   const [panning, setPanning] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bounceId, setBounceId] = useState(null);
@@ -1673,6 +1561,7 @@ export function BtFlowLegsView({
   /** Skip auto overview after the user pans/zooms/rotates the camera. */
   const userCameraRef = useRef(false);
   const overviewPinKeyRef = useRef("");
+  const appliedMapSyncRef = useRef({ token: null, canvasKey: null });
 
   const markUserCamera = useCallback(() => {
     userCameraRef.current = true;
@@ -1744,11 +1633,6 @@ export function BtFlowLegsView({
     return map;
   }, [geoPins, pinFileMap, pinGeometryFileMap, fromMin, toMin, flowTypeSelected]);
 
-  const corridorNeighborsByPinSide = useMemo(
-    () => buildCorridorNeighborsByPinSide(geoPins),
-    [geoPins],
-  );
-
   const handleCorridorCompareHover = useCallback((tip) => {
     setCompareHover(tip);
   }, []);
@@ -1796,6 +1680,53 @@ export function BtFlowLegsView({
       canvasSize.h,
     );
   }, [geo, canvasSize.w, canvasSize.h]);
+
+  useEffect(() => {
+    if (!cameraApiRef) return undefined;
+    cameraApiRef.current = {
+      getCameraState: () => ({
+        view: viewRef.current,
+        canvasW: canvasSize.w,
+        canvasH: canvasSize.h,
+        positionsById,
+        pins: geoPins,
+      }),
+    };
+    return () => {
+      cameraApiRef.current = null;
+    };
+  }, [cameraApiRef, canvasSize.w, canvasSize.h, positionsById, geoPins]);
+
+  // Map → Grid: frame pins visible in the main map viewport when switching views.
+  useLayoutEffect(() => {
+    if (!mapSyncRequest?.token || !mapSyncRequest.bounds) return;
+    if (canvasSize.w < 1 || canvasSize.h < 1) return;
+    if (!Object.keys(positionsById).length) return;
+    const canvasKey = `${canvasSize.w}x${canvasSize.h}`;
+    if (
+      appliedMapSyncRef.current.token === mapSyncRequest.token
+      && appliedMapSyncRef.current.canvasKey === canvasKey
+    ) {
+      return;
+    }
+    appliedMapSyncRef.current = { token: mapSyncRequest.token, canvasKey };
+    setFocusedPinId(null);
+    setSummaryPinId(null);
+    userCameraRef.current = true;
+    setView(gridViewForMapBounds({
+      bounds: mapSyncRequest.bounds,
+      pins: geoPins,
+      positionsById,
+      canvasW: canvasSize.w,
+      canvasH: canvasSize.h,
+    }));
+  }, [
+    mapSyncRequest,
+    geoPins,
+    positionsById,
+    canvasSize.w,
+    canvasSize.h,
+  ]);
 
   // Entering Grid View (and pin-set changes): start zoomed out to frame all legs.
   useLayoutEffect(() => {
@@ -2625,20 +2556,6 @@ export function BtFlowLegsView({
                 : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
               labels={labels}
-              corridorNeighbors={corridorNeighborsByPinSide[pin.id] || {}}
-              comparisonBadges={comparisonBadges}
-              onCompareHover={(tip) => {
-                if (!tip) {
-                  setCompareHover(null);
-                  return;
-                }
-                setCompareHover({
-                  x: pos.x - NODE_FRAME_PX / 2 + tip.localX,
-                  y: pos.y - NODE_FRAME_PX / 2 + tip.localY,
-                  title: tip.title,
-                  badges: tip.badges,
-                });
-              }}
               uiScale={1}
               left={pos.x}
               top={pos.y}
@@ -2646,18 +2563,23 @@ export function BtFlowLegsView({
             />
           );
         })}
-        {compareHover ? (
+      </div>
+
+      {compareHover ? (() => {
+        const screen = worldToScreen(compareHover.x, compareHover.y, view);
+        return (
           <GridComparisonTooltip
-            x={compareHover.x}
-            y={compareHover.y}
+            x={screen.x}
+            y={screen.y}
             title={compareHover.title}
             badges={compareHover.badges}
             labels={labels}
             pinDisplayNames={pinDisplayNames}
             d={d}
+            transform={compareHover.transform}
           />
-        ) : null}
-      </div>
+        );
+      })() : null}
 
       {!flowTypeSelected ? (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-100/55 backdrop-blur-[1px]">

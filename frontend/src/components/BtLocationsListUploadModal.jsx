@@ -1,7 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
+import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
+import { isRawUploadNetworkFailure } from "../lib/networkRetry.js";
 import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
 import {
   buildBtDestinationPrefix,
@@ -88,6 +90,25 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef(null);
+  const uploadAbortRef = useRef(null);
+
+  useEffect(() => {
+    if (!busy) return undefined;
+    return startUploadConnectivityWatch({
+      onLost: () => {
+        try {
+          uploadAbortRef.current?.abort();
+        } catch {
+          /* ignore */
+        }
+        setBusy(false);
+        setError({
+          error: "Network interruption detected. Upload incomplete.",
+          errorKind: "not_locations_list",
+        });
+      },
+    });
+  }, [busy]);
 
   const applyPick = useCallback(
     (picked) => {
@@ -164,6 +185,8 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
     }
     setBusy(true);
     setError(null);
+    const uploadSession = new AbortController();
+    uploadAbortRef.current = uploadSession;
     try {
       const requestId = newRequestId();
       const limits = await fetchUploadLimits(requestId);
@@ -175,7 +198,11 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
         destinationPrefix,
         () => {},
         projectId,
-        { plotTypeFn: dbPlotType, isLocationsListFn: isBtLocationsListPath },
+        {
+          plotTypeFn: dbPlotType,
+          isLocationsListFn: isBtLocationsListPath,
+          signal: uploadSession.signal,
+        },
       );
       if (errorItems.length) {
         setError({
@@ -191,7 +218,13 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
         });
         return;
       }
-      const plotResult = await settleBulkPlotItems(plotItems, destinationPrefix, projectId, requestId);
+      const plotResult = await settleBulkPlotItems(
+        plotItems,
+        destinationPrefix,
+        projectId,
+        requestId,
+        { signal: uploadSession.signal },
+      );
       if (!plotResult.plotted) {
         setError({
           error: plotResult.failures?.[0]?.reason || "The Locations List could not be plotted to the database.",
@@ -210,11 +243,19 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
       }
       setPlotted(true);
     } catch (err) {
-      setError({
-        error: err?.response?.data?.detail || err?.message || "Failed to upload and plot the Locations List.",
-        errorKind: "not_locations_list",
-      });
+      if (isRawUploadNetworkFailure(err) || uploadSession.signal.aborted) {
+        setError({
+          error: "Network interruption detected. Upload incomplete.",
+          errorKind: "not_locations_list",
+        });
+      } else {
+        setError({
+          error: err?.response?.data?.detail || err?.message || "Failed to upload and plot the Locations List.",
+          errorKind: "not_locations_list",
+        });
+      }
     } finally {
+      uploadAbortRef.current = null;
       setBusy(false);
     }
   }, [file, busy, projectId]);
