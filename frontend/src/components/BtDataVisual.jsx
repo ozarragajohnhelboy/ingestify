@@ -34,6 +34,7 @@ import {
   buildBtAnalyticsVisualTabs,
   defaultBtAnalyticsVisualTab,
 } from "../lib/btAnalyticsTabs.js";
+import { firstBtFileTreeIndex } from "../lib/btFileTree.js";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import {
   AnalyticsDateAndDayFilters,
@@ -1010,7 +1011,9 @@ export function BtDataVisualPanel({
   const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
   const dbCheckEnabled = BT_DB_CHECK_ENABLED;
   const files = result?.files || [];
-  const [selectedFile, setSelectedFile] = useState(0);
+  const treeProjectId = projectId || result?.project_code || "";
+  const defaultFileIndex = firstBtFileTreeIndex(files, { projectId: treeProjectId });
+  const [selectedFile, setSelectedFile] = useState(defaultFileIndex);
   const [selectedMovement, setSelectedMovement] = useState(null);
   const [visualType, setVisualType] = useState(() => defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
   const [fromIdx, setFromIdx] = useState(null);
@@ -1034,7 +1037,7 @@ export function BtDataVisualPanel({
 
   // Reset all selections when result changes
   useEffect(() => {
-    setSelectedFile(0);
+    setSelectedFile(firstBtFileTreeIndex(files, { projectId: treeProjectId }));
     setSelectedMovement(null);
     setVisualType(defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
     setFromIdx(null);
@@ -1045,7 +1048,7 @@ export function BtDataVisualPanel({
     setFiltersOpen(false);
     setPeakPeriod("ALL");
     setSidebarOpen(true);
-  }, [result, dataVisualEnabled]);
+  }, [result, dataVisualEnabled, files, treeProjectId]);
 
   useEffect(() => {
     if (visualType === BT_ANALYTICS_VISUAL.QUALITY) {

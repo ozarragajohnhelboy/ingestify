@@ -1,5 +1,7 @@
+import { rawUploadNetworkPanelActive } from "../lib/networkRetry.js";
+
 function networkRetryActive(u) {
-  return Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive);
+  return rawUploadNetworkPanelActive(u);
 }
 
 export default function McUploadProgressPanel({

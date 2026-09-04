@@ -735,6 +735,45 @@ describe("flowCompareCore", () => {
     expect(pairs[0].approachB).toBe("north");
   });
 
+  describe("street-facing corridor pairs carry comparison badges", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "012", loc_street_ns: "Park St", loc_street_ew: "Greene St" },
+      { loc_index: "020", loc_street_ns: "Park St", loc_street_ew: "US 76/Blossom St" },
+    ]);
+    const loc012 = { id: "p12", locIndex: "012", lat: 34.010, lng: -81.030 };
+    const loc020 = { id: "p20", locIndex: "020", lat: 34.000, lng: -81.026 };
+    const pins = [loc012, loc020];
+    const cell = { ST: "100", NT: "90", SL: "10", NL: "12" };
+    const cells = { p12: cell, p20: cell };
+
+    it("classifies the pair by its named approach, not raw bearing", () => {
+      const { horizontal, vertical } = findCardinalNeighborPairs(pins, { locByIndex });
+      expect(horizontal).toEqual([]);
+      expect(vertical).toHaveLength(1);
+      expect(vertical[0].north.id).toBe("p12");
+      expect(vertical[0].south.id).toBe("p20");
+    });
+
+    it("emits NB/SB badges for a dash-linked pair when locByIndex is supplied", () => {
+      // Without the lookup the grid draws no dash line either, so no badge is correct.
+      expect(computeMapComparisonBadges(pins, cells, {}, {})).toEqual([]);
+      const badges = computeMapComparisonBadges(pins, cells, {}, {}, { locByIndex });
+      expect(badges.length).toBeGreaterThan(0);
+      expect(badges.every((b) => b.direction === "v")).toBe(true);
+      expect([...new Set(badges.map((b) => b.boundLabel))].sort()).toEqual(["NB", "SB"]);
+      expect(comparisonBadgesForPin(badges, "p12").length).toBeGreaterThan(0);
+      expect(badgesForPinPair(badges, "p12", "p20").length).toBeGreaterThan(0);
+    });
+
+    it("exposes the pair on the leg side the dash line uses", () => {
+      const bySide = buildCorridorNeighborsByPinSide(pins, { locByIndex });
+      expect(bySide.p12.south).toBe("p20");
+      expect(bySide.p20.north).toBe("p12");
+      const badges = computeMapComparisonBadges(pins, cells, {}, {}, { locByIndex });
+      expect(badgesForPinLegSide(badges, "p12", "south", "p20").length).toBeGreaterThan(0);
+    });
+  });
+
   it("does not street-skip an intermediate pin when facing street names differ (029–028–023)", () => {
     const locByIndex = buildLocationStreetLookup([
       { loc_index: "029", loc_street_ns: "W 6th St", loc_street_ew: "Hill Top Rd" },

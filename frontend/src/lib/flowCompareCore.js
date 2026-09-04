@@ -1779,19 +1779,27 @@ export function findCorridorNeighborPairs(pins, options = {}) {
   );
 }
 
-export function findCardinalNeighborPairs(pins) {
+export function findCardinalNeighborPairs(pins, options = {}) {
   const horizontal = [];
   const vertical = [];
   const seenH = new Set();
   const seenV = new Set();
 
-  for (const { a, b, key } of findCorridorNeighborPairs(pins)) {
-    const br = bearingDeg(a, b);
-    const eastish = br >= 45 && br < 135;
-    const westish = br >= 225 && br < 315;
-    const southish = br >= 135 && br < 225;
-    const horizontalPair = eastish || westish
-      || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+  for (const { a, b, key, approachA } of findCorridorNeighborPairs(pins, options)) {
+    let horizontalPair;
+    if (approachA === "east" || approachA === "west") {
+      horizontalPair = true;
+    } else if (approachA === "north" || approachA === "south") {
+      horizontalPair = false;
+    } else {
+      // No named approach (plain proximity edge): fall back to raw bearing.
+      const br = bearingDeg(a, b);
+      const eastish = br >= 45 && br < 135;
+      const westish = br >= 225 && br < 315;
+      const southish = br >= 135 && br < 225;
+      horizontalPair = eastish || westish
+        || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+    }
     if (horizontalPair) {
       if (seenH.has(key)) continue;
       seenH.add(key);
@@ -1810,7 +1818,11 @@ export function findCardinalNeighborPairs(pins) {
   return { horizontal, vertical };
 }
 
-export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}) {
+/**
+ * `options.locByIndex` must be the same lookup the Grid View dash lines use, or
+ * street-facing corridor links are paired on the grid but carry no badge.
+ */
+export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, options = {}) {
   const enriched = (pins || []).map((pin) => {
     if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
     const fromLabel = labels?.[pin.id];
@@ -1818,7 +1830,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}) 
     return { ...pin, locIndex: fromLabel };
   });
   const badges = [];
-  const { horizontal, vertical } = findCardinalNeighborPairs(enriched);
+  const { horizontal, vertical } = findCardinalNeighborPairs(enriched, options);
 
   for (const { west, east } of horizontal) {
     const slotsA = nodeSlots[west.id] || [];
@@ -2052,7 +2064,7 @@ export function badgesForPinLegSide(badges, pinId, side, partnerPinId = null) {
 }
 
 /** Map pin id → { north|south|east|west: neighborPinId } from corridor edges. */
-export function buildCorridorNeighborsByPinSide(pins) {
+export function buildCorridorNeighborsByPinSide(pins, options = {}) {
   const out = {};
   const cardinalOf = (br) => {
     const b = ((Number(br) % 360) + 360) % 360;
@@ -2061,12 +2073,13 @@ export function buildCorridorNeighborsByPinSide(pins) {
     if (b < 225) return "south";
     return "west";
   };
-  for (const { a, b } of findCorridorNeighborPairs(pins || [])) {
+  for (const { a, b, approachA, approachB } of findCorridorNeighborPairs(pins || [], options)) {
     if (!a?.id || !b?.id) continue;
     if (!out[a.id]) out[a.id] = {};
     if (!out[b.id]) out[b.id] = {};
-    out[a.id][cardinalOf(bearingDeg(a, b))] = b.id;
-    out[b.id][cardinalOf(bearingDeg(b, a))] = a.id;
+    // Same side resolution as the dash-line connectors so leg hover matches.
+    out[a.id][approachA ?? cardinalOf(bearingDeg(a, b))] = b.id;
+    out[b.id][approachB ?? cardinalOf(bearingDeg(b, a))] = a.id;
   }
   return out;
 }

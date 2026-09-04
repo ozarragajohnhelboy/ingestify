@@ -1675,8 +1675,8 @@ export function BtFlowLegsView({
   }, [geoPins, pinFileMap, pinGeometryFileMap, fromMin, toMin, flowTypeSelected]);
 
   const corridorNeighborsByPinSide = useMemo(
-    () => buildCorridorNeighborsByPinSide(geoPins),
-    [geoPins],
+    () => buildCorridorNeighborsByPinSide(geoPins, { locByIndex }),
+    [geoPins, locByIndex],
   );
 
   const handleCorridorCompareHover = useCallback((tip) => {
