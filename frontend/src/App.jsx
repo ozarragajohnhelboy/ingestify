@@ -37,6 +37,7 @@ import { fetchAppInfo } from "./api/ops.js";
 import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import { buildRawUploadProgress } from "./lib/rawUploadProgress.js";
+import { rawUploadNetworkPanelActive } from "./lib/networkRetry.js";
 import { readThemeIsDark, writeThemeIsDark } from "./lib/themePreference.js";
 
 export default function App() {
@@ -340,7 +341,7 @@ export default function App() {
         ? "Processing..."
         : "Finalizing results...");
   const showUploadProgressPanel =
-    Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive)
+    rawUploadNetworkPanelActive(u)
     || (
       (u.loading || (useSegmentedUploadProgress && Boolean(u.uploadProgress?.total > 0)))
       && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))

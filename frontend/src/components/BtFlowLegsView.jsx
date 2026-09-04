@@ -53,16 +53,20 @@ import {
   LEG_TIP,
   rotateAboutCentre,
 } from "./IntersectionSchematic.jsx";
+import {
+  alignViewToScreen,
+  DEFAULT_GRID_VIEW,
+  fitOverviewToPositions,
+  gridViewForMapBounds,
+  NODE_FRAME_PAD,
+  NODE_FRAME_PX,
+  NODE_PX,
+  screenToWorld,
+  worldToScreen,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from "../lib/flowViewSync.js";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
-
-/** On-canvas schematic draw size (px). SVG viewBox maps 1:1 at this size. */
-const NODE_PX = 400;
-/**
- * Extra padding around the schematic so the blue ring contains pulled-out
- * In/Out chips (and tip labels stay just outside / on the rim).
- */
-const NODE_FRAME_PAD = 36;
-const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
 
 /**
  * Keep schematics from overlapping: the geographic layout is scaled uniformly
@@ -86,104 +90,8 @@ const CLOSE_VIEW_FILL = 0.70;
  * Overview camera when entering Grid View: all schematics' bbox fills this
  * fraction of the viewport (lower = more zoomed out on entry).
  */
-const OVERVIEW_FILL = 0.72;
-/** Floor for zoom-out — deep enough for corridors, not empty-map distant. */
-const ZOOM_MIN = 0.28;
-const ZOOM_MAX = 6;
 const ZOOM_STEP = 1.18;
 const ARROW_SIZE_DEFAULT = 42;
-
-const DEFAULT_VIEW = { x: 0, y: 0, k: OVERVIEW_FILL, r: 0, animate: false };
-
-/** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
-function viewAngleRad(v) {
-  return ((Number(v?.r) || 0) * Math.PI) / 180;
-}
-
-function screenToWorld(sx, sy, v) {
-  const rad = viewAngleRad(v);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const k = v.k || 1;
-  const wxp = (sx - v.x) / k;
-  const wyp = (sy - v.y) / k;
-  return {
-    x: wxp * cos + wyp * sin,
-    y: -wxp * sin + wyp * cos,
-  };
-}
-
-/** Inverse of screenToWorld — place a world point in canvas screen pixels. */
-function worldToScreen(wx, wy, v) {
-  const rad = viewAngleRad(v);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const k = v.k || 1;
-  const wxp = wx * cos - wy * sin;
-  const wyp = wx * sin + wy * cos;
-  return {
-    x: v.x + wxp * k,
-    y: v.y + wyp * k,
-  };
-}
-
-/** Keep a world point under a fixed screen point after changing k or r. */
-function alignViewToScreen(worldX, worldY, sx, sy, v) {
-  const rad = viewAngleRad(v);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const k = v.k || 1;
-  const wxp = worldX * cos - worldY * sin;
-  const wyp = worldX * sin + worldY * cos;
-  return {
-    ...v,
-    x: sx - wxp * k,
-    y: sy - wyp * k,
-  };
-}
-
-/**
- * Camera that frames every leg schematic with margin (Grid View entry / exit close-view).
- */
-function fitOverviewToPositions(positionsById, canvasW, canvasH, {
-  animate = false,
-  fill = OVERVIEW_FILL,
-} = {}) {
-  const pts = Object.values(positionsById || {}).filter(
-    (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y),
-  );
-  if (!pts.length || canvasW < 1 || canvasH < 1) {
-    return {
-      ...DEFAULT_VIEW,
-      k: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, fill)),
-      animate,
-    };
-  }
-  const half = NODE_FRAME_PX / 2;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    minX = Math.min(minX, p.x - half);
-    maxX = Math.max(maxX, p.x + half);
-    minY = Math.min(minY, p.y - half);
-    maxY = Math.max(maxY, p.y + half);
-  }
-  const spanX = Math.max(maxX - minX, NODE_FRAME_PX);
-  const spanY = Math.max(maxY - minY, NODE_FRAME_PX);
-  const kFit = Math.min((canvasW * fill) / spanX, (canvasH * fill) / spanY);
-  const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(kFit) ? kFit : fill));
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  return alignViewToScreen(cx, cy, canvasW / 2, canvasH / 2, {
-    x: 0,
-    y: 0,
-    k,
-    r: 0,
-    animate,
-  });
-}
 
 function cloneLayouts(byId) {
   const out = {};
@@ -500,6 +408,12 @@ function corridorStreetFromLocations(pinLocById, aId, fromSide, bId, toSide) {
 }
 
 /**
+ * Hover target for corridor dash compare tooltips — kept tight to the visible
+ * stroke so percentages don't appear when the cursor is merely near the link.
+ */
+const CORRIDOR_DASH_HIT_PX = 7;
+
+/**
  * Dashed links between pins that share a corridor (not merely nearest-east).
  * Which sides pair stays fixed by geographic bearing; endpoints sit on the
  * rotated tip of that same named leg so the line always meets the road end.
@@ -688,7 +602,7 @@ function NeighborLegConnectors({
               x2={s.x2}
               y2={s.y2}
               stroke="transparent"
-              strokeWidth={Math.max(16, len * 0.22)}
+              strokeWidth={CORRIDOR_DASH_HIT_PX}
               strokeLinecap="round"
               style={{ pointerEvents: hasCompare ? "stroke" : "none", cursor: hasCompare ? "help" : "default" }}
               data-no-pan="1"
@@ -1604,6 +1518,8 @@ export function BtFlowLegsView({
   comparisonBadges = [],
   projectLocations = [],
   mapsReady = false,
+  mapSyncRequest = null,
+  cameraApiRef = null,
   theme,
   d,
 }) {
@@ -1613,7 +1529,7 @@ export function BtFlowLegsView({
   const [compareHover, setCompareHover] = useState(null);
   const [arrowSize, setArrowSize] = useState(ARROW_SIZE_DEFAULT);
   /** Canvas camera. `animate` is off while dragging so panning feels direct. */
-  const [view, setView] = useState(() => ({ ...DEFAULT_VIEW }));
+  const [view, setView] = useState(() => ({ ...DEFAULT_GRID_VIEW }));
   const [panning, setPanning] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bounceId, setBounceId] = useState(null);
@@ -1645,6 +1561,7 @@ export function BtFlowLegsView({
   /** Skip auto overview after the user pans/zooms/rotates the camera. */
   const userCameraRef = useRef(false);
   const overviewPinKeyRef = useRef("");
+  const appliedMapSyncRef = useRef({ token: null, canvasKey: null });
 
   const markUserCamera = useCallback(() => {
     userCameraRef.current = true;
@@ -1763,6 +1680,53 @@ export function BtFlowLegsView({
       canvasSize.h,
     );
   }, [geo, canvasSize.w, canvasSize.h]);
+
+  useEffect(() => {
+    if (!cameraApiRef) return undefined;
+    cameraApiRef.current = {
+      getCameraState: () => ({
+        view: viewRef.current,
+        canvasW: canvasSize.w,
+        canvasH: canvasSize.h,
+        positionsById,
+        pins: geoPins,
+      }),
+    };
+    return () => {
+      cameraApiRef.current = null;
+    };
+  }, [cameraApiRef, canvasSize.w, canvasSize.h, positionsById, geoPins]);
+
+  // Map → Grid: frame pins visible in the main map viewport when switching views.
+  useLayoutEffect(() => {
+    if (!mapSyncRequest?.token || !mapSyncRequest.bounds) return;
+    if (canvasSize.w < 1 || canvasSize.h < 1) return;
+    if (!Object.keys(positionsById).length) return;
+    const canvasKey = `${canvasSize.w}x${canvasSize.h}`;
+    if (
+      appliedMapSyncRef.current.token === mapSyncRequest.token
+      && appliedMapSyncRef.current.canvasKey === canvasKey
+    ) {
+      return;
+    }
+    appliedMapSyncRef.current = { token: mapSyncRequest.token, canvasKey };
+    setFocusedPinId(null);
+    setSummaryPinId(null);
+    userCameraRef.current = true;
+    setView(gridViewForMapBounds({
+      bounds: mapSyncRequest.bounds,
+      pins: geoPins,
+      positionsById,
+      canvasW: canvasSize.w,
+      canvasH: canvasSize.h,
+    }));
+  }, [
+    mapSyncRequest,
+    geoPins,
+    positionsById,
+    canvasSize.w,
+    canvasSize.h,
+  ]);
 
   // Entering Grid View (and pin-set changes): start zoomed out to frame all legs.
   useLayoutEffect(() => {

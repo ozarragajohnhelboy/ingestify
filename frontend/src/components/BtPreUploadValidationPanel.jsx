@@ -99,7 +99,7 @@ function IntroBanner({ intro, tone }) {
 
 export function BtPreUploadValidationPanel({ report, isDark = true }) {
   const tone = panelTone(isDark);
-  const [expanded, setExpanded] = useState(() => new Set([report?.defaultExpandedLoc].filter(Boolean)));
+  const [expanded, setExpanded] = useState(() => new Set());
 
   if (!report?.locations?.length) return null;
 

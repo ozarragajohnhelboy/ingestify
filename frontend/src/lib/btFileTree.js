@@ -231,6 +231,21 @@ export function buildBtFileTree(files, options = {}) {
   return { children: sortNodes(materialize(rootChildren)) };
 }
 
+/** Index in `files` of the first file row shown in the sidebar tree (top-to-bottom). */
+export function firstBtFileTreeIndex(files, options = {}) {
+  const walk = (nodes) => {
+    for (const node of nodes || []) {
+      if (node.type === "file") return node.index;
+      const nested = walk(node.children);
+      if (nested != null) return nested;
+    }
+    return null;
+  };
+  const tree = buildBtFileTree(files, options);
+  const idx = walk(tree.children);
+  return idx ?? 0;
+}
+
 /** True when every loc folder only contains files (no day/branch nesting). */
 export function isBtFileTreeFlat(tree) {
   const root = tree?.children?.[0];
