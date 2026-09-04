@@ -16,7 +16,19 @@ import { isNetworkInterruptionError } from "./networkRetry.js";
  *   Defaults to the standard `isLocationsListPlotPath`.
  * @property {(state: { waiting: boolean; remainingMs: number }) => void} [onNetworkWait]
  *   Called while waiting for network recovery during GCS upload.
+ * @property {AbortSignal} [signal]
+ *   Parent abort signal (e.g. BT upload session). Aborts in-flight GCS/init work when fired.
  */
+
+function linkAbortSignal(parent, onAbort) {
+  if (!parent) return () => {};
+  if (parent.aborted) {
+    onAbort();
+    return () => {};
+  }
+  parent.addEventListener("abort", onAbort, { once: true });
+  return () => parent.removeEventListener("abort", onAbort);
+}
 
 /**
  * @param {object[]} rows upload plan rows with file + generatedPath
@@ -39,6 +51,7 @@ export async function executeResumableUpload(
   const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const onNetworkWait = uploadConfig.onNetworkWait;
+  const parentSignal = uploadConfig.signal;
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
@@ -72,10 +85,8 @@ export async function executeResumableUpload(
 
   const stopConnectivityWatch = startUploadConnectivityWatch({
     onLost: markNetworkLost,
-    intervalMs: 700,
-    probeTimeoutMs: 900,
-    failuresBeforeLost: 1,
   });
+  const unlinkParentSignal = linkAbortSignal(parentSignal, markNetworkLost);
 
   const sortedRows = [...rows].sort(
     (a, b) =>
@@ -88,7 +99,7 @@ export async function executeResumableUpload(
 
   try {
     const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
-      if (networkLost || stopController?.signal?.aborted) {
+      if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
         const interrupted = new Error("Network interruption detected. Upload incomplete.");
         interrupted.code = "NETWORK_INTERRUPTED";
         throw interrupted;
@@ -104,9 +115,9 @@ export async function executeResumableUpload(
             upload_origin: origin,
           },
           requestId,
-          { onNetworkWait }
+          { onNetworkWait, signal: stopController?.signal },
         );
-        if (networkLost || stopController?.signal?.aborted) {
+        if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
           const interrupted = new Error("Network interruption detected. Upload incomplete.");
           interrupted.code = "NETWORK_INTERRUPTED";
           throw interrupted;
@@ -191,6 +202,7 @@ export async function executeResumableUpload(
       .map((result) => result.value);
     return { uploaded, errorItems, failedRows, plotItems };
   } finally {
+    unlinkParentSignal();
     stopConnectivityWatch();
   }
 }
