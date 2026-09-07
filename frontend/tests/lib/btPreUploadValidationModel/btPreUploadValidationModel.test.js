@@ -33,7 +33,10 @@ describe("buildBtPreUploadLocationReport", () => {
     expect(report.locations[0].issues[1]).toMatchObject({
       kind: "missing",
       tag: "NOT FOUND",
+      title: "Missing Class File",
       fileName: "26-780068 Peds_Peds-001.csv",
+      description:
+        "`26-780068 Peds_Peds-001.csv` is missing from Location 001. Since this file type is included in your other locations, please upload it here to complete the set.",
     });
   });
 
