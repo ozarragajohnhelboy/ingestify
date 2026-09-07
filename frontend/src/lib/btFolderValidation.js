@@ -584,38 +584,38 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
   const locs = [...locSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (locs.length < 2) return [];
 
-  const typoNormKeys = new Set(misspellings.map((m) => m.typoKey));
-  const misspelledTokens = new Set(misspellings.map((m) => m.token.toLowerCase()));
-
-  /** @type {Map<string, Set<string>>} */
-  const misspelledKeysByLoc = new Map();
-  for (const row of misspellings) {
-    if (!misspelledKeysByLoc.has(row.loc)) misspelledKeysByLoc.set(row.loc, new Set());
-    const keys = misspelledKeysByLoc.get(row.loc);
-    keys.add(row.canonicalKey);
-    keys.add(row.typoKey);
-  }
-
+  /** @type {Map<string, Set<string>>} canonical class present as a misspelling at this loc */
+  const misspelledCanonicalByLoc = new Map();
   /** @type {Map<string, Map<string, number>>} */
   const displayCountsByKey = new Map();
+
+  const addDisplay = (key, displayName) => {
+    if (!key || !displayName) return;
+    if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
+    const counts = displayCountsByKey.get(key);
+    counts.set(displayName, (counts.get(displayName) || 0) + 1);
+  };
+
+  for (const row of misspellings) {
+    if (!row.canonicalKey) continue;
+    if (!misspelledCanonicalByLoc.has(row.loc)) misspelledCanonicalByLoc.set(row.loc, new Set());
+    misspelledCanonicalByLoc.get(row.loc).add(row.canonicalKey);
+    addDisplay(row.canonicalKey, row.expected);
+  }
+
   /** @type {Map<string, Set<string>>} */
   const presentKeysByLoc = new Map();
-
   for (const loc of locs) {
     const keys = new Set();
     for (const [key, entry] of (byLoc.get(loc) || new Map()).entries()) {
-      if (!key || typoNormKeys.has(key)) continue;
+      if (!key) continue;
       keys.add(key);
-      if (!displayCountsByKey.has(key)) displayCountsByKey.set(key, new Map());
-      const counts = displayCountsByKey.get(key);
-      const displayName = entry.token || entry.displayName || key;
-      if (misspelledTokens.has(displayName.toLowerCase())) continue;
-      counts.set(displayName, (counts.get(displayName) || 0) + 1);
+      addDisplay(key, entry.token || entry.displayName || key);
     }
     presentKeysByLoc.set(loc, keys);
   }
 
-  const allKeys = [...displayCountsByKey.keys()].filter((key) => !typoNormKeys.has(key));
+  const allKeys = [...displayCountsByKey.keys()];
   if (allKeys.length === 0) return [];
 
   const displayNameForKey = (key) => preferredClassificationDisplayName(displayCountsByKey.get(key));
@@ -628,22 +628,27 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
         if (match) return match[1];
       }
     }
+    for (const row of misspellings) {
+      const match = String(row.fileName || "").match(/^(\d{2}-\d{6})\s+/i);
+      if (match) return match[1];
+    }
     return null;
   })();
 
   const gaps = [];
   for (const loc of locs) {
-    const present = presentKeysByLoc.get(loc);
-    const misspelledKeys = misspelledKeysByLoc.get(loc) || new Set();
+    const present = presentKeysByLoc.get(loc) || new Set();
+    const misspelledHere = misspelledCanonicalByLoc.get(loc) || new Set();
     for (const key of sortedKeys) {
       if (present.has(key)) continue;
-      if (misspelledKeys.has(key)) continue;
+      // Same loc already has a misspelling of this class — that's the misspelled
+      // warning, not a missing file.
+      if (misspelledHere.has(key)) continue;
       const type = displayNameForKey(key);
-      if (!type || misspelledTokens.has(type.toLowerCase())) continue;
+      if (!type) continue;
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
-      if ([...misspelledTokens].some((token) => exampleFileName.toLowerCase().includes(token))) continue;
       gaps.push({ loc, type, exampleFileName });
     }
   }
