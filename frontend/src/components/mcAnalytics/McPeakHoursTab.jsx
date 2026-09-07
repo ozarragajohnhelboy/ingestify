@@ -160,7 +160,7 @@ export default function McPeakHoursTab({
               <p className={`text-[10px] ${mutedLabel}`}>
                 Default view shows all class counts per {classChartModel.slotMinutes >= 1440 ? "day" : classChartModel.slotMinutes >= 60 ? "hour" : `${classChartModel.slotMinutes}-min interval`}.
               </p>
-              <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(6.75rem,1fr))] gap-1.5">
                 {classChartModel.series.map((series) => {
                   const empty = series.totalCount <= 0;
                   const slotValue = empty || activeSlotIndex == null ? null : Number(classChartModel.rowsBySlot[activeSlotIndex]?.[series.key]) || 0;
@@ -177,7 +177,7 @@ export default function McPeakHoursTab({
                         setPinnedClassKey((prev) => (prev === series.key ? null : series.key));
                         setHoverClassKey(null);
                       }}
-                      className={`rounded-md border px-2 py-1.5 text-left transition-all ${
+                      className={`rounded-md border px-2 py-1.5 text-left transition-all min-w-0 overflow-hidden ${
                         empty
                           ? d ? "bg-slate-900/40 border-slate-800/70 opacity-45 cursor-not-allowed" : "bg-slate-50 border-slate-200 opacity-45 cursor-not-allowed"
                           : active
@@ -214,7 +214,7 @@ export default function McPeakHoursTab({
                     onMouseLeave={() => setActiveSlotIndex(null)}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={classChartModel.slotMinutes >= 1440 ? 0 : classChartModel.slotMinutes >= 60 ? 1 : 7} />
+                    <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={28} />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
