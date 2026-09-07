@@ -79,6 +79,7 @@ import {
   DATE_DISTRIBUTION_SLOT_WIDTH,
   getDateDistributionScrollConfig,
 } from "../lib/dateDistributionScroll.js";
+import { chartBarLabelMode, HEAT_STRETCH_COL_MIN_PX } from "../lib/zoomLayout.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -359,8 +360,24 @@ function makePctLabel(total, fill, minPct = 0.05) {
     if (!total || !Number.isFinite(n) || n <= 0) return null;
     const pct = (n / total) * 100;
     if (pct < minPct) return null;
+    const mode = chartBarLabelMode(width);
+    if (mode === "hidden") return null;
     const pctLabel = pct < 0.1 ? "<0.1%" : `${pct.toFixed(1)}%`;
     const cx = Number(x) + Number(width) / 2;
+    if (mode === "pct") {
+      return (
+        <text
+          x={cx}
+          y={Number(y) - 6}
+          fill={fill}
+          fontSize={9}
+          fontWeight={700}
+          textAnchor="middle"
+        >
+          {pctLabel}
+        </text>
+      );
+    }
     return (
       <text
         x={cx}
@@ -617,11 +634,12 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
       : `w-full min-w-0 overflow-x-auto ${scrollClass || ""}`;
 
   const stretchCols = Boolean(fillWidth);
+  const stretchMin = { minWidth: HEAT_STRETCH_COL_MIN_PX };
   const cellBoxClass = stretchCols
-    ? `min-w-0 flex-1 ${cellHeightClass} rounded-[3px] flex items-center justify-center cursor-pointer`
-    : `${cellWidthClass} ${cellHeightClass} rounded-[3px] flex items-center justify-center cursor-pointer shrink-0`;
+    ? `min-w-0 flex-1 overflow-hidden ${cellHeightClass} rounded-[3px] flex items-center justify-center cursor-pointer`
+    : `${cellWidthClass} ${cellHeightClass} rounded-[3px] flex items-center justify-center cursor-pointer shrink-0 overflow-hidden`;
   const headerBoxClass = stretchCols
-    ? `min-w-0 flex-1 ${headerWrapClass.replace(/\bw-\d+\b/g, "").replace(/\bmin-w-\S+/g, "").trim()}`
+    ? `min-w-0 flex-1 overflow-hidden ${headerWrapClass.replace(/\bw-\d+\b/g, "").replace(/\bmin-w-\S+/g, "").trim()}`
     : headerWrapClass;
   // Vertical mode puts time/date on the row axis. Size to the label so the
   // grid sits flush like Speed (no leftover left gutter).
@@ -666,11 +684,11 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
       >
         <div
           ref={innerRef}
-          className={stretchCols ? "flex w-full flex-col gap-[3px]" : "inline-flex flex-col gap-[3px] min-w-max"}
+          className={stretchCols ? "flex w-max min-w-full flex-col gap-[3px]" : "inline-flex flex-col gap-[3px] min-w-max"}
           onMouseOver={handleGridOver}
           onMouseLeave={handleGridLeave}
         >
-          <div className={`flex gap-[3px] ${stretchCols ? "w-full" : ""} ${isVertical ? "mb-1" : "mb-2"} ${stickyHeader && !isVertical ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
+          <div className={`flex gap-[3px] ${stretchCols ? "w-max min-w-full" : ""} ${isVertical ? "mb-1" : "mb-2"} ${stickyHeader && !isVertical ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
             <div className={isVertical ? `${verticalRowLabelWidth} shrink-0` : rowLabelWidthClass} />
             {leadColPx > 0 && virtualizeCols && <div style={{ width: leadColPx }} aria-hidden />}
             {visCols.map((col, j) => {
@@ -680,7 +698,10 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                 <div
                   key={col.key}
                   className={`${headerBoxClass} leading-none ${on ? "font-bold" : muted}`}
-                  style={on ? { color: accentColor } : undefined}
+                  style={{
+                    ...(on ? { color: accentColor } : null),
+                    ...(stretchCols ? stretchMin : null),
+                  }}
                   title={col.title || col.label}
                 >
                   {renderHeaderLabel ? renderHeaderLabel(col, cIdx) : col.label}
@@ -715,10 +736,11 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                     position: isCell ? "relative" : undefined,
                     zIndex: isCell ? 10 : undefined,
                     boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : undefined,
+                    ...(stretchCols ? stretchMin : null),
                   }}
                 >
                   <span
-                    className={`${cellTextClass} font-bold leading-none pointer-events-none`}
+                    className={`${cellTextClass} font-bold leading-none pointer-events-none truncate max-w-full px-px`}
                     style={{ color: cell.value ? "#020617" : (d ? "#94a3b8" : "#111827") }}
                   >
                     {cell.missing ? "" : cell.display}
@@ -729,7 +751,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
             return (
               <div
                 key={row.key}
-                className="flex gap-[3px] items-center w-full"
+                className={`flex gap-[3px] items-center ${stretchCols ? "w-max min-w-full" : "w-full"}`}
                 style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${rowIntrinsicHeight}px` }}
               >
                 <div
@@ -1230,7 +1252,7 @@ function detectFlatlines(points) {
 
 function StatCard({ label, value, sub, d, labelAside }) {
   return (
-    <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+    <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
       <div className="flex items-center justify-between gap-2 mb-1.5 min-w-0">
         <p className={`text-[10px] font-bold uppercase tracking-wider mb-0 min-w-0 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
         {labelAside || null}
@@ -5011,8 +5033,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Time of Day Distribution (24-hour volume profile) */}
               <div className={`${card} p-4 lg:col-span-2 flex flex-col`}>
                 <p className={secTitle}>Time of Day Distribution</p>
-                <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
-                  <ResponsiveContainer width="100%" height="100%">
+                <div className="w-full h-[240px] shrink-0">
+                  <ResponsiveContainer width="100%" height={240}>
                     <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 16, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis
@@ -5128,14 +5150,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Peak Hours + Class Type by Time Interval */}
               <div className="flex flex-col lg:flex-row items-stretch gap-3">
                 <div
-                  className={`${card} flex flex-col min-w-0 p-4 w-full ${peakClassIntervalModel.series.length > 0 ? "lg:w-[20%] shrink-0" : "lg:w-full"}`}
+                  className={`${card} flex flex-col min-w-0 p-4 w-full ${peakClassIntervalModel.series.length > 0 ? "lg:w-[16rem] lg:max-w-[38%] lg:shrink-0" : "lg:w-full"}`}
                   data-trj-chart-export="Top 10 Peak Hours"
                 >
                   <p className={`${secTitle} mb-3 flex items-center gap-1.5`}>
                     {timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}
                   </p>
                   <div className="overflow-x-auto flex-1">
-                    <table className="w-full border-collapse text-xs">
+                    <table className="w-max min-w-full border-collapse text-xs">
                       <thead>
                         <tr>
                           <th className={`${peakThClass} w-8 text-center whitespace-nowrap`}>#</th>
@@ -5171,7 +5193,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
 
                 {peakClassIntervalModel.series.length > 0 && (
-                  <div className={`${card} flex flex-col min-w-0 p-4 w-full lg:w-[80%]`} data-trj-chart-export="Class Type by Time Interval">
+                  <div className={`${card} flex flex-col min-w-0 p-4 w-full lg:flex-1`} data-trj-chart-export="Class Type by Time Interval">
                     <div className="flex flex-1 min-h-0 flex-col gap-3">
                       <div className="flex items-center justify-between gap-3 flex-wrap">
                         <p className={`${secTitle} !mb-0`}>Class Type by Time Interval</p>
@@ -5179,7 +5201,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <p className={`text-[10px] ${mutedLabel}`}>
                         Default view shows all class counts per {peakClassIntervalModel.slotMinutes >= 1440 ? "day" : peakClassIntervalModel.slotMinutes >= 60 ? "hour" : `${peakClassIntervalModel.slotMinutes}-min interval`}.
                       </p>
-                      <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(6.75rem,1fr))] gap-1.5">
                         {peakClassIntervalModel.series.map((series) => {
                           const empty = series.totalCount <= 0;
                           const slotValue = empty || activePeakClassSlot == null
@@ -5198,7 +5220,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 setPinnedPeakClassKey((prev) => (prev === series.key ? null : series.key));
                                 setHoverPeakClassKey(null);
                               }}
-                              className={`rounded-md border px-2 py-1.5 text-left transition-all ${
+                              className={`rounded-md border px-2 py-1.5 text-left transition-all min-w-0 overflow-hidden ${
                                 empty
                                   ? d ? "bg-slate-900/40 border-slate-800/70 opacity-45 cursor-not-allowed" : "bg-slate-50 border-slate-200 opacity-45 cursor-not-allowed"
                                   : active
@@ -5215,11 +5237,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           );
                         })}
                       </div>
-                      <div className="flex-1 min-h-[280px]">
-                        <ResponsiveContainer width="100%" height="100%">
+                      <div className="relative w-full h-[280px] shrink-0">
+                        <ResponsiveContainer width="100%" height={280}>
                           <LineChart
                             data={peakClassIntervalModel.rowsBySlot}
-                            margin={{ top: 8, right: 8, bottom: 0, left: -8 }}
+                            margin={{ top: 8, right: 8, bottom: 8, left: -8 }}
                             onMouseMove={(state) => {
                               if (Number.isInteger(state?.activeTooltipIndex)) setActivePeakClassSlot(state.activeTooltipIndex);
                             }}
@@ -5231,7 +5253,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               tick={{ fill: axisColor, fontSize: 9 }}
                               tickLine={false}
                               axisLine={false}
-                              interval={peakClassIntervalModel.slotMinutes >= 60 ? 1 : 7}
+                              interval="preserveStartEnd"
+                              minTickGap={28}
                             />
                             <YAxis
                               tick={{ fill: axisColor, fontSize: 10 }}
@@ -5372,9 +5395,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     // Red bands over missing-file windows (no source TRJ uploaded).
                     const dayMissingSpans = buildMissingFileSpans(day.intervals);
                     return (
-                      <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
+                      <div key={day.dayKey} className="flex flex-col xl:flex-row gap-4">
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
-                        <div className={`${card} p-4 w-full lg:w-1/4`}>
+                        <div className={`${card} p-4 w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0`}>
                           <div className="flex items-baseline justify-between gap-2 mb-3 flex-wrap">
                             <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
                             <span className={`text-[10px] font-medium shrink-0 tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -5382,12 +5405,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             </span>
                           </div>
                           <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                            <table className="w-full text-[10px] border-collapse">
+                            <table className="w-max min-w-full text-[10px] border-collapse">
                               <thead>
                                 <tr className={d ? "text-slate-400" : "text-slate-500"}>
-                                  <th className="text-left font-semibold py-0.5 pr-1" />
+                                  <th className="text-left font-semibold py-0.5 pr-1 min-w-[3.25rem]" />
                                   {day.cols.map((c) => (
-                                    <th key={c} className="text-right font-semibold py-0.5 px-1 whitespace-nowrap">
+                                    <th key={c} className="text-right font-semibold py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap">
                                       {c === "TOTAL" ? "Total" : c}
                                     </th>
                                   ))}
@@ -5445,7 +5468,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                         {day.cols.map((c) => (
                                           <td
                                             key={c}
-                                            className={`text-right py-0.5 px-1 tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
+                                            className={`text-right py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
                                           >
                                             {blk.covered ? (
                                               get(blk.cols[c])
@@ -5464,7 +5487,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         </div>
 
                         {/* Peak-hour bar graph — 75% (matches Interval Distribution) */}
-                        <div className={`${card} p-4 w-full lg:w-3/4 flex flex-col`}>
+                        <div className={`${card} p-4 w-full min-w-0 flex flex-col xl:flex-1`}>
                           <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
                             <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                               Volume by 15-min &amp; Peak Hours
@@ -5504,11 +5527,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             </div>
                           </div>
                           <div
-                            className="flex-1 min-h-0 select-none"
-                            style={{ minHeight: 240, userSelect: "none", WebkitUserSelect: "none" }}
+                            className="relative w-full h-[240px] shrink-0 select-none"
+                            style={{ userSelect: "none", WebkitUserSelect: "none" }}
                             onMouseDown={(e) => e.preventDefault()}
                           >
-                            <ResponsiveContainer width="100%" height="100%">
+                            <ResponsiveContainer width="100%" height={240}>
                               <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                                 {dayMissingSpans.map((span, i) => (
@@ -5540,8 +5563,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                   tick={{ fill: axisColor, fontSize: 9 }}
                                   tickLine={false}
                                   axisLine={false}
-                                  interval={7}
-                                  tickFormatter={(v) => String(v).replace(":00 ", " ")}
+                              interval="preserveStartEnd"
+                              minTickGap={24}
+                              tickFormatter={(v) => String(v).replace(":00 ", " ")}
                                 />
                                 <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                                 <Tooltip
