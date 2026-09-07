@@ -46,3 +46,14 @@ export function btRangeAfterToChange(value, currentFrom, intervalCount) {
   const from = currentFrom ?? 0;
   return { start: from >= end ? 0 : from, end };
 }
+
+/**
+ * Brush on a From/To-sliced chart must use window-relative indices (0…n-1).
+ * Map a traveller drag back onto the full interval series.
+ */
+export function mapSlicedBrushRange(windowStart, localStart, localEnd) {
+  const offset = Math.max(0, Number(windowStart) || 0);
+  const start = offset + Math.max(0, Number(localStart) || 0);
+  const end = offset + Math.max(0, Number(localEnd) || 0);
+  return { start, end: Math.max(start, end) };
+}

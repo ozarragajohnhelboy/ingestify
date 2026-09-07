@@ -10,7 +10,8 @@ export function lineChartBrushY() {
   return height - brush.height - brush.bottomGap;
 }
 
-export function BtLineChartXAxis({ axisColor }) {
+export function BtLineChartXAxis({ axisColor, pointCount }) {
+  const showEveryTick = pointCount != null && pointCount <= 16;
   return (
     <XAxis
       dataKey="label"
@@ -21,7 +22,8 @@ export function BtLineChartXAxis({ axisColor }) {
       textAnchor="end"
       height={BT_LINE_CHART_LAYOUT.xAxis.height}
       tickMargin={BT_LINE_CHART_LAYOUT.xAxis.tickMargin}
-      interval="preserveStartEnd"
+      interval={showEveryTick ? 0 : "preserveStartEnd"}
+      minTickGap={showEveryTick ? 0 : 8}
     />
   );
 }
