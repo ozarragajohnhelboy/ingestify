@@ -685,13 +685,13 @@ export function formatMisspelledClassificationAlert(rows, options = {}) {
 export function formatMissingClassificationAlert(gaps) {
   if (!gaps?.length) return null;
   const items = gaps.slice(0, 10).map((gap) => formatLocFileItem(gap.loc, gap.exampleFileName));
-  const lines = gaps.slice(0, 10).map((gap) => `Location ${gap.loc}: Missing File: ${gap.exampleFileName}`);
+  const lines = gaps.slice(0, 10).map((gap) => `Location ${gap.loc}: Missing Class File: ${gap.exampleFileName}`);
   const more = gaps.length > 10 ? `\n(+${gaps.length - 10} more)` : "";
   const locCount = new Set(gaps.map((g) => g.loc)).size;
   const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
   return uploadAlertFromCategories({
     summary: `${gaps.length} classification file(s) appear to be missing across ${locLabel}. Each location should include the same vehicle/classification types found elsewhere in this upload.`,
-    categories: [{ name: "Missing File", items }],
+    categories: [{ name: "Missing Class File", items }],
     technical: `${lines.join("\n")}${more}`,
   });
 }
