@@ -835,7 +835,8 @@ describe("findMissingClassificationsAcrossLocations", () => {
     ]);
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
-    expect(alert?.technical).toMatch(/Buses-002\.csv/);
+    expect(alert?.categories?.[0]?.name).toBe("Missing Class File");
+    expect(alert?.technical).toMatch(/Missing Class File: 26-340108 Buses-002\.csv/);
   });
 
   it("treats singular and plural class names as the same type", () => {
