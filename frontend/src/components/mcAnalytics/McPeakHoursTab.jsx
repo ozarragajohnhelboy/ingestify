@@ -4,6 +4,8 @@ import {
 } from "recharts";
 import { ALL_FHWA_CLASSES } from "./constants.js";
 import { fmtHour, mcFhwaClassFromRow, timeOfDaySlotIndex, timeOfDaySlotLabel, timeOfDaySlots, utcClockPartsFromInterval } from "./utils.js";
+import { PeakClassChartLabel } from "../analytics/PeakClassChartLabel.jsx";
+import { PEAK_CLASS_CHART_MARGIN } from "../../lib/peakClassChartLabel.js";
 import { instantTooltipProps } from "./McChartPrimitives.jsx";
 import { Clock3, Moon, TrendingUp, TrendingDown } from "lucide-react";
 import McDailyStatisticsPanel from "./McDailyStatisticsPanel.jsx";
@@ -207,7 +209,7 @@ export default function McPeakHoursTab({
                 <ResponsiveContainer width="100%" height={280}>
                   <LineChart
                     data={classChartModel.rowsBySlot}
-                    margin={{ top: 8, right: 8, bottom: 0, left: -8 }}
+                    margin={PEAK_CLASS_CHART_MARGIN}
                     onMouseMove={(state) => {
                       if (Number.isInteger(state?.activeTooltipIndex)) setActiveSlotIndex(state.activeTooltipIndex);
                     }}
@@ -229,14 +231,15 @@ export default function McPeakHoursTab({
                         stroke={focusedClassPeak.color}
                         strokeDasharray="4 4"
                         strokeWidth={1.6}
-                        ifOverflow="extendDomain"
-                        label={{
-                          value: focusedClassPeak.peakCount.toLocaleString(),
-                          position: "insideTopRight",
-                          fill: focusedClassPeak.color,
-                          fontSize: 10,
-                          fontWeight: 700,
-                        }}
+                        ifOverflow="hidden"
+                        label={(props) => (
+                          <PeakClassChartLabel
+                            {...props}
+                            name={focusedClassPeak.key}
+                            value={focusedClassPeak.peakCount.toLocaleString()}
+                            fill={focusedClassPeak.color}
+                          />
+                        )}
                       />
                     )}
                     {classChartModel.series.filter((series) => series.totalCount > 0).map((series) => {

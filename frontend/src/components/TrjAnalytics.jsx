@@ -73,7 +73,9 @@ import {
   splitStackedHeatmapColumnLabel,
 } from "../lib/analyticsHeatmapLabels.js";
 import DailyStatsPaginationControls from "./analytics/DailyStatsPaginationControls.jsx";
+import { PeakClassChartLabel } from "./analytics/PeakClassChartLabel.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
+import { isPeakClassSlot, PEAK_CLASS_CHART_MARGIN } from "../lib/peakClassChartLabel.js";
 import {
   DATE_DISTRIBUTION_SCROLL_THRESHOLD,
   DATE_DISTRIBUTION_SLOT_WIDTH,
@@ -5241,7 +5243,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <ResponsiveContainer width="100%" height={280}>
                           <LineChart
                             data={peakClassIntervalModel.rowsBySlot}
-                            margin={{ top: 8, right: 8, bottom: 8, left: -8 }}
+                            margin={PEAK_CLASS_CHART_MARGIN}
                             onMouseMove={(state) => {
                               if (Number.isInteger(state?.activeTooltipIndex)) setActivePeakClassSlot(state.activeTooltipIndex);
                             }}
@@ -5270,14 +5272,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 stroke={focusedPeakClass.color}
                                 strokeDasharray="4 4"
                                 strokeWidth={1.6}
-                                ifOverflow="extendDomain"
-                                label={{
-                                  value: `${focusedPeakClass.label} peak`,
-                                  position: "insideTopRight",
-                                  fill: focusedPeakClass.color,
-                                  fontSize: 10,
-                                  fontWeight: 700,
-                                }}
+                                ifOverflow="hidden"
+                                label={(props) => (
+                                  <PeakClassChartLabel
+                                    {...props}
+                                    name={focusedPeakClass.label}
+                                    value={focusedPeakClass.peakCount.toLocaleString()}
+                                    fill={focusedPeakClass.color}
+                                  />
+                                )}
                               />
                             )}
                             {peakClassIntervalModel.series.filter((series) => series.totalCount > 0).map((series) => {
@@ -5296,7 +5299,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                   dot={focused ? ({ cx, cy, payload, value }) => {
                                     const numeric = Number(value) || 0;
                                     if (numeric <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-                                    const isPeak = payload?.slot === focusedPeakClass?.peakSlot;
+                                    const isPeak = isPeakClassSlot(payload?.slot, focusedPeakClass?.peakSlot);
                                     if (!isPeak) {
                                       return <circle cx={cx} cy={cy} r={1.8} fill={series.color} fillOpacity={0.9} />;
                                     }
@@ -5304,23 +5307,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                       <g>
                                         <circle cx={cx} cy={cy} r={9} fill={series.color} fillOpacity={0.16} />
                                         <circle cx={cx} cy={cy} r={5} fill={series.color} stroke={d ? "#f8fafc" : "#0f172a"} strokeWidth={1.8} />
-                                        <text
-                                          x={cx}
-                                          y={cy - 14}
-                                          textAnchor="middle"
-                                          fontSize={10}
-                                          fontWeight={700}
-                                          fill={d ? "#cbd5e1" : "#334155"}
-                                        >
-                                          {numeric.toLocaleString()}
-                                        </text>
                                       </g>
                                     );
                                   } : false}
                                   label={focused ? ({ x, y, value, payload }) => {
                                     const numeric = Number(value);
                                     if (!Number.isFinite(numeric) || numeric <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-                                    if (payload?.slot === focusedPeakClass?.peakSlot) return null;
+                                    if (isPeakClassSlot(payload?.slot, focusedPeakClass?.peakSlot)) return null;
                                     return (
                                       <text
                                         x={(x || 0) + 4}
