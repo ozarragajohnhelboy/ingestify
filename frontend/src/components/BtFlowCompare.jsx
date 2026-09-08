@@ -703,6 +703,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setIterateMode(false);
   }, []);
 
+  const handleClearSelectedPins = useCallback(() => {
+    setSelectedKeys([]);
+    iterateSelectionStashRef.current = [];
+  }, []);
+
   const clearPinFlowData = useCallback((pinId) => {
     setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
     setNodeSlots((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
@@ -1632,6 +1637,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               onViewModeChange={setViewMode}
               iterateMode={iterateMode}
               onIterateModeChange={handleIterateModeChange}
+              selectedCount={selectedKeys.length}
+              onClearSelectedPins={handleClearSelectedPins}
             />
           </div>
         </div>
