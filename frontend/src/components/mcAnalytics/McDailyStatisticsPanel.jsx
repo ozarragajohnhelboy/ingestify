@@ -117,46 +117,59 @@ export default function McDailyStatisticsPanel({
                   {day.dailyTotal.toLocaleString()} veh
                 </span>
               </div>
-              <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                <table className="w-max min-w-full text-[10px] border-collapse">
+              <div className="min-w-0">
+                <table className="w-full table-fixed border-collapse text-[10px]">
+                  <colgroup>
+                    <col className="w-[7.25rem]" />
+                    {day.cols.map((c) => (
+                      <col key={c} />
+                    ))}
+                  </colgroup>
                   <thead>
                     <tr className={d ? "text-slate-400" : "text-slate-500"}>
-                      <th className="text-left font-semibold py-0.5 pr-1 min-w-[3.25rem]" />
+                      <th className="text-left font-semibold py-1 pr-2" />
                       {day.cols.map((c) => (
-                        <th key={c} className="text-right font-semibold py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap">
-                          {c === "TOTAL" ? "Total" : c}
+                        <th key={c} className="text-right font-semibold py-1 px-0.5">
+                          {c === "TOTAL" ? "Total" : c === "OTHER" ? "Other" : c}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  {day.blocks.map((blk) => {
-                    const accent = winColor[blk.key];
-                    const primaryStart = blk.startSlot;
-                    const primaryEnd = blk.endSlot;
-                    const totalCol = blk.cols?.TOTAL;
-                    const peakStart = blk.key.endsWith("Peak") && blk.covered
-                      ? (blk.fixedWindow
-                        ? primaryStart
-                        : (Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null))
-                      : null;
-                    const peakEnd = peakStart != null
-                      ? (blk.fixedWindow ? primaryEnd : peakStart + day.windowSlots)
-                      : null;
-                    const blkActive = range && range.key === blk.key;
+                  {day.blocks.map((blk, index) => {
+                    const sectionPad = index === 0 ? "pt-1.5" : "pt-3";
+                    const blkActive = range?.key === blk.key;
+                    const rows = [
+                      ["Volume", (cd) => fmtV(cd?.volume)],
+                      ...(String(blk.key).endsWith("Peak") ? [["PHF", (cd) => fmtP(cd?.phf)]] : []),
+                    ];
+                    const rangeForBlock = () => {
+                      const primaryStart = blk.startSlot;
+                      const primaryEnd = blk.endSlot;
+                      const totalCol = blk.cols?.TOTAL;
+                      const peakStart = blk.key.endsWith("Peak") && blk.covered
+                        ? (blk.fixedWindow
+                          ? primaryStart
+                          : (Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null))
+                        : null;
+                      const peakEnd = peakStart != null
+                        ? (blk.fixedWindow ? primaryEnd : peakStart + day.windowSlots)
+                        : null;
+                      return {
+                        dayKey: day.dayKey,
+                        key: blk.key,
+                        primaryStart,
+                        primaryEnd,
+                        peakStart,
+                        peakEnd,
+                      };
+                    };
                     return (
                       <tbody
                         key={blk.key}
-                        onMouseEnter={() =>
-                          blk.covered && !pinnedRange &&
-                          setStatHover({
-                            dayKey: day.dayKey,
-                            key: blk.key,
-                            primaryStart,
-                            primaryEnd,
-                            peakStart,
-                            peakEnd,
-                          })
-                        }
+                        onMouseEnter={() => {
+                          if (!blk.covered || pinnedRange) return;
+                          setStatHover(rangeForBlock());
+                        }}
                         onMouseLeave={() => {
                           if (!pinnedRange) setStatHover(null);
                         }}
@@ -164,51 +177,50 @@ export default function McDailyStatisticsPanel({
                           if (!blk.covered) return;
                           setStatPinned((prev) => {
                             if (prev?.dayKey === day.dayKey && prev?.key === blk.key) return null;
-                            return {
-                              dayKey: day.dayKey,
-                              key: blk.key,
-                              primaryStart,
-                              primaryEnd,
-                              peakStart,
-                              peakEnd,
-                            };
+                            return rangeForBlock();
                           });
                           setStatHover(null);
                         }}
-                        className={`${
-                          blk.covered ? "cursor-pointer" : ""
-                        } ${blkActive ? (d ? "bg-slate-700/40" : "bg-slate-100") : ""}`}
+                        className={`${blk.covered ? "cursor-pointer" : ""} ${
+                          blkActive ? (d ? "bg-slate-700/40" : "bg-slate-100") : ""
+                        }`}
                       >
                         <tr>
-                          <td colSpan={day.cols.length + 1} className="pt-2.5 pb-1">
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: accent }} />
-                              <span className={`font-bold uppercase tracking-wide ${d ? "text-slate-300" : "text-slate-600"}`}>
+                          <td className={`${sectionPad} pb-1 pr-2 align-middle`}>
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: winColor[blk.key] }}
+                              />
+                              <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
                                 {blk.label}
                               </span>
-                              <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}</span>
-                              {pinnedRange?.key === blk.key && (
-                                <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"}`}>
+                              {pinnedRange?.key === blk.key ? (
+                                <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
+                                  d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
+                                }`}
+                                >
                                   pinned
                                 </span>
-                              )}
+                              ) : null}
                             </span>
                           </td>
+                          <td
+                            colSpan={Math.max(day.cols.length, 1)}
+                            className={`${sectionPad} pb-1 pl-0.5 text-left leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}
+                          >
+                            {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
+                          </td>
                         </tr>
-                        {[
-                          ["Volume", (cd) => fmtV(cd?.volume)],
-                          ...(blk.key.endsWith("Peak")
-                            ? [["PHF", (cd) => fmtP(cd?.phf)]]
-                            : []),
-                        ].map(([rowLabel, get]) => (
+                        {rows.map(([rowLabel, get]) => (
                           <tr key={rowLabel}>
-                            <td className={`text-left py-0.5 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
+                            <td className={`text-left py-1 pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>
                               {rowLabel}
                             </td>
                             {day.cols.map((c) => (
                               <td
                                 key={c}
-                                className={`text-right py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
+                                className={`text-right py-1 px-0.5 font-medium tabular-nums ${d ? "text-slate-200" : "text-slate-700"}`}
                               >
                                 {blk.covered ? (
                                   get(blk.cols[c])
