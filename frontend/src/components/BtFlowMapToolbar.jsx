@@ -193,6 +193,8 @@ export function BtFlowMapToolbar({
   onViewModeChange,
   iterateMode = false,
   onIterateModeChange = null,
+  selectedCount = 0,
+  onClearSelectedPins = null,
 }) {
   const [activeTool, setActiveTool] = useState(null);
   const [template, setTemplate] = useState("through");
@@ -632,6 +634,17 @@ export function BtFlowMapToolbar({
           <IconIterate className="shrink-0 opacity-90" />
           Iterate Mode
         </button>
+        {mapMode && iterateMode && selectedCount > 0 ? (
+          <button
+            type="button"
+            onClick={() => onClearSelectedPins?.()}
+            className={btnCls(false)}
+            title="Clear all selected Iterate pins. Map position, zoom, and filters stay the same."
+          >
+            <IconTrash className="shrink-0 opacity-90" />
+            Clear selected pins
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => {
