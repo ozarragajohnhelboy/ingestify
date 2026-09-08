@@ -305,27 +305,19 @@ function PeakStatsTable({
   const nbCols = table.groups.reduce((n, g) => n + g.movements.length, 0);
   const cellPad = "px-1 py-1";
   const headPad = "px-1 py-1.5";
-  const timePct = 7;
-  const totalPct = 6;
-  const movementPct = nbCols > 0 ? (100 - timePct - totalPct) / nbCols : 0;
-  const cellBase = `border ${border} ${cellPad} align-middle`;
-  const headBase = `border ${border} ${headPad} align-middle`;
+  const clip = "overflow-hidden text-ellipsis whitespace-nowrap";
+  const cellBase = `border ${border} ${cellPad} align-middle ${clip}`;
+  const headBase = `border ${border} ${headPad} align-middle ${clip}`;
+  const timeCell = "min-w-[4.75rem]";
+  const mvCell = "min-w-[3.25rem]";
+  const totalCell = "min-w-[3.5rem]";
 
   return (
     <div className="w-full overflow-x-auto">
-      <table className={`table-fixed w-full border-collapse text-center text-xs ${theme.text}`}>
-        <colgroup>
-          <col style={{ width: `${timePct}%` }} />
-          {table.groups.flatMap((group) =>
-            group.movements.map((m) => (
-              <col key={m.code} style={{ width: `${movementPct}%` }} />
-            ))
-          )}
-          <col style={{ width: `${totalPct}%` }} />
-        </colgroup>
+      <table className={`w-max min-w-full border-collapse text-center text-xs ${theme.text}`}>
         <thead>
           <tr className={headBg}>
-            <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
+            <th className={`${headBase} ${timeCell}`} rowSpan={2}>
               Time
             </th>
             {table.groups.map((group) => (
@@ -337,14 +329,14 @@ function PeakStatsTable({
                   {group.label}
                 </th>
               ))}
-            <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
+            <th className={`${headBase} ${totalCell}`} rowSpan={2}>
               TOTAL
             </th>
           </tr>
           <tr className={subHeadBg}>
             {table.groups.map((group) => (
               group.movements.map((m) => (
-                <th key={m.code} className={`${headBase} font-semibold whitespace-nowrap`}>
+                <th key={m.code} className={`${headBase} ${mvCell} font-semibold`}>
                   {m.code}
                 </th>
               ))
@@ -354,7 +346,7 @@ function PeakStatsTable({
         <tbody>
           {table.intervalRows.map((row) => (
             <tr key={row.index} className={d ? "bg-[#081020]" : "bg-white"}>
-              <td className={`${cellBase} text-center font-mono whitespace-nowrap ${theme.textSub}`}>
+              <td className={`${cellBase} ${timeCell} text-center font-mono ${theme.textSub}`}>
                 {formatIntervalClock12(row.label)}
               </td>
               {table.groups.map((group) => (
@@ -363,7 +355,7 @@ function PeakStatsTable({
                   return (
                     <td
                       key={m.code}
-                      className={`${cellBase} font-mono tabular-nums ${peakDataTextClass(v, d, dataText)}`}
+                      className={`${cellBase} ${mvCell} font-mono tabular-nums ${peakDataTextClass(v, d, dataText)}`}
                       style={btDataCellStyle(v, d)}
                       title={btDataCellTitle(`${formatIntervalClock12(row.label)} · ${m.code}`, v)}
                     >
@@ -372,13 +364,13 @@ function PeakStatsTable({
                   );
                 })
               ))}
-              <td className={`${cellBase} font-mono font-semibold tabular-nums ${peakDataTextClass(row.rowTotal, d, dataText)}`}>
+              <td className={`${cellBase} ${totalCell} font-mono font-semibold tabular-nums ${peakDataTextClass(row.rowTotal, d, dataText)}`}>
                 {row.rowTotal}
               </td>
             </tr>
           ))}
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`${headBase} text-left text-[10px] font-bold leading-tight whitespace-normal`}>
+            <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold leading-tight`}>
               TOTAL
             </td>
             {table.groups.map((group) => (
@@ -387,7 +379,7 @@ function PeakStatsTable({
                 return (
                   <td
                     key={`tot-${m.code}`}
-                    className={`${cellBase} font-mono font-semibold tabular-nums ${peakDataTextClass(v, d, dataText)}`}
+                    className={`${cellBase} ${mvCell} font-mono font-semibold tabular-nums ${peakDataTextClass(v, d, dataText)}`}
                     style={btDataCellStyle(v, d)}
                     title={btDataCellTitle(`${m.code} total`, v)}
                   >
@@ -396,25 +388,29 @@ function PeakStatsTable({
                 );
               })
             ))}
-            <td className={`${cellBase} font-mono font-bold tabular-nums ${peakDataTextClass(table.grandTotal, d, dataText)}`}>
+            <td className={`${cellBase} ${totalCell} font-mono font-bold tabular-nums ${peakDataTextClass(table.grandTotal, d, dataText)}`}>
               {table.grandTotal}
             </td>
           </tr>
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`${headBase} text-left text-[10px] font-bold leading-tight whitespace-normal`}>
+            <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold leading-tight`}>
               APPROACH %&apos;s
             </td>
             {table.groups.map((group) => (
               group.movements.map((m) => (
-                <td key={`pct-${m.code}`} className={`${cellBase} font-mono tabular-nums text-[10px]`}>
+                <td
+                  key={`pct-${m.code}`}
+                  className={`${cellBase} ${mvCell} font-mono tabular-nums text-[10px]`}
+                  title={formatApproachPct(table.approachPcts[m.code])}
+                >
                   {formatApproachPct(table.approachPcts[m.code])}
                 </td>
               ))
             ))}
-            <td className={`${cellBase}`} />
+            <td className={`${cellBase} ${totalCell}`} />
           </tr>
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`${headBase} text-left text-[10px] font-bold whitespace-nowrap`}>PEAK HR</td>
+            <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold`}>PEAK HR</td>
             <td
               className={`${headBase} font-semibold text-[11px]`}
               style={{ color: BT_VIS_PEAK_FIFTEEN }}
@@ -422,7 +418,7 @@ function PeakStatsTable({
             >
               {table.peakHour.label}
             </td>
-            <td className={`${cellBase} font-mono font-bold tabular-nums`}>
+            <td className={`${cellBase} ${totalCell} font-mono font-bold tabular-nums`}>
               {table.peakHour.volume}
             </td>
           </tr>
@@ -556,14 +552,21 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
     boxShadow: `0 -4px 0 0 ${headerBg}, -4px 0 0 0 ${headerBg}`,
   };
 
+  const cellClip = {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    boxSizing: "border-box",
+  };
+
   return (
-    <div className={`relative isolate w-full overflow-auto max-h-[min(680px,72vh)] [transform:translateZ(0)] themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
+    <div className={`relative isolate w-full overflow-auto max-h-[min(680px,72vh)] themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
       <table className="border-separate border-spacing-0 text-[13px] w-max min-w-full">
         <thead>
           <tr>
             <th
               className={`sticky left-0 top-0 z-30 px-2 py-2 text-left font-semibold border ${stickyText}`}
-              style={stickyTimeStyle}
+              style={{ ...stickyTimeStyle, ...cellClip, minWidth: 76 }}
             >
               Time
             </th>
@@ -571,14 +574,14 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
               <th
                 key={mv}
                 className={`sticky top-0 z-20 px-2.5 py-2.5 text-center font-semibold font-mono border ${stickyText}`}
-                style={{ ...stickyHeaderStyle, minWidth: 64 }}
+                style={{ ...stickyHeaderStyle, ...cellClip, minWidth: 72 }}
               >
                 {mv}
               </th>
             ))}
             <th
               className={`sticky top-0 right-0 z-30 px-2.5 py-2.5 text-center font-semibold border ${stickyText}`}
-              style={{ ...stickyTotalHeaderStyle, minWidth: 72 }}
+              style={{ ...stickyTotalHeaderStyle, ...cellClip, minWidth: 80 }}
             >
               Total
             </th>
@@ -591,11 +594,13 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
             return (
               <tr key={label}>
                 <td
-                  className={`sticky left-0 z-10 px-2.5 py-1.5 font-mono whitespace-nowrap border ${stickyText}`}
+                  className={`sticky left-0 z-10 px-2.5 py-1.5 font-mono border ${stickyText}`}
                   style={{
                     backgroundColor: headerBg,
                     borderColor: borderClr,
                     boxShadow: `4px 0 0 0 ${headerBg}`,
+                    minWidth: 76,
+                    ...cellClip,
                   }}
                 >
                   {formatIntervalTime(label)}
@@ -611,8 +616,9 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                         backgroundColor: heatCellColor(v, maxMovementVal, d),
                         color: heatCellTextColor(v, maxMovementVal, d),
                         borderColor: borderClr,
-                        minWidth: 64,
+                        minWidth: 72,
                         fontStyle: isMissing ? "italic" : "normal",
+                        ...cellClip,
                       }}
                       title={btDataCellTitle(`${label} · ${mv}`, v)}
                     >
@@ -626,9 +632,10 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                     color: stickyTotalCellTextColor(rowTotal, d),
                     borderColor: borderClr,
                     borderLeftWidth: 2,
-                    minWidth: 72,
+                    minWidth: 80,
                     fontStyle: rowTotalMissing ? "italic" : "normal",
                     ...stickyTotalColStyle,
+                    ...cellClip,
                   }}
                   title={btDataCellTitle(`${label} · Total`, rowTotal)}
                 >
@@ -639,8 +646,8 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
           })}
           <tr>
             <td
-              className={`sticky bottom-0 left-0 z-20 px-2 py-1.5 font-bold whitespace-nowrap border ${stickyText}`}
-              style={stickyTotalCornerStyle}
+              className={`sticky bottom-0 left-0 z-20 px-2 py-1.5 font-bold border ${stickyText}`}
+              style={{ ...stickyTotalCornerStyle, ...cellClip, minWidth: 76 }}
             >
               TOTAL
             </td>
@@ -656,9 +663,10 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                     color: heatCellTextColor(v, maxColTotalVal, d),
                     borderColor: borderClr,
                     borderTopWidth: 2,
-                    minWidth: 64,
+                    minWidth: 72,
                     fontStyle: isMissing ? "italic" : "normal",
                     boxShadow: stickyTotalRowStyle.boxShadow,
+                    ...cellClip,
                   }}
                   title={btDataCellTitle(`${mv} total`, v)}
                 >
@@ -673,9 +681,10 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                 borderColor: borderClr,
                 borderTopWidth: 2,
                 borderLeftWidth: 2,
-                minWidth: 72,
+                minWidth: 80,
                 fontStyle: isBtMissingValue(grandTotal) ? "italic" : "normal",
                 ...stickyBottomRightStyle,
+                ...cellClip,
               }}
               title={btDataCellTitle("Grand total", grandTotal)}
             >

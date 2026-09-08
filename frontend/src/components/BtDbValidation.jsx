@@ -108,12 +108,12 @@ function ValidationBanner({ d, status, qualityScore, totalIssues, categoriesAffe
 
 function MetricTile({ d, label, value, accent, sub }) {
   return (
-    <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
-      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
+    <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>
         {label}
       </p>
-      <p className={`text-xl font-bold tabular-nums leading-none ${accent}`}>{value}</p>
-      {sub ? <p className={`text-[11px] mt-1 ${d ? "text-slate-500" : "text-slate-500"}`}>{sub}</p> : null}
+      <p className={`text-xl font-bold tabular-nums leading-tight break-words ${accent}`} title={String(value)}>{value}</p>
+      {sub ? <p className={`text-[11px] mt-1 truncate ${d ? "text-slate-500" : "text-slate-500"}`}>{sub}</p> : null}
     </div>
   );
 }

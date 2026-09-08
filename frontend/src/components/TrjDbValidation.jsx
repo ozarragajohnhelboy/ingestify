@@ -146,11 +146,16 @@ function StatusCards({ result, issueRows, theme, d }) {
   ];
 
   return (
-    <div className="grid gap-3 sm:grid-cols-4">
+    <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
       {cards.map((card) => (
-        <div key={card.label} className={`rounded-lg border px-3 py-2 min-w-0 ${cardCls}`}>
-          <p className={`text-[10px] font-semibold uppercase tracking-wide leading-tight ${theme.textMuted}`}>{card.label}</p>
-          <p className={`mt-1 text-lg font-bold tabular-nums ${card.tone}`}>{card.value}</p>
+        <div key={card.label} className={`rounded-lg border px-3 py-2 min-w-0 overflow-hidden ${cardCls}`}>
+          <p className={`text-[10px] font-semibold uppercase tracking-wide leading-tight truncate ${theme.textMuted}`}>{card.label}</p>
+          <p
+            className={`mt-1 text-base sm:text-lg font-bold tabular-nums leading-tight break-words ${card.tone}`}
+            title={String(card.value)}
+          >
+            {card.value}
+          </p>
         </div>
       ))}
     </div>
