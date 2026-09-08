@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
 import { chartSlotWidth, mcFhwaClassFromToken, missingStripeBackground } from "./utils.js";
+import { chartBarLabelFits } from "../../lib/zoomLayout.js";
 
 export function GapBadge({ count, d }) {
   if (!count) return null;
@@ -180,6 +181,7 @@ export function createTopValueLabel(d, dataLength, { everyBar = false, showZero 
   return function TopValueLabel(props) {
     const { x, y, width, value, index } = props;
     if (index == null || index % step !== 0) return null;
+    if (!chartBarLabelFits(width)) return null;
     const n = Number(value);
     const text = Number.isFinite(n) && n === 0 && showZero
       ? "0"

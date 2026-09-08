@@ -109,8 +109,8 @@ export default function McDailyStatisticsPanel({
         });
 
         return (
-          <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
-            <div className={`${card} p-4 w-full lg:w-1/4`}>
+          <div key={day.dayKey} className="flex flex-col xl:flex-row gap-4">
+            <div className={`${card} p-4 w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0`}>
               <div className="flex items-baseline justify-between mb-3">
                 <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
                 <span className={`text-[10px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -118,12 +118,12 @@ export default function McDailyStatisticsPanel({
                 </span>
               </div>
               <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                <table className="w-full text-[10px] border-collapse">
+                <table className="w-max min-w-full text-[10px] border-collapse">
                   <thead>
                     <tr className={d ? "text-slate-400" : "text-slate-500"}>
-                      <th className="text-left font-semibold py-0.5 pr-1" />
+                      <th className="text-left font-semibold py-0.5 pr-1 min-w-[3.25rem]" />
                       {day.cols.map((c) => (
-                        <th key={c} className="text-right font-semibold py-0.5 px-1 whitespace-nowrap">
+                        <th key={c} className="text-right font-semibold py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap">
                           {c === "TOTAL" ? "Total" : c}
                         </th>
                       ))}
@@ -208,7 +208,7 @@ export default function McDailyStatisticsPanel({
                             {day.cols.map((c) => (
                               <td
                                 key={c}
-                                className={`text-right py-0.5 px-1 tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
+                                className={`text-right py-0.5 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
                               >
                                 {blk.covered ? (
                                   get(blk.cols[c])
@@ -226,7 +226,7 @@ export default function McDailyStatisticsPanel({
               </div>
             </div>
 
-            <div className={`${card} p-4 w-full lg:w-3/4 flex flex-col`}>
+            <div className={`${card} p-4 w-full flex-1 min-w-0 flex flex-col`}>
               <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
                 <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                   {day.slotMinutes >= 60 ? "Volume by Hour & Peak Hours" : "Volume by 15-min & Peak Hours"}

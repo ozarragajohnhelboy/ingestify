@@ -1,6 +1,7 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList } from "recharts";
 import { ChartTypeDropdown, GapBadge, ClassTip, instantTooltipProps } from "./McChartPrimitives.jsx";
 import McClassHourHeatmap from "./McClassHourHeatmap.jsx";
+import { chartBarLabelFits } from "../../lib/zoomLayout.js";
 
 function DirectionBarTip({ active, payload, d }) {
   if (!active || !payload?.length) return null;
@@ -22,6 +23,7 @@ function DirectionBarTip({ active, payload, d }) {
 function DirectionBarLabel({ x, y, width, value, d }) {
   const n = Number(value);
   if (!Number.isFinite(n) || n === 0) return null;
+  if (!chartBarLabelFits(width)) return null;
   return (
     <text
       x={x + width / 2}
