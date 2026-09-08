@@ -3,6 +3,7 @@ import {
   buildBtVolumeAnomalyChart,
   buildGapSpans,
   buildGapSpansForAllNull,
+  clipGapSpansToLabels,
   detectSuddenEdges,
 } from "@/lib/btVolumeAnomalies.js";
 
@@ -190,5 +191,18 @@ describe("btVolumeAnomalies", () => {
       { x1: "a", x2: "c" },
       { x1: "c", x2: "e" },
     ]);
+  });
+
+  it("drops gap bands that would extend the sliced From/To axis", () => {
+    expect(
+      clipGapSpansToLabels(
+        [
+          { x1: "6:00 AM", x2: "7:00 AM" },
+          { x1: "7:15 AM", x2: "7:45 AM" },
+          { x1: "8:15 AM", x2: "9:00 AM" },
+        ],
+        ["7:15 AM", "7:30 AM", "7:45 AM", "8:00 AM", "8:15 AM"],
+      ),
+    ).toEqual([{ x1: "7:15 AM", x2: "7:45 AM" }]);
   });
 });

@@ -162,6 +162,14 @@ export function buildGapSpansForAllNull(data, valueKeys, labelKey = "label") {
   return spans;
 }
 
+/** Keep only gap bands whose endpoints exist on the visible (sliced) axis. */
+export function clipGapSpansToLabels(spans, labels) {
+  if (!Array.isArray(spans) || !spans.length) return [];
+  const present = new Set(Array.isArray(labels) ? labels : []);
+  if (!present.size) return [];
+  return spans.filter((span) => present.has(span?.x1) && present.has(span?.x2));
+}
+
 /**
  * Build Recharts dataset + sudden-change overlays for one BT movement series.
  * @param {string[]} intervals

@@ -63,17 +63,17 @@ export function ThemeModeToggle({ d, onToggle, compact = false }) {
         title={label}
         aria-label={label}
         onClick={onToggle}
-        className={`relative flex h-7 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-200 ${
+        className={`relative flex h-6 w-11 shrink-0 items-center self-center leading-none rounded-full border p-0.5 transition-colors duration-200 ${
           d
-            ? "border-[#1e3052] bg-[#0a1525]"
-            : "border-[#c5d0de] bg-[#e4ebf4]"
+            ? "justify-end border-[#1e3052] bg-[#0a1525]"
+            : "justify-start border-[#c5d0de] bg-[#e4ebf4]"
         }`}
       >
         <span
-          className={`pointer-events-none absolute top-0.5 flex h-5 w-5 items-center justify-center rounded-full shadow-sm transition-[left,right,background-color,color] duration-200 ${
+          className={`pointer-events-none flex h-5 w-5 items-center justify-center rounded-full shadow-sm [&_svg]:block transition-[background-color,color] duration-200 ${
             d
-              ? "left-auto right-0.5 bg-slate-700 text-amber-300"
-              : "left-0.5 right-auto bg-white text-amber-500"
+              ? "bg-slate-700 text-amber-300"
+              : "bg-white text-amber-500"
           }`}
         >
           {d ? <MoonIcon /> : <SunIcon />}

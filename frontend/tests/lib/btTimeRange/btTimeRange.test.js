@@ -5,6 +5,7 @@ import {
   btRangeAfterToChange,
   btToTimeOptions,
   clampBtTimeRange,
+  mapSlicedBrushRange,
 } from "@/lib/btTimeRange.js";
 
 const options = (count) =>
@@ -81,5 +82,20 @@ describe("btRangeAfterToChange", () => {
   it("stays at zero when there are no intervals", () => {
     expect(btRangeAfterFromChange(3, null, 0)).toEqual({ start: 0, end: 0 });
     expect(btRangeAfterToChange(3, null, 0)).toEqual({ start: 0, end: 0 });
+  });
+});
+
+describe("mapSlicedBrushRange", () => {
+  it("maps a 07:15–08:15 window drag back onto the full series", () => {
+    // 15-min bins from 07:00 → 07:15 is index 1 on a morning file.
+    expect(mapSlicedBrushRange(1, 0, 4)).toEqual({ start: 1, end: 5 });
+  });
+
+  it("keeps a midnight-start From/To window aligned at the sliced edges", () => {
+    expect(mapSlicedBrushRange(29, 0, 4)).toEqual({ start: 29, end: 33 });
+  });
+
+  it("zooms further when the user drags travellers inward", () => {
+    expect(mapSlicedBrushRange(29, 1, 3)).toEqual({ start: 30, end: 32 });
   });
 });

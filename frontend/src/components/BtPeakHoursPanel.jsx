@@ -148,9 +148,9 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
 
   return (
     <div className={`border-t p-3 sm:p-4 space-y-3 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="flex flex-col xl:flex-row gap-2">
         <div
-          className={`${card} rounded-xl border px-3 py-2.5 sm:col-span-2 ${
+          className={`${card} rounded-xl border px-3 py-2.5 min-w-0 flex-1 ${
             d ? "border-[#1e3052]" : "border-slate-200"
           }`}
         >
@@ -187,12 +187,13 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
             ) : null}
           </div>
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 xl:w-[min(100%,28rem)] xl:shrink-0">
         {riseDropCards.map((s) => {
           const Icon = s.icon;
           return (
             <div
               key={s.label}
-              className={`${card} rounded-xl border px-3 py-2.5 flex items-center gap-2.5 ${
+              className={`${card} rounded-xl border px-3 py-2.5 flex items-center gap-2.5 min-w-0 ${
                 d ? "border-[#1e3052]" : "border-slate-200"
               }`}
             >
@@ -209,11 +210,12 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
             </div>
           );
         })}
+        </div>
       </div>
 
-      <div className="flex flex-col lg:flex-row lg:items-stretch gap-3">
+      <div className="flex flex-col xl:flex-row xl:items-stretch gap-3">
         <div
-          className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full lg:w-auto lg:min-w-[340px] lg:max-w-[min(100%,420px)] shrink-0 min-w-0 overflow-hidden ${
+          className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0 ${
             d ? "border-[#1e3052]" : "border-slate-200"
           }`}
         >
@@ -226,18 +228,12 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
             </span>
           </div>
           <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-            <table className="w-full min-w-0 table-fixed border-collapse text-[10px]">
-              <colgroup>
-                <col style={{ width: "22%" }} />
-                {model.cols.map((c) => (
-                  <col key={c} style={{ width: `${78 / model.cols.length}%` }} />
-                ))}
-              </colgroup>
+            <table className="w-max min-w-full border-collapse text-[10px]">
               <thead>
                 <tr className={d ? "text-slate-400" : "text-slate-500"}>
-                  <th className="text-left font-semibold py-1 pr-1" />
+                  <th className="text-left font-semibold py-1 pr-1 min-w-[4.75rem]" />
                   {model.cols.map((c) => (
-                    <th key={c} className="text-right font-semibold py-1 px-0.5 truncate">
+                    <th key={c} className="text-right font-semibold py-1 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap">
                       {model.colLabels[c] || c}
                     </th>
                   ))}
@@ -299,13 +295,13 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                         : []),
                     ].map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
-                        <td className={`text-left py-1 pr-2 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>
+                        <td className={`text-left py-1 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
                           {rowLabel}
                         </td>
                         {model.cols.map((c) => (
                           <td
                             key={c}
-                            className={`text-right py-1 px-0.5 truncate font-medium tabular-nums ${
+                            className={`text-right py-1 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap font-medium tabular-nums ${
                               d ? "text-slate-200" : "text-slate-700"
                             }`}
                           >
@@ -325,12 +321,13 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
           </div>
         </div>
 
-        <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col flex-1 min-w-0 min-h-[300px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
+        <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full flex-1 min-w-0 min-h-[280px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
           <div
-            className="flex-1 w-full min-h-[280px] select-none"
+            className="relative w-full flex-1 min-h-[280px] select-none"
             style={{ userSelect: "none", WebkitUserSelect: "none" }}
             onMouseDown={(e) => e.preventDefault()}
           >
+            <div className="absolute inset-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={chartIntervals}
@@ -394,6 +391,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
+            </div>
           </div>
         </div>
       </div>

@@ -4,7 +4,7 @@
  * at midnight (left edge) and when the peak sits near the Y max (top edge).
  */
 
-export const PEAK_CLASS_CHART_MARGIN = { top: 28, right: 16, bottom: 4, left: 8 };
+export const PEAK_CLASS_CHART_MARGIN = { top: 28, right: 16, bottom: 8, left: 8 };
 
 export function estimatePeakLabelWidth(text, fontSize = 10) {
   return Math.ceil(String(text || "").length * fontSize * 0.62);

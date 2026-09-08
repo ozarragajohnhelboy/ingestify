@@ -26,11 +26,9 @@ function pushUniqueIssue(byLoc, loc, issue) {
   list.push(issue);
 }
 
-function missingDescription(type, fileName) {
-  if (/\bpeds?\b/i.test(type) || /pedestrian/i.test(type)) {
-    return `Expected \`${fileName}\` — every location in this upload includes a pedestrian count file except this one.`;
-  }
-  return `Expected \`${fileName}\` — this classification appears at other locations in this upload but is missing here.`;
+function missingClassFileDescription(fileName, loc) {
+  const locLabel = loc ? `Location ${loc}` : "this location";
+  return `\`${fileName}\` is missing from ${locLabel}. Since this file type is included in your other locations, please upload it here to complete the set.`;
 }
 
 /**
@@ -65,10 +63,10 @@ export function buildBtPreUploadLocationReport(input = {}) {
       kind: "missing",
       severity: "blocking",
       tag: "NOT FOUND",
-      title: "Missing file",
+      title: "Missing Class File",
       loc: gap.loc,
       fileName: gap.exampleFileName,
-      description: missingDescription(gap.type, gap.exampleFileName),
+      description: missingClassFileDescription(gap.exampleFileName, gap.loc),
     });
   }
 

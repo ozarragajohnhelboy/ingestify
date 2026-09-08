@@ -8,7 +8,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
-import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
+import { buildBtVolumeAnomalyChart, clipGapSpansToLabels } from "../lib/btVolumeAnomalies.js";
 import {
   BT_VIS_ANOMALY,
   BT_LINE_CHART_LAYOUT,
@@ -176,6 +176,7 @@ export function BtVolumeMultiLineChart({
   const dataLen = chartData.length;
   const brushStart = rangeStart ?? 0;
   const brushEnd = rangeEnd ?? Math.max(dataLen - 1, 0);
+  const visibleCount = Math.max(brushEnd - brushStart + 1, 1);
 
   const handleBrushChange = (brushData) => {
     if (!onRangeChange || !brushData) return;
@@ -222,7 +223,7 @@ export function BtVolumeMultiLineChart({
         <ResponsiveContainer width="100%" height={BT_LINE_CHART_LAYOUT.height}>
           <ComposedChart data={chartData} margin={BT_LINE_CHART_LAYOUT.margin}>
             <CartesianGrid strokeDasharray="3 3" stroke={colors.gridColor} />
-            <BtLineChartXAxis axisColor={colors.axisColor} />
+            <BtLineChartXAxis axisColor={colors.axisColor} pointCount={visibleCount} />
             <BtLineChartYAxis axisColor={colors.axisColor} />
             <Tooltip
               isAnimationActive={false}
@@ -292,10 +293,7 @@ export function BtVolumeLineChart({
   const dataLen = volumeChart.data.length;
   const brushStart = rangeStart ?? 0;
   const brushEnd = rangeEnd ?? Math.max(dataLen - 1, 0);
-  const chartRenderData = useMemo(
-    () => volumeChart.data.slice(brushStart, brushEnd + 1),
-    [volumeChart.data, brushStart, brushEnd],
-  );
+  const visibleCount = Math.max(brushEnd - brushStart + 1, 1);
   const visibleAnomalies = useMemo(
     () =>
       volumeChart.anomalies.filter(
@@ -314,6 +312,15 @@ export function BtVolumeLineChart({
         .slice(brushStart, brushEnd + 1)
         .filter((row) => row.count == null).length,
     [volumeChart.data, brushStart, brushEnd],
+  );
+
+  const visibleGapSpans = useMemo(
+    () =>
+      clipGapSpansToLabels(
+        volumeChart.gapSpans,
+        volumeChart.data.slice(brushStart, brushEnd + 1).map((row) => row.label),
+      ),
+    [volumeChart.gapSpans, volumeChart.data, brushStart, brushEnd],
   );
 
   const handleBrushChange = (brushData) => {
@@ -370,7 +377,7 @@ export function BtVolumeLineChart({
       </div>
 
       <ResponsiveContainer width="100%" height={BT_LINE_CHART_LAYOUT.height}>
-        <ComposedChart data={chartRenderData} margin={BT_LINE_CHART_LAYOUT.margin}>
+        <ComposedChart data={volumeChart.data} margin={BT_LINE_CHART_LAYOUT.margin}>
           <defs>
             <linearGradient id="btVolumeAreaGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="5%" stopColor={colors.accentColor} stopOpacity={0.3} />
@@ -378,18 +385,18 @@ export function BtVolumeLineChart({
             </linearGradient>
           </defs>
           <CartesianGrid strokeDasharray="3 3" stroke={colors.gridColor} />
-          {volumeChart.gapSpans.map((span, i) => (
+          {visibleGapSpans.map((span, i) => (
             <ReferenceArea
               key={`gap-${i}`}
               x1={span.x1}
               x2={span.x2}
-              ifOverflow="extendDomain"
+              ifOverflow="hidden"
               fill={missingBandFill(d)}
               stroke={missingBandStroke(d)}
               strokeDasharray="4 3"
             />
           ))}
-          <BtLineChartXAxis axisColor={colors.axisColor} />
+          <BtLineChartXAxis axisColor={colors.axisColor} pointCount={visibleCount} />
           <BtLineChartYAxis axisColor={colors.axisColor} />
           <Tooltip
             isAnimationActive={false}
