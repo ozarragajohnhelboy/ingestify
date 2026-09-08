@@ -2202,14 +2202,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   const peakClassTooltip = ({ active, payload, label }) => {
     if (!active || !payload?.length) return null;
-    const items = payload
+    const source = activePeakClassKey
+      ? payload.filter((entry) => entry.dataKey === activePeakClassKey)
+      : payload;
+    const items = source
       .map((entry) => ({
         key: entry.dataKey,
         label: peakClassIntervalModel.series.find((series) => series.key === entry.dataKey)?.label || entry.dataKey,
         value: Number(entry.value) || 0,
         color: entry.color,
       }))
-      .filter((entry) => entry.value > 0)
+      .filter((entry) => (activePeakClassKey ? true : entry.value > 0))
       .sort((a, b) => b.value - a.value)
       .slice(0, 8);
     if (!items.length) return null;
@@ -5286,7 +5289,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             {peakClassIntervalModel.series.filter((series) => series.totalCount > 0).map((series) => {
                               const hasFocus = Boolean(activePeakClassKey);
                               const focused = activePeakClassKey === series.key;
-                              const focusedLabelFill = d ? "#e2e8f0" : "#334155";
                               return (
                                 <Line
                                   key={series.key}
@@ -5308,23 +5310,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                         <circle cx={cx} cy={cy} r={9} fill={series.color} fillOpacity={0.16} />
                                         <circle cx={cx} cy={cy} r={5} fill={series.color} stroke={d ? "#f8fafc" : "#0f172a"} strokeWidth={1.8} />
                                       </g>
-                                    );
-                                  } : false}
-                                  label={focused ? ({ x, y, value, payload }) => {
-                                    const numeric = Number(value);
-                                    if (!Number.isFinite(numeric) || numeric <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-                                    if (isPeakClassSlot(payload?.slot, focusedPeakClass?.peakSlot)) return null;
-                                    return (
-                                      <text
-                                        x={(x || 0) + 4}
-                                        y={(y || 0) - 6}
-                                        textAnchor="middle"
-                                        fontSize={9}
-                                        fontWeight={700}
-                                        fill={focusedLabelFill}
-                                      >
-                                        {numeric.toLocaleString()}
-                                      </text>
                                     );
                                   } : false}
                                   activeDot={focused ? { r: 5, strokeWidth: 2 } : false}

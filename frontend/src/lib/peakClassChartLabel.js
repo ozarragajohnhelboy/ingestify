@@ -1,7 +1,7 @@
 /**
  * Placement for the Class Type by Time Interval peak callout.
- * Recharts clips to the plot, so a centered / insideTopRight label is cut off
- * at midnight (left edge) and when the peak sits near the Y max (top edge).
+ * Recharts clips to the plot, so keep the two-line label inside the plot
+ * and to the right of the peak marker (left-align at midnight).
  */
 
 export const PEAK_CLASS_CHART_MARGIN = { top: 28, right: 16, bottom: 8, left: 8 };
@@ -16,22 +16,23 @@ export function isPeakClassSlot(payloadSlot, peakSlot) {
 }
 
 /**
- * Keep the two-line peak callout (value + "Class peak") inside the plot.
+ * Keep the two-line peak callout (value + "Class peak") inside the plot,
+ * offset to the right of the marker so a high peak is not covered.
  * `viewBox` is the vertical ReferenceLine rect (x = line, y/height = plot).
  */
 export function placePeakClassChartLabel(viewBox, {
   labelWidth = 72,
   pad = 6,
   fontSize = 10,
+  offsetX = 12,
 } = {}) {
   const lineX = Number(viewBox?.x) || 0;
   const top = Number(viewBox?.y) || 0;
   const leftGutter = pad + labelWidth * 0.55;
 
-  let textAnchor = "middle";
-  let x = lineX;
+  let textAnchor = "start";
+  let x = lineX + offsetX;
   if (lineX < leftGutter) {
-    textAnchor = "start";
     x = lineX + pad;
   }
 
