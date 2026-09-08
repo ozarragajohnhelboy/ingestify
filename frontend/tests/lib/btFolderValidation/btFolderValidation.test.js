@@ -877,6 +877,31 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
   });
+
+  it("still flags missing classes when the same locations also have misspelled files", () => {
+    const items = [
+      ...locFiles("001", ["Biks", "cas", "HT", "Peds_Pids"], "26-450017"),
+      ...locFiles("002", ["Crs", "Pids_Peds"], "26-450017"),
+      ...locFiles("003", ["Bies", "Cars", "HT"], "26-450017"),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ loc: "002", type: "Bikes", exampleFileName: "26-450017 Bikes-002.csv" }),
+      expect.objectContaining({ loc: "002", type: "HT", exampleFileName: "26-450017 HT-002.csv" }),
+      expect.objectContaining({ loc: "003", type: "Peds_Peds", exampleFileName: "26-450017 Peds_Peds-003.csv" }),
+    ]));
+    expect(gaps.some((g) => g.loc === "002" && /car/i.test(g.type))).toBe(false);
+    expect(gaps.some((g) => g.loc === "001" && /bike/i.test(g.type))).toBe(false);
+    expect(gaps.some((g) => g.loc === "003" && /bike/i.test(g.type))).toBe(false);
+  });
+
+  it("does not emit a missing-file gap for a class that is only misspelled at that location", () => {
+    const items = [
+      ...locFiles("001", ["Biks", "Cars"]),
+      ...locFiles("002", ["Bikes", "Cars"]),
+    ];
+    expect(findMissingClassificationsAcrossLocations(items)).toEqual([]);
+  });
 });
 
 describe("findMisspelledClassificationsInAllFlowFiles", () => {
