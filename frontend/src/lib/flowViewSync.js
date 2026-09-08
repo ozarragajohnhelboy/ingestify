@@ -5,10 +5,57 @@ export const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
 
 /** Overview camera fill fraction (lower = more zoomed out). */
 export const OVERVIEW_FILL = 0.72;
+/** Comfort floor when every schematic already fits the viewport. */
 export const ZOOM_MIN = 0.28;
+/** Hard floor so k never hits 0 on very wide layouts. */
+export const ZOOM_ABS_MIN = 0.02;
 export const ZOOM_MAX = 6;
+/** Wheel / − button may go slightly past the fit scale. */
+const FIT_ZOOM_SLACK = 0.9;
 
 export const DEFAULT_GRID_VIEW = { x: 0, y: 0, k: OVERVIEW_FILL, r: 0, animate: false };
+
+function positionsExtent(positionsById) {
+  const pts = Object.values(positionsById || {}).filter(
+    (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y),
+  );
+  if (!pts.length) return null;
+  const half = NODE_FRAME_PX / 2;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x - half);
+    maxX = Math.max(maxX, p.x + half);
+    minY = Math.min(minY, p.y - half);
+    maxY = Math.max(maxY, p.y + half);
+  }
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+  };
+}
+
+/** Unclamped scale that frames every schematic with `fill` margin. */
+export function fitScaleForPositions(positionsById, canvasW, canvasH, fill = OVERVIEW_FILL) {
+  const ext = positionsExtent(positionsById);
+  if (!ext || canvasW < 1 || canvasH < 1) return fill;
+  const spanX = Math.max(ext.maxX - ext.minX, NODE_FRAME_PX);
+  const spanY = Math.max(ext.maxY - ext.minY, NODE_FRAME_PX);
+  const kFit = Math.min((canvasW * fill) / spanX, (canvasH * fill) / spanY);
+  return Number.isFinite(kFit) ? kFit : fill;
+}
+
+/** Lowest k the camera may use so all current pins can still fit on screen. */
+export function gridZoomFloor(positionsById, canvasW, canvasH) {
+  const kFit = fitScaleForPositions(positionsById, canvasW, canvasH);
+  return Math.max(ZOOM_ABS_MIN, Math.min(ZOOM_MIN, kFit * FIT_ZOOM_SLACK));
+}
 
 /** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
 export function viewAngleRad(v) {
@@ -80,34 +127,17 @@ export function fitOverviewToPositions(positionsById, canvasW, canvasH, {
   animate = false,
   fill = OVERVIEW_FILL,
 } = {}) {
-  const pts = Object.values(positionsById || {}).filter(
-    (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y),
-  );
-  if (!pts.length || canvasW < 1 || canvasH < 1) {
+  const ext = positionsExtent(positionsById);
+  if (!ext || canvasW < 1 || canvasH < 1) {
     return {
       ...DEFAULT_GRID_VIEW,
       k: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, fill)),
       animate,
     };
   }
-  const half = NODE_FRAME_PX / 2;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    minX = Math.min(minX, p.x - half);
-    maxX = Math.max(maxX, p.x + half);
-    minY = Math.min(minY, p.y - half);
-    maxY = Math.max(maxY, p.y + half);
-  }
-  const spanX = Math.max(maxX - minX, NODE_FRAME_PX);
-  const spanY = Math.max(maxY - minY, NODE_FRAME_PX);
-  const kFit = Math.min((canvasW * fill) / spanX, (canvasH * fill) / spanY);
-  const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(kFit) ? kFit : fill));
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  return alignViewToScreen(cx, cy, canvasW / 2, canvasH / 2, {
+  const kFit = fitScaleForPositions(positionsById, canvasW, canvasH, fill);
+  const k = Math.min(ZOOM_MAX, Math.max(gridZoomFloor(positionsById, canvasW, canvasH), kFit));
+  return alignViewToScreen(ext.cx, ext.cy, canvasW / 2, canvasH / 2, {
     x: 0,
     y: 0,
     k,
