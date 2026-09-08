@@ -12,6 +12,7 @@ import {
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { buildBtPeakHoursModel } from "../lib/peakStatsTable.js";
 import { DAILY_PEAK_NO_DATA_NOTE } from "../lib/dailyPeakBlocks.js";
+import { displayUploadFileName } from "../lib/uploadHistory.js";
 import { ChartTip, instantTooltipProps } from "./mcAnalytics/McChartPrimitives.jsx";
 import PeakModeToggle from "./analytics/PeakModeToggle.jsx";
 
@@ -220,28 +221,41 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
           }`}
         >
           <div className="flex items-baseline justify-between gap-2 mb-2 shrink-0">
-            <p className={`text-[11px] font-bold leading-tight truncate ${d ? "text-slate-200" : "text-slate-700"}`}>
-              {model.fileName}
+            <p
+              className={`text-[11px] font-bold leading-tight truncate ${d ? "text-slate-200" : "text-slate-700"}`}
+              title={displayUploadFileName(model.fileName)}
+            >
+              {displayUploadFileName(model.fileName)}
             </p>
             <span className={`text-[10px] font-medium shrink-0 tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
               {(model.displayTotal ?? model.dailyTotal).toLocaleString()} veh
             </span>
           </div>
-          <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-            <table className="w-max min-w-full border-collapse text-[10px]">
+          <div className="min-w-0">
+            <table className="w-full table-fixed border-collapse text-[10px]">
+              <colgroup>
+                <col className="w-[7.25rem]" />
+                {model.cols.map((c) => (
+                  <col key={c} />
+                ))}
+              </colgroup>
               <thead>
                 <tr className={d ? "text-slate-400" : "text-slate-500"}>
-                  <th className="text-left font-semibold py-1 pr-1 min-w-[4.75rem]" />
+                  <th className="text-left font-semibold py-1 pr-2" />
                   {model.cols.map((c) => (
-                    <th key={c} className="text-right font-semibold py-1 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap">
-                      {model.colLabels[c] || c}
+                    <th key={c} className="text-right font-semibold py-1 px-0.5">
+                      {c === "TOTAL" ? "Total" : c === "OTHER" ? "Other" : c}
                     </th>
                   ))}
                 </tr>
               </thead>
-              {tableBlocks.map((blk) => {
-                const accent = winColor[blk.key];
-                const blkActive = range && range.key === blk.key;
+              {tableBlocks.map((blk, index) => {
+                const sectionPad = index === 0 ? "pt-1.5" : "pt-3";
+                const blkActive = range?.key === blk.key;
+                const rows = [
+                  ["Volume", (cd) => fmtV(cd?.volume)],
+                  ...(String(blk.key).endsWith("Peak") ? [["PHF", (cd) => fmtP(cd?.phf)]] : []),
+                ];
                 return (
                   <tbody
                     key={blk.key}
@@ -265,20 +279,17 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                     }`}
                   >
                     <tr>
-                      <td colSpan={model.cols.length + 1} className="pt-2 pb-1">
+                      <td className={`${sectionPad} pb-1 pr-2 align-middle`}>
                         <span className="inline-flex items-center gap-1.5 min-w-0">
                           <span
                             className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: accent }}
+                            style={{ backgroundColor: winColor[blk.key] }}
                           />
-                          <span className={`font-bold uppercase tracking-wide truncate ${d ? "text-slate-300" : "text-slate-600"}`}>
+                          <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
                             {blk.label}
                           </span>
-                          <span className={`shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
-                            · {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
-                          </span>
                           {pinnedRange?.key === blk.key ? (
-                            <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${
+                            <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
                               d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
                             }`}
                             >
@@ -287,23 +298,22 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                           ) : null}
                         </span>
                       </td>
+                      <td
+                        colSpan={Math.max(model.cols.length, 1)}
+                        className={`${sectionPad} pb-1 pl-0.5 text-left leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}
+                      >
+                        {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
+                      </td>
                     </tr>
-                    {[
-                      ["Volume", (cd) => fmtV(cd?.volume)],
-                      ...(blk.key.endsWith("Peak")
-                        ? [["PHF", (cd) => fmtP(cd?.phf)]]
-                        : []),
-                    ].map(([rowLabel, get]) => (
+                    {rows.map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
-                        <td className={`text-left py-1 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
+                        <td className={`text-left py-1 pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>
                           {rowLabel}
                         </td>
                         {model.cols.map((c) => (
                           <td
                             key={c}
-                            className={`text-right py-1 px-1 min-w-[2.75rem] overflow-hidden text-ellipsis whitespace-nowrap font-medium tabular-nums ${
-                              d ? "text-slate-200" : "text-slate-700"
-                            }`}
+                            className={`text-right py-1 px-0.5 font-medium tabular-nums ${d ? "text-slate-200" : "text-slate-700"}`}
                           >
                             {blk.covered ? (
                               get(blk.cols[c])
