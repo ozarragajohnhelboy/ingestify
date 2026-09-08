@@ -21,7 +21,7 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
-import { buildBtDataQualityModel } from "./btDbValidationModel.js";
+import { buildBtDataQualityModel, displayBtValidationFileLabel, sourceFolderFromUploadPath } from "./btDbValidationModel.js";
 
 export { normalizeClassificationTypeKey };
 
@@ -222,8 +222,50 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
   return plan.uploadItems.filter((row) => isBtManualCountCsvInScope(row.generatedPath, csvScope));
 }
 
-const MAX_VALIDATE_FILES = 24;
+const MAX_VALIDATE_FILES = 30;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
+
+/**
+ * Spread nested folders through the validation queue so Day 3 is not left
+ * until after hundreds of Day 1/Day 2 files (a failed later batch used to
+ * skip a whole subfolder).
+ * @param {{ generatedPath?: string; relativePath?: string }[]} rows
+ */
+export function interleaveRowsBySourceFolder(rows) {
+  const list = rows || [];
+  const groups = new Map();
+  for (const row of list) {
+    const folder = sourceFolderFromUploadPath(row.generatedPath || row.relativePath) || "";
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push(row);
+  }
+  if (groups.size <= 1) return list;
+  const queues = [...groups.values()];
+  const out = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const queue of queues) {
+      if (!queue.length) continue;
+      out.push(queue.shift());
+      added = true;
+    }
+  }
+  return out;
+}
+
+function incompleteValidationResult(objectName, message) {
+  const detail = String(message || "Could not pre-check this file.").trim();
+  return {
+    object_name: objectName,
+    ok: true,
+    errors: [],
+    issues: {
+      validation_incomplete: [{ detail }],
+    },
+    issue_counts: { validation_incomplete: 1 },
+  };
+}
 const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
 
 /** Every .csv in the selection (including files outside Flowed/csv plot scope). */
@@ -750,15 +792,24 @@ export async function buildCsvValidationPayload(fileItems) {
  * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
 export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
-  const rows = plottableCsvUploadRows(fileItems, options);
+  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, options));
   const allResults = [];
 
   for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
     const batch = rows.slice(offset, offset + MAX_VALIDATE_FILES);
-    const items = await buildCsvValidationPayloadFromRows(batch);
-    if (!items.length) continue;
-    const data = await validateUploadCsvs(items, requestId);
-    allResults.push(...(data?.results || []));
+    try {
+      const items = await buildCsvValidationPayloadFromRows(batch);
+      if (!items.length) continue;
+      const data = await validateUploadCsvs(items, requestId);
+      allResults.push(...(data?.results || []));
+    } catch (err) {
+      const message =
+        err?.message ||
+        "Validation request failed for this batch; other folders were still checked.";
+      for (const row of batch) {
+        allResults.push(incompleteValidationResult(row.generatedPath, message));
+      }
+    }
   }
 
   return { results: allResults };
@@ -773,7 +824,7 @@ export function preUploadDataQualityResultFromCsvValidation(data) {
     .filter((r) => r.ok)
     .map((r) => ({
       object_name: r.object_name,
-      file_name: String(r.object_name || "").split("/").pop() || r.object_name,
+      file_name: displayBtValidationFileLabel(r.object_name, r.file_name),
       ok: Object.values(r.issue_counts || {}).reduce((sum, count) => sum + (count || 0), 0) === 0,
       issues: r.issues || {},
       issue_counts: r.issue_counts || {},
@@ -802,6 +853,45 @@ export function preUploadHasDataQualityIssues(data) {
  * Informational only — upload is not blocked (same as duplicate/missing-class warnings).
  * @param {{ results?: object[] } | null | undefined} data
  */
+function issueSampleLine(row) {
+  const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
+  return `${row.fileName}: ${detail}`;
+}
+
+function pickFolderDiverseSamples(rows, maxTotal = 8) {
+  const byFolder = new Map();
+  for (const row of rows || []) {
+    const folder = sourceFolderFromUploadPath(row.fileName) || row.fileName || "";
+    if (!byFolder.has(folder)) byFolder.set(folder, []);
+    byFolder.get(folder).push(row);
+  }
+  const folders = [...byFolder.keys()];
+  const unique = [];
+  const seen = new Set();
+  let index = 0;
+  while (unique.length < maxTotal) {
+    let added = false;
+    for (const folder of folders) {
+      const row = byFolder.get(folder)[index];
+      if (!row) continue;
+      const line = issueSampleLine(row);
+      if (seen.has(line)) continue;
+      seen.add(line);
+      unique.push(line);
+      added = true;
+      if (unique.length >= maxTotal) break;
+    }
+    if (!added) break;
+    index += 1;
+  }
+  return unique;
+}
+
+/**
+ * Pre-upload alert using the same categories as post-upload Data Quality analytics.
+ * Informational only — upload is not blocked (same as duplicate/missing-class warnings).
+ * @param {{ results?: object[] } | null | undefined} data
+ */
 export function formatBtPreUploadDataQualityAlert(data) {
   const results = data?.results || [];
   if (!results.some((r) => r.issues || r.issue_counts)) {
@@ -814,22 +904,33 @@ export function formatBtPreUploadDataQualityAlert(data) {
   const breakdown = model.issueBreakdown.filter((item) => item.count > 0);
   const filesWithIssues = model.filesWithIssues || 0;
   const categoryLines = breakdown.map((item) => `${item.label}: ${item.count.toLocaleString()}`);
+  const folderIssueCounts = new Map();
+  for (const item of breakdown) {
+    for (const row of model.detailRowsByKey[item.key] || []) {
+      const folder = sourceFolderFromUploadPath(row.fileName);
+      if (!folder) continue;
+      folderIssueCounts.set(folder, (folderIssueCounts.get(folder) || 0) + 1);
+    }
+  }
+  const folderLines = [...folderIssueCounts.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([folder, count]) => `${folder}: ${count.toLocaleString()} issue${count === 1 ? "" : "s"}`);
   const sampleRows = breakdown
-    .flatMap((item) => (model.detailRowsByKey[item.key] || []).slice(0, 2))
-    .slice(0, 8)
-    .map((row) => {
-      const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
-      return `${row.fileName}: ${detail}`;
-    });
+    .flatMap((item) => pickFolderDiverseSamples(model.detailRowsByKey[item.key] || [], 6))
+    .slice(0, 12);
 
   const moreCategories = breakdown.length > 6 ? `\n(+${breakdown.length - 6} more categories)` : "";
-  const moreSamples = sampleRows.length >= 8 ? `\n(+more issues)` : "";
+  const moreSamples = sampleRows.length >= 12 ? `\n(+more issues)` : "";
+  const folderNote =
+    folderLines.length > 1 ? `\n\nFolders with issues:\n${folderLines.join("\n")}` : "";
+  const folderSummary =
+    folderLines.length > 1 ? ` in ${folderLines.length} folders` : "";
 
   return {
     severity: "warning",
-    summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}. You can still upload — the same checks appear in Data Quality after upload.`,
-    findings: categoryLines.slice(0, 6),
-    technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
+    summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}${folderSummary}. You can still upload — the same checks appear in Data Quality after upload.`,
+    findings: [...categoryLines.slice(0, 6), ...(folderLines.length > 1 ? folderLines.slice(0, 6) : [])],
+    technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${folderNote}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
   };
 }
 
@@ -843,7 +944,7 @@ export function formatCsvWarningsAlert(data) {
   const flagged = (data?.results || []).filter((r) => (r.warnings || []).length);
   if (!flagged.length) return null;
   const lines = flagged.slice(0, 5).map((r) => {
-    const name = r.object_name.split("/").pop();
+    const name = displayBtValidationFileLabel(r.object_name, r.file_name);
     return `${name}: ${(r.warnings || []).join(" ")}`;
   });
   const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
@@ -897,7 +998,7 @@ export function formatCsvValidationAlert(data) {
   const bad = (data?.results || []).filter((r) => !r.ok);
   if (!bad.length) return null;
   const lines = bad.slice(0, 5).map((r) => {
-    const name = r.object_name.split("/").pop();
+    const name = displayBtValidationFileLabel(r.object_name, r.file_name);
     const err = (r.errors || [])[0] || "Invalid CSV";
     return `${name}: ${err}`;
   });

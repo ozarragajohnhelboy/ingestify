@@ -1,4 +1,93 @@
 /** BT DB Check issue categories — same data as backend validate-job-trans. */
+function linePrefix(item) {
+  const line = item?.line;
+  if (line == null || line === "") return "";
+  return `Line ${line} · `;
+}
+
+function normalizeValidationObjectName(name) {
+  return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function fileNameFromObjectName(name) {
+  const norm = normalizeValidationObjectName(name);
+  const parts = norm.split("/").filter(Boolean);
+  return parts[parts.length - 1] || norm || "—";
+}
+
+/**
+ * Label for upload / Data Quality file lines.
+ * Nested picks (day1/day2/…) keep the path under the selected root.
+ * A flat folder of files only shows the filename.
+ */
+export function displayBtValidationFileLabel(objectName, fileName) {
+  const objectParts = normalizeValidationObjectName(objectName).split("/").filter(Boolean);
+  if (objectParts.length > 1) return objectParts.join("/");
+  const named = String(fileName || "").trim();
+  if (named) return named;
+  return objectParts[0] || "—";
+}
+
+/** First nested folder under the selected root, or "" for a flat file list. */
+export function sourceFolderFromUploadPath(path) {
+  const parts = normalizeValidationObjectName(path).split("/").filter(Boolean);
+  return parts.length > 1 ? parts[0] : "";
+}
+
+function excelColumnLetter(index1based) {
+  let n = Number(index1based);
+  if (!Number.isFinite(n) || n < 1) return "";
+  n = Math.floor(n);
+  let out = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+/**
+ * Spreadsheet locator for a validation issue, e.g. "row 40, col A".
+ */
+export function formatBtIssueCellRef(item = {}, { defaultColumn = "" } = {}) {
+  const line = item?.line != null && item.line !== "" && item.line !== "—" ? String(item.line) : "";
+  const colName = String(item?.column || defaultColumn || "").trim();
+  let letter = String(item?.column_letter || "").trim().toUpperCase();
+  if (!letter && /^TIME$/i.test(colName)) letter = "A";
+  const detail = String(item?.detail || "");
+  const namedCol = detail.match(/\bcol\s+\d+\s*\(([A-Za-z]+)\)/i);
+  const letterCol = detail.match(/\bcol\s+([A-Za-z]+)\b/i);
+  const numberedCol = detail.match(/\bcol\s+(\d+)\b/i);
+  if (!letter && namedCol) letter = namedCol[1].toUpperCase();
+  else if (!letter && letterCol && !/^\d+$/.test(letterCol[1])) letter = letterCol[1].toUpperCase();
+  else if (!letter && numberedCol) letter = excelColumnLetter(Number(numberedCol[1]));
+  const parts = [];
+  if (line) parts.push(`row ${line}`);
+  if (letter) parts.push(`col ${letter}`);
+  else if (colName && colName !== "(blank)") parts.push(`column ${colName}`);
+  return parts.join(", ");
+}
+
+function prefixDetailWithCellRef(item, detail, extra = {}) {
+  const text = String(detail || "").trim();
+  const ref = formatBtIssueCellRef({ ...item, detail: text, ...extra }, extra);
+  if (!ref) return text;
+  if (text.toLowerCase().startsWith(ref.toLowerCase())) return text;
+  const hasRow = /\b(row|line)\s+\d+\b/i.test(text);
+  const hasCol = /\bcol\s+(\d+|[A-Z]+)\b/i.test(text);
+  if (hasRow && hasCol) return text;
+  return text ? `${ref}: ${text}` : ref;
+}
+
+function invalidTimeRowDetail(item) {
+  const body = item?.detail
+    || (!item?.time || item.time === "(blank)"
+      ? "Missing required TIME value (row not plotted)"
+      : `Invalid TIME / date format "${item.time}" (row not plotted)`);
+  return prefixDetailWithCellRef({ ...item, column: item?.column || "TIME" }, body, { defaultColumn: "TIME" });
+}
+
 export const BT_ISSUE_SECTIONS = [
   {
     key: "empty_cells",
@@ -25,12 +114,7 @@ export const BT_ISSUE_SECTIONS = [
   {
     key: "invalid_time_rows",
     label: "Invalid TIME / date format (skipped rows)",
-    detail: (item) => {
-      if (item.detail) {
-        return `${linePrefix(item)}${item.detail}`;
-      }
-      return `${linePrefix(item)}TIME = "${item.time}" (not plotted; fix format and re-upload)`;
-    },
+    detail: invalidTimeRowDetail,
   },
   {
     key: "unknown_columns",
@@ -103,12 +187,6 @@ export const BT_CATEGORY_COLORS = {
   not_plotted_to_db: { light: "#dc2626", dark: "#f87171" },
 };
 
-function linePrefix(item) {
-  const line = item?.line;
-  if (line == null || line === "") return "";
-  return `Line ${line} · `;
-}
-
 function issueCellKey(item) {
   const time = String(item?.time || item?.interval || "").trim();
   const column = String(item?.column || "").trim().toUpperCase();
@@ -161,40 +239,67 @@ function issueToTableRow(fileName, sectionKey, item) {
     case "invalid_time_rows":
       time = item.time || "—";
       column = item.column || "TIME";
-      detail = item.detail || "Not plotted";
+      detail = prefixDetailWithCellRef(
+        { ...item, column },
+        item.detail
+          || (!item.time || item.time === "(blank)"
+            ? "Missing required TIME value (row not plotted)"
+            : `Invalid TIME / date format "${item.time}" (row not plotted)`),
+        { defaultColumn: "TIME" },
+      );
       badge = { label: "Invalid TIME", tone: "default" };
       break;
     case "unknown_columns":
       column = item.column || "—";
-      detail = item.detail || "Not plotted";
+      detail = prefixDetailWithCellRef(
+        item,
+        item.detail
+          || (item.column
+            ? `${item.column} (not plotted to database)`
+            : "Unknown column (not plotted to database)"),
+      );
       badge = { label: "Extra column", tone: "default" };
       break;
     case "duplicate_time_rows":
       time = item.time || "—";
       column = item.column || "TIME";
-      detail = item.detail || "Not plotted";
+      detail = prefixDetailWithCellRef(
+        { ...item, column },
+        item.detail || "Duplicate TIME (not plotted to database)",
+        { defaultColumn: "TIME" },
+      );
       badge = { label: "Duplicate", tone: "default" };
       break;
     case "out_of_order_time_rows":
       time = item.time || "—";
       column = item.column || "TIME";
-      detail = item.detail || "Plotted to database";
+      detail = prefixDetailWithCellRef(
+        { ...item, column },
+        item.detail || "Plotted to database",
+        { defaultColumn: "TIME" },
+      );
       badge = { label: "Out of order", tone: "warning" };
       break;
     case "nonstandard_time_format":
       time = item.time || "—";
       column = item.column || "TIME";
-      detail = item.detail || "Non-standard format (plotted to database)";
+      {
+        let body = item.detail || "Non-standard format (plotted to database)";
+        if (item.time && !String(body).includes(String(item.time))) {
+          body = `${item.time} — ${body}`;
+        }
+        detail = prefixDetailWithCellRef({ ...item, column }, body, { defaultColumn: "TIME" });
+      }
       badge = { label: "Format", tone: "warning" };
       break;
     case "duplicate_column_headers":
       column = item.column || "—";
-      detail = item.detail || "Values summed when plotting";
+      detail = prefixDetailWithCellRef(item, item.detail || "Values summed when plotting");
       badge = { label: "Dup column", tone: "default" };
       break;
     case "blank_column_headers":
       column = item.column || "(blank)";
-      detail = item.detail || "Counts not plotted";
+      detail = prefixDetailWithCellRef(item, item.detail || "Counts not plotted");
       badge = { label: "Blank header", tone: "missing" };
       break;
     case "validation_incomplete":
@@ -208,7 +313,10 @@ function issueToTableRow(fileName, sectionKey, item) {
     default:
       time = item.time || item.interval || "—";
       column = item.column || "—";
-      detail = item.value != null && item.value !== "" ? String(item.value) : sectionKey === "empty_cells" ? "Empty" : "—";
+      detail = prefixDetailWithCellRef(
+        item,
+        item.value != null && item.value !== "" ? String(item.value) : sectionKey === "empty_cells" ? "Empty" : "—",
+      );
       if (sectionKey === "negative_count_cells") {
         badge = { label: item.value != null ? String(item.value) : "Negative", tone: "warning" };
       } else if (sectionKey === "decimal_count_cells") {
@@ -231,16 +339,6 @@ export function countBtDisplayedIssues(file) {
     total += (issues[section.key] || []).length;
   }
   return total;
-}
-
-function normalizeValidationObjectName(name) {
-  return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "");
-}
-
-function fileNameFromObjectName(name) {
-  const norm = normalizeValidationObjectName(name);
-  const parts = norm.split("/").filter(Boolean);
-  return parts[parts.length - 1] || norm || "—";
 }
 
 /**
@@ -338,7 +436,13 @@ export function buildBtDataQualityModel(result) {
     for (const file of files) {
       const items = file.issues?.[section.key] || [];
       for (const item of items) {
-        rows.push(issueToTableRow(file.file_name || file.object_name || "—", section.key, item));
+        rows.push(
+          issueToTableRow(
+            displayBtValidationFileLabel(file.object_name, file.file_name),
+            section.key,
+            item,
+          ),
+        );
       }
     }
     detailRowsByKey[section.key] = rows;

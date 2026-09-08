@@ -68,7 +68,7 @@ Location:,25-140415-001
 TIME,NL,NT
 12/4/2025 7:00,0,0
 12/4/2025 7:15,0,0
-12/4/2025 5:45:00PM,0,1
+not-a-date,0,1
 """
     ok, errors, _row_count = validate_manual_count_csv_bytes(
         mixed_times, object_name=OBJECT_NAME
@@ -79,7 +79,7 @@ TIME,NL,NT
     assert errors == []
     assert len(warnings) == 1
     assert "invalid or missing TIME" in warnings[0]
-    assert "12/4/2025 5:45:00PM" in warnings[0]
+    assert "not-a-date" in warnings[0]
     assert "line 6" in warnings[0]
 
 
@@ -95,6 +95,24 @@ def test_invalid_time_format_warnings_flags_blank_required_time() -> None:
     assert "invalid or missing TIME" in warnings[0]
     assert "(blank)" in warnings[0]
     assert "line 3" in warnings[0]
+
+
+def test_invalid_time_format_warnings_silent_for_glued_ampm() -> None:
+    """Excel/Microtally often emit 5:45:00PM without a space — that is a valid TIME."""
+    glued = b"""TIME,NL,NT
+12/4/2025 7:00,0,0
+12/4/2025 5:45:00PM,1,2
+"""
+    assert invalid_time_format_warnings(glued) == []
+
+
+def test_invalid_time_format_warnings_silent_for_zero_padded_blank_time() -> None:
+    """Trailing Excel rows of zeros with a blank TIME are not missing-TIME errors."""
+    padded = b"""TIME,NL,NT
+01/01/2024 08:00,1,2
+,0,0
+"""
+    assert invalid_time_format_warnings(padded) == []
 
 
 def test_invalid_time_format_warnings_silent_for_valid_file() -> None:
