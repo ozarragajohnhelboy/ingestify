@@ -28,6 +28,92 @@ export function getPathInsideSelectedRoot(path) {
   return parts.length > 1 ? parts.slice(1).join("/") : getBaseName(path);
 }
 
+const BT_PATH_SKIP_FOLDERS = new Set([
+  "csv",
+  "flowed",
+  "manual-counts",
+  "manual counts",
+  "export",
+  "exports",
+]);
+
+function normalizeBtUploadPath(path) {
+  return String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function isBtPathSkipFolder(segment) {
+  return BT_PATH_SKIP_FOLDERS.has(String(segment || "").trim().toLowerCase());
+}
+
+/** Day 1, Day 2 CSV, Counted Data 26-510022 Day 3, day1. */
+export function isDayFolderSegment(segment) {
+  const text = String(segment || "").trim();
+  if (!text) return false;
+  return /\bday\s*\d+\b/i.test(text) || /^day\d+\b/i.test(text);
+}
+
+function folderMatchesFileTypeToken(segment, fileName) {
+  const folder = String(segment || "").trim();
+  const name = String(fileName || "").trim();
+  if (!folder || !name) return false;
+  if (MANUAL_COUNT_FOLDERS.some((item) => item.toLowerCase() === folder.toLowerCase())) {
+    return true;
+  }
+  const stem = name.replace(/\.[^.]+$/i, "").replace(/\(\d+\)$/i, "").trim();
+  const typeMatch = stem.match(/^\d{2}-\d{6}\s+(.+)-\d{1,3}(?:-\d+)*$/i);
+  if (!typeMatch) return false;
+  return typeMatch[1].trim().toLowerCase() === folder.toLowerCase();
+}
+
+function isPlacementFolderSegment(segment, fileName) {
+  if (!segment || isBtPathSkipFolder(segment)) return false;
+  if (folderMatchesFileTypeToken(segment, fileName)) return false;
+  return true;
+}
+
+function innerHasFlowedOrManualCounts(innerFolders) {
+  return innerFolders.some((segment) => {
+    const text = String(segment || "").trim().toLowerCase();
+    return text === "flowed" || text === "manual-counts" || text === "manual counts";
+  });
+}
+
+/**
+ * GCS object path for a BT folder pick.
+ * Keep the day/placement folder so Day 1 and Day 2 files with the same basename
+ * stay distinct. Strip the selected root only when a day folder (or Flowed /
+ * Manual-counts layout) already remains underneath.
+ *
+ * @param {string} relativePath
+ */
+export function btGeneratedObjectPath(relativePath) {
+  const parts = normalizeBtUploadPath(relativePath).split("/").filter(Boolean);
+  if (!parts.length) return "";
+  if (parts.length === 1) return parts[0];
+
+  const fileName = parts[parts.length - 1];
+  const root = parts[0];
+  const rest = parts.slice(1);
+  const innerFolders = rest.slice(0, -1);
+
+  if (innerFolders.some((segment) => isDayFolderSegment(segment))) {
+    return rest.join("/");
+  }
+  if (isDayFolderSegment(root)) {
+    return parts.join("/");
+  }
+  if (
+    isPlacementFolderSegment(root, fileName) &&
+    !innerHasFlowedOrManualCounts(innerFolders) &&
+    innerFolders.every(
+      (segment) => isBtPathSkipFolder(segment) || folderMatchesFileTypeToken(segment, fileName),
+    )
+  ) {
+    return parts.join("/");
+  }
+  return rest.join("/");
+}
+
 /**
  * Results UI: show picked root + inner path without repeating the root segment
  * (webkitRelativePath and directory pickers already include the root folder name).
@@ -357,8 +443,8 @@ export function filterBtPlottableCsvUploads(uploadedItems) {
 export function buildBtGeneratedUploadPlan(items) {
   const uploadItems = items.map((item) => {
     const fileName = getBaseName(item.relativePath);
-    const innerPath = getPathInsideSelectedRoot(item.relativePath).replace(/\\/g, "/");
-    return { ...item, generatedPath: innerPath, generatedFolder: null, fileName };
+    const generatedPath = btGeneratedObjectPath(item.relativePath);
+    return { ...item, generatedPath, generatedFolder: null, fileName };
   });
   return { uploadItems, totalClassified: uploadItems.length };
 }
