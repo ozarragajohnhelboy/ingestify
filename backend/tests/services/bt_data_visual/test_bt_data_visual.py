@@ -48,8 +48,9 @@ def test_is_nonstandard_time_format_marks_extended_only() -> None:
     from app.bt.bt_parse import is_nonstandard_time_format
 
     assert is_nonstandard_time_format("04/13/2025 7:30") is False
+    assert is_nonstandard_time_format("03-18-2026 06:00") is False
+    assert is_nonstandard_time_format("4/13/2025 7:30:00 AM") is False
     assert is_nonstandard_time_format("13/4/2025 7:30:00 AM") is True
-    assert is_nonstandard_time_format("4/13/2025 7:30:00 AM") is True
 
 
 def test_order_intervals_clock_aligns_rare_outlier_date() -> None:

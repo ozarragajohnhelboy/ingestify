@@ -47,6 +47,26 @@ function pageCanDoSilentSso() {
   return true;
 }
 
+let recoverAuthInFlight = null;
+
+/**
+ * After a 401, renew the JWT (grace refresh) or silently re-run NTLM.
+ * Shared by CSV / PRN / TRJ because they all use the same /api client.
+ */
+export async function recoverAuthAfter401() {
+  if (!recoverAuthInFlight) {
+    recoverAuthInFlight = (async () => {
+      if (await refreshAuthToken()) return true;
+      if (!pageCanDoSilentSso()) return false;
+      const attempt = await bootstrapAuth();
+      return Boolean(attempt?.user);
+    })().finally(() => {
+      recoverAuthInFlight = null;
+    });
+  }
+  return recoverAuthInFlight;
+}
+
 const EXTERNAL_MODE = { network: "external", ntlm: false, externalAccounts: true };
 
 /**

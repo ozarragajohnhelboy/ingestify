@@ -68,6 +68,28 @@ def _bt_db_check_issue_counts(issues: dict[str, list]) -> dict[str, int]:
     return {key: len(issues.get(key) or []) for key in _BT_DB_CHECK_ISSUE_KEYS}
 
 
+_NOT_PLOTTED_REASON_LABELS = (
+    ("invalid_time_rows", "invalid or missing TIME values"),
+    ("duplicate_time_rows", "duplicate TIME rows"),
+    ("blank_column_headers", "blank column headers"),
+    ("unknown_columns", "unknown / extra columns"),
+    ("duplicate_column_headers", "duplicate column headers"),
+    ("invalid_numeric_cells", "non-numeric count cells"),
+)
+
+
+def _not_plotted_detail_from_source(source_issues: dict[str, list] | None) -> str:
+    """Per-file reason when a CSV was uploaded but never written to tbl_job_trans."""
+    reasons = [
+        label
+        for key, label in _NOT_PLOTTED_REASON_LABELS
+        if source_issues and (source_issues.get(key) or [])
+    ]
+    if reasons:
+        return "Not plotted to database: " + "; ".join(reasons) + "."
+    return "File was uploaded but not saved to the database."
+
+
 def _validate_movement_sql() -> str:
     """Movement for DB Check reads: trans_object first, then payload JSON fallback."""
     # tbl_job_trans.payload is stored as text (JSON string) in production — cast before ->>.
@@ -603,12 +625,18 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
         # Blank TIME is only kept when the source flagged missing required TIME.
         if not time_val and not detail:
             continue
+        if not detail:
+            loc = f"Row {line}, col A" if line is not None else "col A"
+            detail = (
+                f'{loc}: Invalid TIME / date format "{time_val}" (row not plotted)'
+                if time_val
+                else f"{loc}: Missing required TIME value (row not plotted)"
+            )
         issue: dict[str, str] = {
             "time": time_val or "(blank)",
             "column": "TIME",
+            "detail": detail,
         }
-        if detail:
-            issue["detail"] = detail
         if line is not None:
             issue["line"] = int(line)
         out.append(issue)
@@ -750,7 +778,7 @@ def _nonstandard_time_format_from_plot_rows(
             "time": time_label,
             "column": "TIME",
             "detail": (
-                "Non-standard TIME format (seconds and/or day-first date); "
+                "Non-standard TIME format (day-first date); "
                 "plotted to database"
             ),
         }
@@ -1260,16 +1288,15 @@ def validate_job_trans_file(
                     "issue_counts": {},
                 }
             issues = _merge_source_issues({}, source_issues)
-            issues["not_plotted_to_db"] = [
-                {"detail": "File was uploaded but not saved to the database."}
-            ]
+            not_plotted_detail = _not_plotted_detail_from_source(source_issues)
+            issues["not_plotted_to_db"] = [{"detail": not_plotted_detail}]
             issue_counts = _bt_db_check_issue_counts(issues)
             return {
                 "object_name": object_name,
                 "file_name": name,
                 "ok": False,
                 "skipped": False,
-                "skip_reason": "No database plot found for this file yet.",
+                "skip_reason": not_plotted_detail,
                 "issues": issues,
                 "issue_counts": issue_counts,
             }

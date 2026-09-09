@@ -187,7 +187,9 @@ def test_find_unparseable_time_rows_detects_bad_formats() -> None:
     issues = find_unparseable_time_rows(csv_bytes)
     assert len(issues) == 2
     assert issues[0]["time"] == "32/01/2025 08:00"
+    assert "row not plotted" in issues[0]["detail"]
     assert issues[1]["time"] == "not-a-date"
+    assert "row not plotted" in issues[1]["detail"]
 
 
 def test_find_unparseable_time_rows_detects_blank_time_with_counts() -> None:
@@ -204,6 +206,8 @@ def test_find_unparseable_time_rows_detects_blank_time_with_counts() -> None:
     assert issues[0]["line"] == 3
     assert issues[0]["time"] == ""
     assert "Missing required TIME" in str(issues[0].get("detail") or "")
+    assert "row 3" in str(issues[0].get("detail") or "").lower()
+    assert "col a" in str(issues[0].get("detail") or "").lower()
 
 
 def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
@@ -217,6 +221,7 @@ def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
     assert issues[0]["time"] == "bad-time"
     assert issues[0]["line"] == 3
     assert issues[0]["column"] == "TIME"
+    assert "row not plotted" in issues[0]["detail"]
 
 
 def test_invalid_time_rows_from_bytes_includes_blank_required_time() -> None:
@@ -536,10 +541,10 @@ def test_find_blank_column_header_issues_interior_even_without_counts() -> None:
     assert "between named columns" in issues[0]["detail"]
 
 
-def test_find_blank_column_header_issues_ignores_trailing_empty() -> None:
+def test_find_blank_column_header_issues_ignores_trailing_zero_padding() -> None:
     csv_bytes = (
         b"TIME,NL,NT,,,\r\n"
-        b"12/04/2025 07:00,1,2,,\r\n"
+        b"12/04/2025 07:00,1,2,0,0\r\n"
     ).replace(b"\r\n", b"\n")
     assert find_blank_column_header_issues(csv_bytes) == []
 
@@ -745,6 +750,42 @@ def test_parse_accepts_day_first_time_with_seconds() -> None:
     assert is_nonstandard_time_format("12/4/2025 7:00") is False
 
 
+def test_parse_accepts_excel_time_quirks() -> None:
+    from app.bt.bt_parse import is_nonstandard_time_format, parse_raw_datetime
+
+    glued = parse_raw_datetime("12/4/2025 5:45:00PM")
+    assert glued is not None
+    assert glued.hour == 17
+    assert glued.minute == 45
+    assert is_nonstandard_time_format("12/4/2025 5:45:00PM") is False
+
+    spaced = parse_raw_datetime("4/13/2026  7:00")
+    assert spaced is not None
+    assert spaced.month == 4
+    assert spaced.day == 13
+    assert spaced.hour == 7
+
+    dashed = parse_raw_datetime("03-18-2026 06:00")
+    assert dashed is not None
+    assert dashed.month == 3
+    assert dashed.day == 18
+    assert is_nonstandard_time_format("03-18-2026 06:00") is False
+
+    iso = parse_raw_datetime("2026-04-13T07:15:00")
+    assert iso is not None
+    assert iso.hour == 7
+    assert iso.minute == 15
+
+
+def test_find_unparseable_time_rows_ignores_zero_padded_blank_time() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 07:00,1,2\r\n"
+        b",0,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert find_unparseable_time_rows(csv_bytes) == []
+
+
 def test_find_nonstandard_time_format_rows_flags_mixed_formats() -> None:
     from app.bt.bt_parse import find_nonstandard_time_format_rows
 
@@ -759,6 +800,19 @@ def test_find_nonstandard_time_format_rows_flags_mixed_formats() -> None:
     assert len(issues) == 1
     assert issues[0]["time"] == "13/4/2025 7:30:00 AM"
     assert "Non-standard TIME format" in issues[0]["detail"]
+
+
+def test_find_nonstandard_time_format_rows_ignores_us_dash_dates() -> None:
+    """Microtally Day 2 exports often use MM-DD-YYYY — that is a standard TIME."""
+    from app.bt.bt_parse import find_nonstandard_time_format_rows
+
+    csv_bytes = (
+        b"TIME,NL,NT\n"
+        b"03-18-2026 06:00,21,2\n"
+        b"03-18-2026 06:15,23,4\n"
+        b"03/17/2026 06:00,29,0\n"
+    )
+    assert find_nonstandard_time_format_rows(csv_bytes) == []
 
 
 def test_out_of_order_time_rows_from_plot_rows_uses_source_line_order() -> None:
@@ -946,6 +1000,7 @@ def test_validate_job_trans_file_reports_source_issues_for_unplotted_file() -> N
     assert len(result["issues"]["duplicate_time_rows"]) == 2
     assert len(result["issues"]["empty_cells"]) == 1
     assert len(result["issues"]["not_plotted_to_db"]) == 1
+    assert "duplicate TIME rows" in result["issues"]["not_plotted_to_db"][0]["detail"]
     assert result["issue_counts"]["duplicate_time_rows"] == 2
 
 

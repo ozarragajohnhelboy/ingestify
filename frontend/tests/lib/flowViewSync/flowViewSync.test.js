@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  fitOverviewToPositions,
   gridViewForMapBounds,
+  gridZoomFloor,
   mapBoundsForGridView,
   mapCoordsForGridView,
+  NODE_FRAME_PX,
+  pinCenterInWorldBounds,
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
   screenToWorld,
   visibleWorldBounds,
   worldToScreen,
+  ZOOM_MIN,
 } from "../../../src/lib/flowViewSync.js";
 
 describe("flowViewSync", () => {
@@ -93,5 +98,30 @@ describe("flowViewSync", () => {
     const roundTrip = screenToWorld(screen.x, screen.y, view);
     expect(roundTrip.x).toBeCloseTo(world.x, 8);
     expect(roundTrip.y).toBeCloseTo(world.y, 8);
+  });
+
+  it("fits a wide pin set below the comfort zoom floor so every schematic is on screen", () => {
+    const wide = {
+      a: { x: 0, y: 400 },
+      b: { x: 9000, y: 400 },
+    };
+    const view = fitOverviewToPositions(wide, 800, 600);
+    expect(view.k).toBeLessThan(ZOOM_MIN);
+    const world = visibleWorldBounds(view, 800, 600);
+    const half = NODE_FRAME_PX / 2;
+    expect(pinCenterInWorldBounds("a", wide, world)).toBe(true);
+    expect(pinCenterInWorldBounds("b", wide, world)).toBe(true);
+    expect(world.minX).toBeLessThanOrEqual(0 - half);
+    expect(world.maxX).toBeGreaterThanOrEqual(9000 + half);
+  });
+
+  it("lowers the wheel zoom floor when pins cannot fit at 0.28", () => {
+    const wide = {
+      a: { x: 0, y: 400 },
+      b: { x: 9000, y: 400 },
+    };
+    const floor = gridZoomFloor(wide, 800, 600);
+    expect(floor).toBeLessThan(ZOOM_MIN);
+    expect(floor).toBeGreaterThan(0);
   });
 });
