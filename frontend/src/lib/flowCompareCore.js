@@ -1784,8 +1784,11 @@ export function findCardinalNeighborPairs(pins, options = {}) {
   const vertical = [];
   const seenH = new Set();
   const seenV = new Set();
+  const source = options.pairs != null
+    ? options.pairs
+    : findCorridorNeighborPairs(pins, options);
 
-  for (const { a, b, key, approachA } of findCorridorNeighborPairs(pins, options)) {
+  for (const { a, b, key, approachA } of source) {
     let horizontalPair;
     if (approachA === "east" || approachA === "west") {
       horizontalPair = true;
@@ -2073,7 +2076,10 @@ export function buildCorridorNeighborsByPinSide(pins, options = {}) {
     if (b < 225) return "south";
     return "west";
   };
-  for (const { a, b, approachA, approachB } of findCorridorNeighborPairs(pins || [], options)) {
+  const pairs = options.pairs != null
+    ? options.pairs
+    : findCorridorNeighborPairs(pins || [], options);
+  for (const { a, b, approachA, approachB } of pairs) {
     if (!a?.id || !b?.id) continue;
     if (!out[a.id]) out[a.id] = {};
     if (!out[b.id]) out[b.id] = {};

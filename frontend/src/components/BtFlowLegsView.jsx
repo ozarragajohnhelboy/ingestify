@@ -42,6 +42,7 @@ import {
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
+import { locPairKey, pinLocCode } from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -64,6 +65,7 @@ import {
   NODE_PX,
   screenToWorld,
   worldToScreen,
+  ZOOM_ABS_MIN,
   ZOOM_MAX,
   ZOOM_MIN,
 } from "../lib/flowViewSync.js";
@@ -433,6 +435,9 @@ function NeighborLegConnectors({
   pinDisplayNames = {},
   onCompareHover = null,
   pinLocById = {},
+  connectionEditMode = false,
+  selectedCorridorKey = null,
+  onSelectCorridor = null,
   width,
   height,
 }) {
@@ -478,6 +483,7 @@ function NeighborLegConnectors({
         bId: b.id,
         locA: String(labels?.[a.id] || a.label || "").trim(),
         locB: String(labels?.[b.id] || b.label || "").trim(),
+        locKey: locPairKey(pinLocCode(a, labels), pinLocCode(b, labels)),
         fromSide,
         toSide,
         x1: p1.x,
@@ -563,10 +569,10 @@ function NeighborLegConnectors({
 
   return (
     <svg
-      className="absolute inset-0 z-[5] h-full w-full overflow-visible"
+      className={`absolute inset-0 ${connectionEditMode ? "z-[8]" : "z-[5]"} h-full w-full overflow-visible`}
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
-      aria-hidden
+      aria-hidden={!connectionEditMode}
     >
       {segments.map((s) => {
         const street = s.streetHint || streetByKey[s.key] || "";
@@ -595,6 +601,8 @@ function NeighborLegConnectors({
         const offset = Math.max(7, Math.min(13, fontSize + 2));
         const showLabel = Boolean(street) && len >= 32;
         const hasCompare = badgesForPinPair(comparisonBadges, s.aId, s.bId).length > 0;
+        const selected = Boolean(connectionEditMode && selectedCorridorKey && s.locKey === selectedCorridorKey);
+        const hitEnabled = connectionEditMode || hasCompare;
         return (
           <g key={s.key}>
             <line
@@ -603,23 +611,30 @@ function NeighborLegConnectors({
               x2={s.x2}
               y2={s.y2}
               stroke="transparent"
-              strokeWidth={CORRIDOR_DASH_HIT_PX}
+              strokeWidth={connectionEditMode ? 14 : CORRIDOR_DASH_HIT_PX}
               strokeLinecap="round"
-              style={{ pointerEvents: hasCompare ? "stroke" : "none", cursor: hasCompare ? "help" : "default" }}
+              style={{
+                pointerEvents: hitEnabled ? "stroke" : "none",
+                cursor: connectionEditMode ? "pointer" : hasCompare ? "help" : "default",
+              }}
               data-no-pan="1"
               onMouseEnter={hasCompare ? () => showSegmentCompare(s) : undefined}
               onMouseLeave={hasCompare ? () => onCompareHover?.(null) : undefined}
+              onClick={connectionEditMode ? (e) => {
+                e.stopPropagation();
+                onSelectCorridor?.(s.locKey);
+              } : undefined}
             />
             <line
               x1={s.x1}
               y1={s.y1}
               x2={s.x2}
               y2={s.y2}
-              stroke="#d97706"
-              strokeWidth="2.5"
+              stroke={selected ? "#22d3ee" : "#d97706"}
+              strokeWidth={selected ? 4 : 2.5}
               strokeDasharray="10 8"
               strokeLinecap="round"
-              opacity="0.8"
+              opacity={selected ? 1 : 0.8}
               style={{ pointerEvents: "none" }}
             />
             {showLabel ? (
@@ -880,6 +895,9 @@ function LegNode({
   onIterateChange,
   iterateMode = false,
   onIterateFocus = null,
+  connectionEditMode = false,
+  connectionMark = null,
+  onConnectionPinClick = null,
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
@@ -1159,9 +1177,9 @@ function LegNode({
   // Action stack: selected leg only (not hover). Rotate dial: close view + hover.
   const showActionButtons = !disabled && active && !focused;
   // Hide hover chrome in Iterate Mode so it does not cover multi-select clicks.
-  const showHoverChrome = !disabled && hovered && !iterateMode;
+  const showHoverChrome = !disabled && hovered && !iterateMode && !connectionEditMode;
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
-  const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
+  const showIterateCheck = !disabled && !connectionEditMode && (hovered || iterateChecked || focused || active);
 
   return (
     <div
@@ -1172,8 +1190,14 @@ function LegNode({
         width: NODE_FRAME_PX,
         height: NODE_FRAME_PX,
         pointerEvents: disabled ? "none" : undefined,
-        cursor: iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
+        cursor: connectionEditMode || iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
         overflow: "visible",
+        boxShadow: connectionMark === "pending"
+          ? "0 0 0 3px #22d3ee"
+          : connectionMark === "connected"
+            ? "0 0 0 3px #f59e0b"
+            : undefined,
+        borderRadius: connectionMark ? 12 : undefined,
       }}
       data-leg-node="1"
       data-can-rotate={onSetHeading ? "1" : undefined}
@@ -1182,6 +1206,10 @@ function LegNode({
       onPointerLeave={() => setHovered(false)}
       onPointerDown={(e) => {
         if (disabled) return;
+        if (connectionEditMode) {
+          onConnectionPinClick?.(pin.id);
+          return;
+        }
         // Iterate Mode: click toggles selection (multi-select / unselect).
         if (iterateMode) {
           onIterateChange?.(!iterateChecked);
@@ -1508,6 +1536,12 @@ export function BtFlowLegsView({
   toggleNodeSelection,
   iterateMode = false,
   onIterateFocus = null,
+  connectionEditMode = false,
+  selectedCorridorKey = null,
+  pendingCreateCode = null,
+  onSelectCorridor = null,
+  onConnectionPinClick = null,
+  corridorPairs: corridorPairsProp = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
   onSelectedIdsChange = null,
@@ -1521,6 +1555,7 @@ export function BtFlowLegsView({
   mapsReady = false,
   mapSyncRequest = null,
   cameraApiRef = null,
+  gridVisible = true,
   theme,
   d,
 }) {
@@ -1588,6 +1623,19 @@ export function BtFlowLegsView({
     };
   }, [pins.length]);
 
+  useLayoutEffect(() => {
+    if (!gridVisible) {
+      setCompareHover(null);
+      return;
+    }
+    const el = canvasRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const w = Math.max(320, Math.round(r.width));
+    const h = Math.max(320, Math.round(r.height));
+    setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+  }, [gridVisible]);
+
   const geoPins = useMemo(
     () => pins
       .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
@@ -1606,9 +1654,13 @@ export function BtFlowLegsView({
   );
 
   const corridorPairs = useMemo(
-    () => findCorridorNeighborPairs(geoPins, { locByIndex }),
-    [geoPins, locByIndex],
+    () => corridorPairsProp ?? findCorridorNeighborPairs(geoPins, { locByIndex }),
+    [corridorPairsProp, geoPins, locByIndex],
   );
+
+  useEffect(() => {
+    if (connectionEditMode) setFocusedPinId(null);
+  }, [connectionEditMode]);
 
   /** Physical legs with All Flow volume — drives 3-leg street label suppression. */
   const legsWithVolumeByPinId = useMemo(() => {
@@ -1741,6 +1793,17 @@ export function BtFlowLegsView({
     if (userCameraRef.current) return;
     setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
   }, [positionsById, canvasSize.w, canvasSize.h, focusedPinId]);
+
+  useLayoutEffect(() => {
+    if (!gridVisible) return;
+    if (!Object.keys(positionsById).length) return;
+    const v = viewRef.current;
+    const broken = !Number.isFinite(v?.x) || !Number.isFinite(v?.y)
+      || !Number.isFinite(v?.k) || v.k < ZOOM_ABS_MIN || v.k > ZOOM_MAX;
+    if (!broken) return;
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+  }, [gridVisible, positionsById, canvasSize.w, canvasSize.h]);
 
   useEffect(() => {
     if (!geoPins.length) {
@@ -2489,6 +2552,9 @@ export function BtFlowLegsView({
               pinDisplayNames={pinDisplayNames}
               onCompareHover={handleCorridorCompareHover}
               pinLocById={pinLocById}
+              connectionEditMode={connectionEditMode}
+              selectedCorridorKey={selectedCorridorKey}
+              onSelectCorridor={onSelectCorridor}
               width={canvasSize.w}
               height={canvasSize.h}
             />
@@ -2561,6 +2627,15 @@ export function BtFlowLegsView({
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
               iterateMode={iterateMode}
               onIterateFocus={onIterateFocus}
+              connectionEditMode={connectionEditMode}
+              connectionMark={
+                pendingCreateCode && pinLocCode(pin, labels) === pendingCreateCode
+                  ? "pending"
+                  : selectedCorridorKey && selectedCorridorKey.split("|").includes(pinLocCode(pin, labels))
+                    ? "connected"
+                    : null
+              }
+              onConnectionPinClick={onConnectionPinClick}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)

@@ -128,6 +128,16 @@ function IconFlipVertical({ className = "" }) {
   );
 }
 
+function IconConnections({ className = "" }) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <circle cx="6" cy="12" r="2.5" stroke="currentColor" strokeWidth="2" />
+      <circle cx="18" cy="12" r="2.5" stroke="currentColor" strokeWidth="2" />
+      <path d="M8.5 12h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="3 3" />
+    </svg>
+  );
+}
+
 function IconIterate({ className = "" }) {
   return (
     <svg className={className} width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -195,6 +205,16 @@ export function BtFlowMapToolbar({
   onIterateModeChange = null,
   selectedCount = 0,
   onClearSelectedPins = null,
+  connectionEditMode = false,
+  onConnectionEditModeChange = null,
+  connectionSelected = false,
+  connectionDirty = false,
+  canResetConnections = false,
+  onRemoveConnection = null,
+  onSaveConnections = null,
+  onCancelConnections = null,
+  onResetConnections = null,
+  connectionHint = "",
 }) {
   const [activeTool, setActiveTool] = useState(null);
   const [template, setTemplate] = useState("through");
@@ -203,6 +223,9 @@ export function BtFlowMapToolbar({
   const [toolHint, setToolHint] = useState("");
   const rootRef = useRef(null);
   const panelRef = useRef(null);
+  const connectionsBtnRef = useRef(null);
+  const connectionsPanelRef = useRef(null);
+  const [connectionsPanelPos, setConnectionsPanelPos] = useState({ top: 0, left: 0 });
   const rotateHoldDelayRef = useRef(null);
   const rotateHoldIntervalRef = useRef(null);
   const mapMode = viewMode === "map";
@@ -227,6 +250,16 @@ export function BtFlowMapToolbar({
     });
   };
 
+  const updateConnectionsPanelPos = () => {
+    const el = connectionsBtnRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setConnectionsPanelPos({
+      top: Math.round(r.bottom + 8),
+      left: Math.round(r.left),
+    });
+  };
+
   useLayoutEffect(() => {
     if (!activeTool || (activeTool !== "arrows" && activeTool !== "rotate")) {
       return undefined;
@@ -240,6 +273,22 @@ export function BtFlowMapToolbar({
       window.removeEventListener("scroll", onWin, true);
     };
   }, [activeTool]);
+
+  useLayoutEffect(() => {
+    if (!connectionEditMode || mapMode) return undefined;
+    updateConnectionsPanelPos();
+    const onWin = () => updateConnectionsPanelPos();
+    window.addEventListener("resize", onWin);
+    window.addEventListener("scroll", onWin, true);
+    return () => {
+      window.removeEventListener("resize", onWin);
+      window.removeEventListener("scroll", onWin, true);
+    };
+  }, [connectionEditMode, mapMode]);
+
+  useEffect(() => {
+    if (connectionEditMode) setActiveTool(null);
+  }, [connectionEditMode]);
 
   useEffect(() => {
     if (!activeTool) return undefined;
@@ -385,6 +434,13 @@ export function BtFlowMapToolbar({
         d
           ? "border-amber-400/60 bg-amber-500/25 text-amber-100"
           : "border-amber-400 bg-amber-100 text-amber-900"
+      }`;
+    }
+    if (on && tone === "cyan") {
+      return `inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+        d
+          ? "border-cyan-400/60 bg-cyan-500/25 text-cyan-100"
+          : "border-cyan-400 bg-cyan-100 text-cyan-900"
       }`;
     }
     return `inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
@@ -594,6 +650,95 @@ export function BtFlowMapToolbar({
           )
         : null;
 
+  const connectionsMenuCls = d
+    ? "text-slate-200 hover:bg-[#122447]"
+    : "text-slate-700 hover:bg-slate-100";
+
+  const connectionsDropdown =
+    connectionEditMode && !mapMode && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={connectionsPanelRef}
+            style={{
+              position: "fixed",
+              top: connectionsPanelPos.top,
+              left: connectionsPanelPos.left,
+              transform: "none",
+              zIndex: 200,
+            }}
+          >
+            <div
+              className={`flex max-w-[min(100vw-2rem,36rem)] flex-col gap-1.5 rounded-xl border px-2 py-1.5 ${panelBg}`}
+              role="menu"
+              aria-label="Edit diagram connections"
+            >
+              <div className="flex flex-wrap items-center gap-1">
+                <span
+                  className={`shrink-0 px-1.5 text-[11px] font-semibold ${
+                    d ? "text-cyan-200/90" : "text-cyan-800"
+                  }`}
+                >
+                  Connections:
+                </span>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onRemoveConnection?.()}
+                disabled={!connectionSelected}
+                title="Remove the selected dashed connection"
+                className={`select-none rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${connectionsMenuCls}`}
+              >
+                Remove
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onResetConnections?.()}
+                disabled={!canResetConnections}
+                title="Restore the original system-generated connections"
+                className={`select-none rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${connectionsMenuCls}`}
+              >
+                Reset to auto
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onSaveConnections?.()}
+                title="Save connection corrections. Traffic counts are not changed."
+                className={`select-none rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  connectionDirty
+                    ? d
+                      ? "bg-cyan-500/25 text-cyan-100 hover:bg-cyan-500/35"
+                      : "bg-cyan-100 text-cyan-900 hover:bg-cyan-200"
+                    : connectionsMenuCls
+                }`}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onCancelConnections?.()}
+                title="Discard unsaved connection edits"
+                className={`select-none rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${connectionsMenuCls}`}
+              >
+                Cancel
+              </button>
+              </div>
+              <p
+                className={`px-1.5 text-[11px] font-medium leading-snug ${
+                  d ? "text-cyan-100/90" : "text-cyan-900"
+                }`}
+              >
+                {connectionHint
+                  || "Click a dashed line to select it, or click two locations to add a missing connection"}
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   return (
     <div ref={rootRef} className={`relative flex items-center ${className}`}>
       <div className="flex items-center gap-2.5" role="toolbar" aria-label="Map tools">
@@ -607,6 +752,7 @@ export function BtFlowMapToolbar({
                 key={t.id}
                 type="button"
                 onClick={() => {
+                  if (connectionEditMode) return;
                   setActiveTool((prev) => (prev === t.id ? null : t.id));
                 }}
                 className={btnCls(on)}
@@ -620,6 +766,27 @@ export function BtFlowMapToolbar({
             );
           })
           : null}
+        {!mapMode ? (
+        <button
+          ref={connectionsBtnRef}
+          type="button"
+          onClick={() => {
+            setActiveTool(null);
+            onConnectionEditModeChange?.(!connectionEditMode);
+          }}
+          className={btnCls(connectionEditMode, "cyan")}
+          aria-pressed={connectionEditMode}
+          aria-expanded={connectionEditMode}
+          title={
+            connectionEditMode
+              ? "Editing diagram connections — click a dash to select, click two locations to add"
+              : "Edit diagram connections — fix dashed links between locations"
+          }
+        >
+          <IconConnections className="shrink-0 opacity-90" />
+          Edit Connections
+        </button>
+        ) : null}
         <button
           type="button"
           onClick={() => onIterateModeChange?.(!iterateMode)}
@@ -665,6 +832,7 @@ export function BtFlowMapToolbar({
         </button>
       </div>
       {dropdown}
+      {connectionsDropdown}
     </div>
   );
 }

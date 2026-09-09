@@ -41,6 +41,9 @@ import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
 import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
 import {
+  effectiveCorridorNeighborPairs,
+} from "../lib/corridorOverrides.js";
+import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
   GRID_MAP_VIEW_PX,
@@ -2824,6 +2827,12 @@ export default function BtFlowCompareMap({
   selectedKeys,
   toggleNodeSelection,
   iterateMode = false,
+  corridorOverrides = null,
+  connectionEditMode = false,
+  selectedCorridorKey = null,
+  pendingCreateCode = null,
+  onSelectCorridor = null,
+  onConnectionPinClick = null,
   onAddPin,
   onScopeUpdated,
   onRemovePin,
@@ -2872,6 +2881,10 @@ export default function BtFlowCompareMap({
   const gridCameraRef = useRef(null);
   const [mapSyncRequest, setMapSyncRequest] = useState(null);
   const prevViewModeRef = useRef(viewMode);
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  /** True after the main map has idled at least once while visible. */
+  const mapViewportReadyRef = useRef(false);
 
   // Keep sidebar Data Summary focus on a currently selected iterate pin.
   useEffect(() => {
@@ -3025,10 +3038,28 @@ export default function BtFlowCompareMap({
     [projectLocations],
   );
 
+  const corridorPairs = useMemo(() => {
+    if (pins.length < 2) return [];
+    const enriched = pins.map((pin) => {
+      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+      const fromLabel = labels?.[pin.id];
+      if (fromLabel == null || fromLabel === "") return pin;
+      return { ...pin, locIndex: fromLabel };
+    });
+    return effectiveCorridorNeighborPairs(enriched, {
+      locByIndex,
+      corridorOverrides,
+      labels,
+    });
+  }, [pins, labels, locByIndex, corridorOverrides]);
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, { locByIndex });
-  }, [pins, cells, nodeSlots, labels, locByIndex]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, {
+      locByIndex,
+      pairs: corridorPairs,
+    });
+  }, [pins, cells, nodeSlots, labels, locByIndex, corridorPairs]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
@@ -3153,10 +3184,12 @@ export default function BtFlowCompareMap({
 
     if (viewMode !== "map") {
       const mapInstance = mapRef.current;
-      if (mapInstance) {
-        triggerMapResize(mapInstance);
-        syncViewportState(mapInstance);
+      if (!mapViewportReadyRef.current || !mapInstance) {
+        setMapSyncRequest(null);
+        return;
       }
+      triggerMapResize(mapInstance);
+      syncViewportState(mapInstance);
       const bounds = normalizeLatLngBounds(mapInstance?.getBounds?.());
       if (bounds) {
         setMapSyncRequest({ token: Date.now(), bounds });
@@ -3164,6 +3197,7 @@ export default function BtFlowCompareMap({
       return;
     }
 
+    mapViewportReadyRef.current = false;
     setMapSyncRequest(null);
     const cam = gridCameraRef.current?.getCameraState?.();
     if (!cam) return;
@@ -3286,6 +3320,7 @@ export default function BtFlowCompareMap({
 
   const handleMapIdle = useCallback(() => {
     syncViewportState(mapRef.current);
+    if (viewModeRef.current === "map") mapViewportReadyRef.current = true;
   }, [syncViewportState]);
 
   const navigateMapTo = useCallback((lat, lng, nextZoom = 16) => {
@@ -4141,9 +4176,13 @@ export default function BtFlowCompareMap({
             {pins.map((pin, index) => {
               const inStack = hoveredStackIds.length >= 2 && hoveredStackIds.includes(pin.id);
               const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
+              const pinCompareKey = (comparisonsByPinId[pin.id] || [])
+                .map((g) => `${g.partnerId}:${g.badges.map((b) => `${b.id}:${b.cmp.text}`).join(",")}`)
+                .join("|");
               return (
               <Fragment key={pin.id}>
               <PinMarker
+                key={`${pin.id}:${pinCompareKey}`}
                 pin={pin}
                 zIndex={100 + index}
                 values={cells[pin.id]}
@@ -4210,12 +4249,19 @@ export default function BtFlowCompareMap({
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             iterateMode={iterateMode}
+            connectionEditMode={connectionEditMode}
+            selectedCorridorKey={selectedCorridorKey}
+            pendingCreateCode={pendingCreateCode}
+            onSelectCorridor={onSelectCorridor}
+            onConnectionPinClick={onConnectionPinClick}
+            corridorPairs={corridorPairs}
             onIterateFocus={(pinId) => {
               if (pinId) setIterateSummaryFocusId(pinId);
             }}
             toolsApiRef={gridMapToolsRef}
             cameraApiRef={gridCameraRef}
             mapSyncRequest={mapSyncRequest}
+            gridVisible={viewMode !== "map"}
             onOpenTrafficFlow={(pinId) => {
               setGridModalMode("exactMap");
               setGridModalPinId(pinId);
