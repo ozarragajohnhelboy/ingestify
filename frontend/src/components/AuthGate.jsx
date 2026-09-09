@@ -6,7 +6,7 @@ import {
   loginWithAdPassword,
   loginWithPassword,
 } from "../api/ad.js";
-import { api } from "../api/client.js";
+import { AUTH_EXPIRED_EVENT, api } from "../api/client.js";
 import { ExternalSignInScreen } from "./ExternalSignInScreen.jsx";
 import { InternalSignInScreen } from "./InternalSignInScreen.jsx";
 import { AUTH_FORCE_EXTERNAL_UI } from "../lib/featureFlags.js";
@@ -78,6 +78,20 @@ export function AuthGate({ children, onSignedIn, d = true, onToggleTheme }) {
       cancelled = true;
     };
   }, [notifySignedIn, runNtlm]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      void (async () => {
+        const current = AUTH_FORCE_EXTERNAL_UI
+          ? FORCED_EXTERNAL_MODE
+          : await fetchAuthMode();
+        setMode(current);
+        setPhase("signed-out");
+      })();
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+  }, []);
 
   const handleExternalLogin = useCallback(
     async (username, password) => {
