@@ -92,6 +92,26 @@ def test_build_upload_path_plan_skips_unmanaged_and_empty() -> None:
     ]
 
 
+def test_build_upload_path_plan_keeps_same_filename_in_different_day_folders() -> None:
+    existing = {"Day 1 CSV/26-020098 Cars-001.csv": 10}
+    path_map, renames = build_upload_path_plan(
+        ["Day 2 CSV/26-020098 Cars-001.csv"],
+        existing,
+    )
+    assert path_map == {
+        "Day 2 CSV/26-020098 Cars-001.csv": "Day 2 CSV/26-020098 Cars-001.csv"
+    }
+    assert renames == []
+
+    _path_map, same_day_renames = build_upload_path_plan(
+        ["Day 1 CSV/26-020098 Cars-001.csv"],
+        existing,
+    )
+    assert [r["upload_path"] for r in same_day_renames] == [
+        "Day 1 CSV/26-020098 Cars-001(1).csv"
+    ]
+
+
 def test_remove_orphan_objects_deletes_gcs_and_db(monkeypatch) -> None:
     deleted = []
 

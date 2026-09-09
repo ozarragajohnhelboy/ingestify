@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildBtDestinationPrefix,
   buildBtGeneratedUploadPlan,
+  btGeneratedObjectPath,
+  isDayFolderSegment,
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
   btDbPlotType,
@@ -403,6 +405,35 @@ describe("path and id helpers", () => {
     expect(getPathInsideSelectedRoot("file.csv")).toBe("file.csv");
   });
 
+  it("keeps day folders in the BT object path so sequential day uploads are not duplicates", () => {
+    expect(isDayFolderSegment("Day 1 CSV")).toBe(true);
+    expect(isDayFolderSegment("Day 2")).toBe(true);
+    expect(isDayFolderSegment("Counted Data 26-510022 Day 3")).toBe(true);
+    expect(isDayFolderSegment("Cars")).toBe(false);
+    expect(isDayFolderSegment("26-020098 Test")).toBe(false);
+
+    expect(btGeneratedObjectPath("Day 1 CSV/26-020098 Cars-001.csv")).toBe(
+      "Day 1 CSV/26-020098 Cars-001.csv",
+    );
+    expect(btGeneratedObjectPath("Day 2 CSV/26-020098 Cars-001.csv")).toBe(
+      "Day 2 CSV/26-020098 Cars-001.csv",
+    );
+    expect(btGeneratedObjectPath("Day 1 CSV/Cars/26-020098 Cars-001.csv")).toBe(
+      "Day 1 CSV/Cars/26-020098 Cars-001.csv",
+    );
+    expect(
+      btGeneratedObjectPath("26-020098 Test/Day 1 CSV/26-020098 Cars-001.csv"),
+    ).toBe("Day 1 CSV/26-020098 Cars-001.csv");
+    expect(
+      btGeneratedObjectPath("26-020098 Test/Day 2 CSV/Cars/26-020098 Cars-001.csv"),
+    ).toBe("Day 2 CSV/Cars/26-020098 Cars-001.csv");
+    expect(btGeneratedObjectPath("Cars/26-020098 Cars-001.csv")).toBe("26-020098 Cars-001.csv");
+    expect(btGeneratedObjectPath("Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv")).toBe(
+      "Flowed/CSV/26-430064 Cars-001.csv",
+    );
+    expect(btGeneratedObjectPath("26-430064 Cars-001.csv")).toBe("26-430064 Cars-001.csv");
+  });
+
   it("formats display paths with optional picked root", () => {
     expect(formatFromFolderDisplayPath("", "Root")).toBe("Root");
     expect(formatFromFolderDisplayPath("Root/inner", "Root")).toBe("Root/inner");
@@ -514,7 +545,16 @@ describe("classify and generated upload plans", () => {
 
     const btPlan = buildBtGeneratedUploadPlan(items);
     expect(btPlan.totalClassified).toBe(2);
-    expect(btPlan.uploadItems[0].generatedPath).toBe("26-430064 Cars-001.csv");
+    expect(btPlan.uploadItems[0].generatedPath).toBe("root/26-430064 Cars-001.csv");
+
+    const dayPlan = buildBtGeneratedUploadPlan([
+      { relativePath: "Day 1 CSV/26-020098 Cars-001.csv", file: { name: "26-020098 Cars-001.csv" } },
+      { relativePath: "Day 2 CSV/26-020098 Cars-001.csv", file: { name: "26-020098 Cars-001.csv" } },
+    ]);
+    expect(dayPlan.uploadItems.map((row) => row.generatedPath)).toEqual([
+      "Day 1 CSV/26-020098 Cars-001.csv",
+      "Day 2 CSV/26-020098 Cars-001.csv",
+    ]);
   });
 
   it("groups uploaded files by extension", () => {

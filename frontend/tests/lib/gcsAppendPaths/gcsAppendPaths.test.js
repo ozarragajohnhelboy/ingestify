@@ -52,6 +52,20 @@ describe("resolveGcsAppendPath", () => {
     expect(out[1].uploadPath).toBe("Cars/26-99234(2).csv");
   });
 
+  it("does not append when the same filename lives in a different day folder", () => {
+    const existing = ["Day 1 CSV/26-020098 Cars-001.csv"];
+    const rows = [{ generatedPath: "Day 2 CSV/26-020098 Cars-001.csv" }];
+    const out = applyGcsAppendPaths(rows, existing);
+    expect(out[0].uploadPath).toBe("Day 2 CSV/26-020098 Cars-001.csv");
+  });
+
+  it("appends only when the same day folder path is already taken", () => {
+    const existing = ["Day 1 CSV/26-020098 Cars-001.csv"];
+    const rows = [{ generatedPath: "Day 1 CSV/26-020098 Cars-001.csv" }];
+    const out = applyGcsAppendPaths(rows, existing);
+    expect(out[0].uploadPath).toBe("Day 1 CSV/26-020098 Cars-001(1).csv");
+  });
+
   it("accepts missing existing path list", () => {
     const rows = [{ generatedPath: "Cars/26-99234.csv" }];
     const out = applyGcsAppendPaths(rows, null);
