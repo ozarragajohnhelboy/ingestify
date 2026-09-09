@@ -915,7 +915,7 @@ export function resolveFilesForPin(name, selectedTypes, files) {
     if (!t || isFlowCompareSkipType(t)) continue;
     const key = normalizeClassificationTypeKey(t);
     if (!key || !selectedKeys.has(key)) continue;
-    const fileKey = String(file.file_name || "");
+    const fileKey = String(file.object_name || file.file_name || "");
     if (seen.has(fileKey)) continue;
     seen.add(fileKey);
     matches.push(file);
@@ -936,7 +936,7 @@ export function resolveAllFilesForPin(name, files) {
   for (const file of files || []) {
     if (!isFlowCompareFile(file)) continue;
     if (!fileMatchesPinName(file.file_name, token)) continue;
-    const key = String(file.file_name || "");
+    const key = String(file.object_name || file.file_name || "");
     if (seen.has(key)) continue;
     seen.add(key);
     matches.push(file);

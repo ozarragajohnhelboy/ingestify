@@ -35,6 +35,7 @@ import {
   defaultBtAnalyticsVisualTab,
 } from "../lib/btAnalyticsTabs.js";
 import { firstBtFileTreeIndex } from "../lib/btFileTree.js";
+import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import {
   AnalyticsDateAndDayFilters,
@@ -54,6 +55,12 @@ import {
   intervalMinutesToPreset,
   parseIntervalMinutes,
 } from "../lib/analyticsIntervalFilter.js";
+import {
+  filterFilesByUploadDays,
+  inspectUploadDayScope,
+  syncSelectedUploadDays,
+  writeStoredUploadDays,
+} from "../lib/uploadDayScope.js";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -1019,9 +1026,30 @@ export function BtDataVisualPanel({
 }) {
   const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
   const dbCheckEnabled = BT_DB_CHECK_ENABLED;
-  const files = result?.files || [];
+  const allFiles = result?.files || [];
   const treeProjectId = projectId || result?.project_code || "";
-  const defaultFileIndex = firstBtFileTreeIndex(files, { projectId: treeProjectId });
+  const dayScope = useMemo(() => inspectUploadDayScope(allFiles), [allFiles]);
+  const [selectedUploadDays, setSelectedUploadDays] = useState(null);
+
+  useEffect(() => {
+    if (!dayScope.showPicker) {
+      setSelectedUploadDays(null);
+      return;
+    }
+    setSelectedUploadDays((prev) => syncSelectedUploadDays(dayScope.days, prev, projectId));
+  }, [dayScope.showPicker, dayScope.days.join("|"), projectId, result]);
+
+  useEffect(() => {
+    if (!dayScope.showPicker || !projectId || selectedUploadDays == null) return;
+    writeStoredUploadDays(projectId, selectedUploadDays);
+  }, [dayScope.showPicker, projectId, selectedUploadDays]);
+
+  const files = useMemo(() => {
+    if (!dayScope.showPicker) return allFiles;
+    const days = selectedUploadDays == null ? dayScope.days : selectedUploadDays;
+    return filterFilesByUploadDays(allFiles, days, { showPicker: true });
+  }, [allFiles, dayScope, selectedUploadDays]);
+  const defaultFileIndex = firstBtFileTreeIndex(allFiles, { projectId: treeProjectId });
   const [selectedFile, setSelectedFile] = useState(defaultFileIndex);
   const [selectedMovement, setSelectedMovement] = useState(null);
   const [visualType, setVisualType] = useState(() => defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
@@ -1046,18 +1074,19 @@ export function BtDataVisualPanel({
 
   // Reset all selections when result changes
   useEffect(() => {
-    setSelectedFile(firstBtFileTreeIndex(files, { projectId: treeProjectId }));
+    setSelectedFile(firstBtFileTreeIndex(allFiles, { projectId: treeProjectId }));
     setSelectedMovement(null);
     setVisualType(defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
     setFromIdx(null);
     setToIdx(null);
     setDateFilter("all");
     setSelectedDays(ALL_WEEKDAYS);
+    setSelectedUploadDays(null);
     setTimeInterval("15m");
     setFiltersOpen(false);
     setPeakPeriod("ALL");
     setSidebarOpen(true);
-  }, [result, dataVisualEnabled, files, treeProjectId]);
+  }, [result, dataVisualEnabled, allFiles, treeProjectId]);
 
   useEffect(() => {
     if (visualType === BT_ANALYTICS_VISUAL.QUALITY) {
@@ -1080,6 +1109,13 @@ export function BtDataVisualPanel({
     setSelectedDays(ALL_WEEKDAYS);
     setTimeInterval("15m");
   }, []);
+
+  useEffect(() => {
+    if (!files.length) return;
+    if (selectedFile < 0 || selectedFile >= files.length) {
+      setSelectedFile(firstBtFileTreeIndex(files, { projectId: treeProjectId }));
+    }
+  }, [files, selectedFile, treeProjectId]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((v) => !v);
@@ -1297,17 +1333,28 @@ export function BtDataVisualPanel({
         <div className="flex items-center gap-2 flex-shrink-0">
           {!isQualityView ? (
             <>
-          <AnalyticsFiltersMenu
+            <AnalyticsFiltersMenu
             d={d}
             open={filtersOpen}
             onToggle={setFiltersOpen}
-            activeCount={activeFilterCount}
+            activeCount={activeFilterCount + (dayScope.showPicker && selectedUploadDays && selectedUploadDays.length !== dayScope.days.length ? 1 : 0)}
             onReset={() => {
               setDateFilter("all");
               setSelectedDays(ALL_WEEKDAYS);
               setTimeInterval(intervalMinutesToPreset(nativeIntervalMinutes));
+              if (dayScope.showPicker) setSelectedUploadDays([...dayScope.days]);
             }}
           >
+            {dayScope.showPicker ? (
+              <UploadDayPicker
+                days={dayScope.days}
+                selectedDays={selectedUploadDays == null ? dayScope.days : selectedUploadDays}
+                onChange={setSelectedUploadDays}
+                theme={theme}
+                d={d}
+                labelCls={`text-[9px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}
+              />
+            ) : null}
             <AnalyticsDateAndDayFilters
               d={d}
               availableDates={availableDates}
@@ -1328,7 +1375,7 @@ export function BtDataVisualPanel({
             d={d}
           />
           {BT_FLOW_COMPARE_ENABLED && files.length > 0 ? (
-            <BtFlowCompareLauncher projectId={projectId} files={files} theme={theme} d={d} />
+            <BtFlowCompareLauncher projectId={projectId} files={allFiles} theme={theme} d={d} />
           ) : null}
           <button
             onClick={onRecheck}
