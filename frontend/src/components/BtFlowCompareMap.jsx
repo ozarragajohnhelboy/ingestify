@@ -3079,9 +3079,9 @@ export default function BtFlowCompareMap({
     if (!mapInstance || !window.google?.maps?.event) return;
     window.google.maps.event.trigger(mapInstance, "resize");
     const c = mapInstance.getCenter();
-    const z = mapInstance.getZoom();
-    if (c) mapInstance.setCenter(c);
-    if (z != null) mapInstance.setZoom(z);
+    // Recenter after resize so tiles refill. Do not setZoom here — that
+    // interrupts in-progress zoom and blanks the map + adjacent overlays.
+    if (c) mapInstance.panTo(c);
   }, []);
 
   const handlePinInteractionStart = useCallback(() => {
@@ -3246,16 +3246,13 @@ export default function BtFlowCompareMap({
     const tilesLoaded = mapInstance.addListener("tilesloaded", () => {
       refreshOverlays(mapInstance);
     });
-    const zoomChanged = mapInstance.addListener("zoom_changed", () => {
-      const mz = mapInstance.getZoom();
-      if (mz != null) setZoom(mz);
-    });
+    // Zoom is synced on idle. Updating React `zoom` on every zoom_changed tick
+    // re-applies the GoogleMap zoom prop mid-gesture and blanks the tiles.
 
     mapListenersRef.current = [
       dragStart,
       dragEnd,
       tilesLoaded,
-      zoomChanged,
       ...(streetViewVisible ? [streetViewVisible] : []),
       ...(streetViewMoved ? [streetViewMoved] : []),
     ];
@@ -4079,7 +4076,7 @@ export default function BtFlowCompareMap({
         className="relative min-h-0 min-w-0 flex-1"
         style={
           fillViewport
-            ? { height: "100%", minHeight: 0 }
+            ? { height: "100%", minHeight: 160 }
             : { minHeight: MAP_MIN_HEIGHT_PX }
         }
       >

@@ -14,6 +14,7 @@ function createWin({
   vvHeight,
   offsetTop = 0,
   offsetLeft = 0,
+  scale = 1,
   withVisualViewport = true,
 } = {}) {
   const listeners = new Map();
@@ -58,6 +59,7 @@ function createWin({
       height: vvHeight ?? innerHeight,
       offsetTop,
       offsetLeft,
+      scale,
       ...on("vv"),
     };
     win.emitVv = (type) => win.visualViewport.emit(type);
@@ -67,7 +69,7 @@ function createWin({
 }
 
 describe("readVisualViewportBox", () => {
-  it("prefers visualViewport over innerWidth/innerHeight", () => {
+  it("prefers visualViewport size at 100% zoom and ignores pinch offsets", () => {
     const win = createWin({
       innerWidth: 1920,
       innerHeight: 1080,
@@ -79,8 +81,26 @@ describe("readVisualViewportBox", () => {
     expect(readVisualViewportBox(win)).toEqual({
       width: 1280,
       height: 640,
-      top: 12,
-      left: 4,
+      top: 0,
+      left: 0,
+    });
+  });
+
+  it("keeps the layout viewport when the page is zoomed so the shell does not shrink", () => {
+    const win = createWin({
+      innerWidth: 1280,
+      innerHeight: 720,
+      vvWidth: 640,
+      vvHeight: 360,
+      offsetTop: 80,
+      offsetLeft: 120,
+      scale: 2,
+    });
+    expect(readVisualViewportBox(win)).toEqual({
+      width: 1280,
+      height: 720,
+      top: 0,
+      left: 0,
     });
   });
 
@@ -114,11 +134,11 @@ describe("readVisualViewportBox", () => {
 });
 
 describe("visualViewportFillStyle", () => {
-  it("pins a measured box to the visible viewport", () => {
+  it("pins a measured box to the layout origin (never a zoomed-in inset)", () => {
     expect(visualViewportFillStyle({ width: 1280, height: 640, top: 8, left: 2 })).toEqual({
       position: "fixed",
-      top: 8,
-      left: 2,
+      top: 0,
+      left: 0,
       width: "1280px",
       height: "640px",
     });
