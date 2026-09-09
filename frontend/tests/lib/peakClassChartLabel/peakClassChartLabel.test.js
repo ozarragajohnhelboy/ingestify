@@ -30,12 +30,12 @@ describe("placePeakClassChartLabel", () => {
     expect(pos.nameY).toBeGreaterThan(pos.valueY);
   });
 
-  it("centers the callout when the line is away from the left edge", () => {
+  it("sits to the right of the peak marker so the count is not on the dot", () => {
     const pos = placePeakClassChartLabel(
       { x: 240, y: 8, width: 0, height: 240 },
       { labelWidth: estimatePeakLabelWidth("FHWA2 peak") },
     );
-    expect(pos.textAnchor).toBe("middle");
-    expect(pos.x).toBe(240);
+    expect(pos.textAnchor).toBe("start");
+    expect(pos.x).toBeGreaterThan(240);
   });
 });

@@ -1,6 +1,6 @@
 import { estimatePeakLabelWidth, placePeakClassChartLabel } from "../../lib/peakClassChartLabel.js";
 
-/** Single in-bounds peak callout: count + "Class peak". */
+/** Single in-plot peak callout beside the marker: count + "Class peak". */
 export function PeakClassChartLabel({ viewBox, name, value, fill }) {
   const nameText = name ? `${name} peak` : "peak";
   const valueText = value != null && value !== "" ? String(value) : "";

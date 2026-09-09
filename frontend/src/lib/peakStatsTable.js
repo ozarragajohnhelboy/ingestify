@@ -927,13 +927,6 @@ export function buildBtPeakHoursModel(file, periodId = "AM", dateFilter = "all",
     intervalGranularityLabel: formatIntervalGranularityLabel(fileIntervalMinutes),
     windowSlots,
     cols: colIds,
-    colLabels: Object.fromEntries(
-      colIds.map((id) => {
-        if (id === "TOTAL") return [id, "Total"];
-        if (id === "OTHER") return [id, "Other"];
-        return [id, PEAK_BOUND_LABELS[id] || id];
-      }),
-    ),
     groups,
     blocks,
     visibleBlocks,

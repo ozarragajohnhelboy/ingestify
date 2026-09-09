@@ -58,6 +58,7 @@ import {
   DEFAULT_GRID_VIEW,
   fitOverviewToPositions,
   gridViewForMapBounds,
+  gridZoomFloor,
   NODE_FRAME_PAD,
   NODE_FRAME_PX,
   NODE_PX,
@@ -1810,8 +1811,9 @@ export function BtFlowLegsView({
     const rect = el.getBoundingClientRect();
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
+    const zoomFloor = gridZoomFloor(positionsById, canvasSize.w, canvasSize.h);
     setView((prev) => {
-      const nextK = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, prev.k * factor));
+      const nextK = Math.min(ZOOM_MAX, Math.max(zoomFloor, prev.k * factor));
       if (nextK === prev.k) return prev;
       markUserCamera();
       const world = screenToWorld(mx, my, prev);
@@ -1821,7 +1823,7 @@ export function BtFlowLegsView({
         animate: false,
       });
     });
-  }, [markUserCamera]);
+  }, [markUserCamera, positionsById, canvasSize.w, canvasSize.h]);
 
   const zoomByButton = useCallback((dir) => {
     const el = canvasRef.current;
@@ -1829,6 +1831,15 @@ export function BtFlowLegsView({
     const rect = el.getBoundingClientRect();
     zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
   }, [zoomAt]);
+
+  const fitAllLocations = useCallback(() => {
+    setFocusedPinId(null);
+    setSummaryPinId(null);
+    setRevealedUturn(null);
+    setBoundAnimateIds(new Set());
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
+  }, [positionsById, canvasSize.w, canvasSize.h]);
 
   /** Pan on empty drag; Ctrl/Cmd+drag rotates the whole canvas (leg tilt only in close view). */
   const onCanvasPointerDown = useCallback((e) => {
@@ -2663,6 +2674,27 @@ export function BtFlowLegsView({
           }`}
         >
           −
+        </button>
+        <button
+          type="button"
+          onClick={fitAllLocations}
+          title="Fit all locations"
+          aria-label="Fit all locations"
+          className={`flex h-8 w-8 items-center justify-center rounded-md border shadow-md ${
+            d
+              ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
+              : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+          }`}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
+            <path
+              d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </button>
       </div>
 
