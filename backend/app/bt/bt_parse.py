@@ -164,25 +164,68 @@ def build_dim_csv_payload(
 SUPPORTED_INTERVAL_MINUTES = (1, 5, 15)
 DEFAULT_INTERVAL_MINUTES = 15
 
-# Preferred / common BT counter export style (US month/day, no seconds).
+# Preferred / common BT counter export style (US month/day).
+# Slashes, dashes, and optional seconds/AM/PM are all normal Microtally exports.
 _STANDARD_TIME_PARSE_FORMATS = (
     "%m/%d/%Y %H:%M",
     "%m/%d/%Y %I:%M %p",
+    "%m/%d/%Y %H:%M:%S",
+    "%m/%d/%Y %I:%M:%S %p",
+    "%m-%d-%Y %H:%M",
+    "%m-%d-%Y %I:%M %p",
+    "%m-%d-%Y %H:%M:%S",
+    "%m-%d-%Y %I:%M:%S %p",
+    "%m/%d/%y %H:%M",
+    "%m/%d/%y %I:%M %p",
+    "%m/%d/%y %H:%M:%S",
+    "%m/%d/%y %I:%M:%S %p",
+    "%m-%d-%y %H:%M",
+    "%m-%d-%y %I:%M %p",
+    "%m-%d-%y %H:%M:%S",
+    "%m-%d-%y %I:%M:%S %p",
 )
 
 # Still plottable, but flagged in DB Check as a non-standard TIME format.
 _EXTENDED_TIME_PARSE_FORMATS = (
-    "%m/%d/%Y %H:%M:%S",
-    "%m/%d/%Y %I:%M:%S %p",
     "%d/%m/%Y %H:%M",
     "%d/%m/%Y %I:%M %p",
     "%d/%m/%Y %H:%M:%S",
     "%d/%m/%Y %I:%M:%S %p",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
+    "%d/%m/%y %H:%M",
+    "%d/%m/%y %I:%M %p",
+    "%d/%m/%y %H:%M:%S",
+    "%d/%m/%y %I:%M:%S %p",
+    "%d-%m-%Y %H:%M",
+    "%d-%m-%Y %I:%M %p",
 )
 
 _TIME_PARSE_FORMATS = _STANDARD_TIME_PARSE_FORMATS + _EXTENDED_TIME_PARSE_FORMATS
+
+_GLUED_AMPM_RE = re.compile(r"(?i)(?<=\d)(a\.?m\.?|p\.?m\.?)$")
+_AM_TOKEN_RE = re.compile(r"(?i)\ba\.?m\.?\s*$")
+_PM_TOKEN_RE = re.compile(r"(?i)\bp\.?m\.?\s*$")
+_FRAC_SECONDS_RE = re.compile(r":(\d{2})\.\d+")
+_ISO_T_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T")
+
+
+def _normalize_time_cell(value: str) -> str:
+    """Collapse Excel/CSV TIME quirks so valid dates are not reported as invalid.
+
+    Handles extra/nbsp spaces, glued AM/PM (`5:45:00PM`), `a.m.` tokens,
+    ISO `T` separators, and fractional seconds.
+    """
+    text = (value or "").replace("\ufeff", "").replace("\u200b", "")
+    text = " ".join("".join(" " if ch.isspace() else ch for ch in text).split())
+    if not text:
+        return ""
+    text = _ISO_T_RE.sub(r"\1 ", text, count=1)
+    text = _FRAC_SECONDS_RE.sub(r":\1", text)
+    text = _GLUED_AMPM_RE.sub(r" \1", text)
+    text = _AM_TOKEN_RE.sub("AM", text)
+    text = _PM_TOKEN_RE.sub("PM", text)
+    return text.strip()
 
 
 def _try_parse_datetime(value: str, formats: tuple[str, ...]) -> datetime | None:
@@ -196,7 +239,7 @@ def _try_parse_datetime(value: str, formats: tuple[str, ...]) -> datetime | None
 
 def parse_raw_datetime(value: str) -> datetime | None:
     """Parse a CSV TIME cell to exact minute precision (no interval flooring)."""
-    value = (value or "").strip()
+    value = _normalize_time_cell(value)
     if not value:
         return None
     return _try_parse_datetime(value, _TIME_PARSE_FORMATS)
@@ -204,7 +247,7 @@ def parse_raw_datetime(value: str) -> datetime | None:
 
 def parse_raw_datetime_with_kind(value: str) -> tuple[datetime | None, str | None]:
     """Return (datetime, 'standard'|'extended'|None) for TIME format classification."""
-    value = (value or "").strip()
+    value = _normalize_time_cell(value)
     if not value:
         return None, None
     standard = _try_parse_datetime(value, _STANDARD_TIME_PARSE_FORMATS)
@@ -217,7 +260,7 @@ def parse_raw_datetime_with_kind(value: str) -> tuple[datetime | None, str | Non
 
 
 def is_nonstandard_time_format(value: str) -> bool:
-    """True when TIME parses only via extended formats (seconds and/or day-first)."""
+    """True when TIME parses only via extended formats (day-first or ISO)."""
     _dt, kind = parse_raw_datetime_with_kind(value)
     return kind == "extended"
 
@@ -418,7 +461,7 @@ def find_nonstandard_time_format_rows(file_bytes: bytes) -> list[dict[str, Any]]
                 "line": line_no,
                 "column": "TIME",
                 "detail": (
-                    "Non-standard TIME format (seconds and/or day-first date); "
+                    "Non-standard TIME format (day-first date); "
                     "plotted to database"
                 ),
             }
@@ -448,24 +491,61 @@ def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
             continue
 
         time_val = (raw_row[0] if raw_row else "").strip()
-        has_count_data = any(str(cell or "").strip() for cell in raw_row[1:])
+        has_count_data = any(cell_has_meaningful_count(cell) for cell in raw_row[1:])
         if not time_val:
             if has_count_data:
                 issues.append(
                     {
                         "line": line_no,
                         "time": "",
-                        "detail": "Missing required TIME value (row not plotted)",
+                        "column": "TIME",
+                        "detail": (
+                            f"Row {line_no}, col A: Missing required TIME value "
+                            "(row not plotted)"
+                        ),
                     }
                 )
             continue
         if parse_raw_datetime(time_val) is None:
-            issues.append({"line": line_no, "time": time_val})
+            issues.append(
+                {
+                    "line": line_no,
+                    "time": time_val,
+                    "column": "TIME",
+                    "detail": (
+                        f'Row {line_no}, col A: Invalid TIME / date format "{time_val}" '
+                        "(row not plotted)"
+                    ),
+                }
+            )
 
     return issues
 
 
 _DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
+
+
+def cell_has_meaningful_count(raw: Any) -> bool:
+    """True when a count cell has a non-empty, non-zero value (not Excel padding)."""
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    try:
+        return float(text) != 0
+    except ValueError:
+        return True
+
+
+def excel_column_label(index_1based: int) -> str:
+    """1-based spreadsheet column number → A, B, …, AG."""
+    n = int(index_1based)
+    if n < 1:
+        return str(index_1based)
+    letters: list[str] = []
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters.append(chr(65 + rem))
+    return "".join(reversed(letters))
 
 
 def count_cell_text(raw: Any) -> str:
@@ -799,10 +879,10 @@ def find_blank_column_header_issues(file_bytes: bytes) -> list[dict[str, Any]]:
 
     Flags a blank header when:
     - it sits between named headers (e.g. ER, blank, WT — missing WL), or
-    - any data row has a value in that column.
+    - any data row has a non-zero / non-empty value in that column.
 
     Trailing empty Excel columns after the last named header are ignored when
-    they also have no count data.
+    they only contain empty cells or zero padding.
     """
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
@@ -840,21 +920,22 @@ def find_blank_column_header_issues(file_bytes: bytes) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     for idx in blank_indices:
         has_data = any(
-            idx < len(row) and str(row[idx] or "").strip() for row in data_rows
+            idx < len(row) and cell_has_meaningful_count(row[idx]) for row in data_rows
         )
         # Interior blank: a named movement header exists to the right.
         is_interior = idx < last_named_idx
         if not has_data and not is_interior:
             continue
         col_number = idx + 1
+        col_ref = f"col {col_number} ({excel_column_label(col_number)})"
         if is_interior and not has_data:
             detail = (
-                f"Blank column header at col {col_number} "
+                f"Row {header_line}, {col_ref}: blank column header "
                 "(between named columns; movement not plotted)"
             )
         else:
             detail = (
-                f"Blank column header at col {col_number}; "
+                f"Row {header_line}, {col_ref}: blank column header; "
                 "count values not plotted to database"
             )
         issues.append(

@@ -22,6 +22,7 @@ import {
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
+  interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
   plottableCsvUploadRows,
   readFileBase64Limited,
@@ -29,6 +30,8 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
+
+import { validateUploadCsvs } from "@/api/upload.js";
 
 vi.mock("@/api/upload.js", () => ({
   validateUploadCsvs: vi.fn(async () => ({ results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }] })),
@@ -293,6 +296,19 @@ describe("formatCsvValidationAlert", () => {
 });
 
 describe("formatCsvWarningsAlert", () => {
+  it("keeps nested day folders in technical details", () => {
+    const alert = formatCsvWarningsAlert({
+      results: [
+        {
+          object_name: "day2/26-020098 Cars-020.csv",
+          ok: true,
+          warnings: ["1 row(s) have an invalid or missing TIME value."],
+        },
+      ],
+    });
+    expect(alert.technical).toContain("day2/26-020098 Cars-020.csv");
+  });
+
   it("reports files with skipped invalid TIME rows", () => {
     const alert = formatCsvWarningsAlert({
       results: [
@@ -600,6 +616,28 @@ describe("validatePlottableCsvsLocally", () => {
   });
 });
 
+describe("interleaveRowsBySourceFolder", () => {
+  it("spreads nested day folders so later folders are not left at the end", () => {
+    const out = interleaveRowsBySourceFolder([
+      { generatedPath: "Day 1 CSV/a.csv" },
+      { generatedPath: "Day 1 CSV/b.csv" },
+      { generatedPath: "Day 2 CSV/c.csv" },
+      { generatedPath: "Day 3 CSV/d.csv" },
+    ]);
+    expect(out.map((row) => row.generatedPath)).toEqual([
+      "Day 1 CSV/a.csv",
+      "Day 2 CSV/c.csv",
+      "Day 3 CSV/d.csv",
+      "Day 1 CSV/b.csv",
+    ]);
+  });
+
+  it("leaves a flat file list in the original order", () => {
+    const rows = [{ generatedPath: "a.csv" }, { generatedPath: "b.csv" }];
+    expect(interleaveRowsBySourceFolder(rows)).toEqual(rows);
+  });
+});
+
 describe("plottableCsvUploadRows", () => {
   it("returns only in-scope manual count csv rows", () => {
     const rows = plottableCsvUploadRows([
@@ -661,6 +699,45 @@ describe("validateAllPlottableCsvs", () => {
     ]);
     expect(results).toEqual([]);
   });
+
+  it("keeps other folder batches when one validation request fails", async () => {
+    let calls = 0;
+    validateUploadCsvs.mockImplementation(async (items) => {
+      calls += 1;
+      if (calls === 1) throw new Error("timeout");
+      return {
+        results: items.map((item) => ({
+          object_name: item.object_name,
+          ok: true,
+          errors: [],
+          issues: {},
+          issue_counts: {},
+        })),
+      };
+    });
+    const items = [];
+    for (let i = 0; i < 20; i += 1) {
+      items.push({
+        relativePath: `26-020098 Test/Day 1 CSV/26-430064 Cars-${String(i).padStart(3, "0")}.csv`,
+        file: new File(["TIME,NL\n01/01/2024 08:00,1"], `d1-${i}.csv`, { type: "text/csv" }),
+      });
+      items.push({
+        relativePath: `26-020098 Test/Day 3 CSV/26-430064 Cars-${String(i).padStart(3, "0")}.csv`,
+        file: new File(["TIME,NL\n01/01/2024 08:00,1"], `d3-${i}.csv`, { type: "text/csv" }),
+      });
+    }
+    try {
+      const { results } = await validateAllPlottableCsvs(items, "req-2");
+      expect(results).toHaveLength(40);
+      expect(results.some((row) => row.issues?.validation_incomplete?.length)).toBe(true);
+      expect(results.some((row) => !row.issues?.validation_incomplete?.length)).toBe(true);
+      expect(results.some((row) => String(row.object_name).includes("Day 3 CSV"))).toBe(true);
+    } finally {
+      validateUploadCsvs.mockImplementation(async () => ({
+        results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }],
+      }));
+    }
+  });
 });
 
 describe("pre-upload data quality parity", () => {
@@ -682,6 +759,72 @@ describe("pre-upload data quality parity", () => {
     const mapped = preUploadDataQualityResultFromCsvValidation(structuredPayload);
     expect(mapped.results).toHaveLength(1);
     expect(mapped.results[0].ok).toBe(false);
+    expect(mapped.results[0].file_name).toBe("Cars/26-430064 Cars-001.csv");
+  });
+
+  it("keeps day-folder origin in the pre-upload data quality alert", () => {
+    const payload = {
+      results: [
+        {
+          object_name: "day2/26-020098 Cars-020.csv",
+          ok: true,
+          issues: {
+            invalid_time_rows: [
+              { line: 8, time: "not-a-date", detail: 'Invalid TIME / date format "not-a-date" (row not plotted)' },
+            ],
+          },
+          issue_counts: { invalid_time_rows: 1 },
+        },
+      ],
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    expect(alert.technical).toContain("day2/26-020098 Cars-020.csv");
+    expect(alert.technical).toMatch(/row 8/i);
+    expect(alert.technical).toMatch(/col A/i);
+    expect(alert.technical).toMatch(/row not plotted/i);
+    expect(alert.technical).not.toMatch(/: Not plotted$/m);
+  });
+
+  it("lists every nested folder that has issues", () => {
+    const payload = {
+      results: ["Day 1 CSV", "Day 2 CSV", "Day 3 CSV"].map((folder) => ({
+        object_name: `${folder}/26-020098 Cars-020.csv`,
+        ok: true,
+        issues: {
+          invalid_time_rows: [
+            { line: 40, time: "(blank)", column: "TIME", detail: "Row 40, col A: Missing required TIME value (row not plotted)" },
+          ],
+        },
+        issue_counts: { invalid_time_rows: 1 },
+      })),
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    expect(alert.summary).toMatch(/3 folders/i);
+    expect(alert.technical).toContain("Day 1 CSV");
+    expect(alert.technical).toContain("Day 2 CSV");
+    expect(alert.technical).toContain("Day 3 CSV");
+    expect(alert.findings?.some((line) => /Day 3 CSV/.test(line))).toBe(true);
+  });
+
+  it("shows distinct TIME samples instead of repeating the same technical line", () => {
+    const payload = {
+      results: [
+        {
+          object_name: "26-020098 Cars-028.csv",
+          ok: true,
+          issues: {
+            nonstandard_time_format: [
+              { line: 12, time: "03-18-2026 06:00", detail: "Non-standard TIME format (day-first date); plotted to database" },
+              { line: 13, time: "03-18-2026 06:15", detail: "Non-standard TIME format (day-first date); plotted to database" },
+            ],
+          },
+          issue_counts: { nonstandard_time_format: 2 },
+        },
+      ],
+    };
+    const alert = formatBtPreUploadDataQualityAlert(payload);
+    expect(alert.technical).toContain("03-18-2026 06:00");
+    expect(alert.technical).toContain("03-18-2026 06:15");
   });
 
   it("flags blocking issues and formats a non-blocking upload alert", () => {

@@ -3,8 +3,10 @@ import {
   BT_ISSUE_SECTIONS,
   buildBtDataQualityModel,
   countBtDisplayedIssues,
+  displayBtValidationFileLabel,
   enrichBtValidationWithPlotFailures,
   foldNullCountsIntoEmptyCells,
+  formatBtIssueCellRef,
 } from "@/lib/btDbValidationModel.js";
 
 describe("buildBtDataQualityModel", () => {
@@ -220,9 +222,14 @@ describe("buildBtDataQualityModel", () => {
     expect(model.detailRowsByKey.negative_count_cells[0].badge.label).toBe("-2");
     expect(model.detailRowsByKey.invalid_numeric_cells[0].badge.label).toBe("Non-numeric");
     expect(model.detailRowsByKey.invalid_time_rows[0].badge.label).toBe("Invalid TIME");
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row not plotted/i);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row 4/i);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/col A/i);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).not.toBe("Not plotted");
     expect(model.detailRowsByKey.unknown_columns[0].badge.label).toBe("Extra column");
     expect(model.detailRowsByKey.duplicate_time_rows[0].badge.label).toBe("Duplicate");
     expect(model.detailRowsByKey.nonstandard_time_format[0].badge.label).toBe("Format");
+    expect(model.detailRowsByKey.nonstandard_time_format[0].detail).toContain("13/4/2025 7:00");
     expect(model.detailRowsByKey.duplicate_column_headers[0].badge.label).toBe("Dup column");
     expect(model.detailRowsByKey.blank_column_headers[0].badge.label).toBe("Blank header");
     expect(model.detailRowsByKey.validation_incomplete[0].badge.label).toBe("Incomplete");
@@ -253,5 +260,51 @@ describe("foldNullCountsIntoEmptyCells", () => {
     expect(folded.empty_cells[0].column).toBe("wt");
     expect(countBtDisplayedIssues({ issues: folded })).toBe(1);
     expect(countBtDisplayedIssues({})).toBe(0);
+  });
+});
+
+describe("displayBtValidationFileLabel", () => {
+  it("keeps nested folders from the selected root", () => {
+    expect(displayBtValidationFileLabel("day2/26-020098 Cars-020.csv", "26-020098 Cars-020.csv")).toBe(
+      "day2/26-020098 Cars-020.csv",
+    );
+  });
+
+  it("shows only the filename for a flat folder of files", () => {
+    expect(displayBtValidationFileLabel("26-020098 Cars-020.csv", "26-020098 Cars-020.csv")).toBe(
+      "26-020098 Cars-020.csv",
+    );
+  });
+
+  it("uses nested object_name on Data Quality rows", () => {
+    const model = buildBtDataQualityModel({
+      results: [
+        {
+          ok: false,
+          object_name: "day2/26-020098 Cars-049.csv",
+          file_name: "26-020098 Cars-049.csv",
+          issues: {
+            invalid_time_rows: [{ line: 12, time: "bad-time" }],
+          },
+        },
+      ],
+    });
+    expect(model.detailRowsByKey.invalid_time_rows[0].fileName).toBe("day2/26-020098 Cars-049.csv");
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/Invalid TIME/);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row 12/i);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/col A/i);
+  });
+});
+
+describe("formatBtIssueCellRef", () => {
+  it("uses row number and TIME column A", () => {
+    expect(formatBtIssueCellRef({ line: 40, column: "TIME" })).toBe("row 40, col A");
+  });
+
+  it("reads Excel letters from blank-header details", () => {
+    expect(formatBtIssueCellRef({
+      line: 10,
+      detail: "Blank column header at col 33 (AG); count values not plotted to database",
+    })).toBe("row 10, col AG");
   });
 });
