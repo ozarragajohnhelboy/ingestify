@@ -18,6 +18,7 @@ import {
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
+  normalizeHeadingDeg,
   locationTravelApproaches,
   physicalSidesFromTravel,
   physicalSidesFromSlotValues,
@@ -75,7 +76,7 @@ export function BtFlowGridMapModal({
   fromMin = null,
   toMin = null,
   savedArrows = null,
-  savedHeadingOffset = 0,
+  savedHeadingOffset = null,
   confirmedSides = [],
   onToggleSide = null,
   onArrowsChange,
@@ -135,20 +136,26 @@ export function BtFlowGridMapModal({
       seededForPinRef.current = null;
       return;
     }
-    // Exact map has no arrows — north-up in this panel only. Bound clicks
-    // pulse the close-view schematic instead.
     if (exactMap) {
       setSelectedIds(new Set());
       setBounceId(null);
       setBoundAnimateIds(new Set());
-      setHeadingOffset(0);
+    }
+  }, [open, pinId, exactMap]);
+
+  /**
+   * Keep this panel's tilt in lockstep with Grid View: stored override when
+   * present, otherwise the auto corridor lean. CSS rotate uses the same sign
+   * as IntersectionSchematic (positive = clockwise).
+   */
+  useEffect(() => {
+    if (!open) return;
+    if (savedHeadingOffset != null && Number.isFinite(Number(savedHeadingOffset))) {
+      setHeadingOffset(Number(savedHeadingOffset));
       return;
     }
-    // Traffic flow: follow corridor lean (or saved tilt).
     let next = 0;
-    if (Number.isFinite(Number(savedHeadingOffset)) && Number(savedHeadingOffset) !== 0) {
-      next = Number(savedHeadingOffset);
-    } else if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
+    if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
       next = cardinalDeviationDeg(
         estimateCorridorHeadingDeg(
           { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
@@ -157,10 +164,9 @@ export function BtFlowGridMapModal({
       );
     }
     setHeadingOffset(next);
-    onHeadingOffsetChange?.(next);
-    // Intentionally omit onHeadingOffsetChange from deps (inline parent callback).
+    if (!exactMap) onHeadingOffsetChange?.(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, pinId, exactMap]);
+  }, [open, pinId, exactMap, savedHeadingOffset, pinLat, pinLng, neighborPins]);
 
   /** Legs the user confirmed despite zero volume, as travel directions. */
   const confirmedKey = useMemo(
@@ -581,7 +587,7 @@ export function BtFlowGridMapModal({
 
   const nudgeHeading = (delta) => {
     setHeadingOffset((prev) => {
-      const next = prev + delta;
+      const next = normalizeHeadingDeg(prev + delta);
       onHeadingOffsetChange?.(next);
       return next;
     });
@@ -662,7 +668,7 @@ export function BtFlowGridMapModal({
                     top: "50%",
                     width: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
                     height: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
-                    transform: `translate(-50%, -50%) rotate(${-headingDeg}deg)`,
+                    transform: `translate(-50%, -50%) rotate(${headingDeg}deg)`,
                   }}
                 >
                   <GoogleMap
@@ -768,7 +774,7 @@ export function BtFlowGridMapModal({
               <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden>
                 <circle cx="24" cy="24" r="22" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.25" />
                 <circle cx="24" cy="24" r="15" fill="#eef2f7" stroke="#cbd5e1" strokeWidth="0.75" />
-                <g transform={`rotate(${exactMap ? -headingDeg : 0} 24 24)`}>
+                <g transform={`rotate(${exactMap ? headingDeg : 0} 24 24)`}>
                   <polygon points="24,11 20.8,24 27.2,24" fill="#dc2626" />
                   <polygon points="24,37 20.8,24 27.2,24" fill="#64748b" />
                   <circle cx="24" cy="24" r="2" fill="#0f172a" />
@@ -790,7 +796,7 @@ export function BtFlowGridMapModal({
               className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                 d ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]" : "border-slate-300 text-slate-700 hover:bg-white"
               }`}
-              title="Rotate map −5°"
+              title="Rotate counter-clockwise (same as Grid View)"
             >
               ↶
             </button>
@@ -820,7 +826,7 @@ export function BtFlowGridMapModal({
               className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                 d ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]" : "border-slate-300 text-slate-700 hover:bg-white"
               }`}
-              title="Rotate map +5°"
+              title="Rotate clockwise (same as Grid View)"
             >
               ↷
             </button>

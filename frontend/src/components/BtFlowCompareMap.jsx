@@ -4306,7 +4306,11 @@ export default function BtFlowCompareMap({
             fromMin={fromMin}
             toMin={toMin}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
-            savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            savedHeadingOffset={
+              gridHeadingOffsetByPinId?.[modalPin.id] != null
+                ? Number(gridHeadingOffsetByPinId[modalPin.id])
+                : undefined
+            }
             confirmedSides={confirmedLegsByPinId?.[modalPin.id] || EMPTY_CONFIRMED_SIDES}
             onToggleSide={setConfirmedLegsByPinId
               ? (side, on) => {
