@@ -4,7 +4,6 @@ import {
   ARROW_TEMPLATES,
   FACE_ROTATION_DEG,
   approachFromArrowId,
-  computeSldGeometry,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
 import {
@@ -33,6 +32,7 @@ import {
   comparisonBadgeBoundLabel,
   comparisonBadgeTooltip,
   comparisonToneClass,
+  geocodeStreetFitsApproach,
   locationRowKey,
   normalizeLocIndex,
   resolvePinLocDisplay,
@@ -42,6 +42,7 @@ import {
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
+import { locPairKey, pinLocCode } from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -59,11 +60,15 @@ import {
   fitOverviewToPositions,
   gridViewForMapBounds,
   gridZoomFloor,
+  layoutCorridorLink,
   NODE_FRAME_PAD,
   NODE_FRAME_PX,
   NODE_PX,
+  projectPinsToMeterXY,
   screenToWorld,
+  worldOverlayBox,
   worldToScreen,
+  ZOOM_ABS_MIN,
   ZOOM_MAX,
   ZOOM_MIN,
 } from "../lib/flowViewSync.js";
@@ -80,7 +85,7 @@ const EMPTY_SIDES = [];
 
 /**
  * How far canvas-wide guides run past the measured canvas, in world px.
- * The camera can pan and zoom out well beyond the original rect, so guides
+ * The camera can pan well beyond the original rect, so guides
  * sized to the canvas alone stop mid-view.
  */
 const CANVAS_OVERSCAN_PX = 8000;
@@ -234,7 +239,7 @@ function LegsSummaryPanel({
 }
 
 /**
- * Place legged nodes from geographic XY (same relative layout as the main map).
+ * Place legged nodes from conformal geographic XY (meter projection).
  * Uniform scale only — never push individual pairs apart — so pins that are
  * close on the map stay close here (and far stay far). Scale up so the
  * closest pair clears MIN_NODE_GAP when possible, then fit/center on canvas.
@@ -416,8 +421,9 @@ const CORRIDOR_DASH_HIT_PX = 7;
 
 /**
  * Dashed links between pins that share a corridor (not merely nearest-east).
- * Which sides pair stays fixed by geographic bearing; endpoints sit on the
- * rotated tip of that same named leg so the line always meets the road end.
+ * Pairing stays geographic; attach uses the rotated schematic tip that faces
+ * the neighbor in layout space so a stretched bbox cannot leave the dash
+ * floating off the road. Skip-hops that cut through another node are dropped.
  * Street labels prefer project location street fields; otherwise reverse-geocode
  * the geographic midpoint (Google Geocoder when available, else OSM Nominatim).
  */
@@ -433,22 +439,18 @@ function NeighborLegConnectors({
   pinDisplayNames = {},
   onCompareHover = null,
   pinLocById = {},
+  connectionEditMode = false,
+  selectedCorridorKey = null,
+  onSelectCorridor = null,
   width,
   height,
+  viewScale = 1,
 }) {
   const segments = useMemo(() => {
     const list = (pins || []).filter(
       (p) => p && positionsById?.[p.id] && Number.isFinite(p.lat) && Number.isFinite(p.lng),
     );
     if (list.length < 2) return [];
-
-    const cardinalOf = (br) => {
-      const b = ((Number(br) % 360) + 360) % 360;
-      if (b >= 315 || b < 45) return "north";
-      if (b < 135) return "east";
-      if (b < 225) return "south";
-      return "west";
-    };
 
     const tipAt = (pinId, side) => {
       const center = positionsById[pinId];
@@ -464,20 +466,32 @@ function NeighborLegConnectors({
     };
 
     const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
-    return pairs.map(({ a, b, key, approachA, approachB }) => {
-      const fromSide = approachA ?? cardinalOf(bearingDeg(a, b));
-      const toSide = approachB ?? cardinalOf(bearingDeg(b, a));
+    return pairs.map(({ a, b, key, approachA, approachB, street }) => {
+      const layout = layoutCorridorLink(
+        a.id,
+        b.id,
+        positionsById,
+        headingByPinId?.[a.id],
+        headingByPinId?.[b.id],
+      );
+      if (!layout && !approachA && !approachB) return null;
+      const fromSide = approachA || layout?.fromSide;
+      const toSide = approachB || layout?.toSide;
+      if (!fromSide || !toSide) return null;
       const p1 = tipAt(a.id, fromSide);
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
       const sample = corridorStreetSamplePoint(a, b);
-      const streetHint = streetNameForCorridorPair(a, b, locByIndex);
+      // Road-network name first (the road you actually drive), then locations list.
+      const streetHint = String(street || "").trim()
+        || streetNameForCorridorPair(a, b, locByIndex, approachA);
       return {
         key,
         aId: a.id,
         bId: b.id,
         locA: String(labels?.[a.id] || a.label || "").trim(),
         locB: String(labels?.[b.id] || b.label || "").trim(),
+        locKey: locPairKey(pinLocCode(a, labels), pinLocCode(b, labels)),
         fromSide,
         toSide,
         x1: p1.x,
@@ -549,7 +563,13 @@ function NeighborLegConnectors({
           pending.map((s) => ({ key: s.key, lat: s.midLat, lng: s.midLng })),
           { concurrency: 4, googleOnly: mapsReady },
         );
-        Object.assign(next, batch);
+        for (const s of pending) {
+          const raw = batch[s.key];
+          if (!raw) continue;
+          const fitted = geocodeStreetFitsApproach(raw, pinLocById[s.aId], s.fromSide)
+            || geocodeStreetFitsApproach(raw, pinLocById[s.bId], s.toSide);
+          if (fitted) next[s.key] = fitted;
+        }
       }
       if (!cancelled) setStreetByKey(next);
     };
@@ -561,12 +581,25 @@ function NeighborLegConnectors({
 
   if (!segments.length || !width || !height) return null;
 
+  const overlay = worldOverlayBox(
+    segments.flatMap((s) => [{ x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }]),
+    width,
+    height,
+  );
+  const scale = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+
   return (
     <svg
-      className="absolute inset-0 z-[5] h-full w-full overflow-visible"
-      viewBox={`0 0 ${width} ${height}`}
+      className={`absolute ${connectionEditMode ? "z-[8]" : "z-[5]"} overflow-visible`}
+      style={{
+        left: overlay.left,
+        top: overlay.top,
+        width: overlay.width,
+        height: overlay.height,
+      }}
+      viewBox={`${overlay.left} ${overlay.top} ${overlay.width} ${overlay.height}`}
       preserveAspectRatio="none"
-      aria-hidden
+      aria-hidden={!connectionEditMode}
     >
       {segments.map((s) => {
         const street = s.streetHint || streetByKey[s.key] || "";
@@ -593,8 +626,10 @@ function NeighborLegConnectors({
         );
         // Sit just off the dash so the orange link is not covered.
         const offset = Math.max(7, Math.min(13, fontSize + 2));
-        const showLabel = Boolean(street) && len >= 32;
+        const showLabel = Boolean(street) && len * scale >= 48;
         const hasCompare = badgesForPinPair(comparisonBadges, s.aId, s.bId).length > 0;
+        const selected = Boolean(connectionEditMode && selectedCorridorKey && s.locKey === selectedCorridorKey);
+        const hitEnabled = connectionEditMode || hasCompare;
         return (
           <g key={s.key}>
             <line
@@ -603,23 +638,30 @@ function NeighborLegConnectors({
               x2={s.x2}
               y2={s.y2}
               stroke="transparent"
-              strokeWidth={CORRIDOR_DASH_HIT_PX}
+              strokeWidth={connectionEditMode ? 14 : CORRIDOR_DASH_HIT_PX}
               strokeLinecap="round"
-              style={{ pointerEvents: hasCompare ? "stroke" : "none", cursor: hasCompare ? "help" : "default" }}
+              style={{
+                pointerEvents: hitEnabled ? "stroke" : "none",
+                cursor: connectionEditMode ? "pointer" : hasCompare ? "help" : "default",
+              }}
               data-no-pan="1"
               onMouseEnter={hasCompare ? () => showSegmentCompare(s) : undefined}
               onMouseLeave={hasCompare ? () => onCompareHover?.(null) : undefined}
+              onClick={connectionEditMode ? (e) => {
+                e.stopPropagation();
+                onSelectCorridor?.(s.locKey);
+              } : undefined}
             />
             <line
               x1={s.x1}
               y1={s.y1}
               x2={s.x2}
               y2={s.y2}
-              stroke="#d97706"
-              strokeWidth="2.5"
+              stroke={selected ? "#22d3ee" : "#d97706"}
+              strokeWidth={selected ? 4 : 2.5}
               strokeDasharray="10 8"
               strokeLinecap="round"
-              opacity="0.8"
+              opacity={selected ? 1 : 0.8}
               style={{ pointerEvents: "none" }}
             />
             {showLabel ? (
@@ -653,14 +695,6 @@ function NeighborLegConnectors({
   );
 }
 
-const CARDINAL_OF_BEARING = (br) => {
-  const b = ((Number(br) % 360) + 360) % 360;
-  if (b >= 315 || b < 45) return "north";
-  if (b < 135) return "east";
-  if (b < 225) return "south";
-  return "west";
-};
-
 /**
  * Street labels on approach tips that have no corridor dashed link.
  * Samples a point along the cardinal from the pin, reverse-geocodes,
@@ -676,8 +710,11 @@ function LegApproachStreetLabels({
   pinLocById = {},
   legsWithVolumeByPinId = null,
   confirmedLegsByPinId = {},
+  roadLegsByPinId = null,
+  roadSnappedPinIds = null,
   width,
   height,
+  viewScale = 1,
 }) {
   const labels = useMemo(() => {
     const list = (pins || []).filter(
@@ -689,15 +726,25 @@ function LegApproachStreetLabels({
     const linked = new Set();
     const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
     for (const { a, b, approachA, approachB } of pairs) {
-      linked.add(`${a.id}:${approachA ?? CARDINAL_OF_BEARING(bearingDeg(a, b))}`);
-      linked.add(`${b.id}:${approachB ?? CARDINAL_OF_BEARING(bearingDeg(b, a))}`);
+      const layout = layoutCorridorLink(
+        a.id,
+        b.id,
+        positionsById,
+        headingByPinId?.[a.id],
+        headingByPinId?.[b.id],
+      );
+      const fromSide = approachA || layout?.fromSide;
+      const toSide = approachB || layout?.toSide;
+      if (!fromSide || !toSide) continue;
+      linked.add(`${a.id}:${fromSide}`);
+      linked.add(`${b.id}:${toSide}`);
     }
 
     const tipAt = (pinId, side) => {
       const center = positionsById[pinId];
       const tip = LEG_TIP[side];
       if (!center || !tip) return null;
-      const angleDeg = cardinalDeviationDeg(Number(headingByPinId?.[pinId]) || 0);
+      const angleDeg = normalizeHeadingDeg(Number(headingByPinId?.[pinId]) || 0);
       const rotated = rotateAboutCentre(tip, angleDeg);
       const scale = NODE_PX / SVG_SIZE;
       return {
@@ -713,12 +760,18 @@ function LegApproachStreetLabels({
       const withVolume = legsWithVolumeByPinId?.get(pin.id);
       const confirmed = new Set(confirmedLegsByPinId?.[pin.id] || []);
       const heading = Number(headingByPinId?.[pin.id]) || 0;
+      const snapped = Boolean(roadSnappedPinIds?.has?.(pin.id));
+      const roadLegs = roadLegsByPinId?.[pin.id] || null;
       for (const side of ["north", "south", "east", "west"]) {
         if (withVolume && !withVolume.has(side) && !confirmed.has(side)) continue;
         const linkKey = `${pin.id}:${side}`;
         if (linked.has(linkKey)) continue;
-        const streetHint = streetNameForPinApproach(pin, side, locByIndex);
-        const sample = legStreetSamplePoint(pin, side, 60, heading);
+        // Road network knows this intersection: label only sides with a real
+        // road, named by that road; never reverse-geocode a guess onto it.
+        if (snapped && !roadLegs?.[side]) continue;
+        const streetHint = String(roadLegs?.[side]?.name || "").trim()
+          || streetNameForPinApproach(pin, side, locByIndex);
+        const sample = legStreetSamplePoint(pin, side, 100, heading);
         const tip = tipAt(pin.id, side);
         if (!sample || !tip) continue;
         out.push({
@@ -732,6 +785,7 @@ function LegApproachStreetLabels({
           lat: sample.lat,
           lng: sample.lng,
           streetHint,
+          allowGeocode: !snapped,
         });
       }
     }
@@ -744,12 +798,14 @@ function LegApproachStreetLabels({
     headingByPinId,
     legsWithVolumeByPinId,
     confirmedLegsByPinId,
+    roadLegsByPinId,
+    roadSnappedPinIds,
   ]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
 
   useEffect(() => {
-    const needsGeocode = labels.filter((s) => !s.streetHint);
+    const needsGeocode = labels.filter((s) => !s.streetHint && s.allowGeocode);
     if (!needsGeocode.length) {
       setStreetByKey({});
       return undefined;
@@ -774,7 +830,12 @@ function LegApproachStreetLabels({
           pending.map((s) => ({ key: s.key, lat: s.lat, lng: s.lng })),
           { concurrency: 4, googleOnly: mapsReady },
         );
-        Object.assign(next, batch);
+        for (const s of pending) {
+          const raw = batch[s.key];
+          if (!raw) continue;
+          const fitted = geocodeStreetFitsApproach(raw, pinLocById?.[s.pinId], s.side);
+          if (fitted) next[s.key] = fitted;
+        }
       }
       if (!cancelled) setStreetByKey(next);
     };
@@ -786,10 +847,28 @@ function LegApproachStreetLabels({
 
   if (!labels.length || !width || !height) return null;
 
+  const scale = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+  // 100-pin overview (k near 0.02) turns every tip pill into overlapping specks.
+  // Default 30–40 pin overview stays at k ≥ 0.28, so labels remain.
+  if (scale < 0.15) return null;
+
+  const overlay = worldOverlayBox(
+    labels.flatMap((s) => [{ x: s.x, y: s.y }, { x: s.cx, y: s.cy }]),
+    width,
+    height,
+    NODE_PX + 140,
+  );
+
   return (
     <svg
-      className="pointer-events-none absolute inset-0 z-[6] h-full w-full overflow-visible"
-      viewBox={`0 0 ${width} ${height}`}
+      className="pointer-events-none absolute z-[6] overflow-visible"
+      style={{
+        left: overlay.left,
+        top: overlay.top,
+        width: overlay.width,
+        height: overlay.height,
+      }}
+      viewBox={`${overlay.left} ${overlay.top} ${overlay.width} ${overlay.height}`}
       preserveAspectRatio="none"
       aria-hidden
     >
@@ -880,6 +959,9 @@ function LegNode({
   onIterateChange,
   iterateMode = false,
   onIterateFocus = null,
+  connectionEditMode = false,
+  connectionMark = null,
+  onConnectionPinClick = null,
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
@@ -1159,9 +1241,9 @@ function LegNode({
   // Action stack: selected leg only (not hover). Rotate dial: close view + hover.
   const showActionButtons = !disabled && active && !focused;
   // Hide hover chrome in Iterate Mode so it does not cover multi-select clicks.
-  const showHoverChrome = !disabled && hovered && !iterateMode;
+  const showHoverChrome = !disabled && hovered && !iterateMode && !connectionEditMode;
   // Keep Iterate visible when checked so it can be unchecked without re-hover.
-  const showIterateCheck = !disabled && (hovered || iterateChecked || focused || active);
+  const showIterateCheck = !disabled && !connectionEditMode && (hovered || iterateChecked || focused || active);
 
   return (
     <div
@@ -1172,8 +1254,14 @@ function LegNode({
         width: NODE_FRAME_PX,
         height: NODE_FRAME_PX,
         pointerEvents: disabled ? "none" : undefined,
-        cursor: iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
+        cursor: connectionEditMode || iterateMode ? "pointer" : onSetHeading ? "default" : undefined,
         overflow: "visible",
+        boxShadow: connectionMark === "pending"
+          ? "0 0 0 3px #22d3ee"
+          : connectionMark === "connected"
+            ? "0 0 0 3px #f59e0b"
+            : undefined,
+        borderRadius: connectionMark ? 12 : undefined,
       }}
       data-leg-node="1"
       data-can-rotate={onSetHeading ? "1" : undefined}
@@ -1182,6 +1270,10 @@ function LegNode({
       onPointerLeave={() => setHovered(false)}
       onPointerDown={(e) => {
         if (disabled) return;
+        if (connectionEditMode) {
+          onConnectionPinClick?.(pin.id);
+          return;
+        }
         // Iterate Mode: click toggles selection (multi-select / unselect).
         if (iterateMode) {
           onIterateChange?.(!iterateChecked);
@@ -1508,6 +1600,14 @@ export function BtFlowLegsView({
   toggleNodeSelection,
   iterateMode = false,
   onIterateFocus = null,
+  connectionEditMode = false,
+  selectedCorridorKey = null,
+  pendingCreateCode = null,
+  selectedEndpointCodes = [],
+  pendingTargetCode = "",
+  onSelectCorridor = null,
+  onConnectionPinClick = null,
+  corridorPairs: corridorPairsProp = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
   onSelectedIdsChange = null,
@@ -1518,9 +1618,12 @@ export function BtFlowLegsView({
   boundPulse = null,
   comparisonBadges = [],
   projectLocations = [],
+  roadCorridors = null,
+  roadNetworkStatus = "idle",
   mapsReady = false,
   mapSyncRequest = null,
   cameraApiRef = null,
+  gridVisible = true,
   theme,
   d,
 }) {
@@ -1563,6 +1666,8 @@ export function BtFlowLegsView({
   const userCameraRef = useRef(false);
   const overviewPinKeyRef = useRef("");
   const appliedMapSyncRef = useRef({ token: null, canvasKey: null });
+  /** Camera from before Close View — restored on exit instead of fit-all. */
+  const preCloseViewRef = useRef(null);
 
   const markUserCamera = useCallback(() => {
     userCameraRef.current = true;
@@ -1588,6 +1693,19 @@ export function BtFlowLegsView({
     };
   }, [pins.length]);
 
+  useLayoutEffect(() => {
+    if (!gridVisible) {
+      setCompareHover(null);
+      return;
+    }
+    const el = canvasRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const w = Math.max(320, Math.round(r.width));
+    const h = Math.max(320, Math.round(r.height));
+    setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+  }, [gridVisible]);
+
   const geoPins = useMemo(
     () => pins
       .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
@@ -1605,10 +1723,20 @@ export function BtFlowLegsView({
     [projectLocations],
   );
 
-  const corridorPairs = useMemo(
-    () => findCorridorNeighborPairs(geoPins, { locByIndex }),
-    [geoPins, locByIndex],
-  );
+  /**
+   * Connection-edit / override pairs win when the parent passes them.
+   * Otherwise OSM road corridors; geometric/locations list only while loading.
+   */
+  const roadReady = Boolean(roadCorridors?.ready);
+  const corridorPairs = useMemo(() => {
+    if (corridorPairsProp != null) return corridorPairsProp;
+    if (roadReady) return roadCorridors.pairs || [];
+    return findCorridorNeighborPairs(geoPins, { locByIndex });
+  }, [corridorPairsProp, roadReady, roadCorridors, geoPins, locByIndex]);
+
+  useEffect(() => {
+    if (connectionEditMode) setFocusedPinId(null);
+  }, [connectionEditMode]);
 
   /** Physical legs with All Flow volume — drives 3-leg street label suppression. */
   const legsWithVolumeByPinId = useMemo(() => {
@@ -1656,31 +1784,18 @@ export function BtFlowLegsView({
     return out;
   }, [projectLocations, geoPins, labels]);
 
-  const geo = useMemo(() => {
-    if (!geoPins.length) return null;
-    return computeSldGeometry({
-      pins: geoPins,
-      focusPinId: activePinId || geoPins[0]?.id,
-      width: canvasSize.w,
-      height: canvasSize.h,
-    });
-  }, [geoPins, activePinId, canvasSize.w, canvasSize.h]);
-
   const positionsById = useMemo(() => {
-    if (!geo) return {};
-    // Geographic XY (not corridor-snap) so nearby pins keep distinct slots —
-    // snap was collapsing several locs onto one intersection pixel.
-    const raw = {};
-    for (const p of geo.pins) {
-      raw[p.id] = geo.toXY(p.lat, p.lng);
-    }
+    if (!geoPins.length) return {};
+    // Meter XY (not independent lat/lng stretch) so bearings survive a wide
+    // 100-pin bbox. Uniform layout scale still keeps nearby pins nearby.
+    const raw = projectPinsToMeterXY(geoPins);
     return layoutLegPositions(
       raw,
-      geo.pins.map((p) => p.id),
+      geoPins.map((p) => p.id),
       canvasSize.w,
       canvasSize.h,
     );
-  }, [geo, canvasSize.w, canvasSize.h]);
+  }, [geoPins, canvasSize.w, canvasSize.h]);
 
   useEffect(() => {
     if (!cameraApiRef) return undefined;
@@ -1742,6 +1857,17 @@ export function BtFlowLegsView({
     setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
   }, [positionsById, canvasSize.w, canvasSize.h, focusedPinId]);
 
+  useLayoutEffect(() => {
+    if (!gridVisible) return;
+    if (!Object.keys(positionsById).length) return;
+    const v = viewRef.current;
+    const broken = !Number.isFinite(v?.x) || !Number.isFinite(v?.y)
+      || !Number.isFinite(v?.k) || v.k < ZOOM_ABS_MIN || v.k > ZOOM_MAX;
+    if (!broken) return;
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+  }, [gridVisible, positionsById, canvasSize.w, canvasSize.h]);
+
   useEffect(() => {
     if (!geoPins.length) {
       allowEmptyActiveRef.current = false;
@@ -1763,22 +1889,39 @@ export function BtFlowLegsView({
     onActivePinChange?.(activePinId);
   }, [activePinId, onActivePinChange]);
 
+  const restoreCameraAfterCloseView = useCallback((animate = true) => {
+    const saved = preCloseViewRef.current;
+    preCloseViewRef.current = null;
+    const k = Number(saved?.k);
+    if (saved && Number.isFinite(k) && k > 0) {
+      userCameraRef.current = true;
+      setView({
+        x: Number(saved.x) || 0,
+        y: Number(saved.y) || 0,
+        k,
+        r: Number(saved.r) || 0,
+        animate,
+      });
+      return;
+    }
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate }));
+  }, [positionsById, canvasSize.w, canvasSize.h]);
+
   useEffect(() => {
     if (focusedPinId && !geoPins.some((p) => p.id === focusedPinId)) {
       setFocusedPinId(null);
-      userCameraRef.current = false;
-      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+      restoreCameraAfterCloseView(false);
     }
-  }, [geoPins, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
+  }, [geoPins, focusedPinId, restoreCameraAfterCloseView]);
 
   const exitCloseView = useCallback(() => {
     setFocusedPinId(null);
     setSummaryPinId(null);
     setRevealedUturn(null);
     setBoundAnimateIds(new Set());
-    userCameraRef.current = false;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
-  }, [positionsById, canvasSize.w, canvasSize.h]);
+    restoreCameraAfterCloseView(true);
+  }, [restoreCameraAfterCloseView]);
 
   const toggleCloseView = useCallback((pinId) => {
     if (focusedPinId === pinId) {
@@ -1787,6 +1930,16 @@ export function BtFlowLegsView({
     }
     const pos = positionsById[pinId];
     if (!pos) return;
+    if (!focusedPinId) {
+      const cur = viewRef.current || {};
+      preCloseViewRef.current = {
+        x: Number(cur.x) || 0,
+        y: Number(cur.y) || 0,
+        k: Number(cur.k) > 0 ? Number(cur.k) : 1,
+        r: Number(cur.r) || 0,
+        animate: false,
+      };
+    }
     // Fit one node to a normal on-screen size — ignore current canvas zoom/pan.
     const shortSide = Math.min(canvasSize.w, canvasSize.h) || 640;
     const k = Math.min(
@@ -1837,6 +1990,7 @@ export function BtFlowLegsView({
     setSummaryPinId(null);
     setRevealedUturn(null);
     setBoundAnimateIds(new Set());
+    preCloseViewRef.current = null;
     userCameraRef.current = false;
     setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
   }, [positionsById, canvasSize.w, canvasSize.h]);
@@ -2112,7 +2266,10 @@ export function BtFlowLegsView({
     setGridHeadingOffsetByPinId((prev) => ({ ...prev, [pinId]: next }));
   }, [setGridHeadingOffsetByPinId, captureCloseUndo]);
 
-  /** Manual override when stored; otherwise lean of the corridor toward the nearest neighbor. */
+  /**
+   * Manual override when stored; otherwise the real road axis at the pin
+   * (road network), else lean toward the nearest neighbor.
+   */
   const effectiveHeadingByPinId = useMemo(() => {
     const out = {};
     for (const pin of geoPins) {
@@ -2120,12 +2277,14 @@ export function BtFlowLegsView({
       if (stored != null && Number.isFinite(Number(stored))) {
         // Free schematic tilt from Ctrl+drag / ±5° (not folded to ±45).
         out[pin.id] = normalizeHeadingDeg(stored);
+      } else if (roadReady && roadCorridors.snappedPinIds?.has(pin.id)) {
+        out[pin.id] = Number(roadCorridors.headingByPinId?.[pin.id]) || 0;
       } else {
         out[pin.id] = cardinalDeviationDeg(estimateCorridorHeadingDeg(pin, geoPins));
       }
     }
     return out;
-  }, [geoPins, gridHeadingOffsetByPinId]);
+  }, [geoPins, gridHeadingOffsetByPinId, roadReady, roadCorridors]);
 
   headingSnapRef.current = effectiveHeadingByPinId;
   confirmedSnapRef.current = confirmedLegsByPinId || {};
@@ -2372,10 +2531,9 @@ export function BtFlowLegsView({
     if (!flowTypeSelected && focusedPinId) {
       setFocusedPinId(null);
       setSummaryPinId(null);
-      userCameraRef.current = false;
-      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
+      restoreCameraAfterCloseView(true);
     }
-  }, [flowTypeSelected, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
+  }, [flowTypeSelected, focusedPinId, restoreCameraAfterCloseView]);
 
   useEffect(() => {
     if (!toolsApiRef) return undefined;
@@ -2489,8 +2647,12 @@ export function BtFlowLegsView({
               pinDisplayNames={pinDisplayNames}
               onCompareHover={handleCorridorCompareHover}
               pinLocById={pinLocById}
+              connectionEditMode={connectionEditMode}
+              selectedCorridorKey={selectedCorridorKey}
+              onSelectCorridor={onSelectCorridor}
               width={canvasSize.w}
               height={canvasSize.h}
+              viewScale={view.k}
             />
             <LegApproachStreetLabels
               pins={geoPins}
@@ -2502,8 +2664,11 @@ export function BtFlowLegsView({
               pinLocById={pinLocById}
               legsWithVolumeByPinId={legsWithVolumeByPinId}
               confirmedLegsByPinId={confirmedLegsByPinId}
+              roadLegsByPinId={roadReady ? roadCorridors.legsByPinId : null}
+              roadSnappedPinIds={roadReady ? roadCorridors.snappedPinIds : null}
               width={canvasSize.w}
               height={canvasSize.h}
+              viewScale={view.k}
             />
           </>
         ) : null}
@@ -2561,6 +2726,17 @@ export function BtFlowLegsView({
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
               iterateMode={iterateMode}
               onIterateFocus={onIterateFocus}
+              connectionEditMode={connectionEditMode}
+              connectionMark={
+                pendingCreateCode && pinLocCode(pin, labels) === pendingCreateCode
+                  ? "pending"
+                  : pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode
+                    ? "pending"
+                    : selectedEndpointCodes.includes(pinLocCode(pin, labels))
+                      ? "connected"
+                      : null
+              }
+              onConnectionPinClick={onConnectionPinClick}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
@@ -2698,10 +2874,28 @@ export function BtFlowLegsView({
         </button>
       </div>
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-1.5">
         <LegsCompass />
+        <RoadNetworkStatus status={roadNetworkStatus} ready={roadReady} d={d} />
       </div>
     </div>
+  );
+}
+
+/** Tiny note so testers know whether dashes come from real roads or a fallback. */
+function RoadNetworkStatus({ status, ready, d }) {
+  let text = "";
+  if (status === "loading" && !ready) text = "Loading road network…";
+  else if (status === "error" && !ready) text = "Road network unavailable — links are approximate";
+  if (!text) return null;
+  return (
+    <span
+      className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold shadow-sm ${
+        d ? "border-[#1e3052] bg-[#0b1730]/90 text-slate-300" : "border-slate-200 bg-white/90 text-slate-600"
+      }`}
+    >
+      {text}
+    </span>
   );
 }
 

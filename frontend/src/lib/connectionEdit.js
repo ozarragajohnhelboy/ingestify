@@ -1,0 +1,167 @@
+import { locPairKey } from "./corridorOverrides.js";
+
+const LEGS = new Set(["north", "south", "east", "west"]);
+
+export function emptyConnectionEdit() {
+  return { selectedCorridorKey: null, selectedCodes: [], pendingTargetCode: null };
+}
+
+function snap(key, codes, pendingTargetCode = null, extra = {}) {
+  return {
+    selectedCorridorKey: key || null,
+    selectedCodes: codes || [],
+    pendingTargetCode: pendingTargetCode || null,
+    ...extra,
+  };
+}
+
+export function codesOfCorridorKey(key) {
+  const parts = String(key || "")
+    .split("|")
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  if (parts.length !== 2 || parts[0] === parts[1]) return [];
+  return parts;
+}
+
+export function selectConnectionDash(key) {
+  const codes = codesOfCorridorKey(key);
+  if (!codes.length) return emptyConnectionEdit();
+  return snap(locPairKey(codes[0], codes[1]) || String(key), codes);
+}
+
+export function toggleConnectionDash(state, key) {
+  const next = selectConnectionDash(key);
+  if (!next.selectedCorridorKey) return emptyConnectionEdit();
+  if (
+    state?.selectedCorridorKey === next.selectedCorridorKey
+    && (state.selectedCodes || []).length === 2
+  ) {
+    return emptyConnectionEdit();
+  }
+  return next;
+}
+
+export function unselectConnectionCode(state, code) {
+  const drop = String(code || "").trim();
+  const selected = (state?.selectedCodes || []).filter(Boolean);
+  if (!drop || !selected.includes(drop)) {
+    return snap(state?.selectedCorridorKey, selected);
+  }
+  const nextCodes = selected.filter((c) => c !== drop);
+  if (!nextCodes.length) return emptyConnectionEdit();
+  const pair = codesOfCorridorKey(state?.selectedCorridorKey);
+  if (pair.length === 2 && pair.includes(nextCodes[0])) {
+    return snap(state.selectedCorridorKey, nextCodes);
+  }
+  return snap(null, nextCodes);
+}
+
+/**
+ * Click a location on the grid.
+ * While both ends of a dash are selected, a third loc is ignored until one end is unselected.
+ */
+export function clickConnectionCode(state, code, { existingKey = "" } = {}) {
+  const next = String(code || "").trim();
+  if (!next) return snap(state?.selectedCorridorKey, state?.selectedCodes, state?.pendingTargetCode, { action: "noop" });
+  const selected = (state?.selectedCodes || []).filter(Boolean);
+  if (selected.includes(next)) {
+    return { ...unselectConnectionCode(state, next), action: "unselect" };
+  }
+  if (selected.length >= 2) {
+    return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
+  }
+  if (selected.length === 1) {
+    const keep = selected[0];
+    if (existingKey) {
+      const pair = codesOfCorridorKey(existingKey);
+      return snap(existingKey, pair.length === 2 ? pair : [keep, next], null, { action: "select_existing" });
+    }
+    const nextKey = locPairKey(keep, next);
+    if (state?.selectedCorridorKey) {
+      const pair = codesOfCorridorKey(state.selectedCorridorKey);
+      const drop = pair.find((c) => c !== keep) || "";
+      return snap(nextKey, [keep, next], null, {
+        action: "reassign",
+        keep,
+        drop,
+        next,
+        oldA: pair[0] || "",
+        oldB: pair[1] || "",
+      });
+    }
+    return snap(nextKey, [keep, next], null, { action: "add", keep, next });
+  }
+  return snap(null, [next], null, { action: "pending" });
+}
+
+/** List card: remember the destination loc; the dash waits for a free N/S/E/W click. */
+export function selectPendingTarget(state, code) {
+  const next = String(code || "").trim();
+  const selected = (state?.selectedCodes || []).filter(Boolean);
+  if (!next) return snap(state?.selectedCorridorKey, selected, null, { action: "noop" });
+  if (selected.includes(next)) {
+    return { ...unselectConnectionCode(state, next), action: "unselect" };
+  }
+  if (selected.length >= 2) {
+    return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
+  }
+  if (selected.length === 1) {
+    return snap(state.selectedCorridorKey, selected, next, { action: "pending_target" });
+  }
+  return snap(null, [next], null, { action: "pending" });
+}
+
+/** Complete the dash onto an explicit N/S/E/W of the destination loc. */
+export function clickConnectionLeg(state, targetCode, side) {
+  const target = String(targetCode || "").trim();
+  const toSide = String(side || "").trim().toLowerCase();
+  const selected = (state?.selectedCodes || []).filter(Boolean);
+  if (!target || !LEGS.has(toSide) || selected.length !== 1 || selected[0] === target) {
+    return snap(state?.selectedCorridorKey, selected, state?.pendingTargetCode, { action: "noop" });
+  }
+  const keep = selected[0];
+  const nextKey = locPairKey(keep, target);
+  if (state?.selectedCorridorKey) {
+    const pair = codesOfCorridorKey(state.selectedCorridorKey);
+    const drop = pair.find((c) => c !== keep) || "";
+    return snap(nextKey, [keep, target], null, {
+      action: "reassign",
+      keep,
+      drop,
+      next: target,
+      toSide,
+      oldA: pair[0] || "",
+      oldB: pair[1] || "",
+    });
+  }
+  return snap(nextKey, [keep, target], null, {
+    action: "add",
+    keep,
+    next: target,
+    toSide,
+  });
+}
+
+export function pendingCreateCodeOf(state) {
+  const codes = state?.selectedCodes || [];
+  if (codes.length === 1 && !state?.selectedCorridorKey) return codes[0];
+  return null;
+}
+
+export function connectionEditHint(state) {
+  const codes = state?.selectedCodes || [];
+  if (codes.length === 2) {
+    return "Unselect one location, then pick the new location from the list and a free N / S / E / W leg";
+  }
+  if (state?.pendingTargetCode) {
+    return `Pick a free N, S, E, or W on Loc ${state.pendingTargetCode}`;
+  }
+  if (codes.length === 1 && state?.selectedCorridorKey) {
+    return `Pick the new location from the list, then a free N / S / E / W for Loc ${codes[0]}`;
+  }
+  if (codes.length === 1) {
+    return `Pick a second location from the list, then a free N / S / E / W to connect to Loc ${codes[0]}`;
+  }
+  return "Click a dashed line to select both locations, or pick two locations from the list";
+}

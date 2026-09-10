@@ -23,7 +23,16 @@ describe("allFlowState", () => {
       iterateAdjByPairKey: {
         "001|002": { EB: { "420": { a: "5", b: "0" } } },
       },
-      ui: { selected_types: ["Cars"], from_min: 360, to_min: 540, active_periods: ["AM"] },
+      ui: {
+        selected_types: ["Cars"],
+        from_min: 360,
+        to_min: 540,
+        active_periods: ["AM"],
+        corridor_overrides: {
+          removed: ["001|040"],
+          added: [{ a: "001", b: "041", fromSide: "east", toSide: "west" }],
+        },
+      },
     });
 
     expect(payload.version).toBe(ALL_FLOW_STATE_VERSION);
@@ -43,6 +52,7 @@ describe("allFlowState", () => {
     expect(hydrated.cells[hydrated.mapPins[0].id].ET).toBe("455");
     expect(hydrated.iterateAdjByPairKey["001|002"].EB["420"].a).toBe("5");
     expect(hydrated.ui.selected_types).toEqual(["Cars"]);
+    expect(hydrated.ui.corridor_overrides.removed).toEqual(["001|040"]);
   });
 
   it("returns null when snapshot has no usable pins", () => {
