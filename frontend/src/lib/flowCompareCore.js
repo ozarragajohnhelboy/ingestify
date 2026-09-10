@@ -577,13 +577,72 @@ export function firstStreetSegment(value) {
   return text;
 }
 
+const STREET_SUFFIX = {
+  road: "rd",
+  rd: "rd",
+  street: "st",
+  st: "st",
+  avenue: "ave",
+  ave: "ave",
+  boulevard: "blvd",
+  blvd: "blvd",
+  drive: "dr",
+  dr: "dr",
+  lane: "ln",
+  ln: "ln",
+  highway: "hwy",
+  hwy: "hwy",
+  freeway: "fwy",
+  fwy: "fwy",
+  parkway: "pkwy",
+  pkwy: "pkwy",
+  court: "ct",
+  ct: "ct",
+  place: "pl",
+  pl: "pl",
+  circle: "cir",
+  cir: "cir",
+  trail: "trl",
+  trl: "trl",
+};
+
+/** Fold "Peck Road" / "Peck Rd" / punctuation so corridor matching is stable. */
+export function normalizeStreetKey(name) {
+  const tokens = String(name || "")
+    .toLowerCase()
+    .replace(/[./]/g, " ")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((tok) => STREET_SUFFIX[tok] || tok);
+  return tokens.join(" ");
+}
+
+export function streetsMatch(a, b) {
+  const x = normalizeStreetKey(a);
+  const y = normalizeStreetKey(b);
+  return Boolean(x) && x === y;
+}
+
+const APPROACH_OPP = {
+  north: "south",
+  south: "north",
+  east: "west",
+  west: "east",
+};
+
 /** Street name for a schematic approach from a project location row. */
 export function streetNameForApproach(loc, side) {
   if (!loc || !side) return "";
   const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
   const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const duplicate = Boolean(normalizeStreetKey(ns) && normalizeStreetKey(ns) === normalizeStreetKey(ew));
   if (side === "north" || side === "south") return ns;
-  if (side === "east" || side === "west") return ew;
+  // Same value in both NS and EW columns is almost always a data copy, not 4
+  // identical approaches — leave E/W blank so geocode cannot stamp the NS road
+  // onto every leg.
+  if (side === "east" || side === "west") return duplicate ? "" : ew;
   return "";
 }
 
@@ -626,9 +685,16 @@ export function streetNameForPinApproach(pin, side, locByIndex) {
 /**
  * Street name for a corridor dashed link between two pins, using NS/EW fields
  * from the locations list and geographic bearing (same source as Map View).
+ * When `approachA` is known (street-facing pair), use that leg's street so a
+ * rotated/layout attach side cannot pull the cross-street name.
  */
-export function streetNameForCorridorPair(pinA, pinB, locByIndex) {
+export function streetNameForCorridorPair(pinA, pinB, locByIndex, approachA) {
   if (!pinA || !pinB) return "";
+  if (approachA && APPROACH_OPP[approachA]) {
+    return streetNameForPinApproach(pinA, approachA, locByIndex)
+      || streetNameForPinApproach(pinB, APPROACH_OPP[approachA], locByIndex)
+      || "";
+  }
   const ew = bearingIsMostlyEastWest(bearingDeg(pinA, pinB));
   const pick = (pin) => {
     const loc = lookupLocationRow(pin, locByIndex);
@@ -638,6 +704,37 @@ export function streetNameForCorridorPair(pinA, pinB, locByIndex) {
       : firstStreetSegment(loc.loc_street_ns || loc.street_ns);
   };
   return pick(pinA) || pick(pinB);
+}
+
+/**
+ * Keep a reverse-geocoded name only when it does not copy the other axis's
+ * locations-list street onto this leg (the usual "Peck Road on all 4 tips" bug).
+ */
+export function geocodeStreetFitsApproach(name, loc, side) {
+  const cleaned = String(name || "").trim();
+  if (!cleaned || !side) return "";
+  const known = streetNameForApproach(loc, side);
+  if (known) return known;
+  const otherSide = (side === "north" || side === "south") ? "east" : "north";
+  const other = streetNameForApproach(loc, otherSide);
+  if (other && streetsMatch(cleaned, other)) return "";
+  return cleaned;
+}
+
+/** Drop a corridor geocode that is actually the cross street of either pin. */
+export function geocodeStreetFitsCorridor(name, pinA, pinB, locByIndex, approachA) {
+  const cleaned = String(name || "").trim();
+  if (!cleaned) return "";
+  const axis = streetNameForCorridorPair(pinA, pinB, locByIndex, approachA);
+  if (axis && streetsMatch(cleaned, axis)) return axis;
+  const ew = bearingIsMostlyEastWest(bearingDeg(pinA, pinB));
+  const crossSide = ew ? "north" : "east";
+  const crossA = streetNameForPinApproach(pinA, crossSide, locByIndex);
+  const crossB = streetNameForPinApproach(pinB, crossSide, locByIndex);
+  if ((crossA && streetsMatch(cleaned, crossA)) || (crossB && streetsMatch(cleaned, crossB))) {
+    return axis || "";
+  }
+  return cleaned;
 }
 
 export function formatLocationAddress(loc) {
@@ -1383,11 +1480,56 @@ function pinLocNum(pin) {
 }
 
 /** Search radius for a pin pair — consecutive loc indexes get a longer reach. */
-function neighborDistanceCap(locA, locB) {
+function neighborDistanceCap(locA, locB, sameStreet = false) {
+  if (sameStreet) return MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M;
   if (locA != null && locB != null && Math.abs(locA - locB) === 1) {
     return MAX_CONSECUTIVE_LOC_NEIGHBOR_DISTANCE_M;
   }
   return MAX_NEIGHBOR_DISTANCE_M;
+}
+
+function pairAxisSide(a, b) {
+  return bearingIsMostlyEastWest(bearingDeg(a, b)) ? "east" : "north";
+}
+
+function pairSharesAxisStreet(a, b, locByIndex) {
+  if (!locByIndex?.size) return false;
+  const side = pairAxisSide(a, b);
+  const sa = streetNameForPinApproach(a, side, locByIndex);
+  const sb = streetNameForPinApproach(b, side, locByIndex);
+  return Boolean(sa && sb && streetsEqual(sa, sb));
+}
+
+function pairStreetsConflict(a, b, locByIndex) {
+  if (!locByIndex?.size) return false;
+  const side = pairAxisSide(a, b);
+  const sa = streetNameForPinApproach(a, side, locByIndex);
+  const sb = streetNameForPinApproach(b, side, locByIndex);
+  if (sa && sb && !streetsEqual(sa, sb)) return true;
+  // Similar latitude/longitude is not a corridor when the named roads differ
+  // and this axis has no shared street in the locations list.
+  if (!sa && !sb) {
+    const other = side === "east" ? "north" : "east";
+    const oa = streetNameForPinApproach(a, other, locByIndex);
+    const ob = streetNameForPinApproach(b, other, locByIndex);
+    if (oa && ob && !streetsEqual(oa, ob)) return true;
+  }
+  return false;
+}
+
+function pairAxisStreet(a, b, locByIndex) {
+  if (!locByIndex?.size) return "";
+  const side = pairAxisSide(a, b);
+  const sa = streetNameForPinApproach(a, side, locByIndex);
+  const sb = streetNameForPinApproach(b, side, locByIndex);
+  if (sa && sb && streetsEqual(sa, sb)) return sa;
+  return sa || sb || "";
+}
+
+function pinSharesStreet(pin, street, locByIndex) {
+  if (!street) return false;
+  return streetsEqual(streetNameForPinApproach(pin, "north", locByIndex), street)
+    || streetsEqual(streetNameForPinApproach(pin, "east", locByIndex), street);
 }
 
 function metersPerDegLng(lat) {
@@ -1550,9 +1692,7 @@ function corridorPairKey(idA, idB) {
 const CARDINAL_CENTER = { north: 0, east: 90, south: 180, west: 270 };
 
 function streetsEqual(a, b) {
-  const x = String(a || "").trim().toLowerCase();
-  const y = String(b || "").trim().toLowerCase();
-  return Boolean(x) && x === y;
+  return streetsMatch(a, b);
 }
 
 function bearingNearCardinal(bearing, cardinal, toleranceDeg = 55) {
@@ -1622,14 +1762,14 @@ function addStreetFacingCorridorPairs(edges, list, locByIndex, locOf, distBetwee
         const otherStreet = streetNameForPinApproach(other, opp, locByIndex);
         if (!streetsEqual(pinStreet, otherStreet)) continue;
         if (!pinOnCardinalSide(pin, other, card)) continue;
-        if (!bearingNearCardinal(bearingDeg(pin, other), card)) continue;
+        if (!bearingNearCardinal(bearingDeg(pin, other), card, 70)) continue;
         if (hasPinOnCorridorBetween(pin, other, list, distBetween)) continue;
         if (!streetFacingGeometryOk(pin, other, card, locOf)) continue;
 
         const locA = locOf.get(pin.id);
         const locB = locOf.get(other.id);
         const dist = distBetween(pin, other);
-        const cap = neighborDistanceCap(locA, locB);
+        const cap = neighborDistanceCap(locA, locB, true);
         if (dist > cap || dist < 8) continue;
 
         if (dist < bestDist) {
@@ -1670,6 +1810,7 @@ function addStreetFacingCorridorPairs(edges, list, locByIndex, locOf, distBetwee
 }
 
 export function findCorridorNeighborPairs(pins, options = {}) {
+  const { locByIndex } = options;
   const list = (pins || []).filter(
     (p) => p && p.id != null && Number.isFinite(p.lat) && Number.isFinite(p.lng),
   );
@@ -1696,14 +1837,16 @@ export function findCorridorNeighborPairs(pins, options = {}) {
     for (let j = i + 1; j < list.length; j++) {
       const a = list[i];
       const b = list[j];
+      if (pairStreetsConflict(a, b, locByIndex)) continue;
       const locA = locOf.get(a.id);
       const locB = locOf.get(b.id);
       const dist = distBetween(a, b);
-      const cap = neighborDistanceCap(locA, locB);
+      const sameStreet = pairSharesAxisStreet(a, b, locByIndex);
+      const cap = neighborDistanceCap(locA, locB, sameStreet);
       if (dist > cap || dist < 8) continue;
       // Consecutive locs may sit on ramps/diagonals; all others must share an axis.
       const consecutive = locA != null && locB != null && Math.abs(locA - locB) === 1;
-      if (!consecutive && !corridorAxisAligned(a, b)) continue;
+      if (!consecutive && !sameStreet && !corridorAxisAligned(a, b)) continue;
       nearById.get(a.id).push(b);
       nearById.get(b.id).push(a);
       candidates.push({
@@ -1714,8 +1857,6 @@ export function findCorridorNeighborPairs(pins, options = {}) {
       });
     }
   }
-
-  const { locByIndex } = options;
 
   // Huge maps: keep proximity + alignment links, skip O(C·degree) via/loc filtering.
   if (list.length > CORRIDOR_FULL_VIA_MAX_PINS) {
@@ -1733,6 +1874,7 @@ export function findCorridorNeighborPairs(pins, options = {}) {
     const locA = locOf.get(edge.a.id);
     const locB = locOf.get(edge.b.id);
     const consecutiveLoc = locA != null && locB != null && Math.abs(locA - locB) === 1;
+    const axisStreet = pairAxisStreet(edge.a, edge.b, locByIndex);
     if (locA != null && locB != null && Math.abs(locA - locB) > 1) {
       const lo = Math.min(locA, locB);
       const hi = Math.max(locA, locB);
@@ -1759,10 +1901,13 @@ export function findCorridorNeighborPairs(pins, options = {}) {
       if (dViaA < 8 || dViaB < 8) continue;
       if (dViaA >= ac || dViaB >= ac) continue;
       if (
-        dViaA > neighborDistanceCap(viaLoc, locA)
-        || dViaB > neighborDistanceCap(viaLoc, locB)
+        dViaA > neighborDistanceCap(viaLoc, locA, pinSharesStreet(via, axisStreet, locByIndex))
+        || dViaB > neighborDistanceCap(viaLoc, locB, pinSharesStreet(via, axisStreet, locByIndex))
       ) continue;
-      if (turningAngleDeg(via, edge.a, edge.b) > 145 && !consecutiveLoc) drop.add(edge.key);
+      if (turningAngleDeg(via, edge.a, edge.b) > 145 && !consecutiveLoc) {
+        if (axisStreet && !pinSharesStreet(via, axisStreet, locByIndex)) continue;
+        drop.add(edge.key);
+      }
     }
   }
 
@@ -1785,7 +1930,10 @@ export function findCardinalNeighborPairs(pins, options = {}) {
   const seenH = new Set();
   const seenV = new Set();
 
-  for (const { a, b, key, approachA } of findCorridorNeighborPairs(pins, options)) {
+  const pairs = Array.isArray(options.pairs)
+    ? options.pairs
+    : findCorridorNeighborPairs(pins, options);
+  for (const { a, b, key, approachA } of pairs) {
     let horizontalPair;
     if (approachA === "east" || approachA === "west") {
       horizontalPair = true;
@@ -1819,8 +1967,8 @@ export function findCardinalNeighborPairs(pins, options = {}) {
 }
 
 /**
- * `options.locByIndex` must be the same lookup the Grid View dash lines use, or
- * street-facing corridor links are paired on the grid but carry no badge.
+ * `options.pairs` (road-network corridors) or `options.locByIndex` must match
+ * what the Grid View dash lines use, or a linked pair carries no badge.
  */
 export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, options = {}) {
   const enriched = (pins || []).map((pin) => {
@@ -2073,7 +2221,10 @@ export function buildCorridorNeighborsByPinSide(pins, options = {}) {
     if (b < 225) return "south";
     return "west";
   };
-  for (const { a, b, approachA, approachB } of findCorridorNeighborPairs(pins || [], options)) {
+  const pairs = Array.isArray(options.pairs)
+    ? options.pairs
+    : findCorridorNeighborPairs(pins || [], options);
+  for (const { a, b, approachA, approachB } of pairs) {
     if (!a?.id || !b?.id) continue;
     if (!out[a.id]) out[a.id] = {};
     if (!out[b.id]) out[b.id] = {};

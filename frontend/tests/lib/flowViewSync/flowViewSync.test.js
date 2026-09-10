@@ -3,14 +3,20 @@ import {
   fitOverviewToPositions,
   gridViewForMapBounds,
   gridZoomFloor,
+  layoutApproachSides,
+  layoutCorridorCrossesOtherNode,
+  layoutCorridorLink,
   mapBoundsForGridView,
   mapCoordsForGridView,
   NODE_FRAME_PX,
   pinCenterInWorldBounds,
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
+  projectPinsToMeterXY,
+  schematicSideToward,
   screenToWorld,
   visibleWorldBounds,
+  worldOverlayBox,
   worldToScreen,
   ZOOM_MIN,
 } from "../../../src/lib/flowViewSync.js";
@@ -123,5 +129,109 @@ describe("flowViewSync", () => {
     const floor = gridZoomFloor(wide, 800, 600);
     expect(floor).toBeLessThan(ZOOM_MIN);
     expect(floor).toBeGreaterThan(0);
+  });
+});
+
+describe("grid corridor layout (DEV-319)", () => {
+  it("keeps a long N-S corridor north-facing when lng span is tiny", () => {
+    const pins = [];
+    for (let i = 0; i < 100; i += 1) {
+      pins.push({
+        id: `p${i}`,
+        lat: 34 + i * 0.001,
+        lng: -118 + (i % 2) * 0.00005,
+      });
+    }
+    const xy = projectPinsToMeterXY(pins);
+    const dx = xy.p1.x - xy.p0.x;
+    const dy = xy.p1.y - xy.p0.y;
+    expect(Math.abs(dy)).toBeGreaterThan(Math.abs(dx) * 8);
+    expect(schematicSideToward(dx, dy, 0)).toBe("north");
+
+    const minLat = Math.min(...pins.map((p) => p.lat));
+    const maxLat = Math.max(...pins.map((p) => p.lat));
+    const minLng = Math.min(...pins.map((p) => p.lng));
+    const maxLng = Math.max(...pins.map((p) => p.lng));
+    const stretched = {
+      x: ((pins[1].lng - minLng) / (maxLng - minLng || 1)) * 800,
+      y: ((maxLat - pins[1].lat) / (maxLat - minLat || 1)) * 600,
+    };
+    const origin = {
+      x: ((pins[0].lng - minLng) / (maxLng - minLng || 1)) * 800,
+      y: ((maxLat - pins[0].lat) / (maxLat - minLat || 1)) * 600,
+    };
+    expect(
+      schematicSideToward(stretched.x - origin.x, stretched.y - origin.y, 0),
+    ).toBe("east");
+  });
+
+  it("attaches the dash to the rotated tip that faces the neighbor", () => {
+    expect(schematicSideToward(100, 0, 0)).toBe("east");
+    expect(schematicSideToward(0, 100, 0)).toBe("south");
+    expect(schematicSideToward(-40, -10, 0)).toBe("west");
+    // 90° CW: north tip now points east.
+    expect(schematicSideToward(100, 0, 90)).toBe("north");
+    expect(schematicSideToward(0, 100, 90)).toBe("east");
+    const sides = layoutApproachSides({ x: 0, y: 0 }, { x: 200, y: 20 }, 0, 0);
+    expect(sides.fromSide).toBe("east");
+    expect(sides.toSide).toBe("west");
+  });
+
+  it("drops a layout skip-hop that would cut through another pin", () => {
+    const positionsById = {
+      a: { x: 0, y: 0 },
+      b: { x: 1000, y: 0 },
+      c: { x: 2000, y: 0 },
+    };
+    expect(
+      layoutCorridorCrossesOtherNode(0, 0, 2000, 0, positionsById, "a", "c"),
+    ).toBe(true);
+    expect(
+      layoutCorridorCrossesOtherNode(0, 0, 1000, 0, positionsById, "a", "b"),
+    ).toBe(false);
+    expect(layoutCorridorLink("a", "c", positionsById)).toEqual({
+      fromSide: "east",
+      toSide: "west",
+    });
+    expect(layoutCorridorLink("a", "b", positionsById)).toEqual({
+      fromSide: "east",
+      toSide: "west",
+    });
+  });
+
+  it("sizes the corridor overlay to world tips, not only the canvas", () => {
+    const box = worldOverlayBox(
+      [{ x: -400, y: 100 }, { x: 2400, y: 900 }],
+      800,
+      600,
+      10,
+    );
+    expect(box.left).toBe(-410);
+    expect(box.top).toBe(-10);
+    expect(box.width).toBeGreaterThan(2800);
+    expect(box.height).toBeGreaterThan(900);
+  });
+
+  it("guards empty pins, missing positions, and degenerate segments", () => {
+    expect(projectPinsToMeterXY([])).toEqual({});
+    expect(layoutApproachSides({ x: 0, y: 0 }, { x: Number.NaN, y: 1 })).toBeNull();
+    expect(layoutCorridorLink("a", "b", { a: { x: 0, y: 0 } })).toBeNull();
+    expect(
+      layoutCorridorCrossesOtherNode(5, 5, 5, 5, { c: { x: 5, y: 5 } }, "a", "b"),
+    ).toBe(false);
+    expect(
+      layoutCorridorCrossesOtherNode(
+        0,
+        0,
+        1000,
+        0,
+        { skip: { x: Number.NaN, y: 0 }, near: { x: 10, y: 0 } },
+        "a",
+        "b",
+      ),
+    ).toBe(false);
+    const padBox = worldOverlayBox([{ x: "nope" }, { x: 20, y: 20 }], 10, 10, Number.NaN);
+    expect(padBox.width).toBeGreaterThan(1);
+    expect(padBox.height).toBeGreaterThan(1);
   });
 });
