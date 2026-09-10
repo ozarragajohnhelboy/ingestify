@@ -30,6 +30,7 @@ import {
   SVG_SIZE,
   GRID_MAP_VIEW_PX,
   defaultGridArrowLayout,
+  orientedBoundArrowLayout,
   resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
@@ -90,6 +91,8 @@ export function BtFlowGridMapModal({
   selectApproach = null,
   /** Fired when a Data Summary bound is picked (exact map uses this to pulse the schematic). */
   onFigureBoundSelect = null,
+  northApproach = null,
+  onSetNorthApproach = null,
   theme,
   d,
 }) {
@@ -300,39 +303,25 @@ export function BtFlowGridMapModal({
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
-        if (next[row.id]) continue;
-        next[row.id] = defaultGridArrowLayout(row);
-        changed = true;
-      }
-      const throughId = `${approach}-through`;
-      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
-      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
-      const cur = next[throughId];
-      if (cur) {
-        const fixed = {
-          ...classic,
-          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
-          flipX: Boolean(cur.flipX ?? cur.flipped),
-          flipY: Boolean(cur.flipY),
-        };
+        const placed = orientedBoundArrowLayout(row, northApproach, { decorativeThrough: false });
+        const cur = next[row.id];
         if (
-          cur.x !== fixed.x
-          || cur.y !== fixed.y
-          || cur.approach !== approach
-          || cur.template !== "through"
+          !cur
+          || cur.x !== placed.x
+          || cur.y !== placed.y
+          || cur.rotation !== placed.rotation
+          || cur.approach !== placed.approach
+          || cur.template !== placed.template
         ) {
-          next[throughId] = fixed;
+          next[row.id] = placed;
           changed = true;
         }
-      } else {
-        next[throughId] = classic;
-        changed = true;
       }
       if (!changed) return prev;
       publishLayoutsRef.current?.(next);
       return next;
     });
-  }, [open, exactMap, activeBoundApproach, file, fromMin, toMin, geometryApproaches]);
+  }, [open, exactMap, activeBoundApproach, file, fromMin, toMin, geometryApproaches, northApproach]);
 
   useEffect(() => {
     if (!open || exactMap) return;
@@ -728,6 +717,8 @@ export function BtFlowGridMapModal({
                 angleDeg={cardinalDeviationDeg(headingOffset)}
                 confirmedSides={confirmedSides}
                 onToggleSide={onToggleSide}
+                northApproach={northApproach}
+                onSetNorthApproach={onSetNorthApproach}
                 layer="roads"
                 d={false}
               />
@@ -750,6 +741,7 @@ export function BtFlowGridMapModal({
                     valueApproach={activeBoundApproach}
                     alwaysAnimate={false}
                     editable={false}
+                    northApproach={northApproach}
                   />
                 </div>
               ) : null}
@@ -760,6 +752,7 @@ export function BtFlowGridMapModal({
                 angleDeg={cardinalDeviationDeg(headingOffset)}
                 layer="slots"
                 slotValues={slotValues}
+                northApproach={northApproach}
                 d={false}
               />
               </div>
@@ -858,6 +851,7 @@ export function BtFlowGridMapModal({
               d={d}
               compact={false}
               showFigureLegend
+              northApproach={northApproach}
               onBoundSelect={(approach) => {
                 setActiveBoundApproach(approach || null);
                 onFigureBoundSelect?.(approach || null);

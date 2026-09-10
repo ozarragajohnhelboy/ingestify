@@ -4,6 +4,7 @@ import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
+import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
   findMisspelledClassificationsInAllFlowFiles,
   formatMisspelledClassificationAlert,
@@ -625,6 +626,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
    * missing leg from an empty one, so the schematic shades it until confirmed.
    */
   const [confirmedLegsByPinId, setConfirmedLegsByPinId] = useState({});
+  /** Physical approach labeled North per pin (`east` = east road displays as N). */
+  const [northApproachByPinId, setNorthApproachByPinId] = useState({});
   /** Imperative API from legs view (place / rotate / delete arrows). */
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
@@ -859,6 +862,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       delete next[pinId];
       return next;
     });
+    setNorthApproachByPinId((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
     toggleNodeSelection(pinId, false);
   }, [labels, syncReleasedPinCodes, toggleNodeSelection]);
 
@@ -885,6 +894,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinGridArrowsById({});
     setGridHeadingOffsetByPinId({});
     setConfirmedLegsByPinId({});
+    setNorthApproachByPinId({});
     setIterateAdjByPairKey({});
     setIterateMode(false);
     iterateSelectionStashRef.current = [];
@@ -1004,6 +1014,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           setConfirmedLegsByPinId(byId);
         } else {
           setConfirmedLegsByPinId({});
+        }
+        const savedNorth = hydrated.ui?.north_approach_by_pin_key;
+        if (savedNorth && typeof savedNorth === "object") {
+          const byId = {};
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            const side = code ? sanitizeNorthApproach(savedNorth[code]) : null;
+            if (side && side !== "north") byId[p.id] = side;
+          });
+          setNorthApproachByPinId(byId);
+        } else {
+          setNorthApproachByPinId({});
         }
         if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
           setViewMode(hydrated.ui.view_mode);
@@ -1199,6 +1221,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinGridArrowsById({});
     setGridHeadingOffsetByPinId({});
     setConfirmedLegsByPinId({});
+    setNorthApproachByPinId({});
     setIterateAdjByPairKey({});
     setSelectedKeys([]);
     setIterateMode(false);
@@ -1449,6 +1472,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               })
               .filter(Boolean),
           ),
+          north_approach_by_pin_key: Object.fromEntries(
+            Object.entries(northApproachByPinId)
+              .map(([id, side]) => {
+                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+                const n = sanitizeNorthApproach(side);
+                return code && n && n !== "north" ? [code, n] : null;
+              })
+              .filter(Boolean),
+          ),
         },
       });
       setSaveStatus("saving");
@@ -1474,6 +1506,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     pinGridArrowsById,
     gridHeadingOffsetByPinId,
     confirmedLegsByPinId,
+    northApproachByPinId,
     iterateAdjByPairKey,
     selectedTypes,
     selectedKeys,
@@ -1736,6 +1769,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
             confirmedLegsByPinId={confirmedLegsByPinId}
             setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            northApproachByPinId={northApproachByPinId}
+            setNorthApproachByPinId={setNorthApproachByPinId}
             gridMapToolsRef={gridMapToolsRef}
             viewMode={viewMode}
             skipAutoPinAll={hydratedFromDb}
