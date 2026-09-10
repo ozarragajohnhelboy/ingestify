@@ -41,6 +41,11 @@ import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
 import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
 import {
+  analyzeRoadCorridors,
+  loadRoadGraphForPins,
+  roadNetworkCacheKey,
+} from "../lib/roadNetwork.js";
+import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
   GRID_MAP_VIEW_PX,
@@ -3025,10 +3030,61 @@ export default function BtFlowCompareMap({
     [projectLocations],
   );
 
+  /**
+   * Real road network (OSM) around the pins. Corridor dashes, leg street names
+   * and default schematic tilt all derive from it; geometric heuristics are
+   * only the fallback while loading or when Overpass is unreachable.
+   */
+  const roadPinKey = useMemo(() => roadNetworkCacheKey(pins), [pins]);
+  const roadPinsRef = useRef(pins);
+  roadPinsRef.current = pins;
+  const [roadGraphState, setRoadGraphState] = useState({ key: "", graph: null, status: "idle" });
+  useEffect(() => {
+    if (!roadPinKey) {
+      setRoadGraphState({ key: "", graph: null, status: "idle" });
+      return undefined;
+    }
+    let cancelled = false;
+    setRoadGraphState((prev) => (prev.key === roadPinKey ? prev : { ...prev, status: "loading" }));
+    const timer = window.setTimeout(async () => {
+      try {
+        const graph = await loadRoadGraphForPins(roadPinsRef.current);
+        if (!cancelled) setRoadGraphState({ key: roadPinKey, graph, status: "ready" });
+      } catch (err) {
+        if (!cancelled) {
+          setRoadGraphState((prev) => ({ key: roadPinKey, graph: prev.graph, status: "error" }));
+        }
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [roadPinKey]);
+
+  const roadCorridors = useMemo(() => {
+    if (!roadGraphState.graph) return null;
+    const enriched = pins.map((pin) => {
+      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+      const fromLabel = labels?.[pin.id];
+      return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
+    });
+    return {
+      ...analyzeRoadCorridors(enriched, roadGraphState.graph, {
+        headingOverrides: gridHeadingOffsetByPinId,
+        locByIndex,
+      }),
+      status: roadGraphState.status,
+    };
+  }, [pins, labels, roadGraphState, gridHeadingOffsetByPinId, locByIndex]);
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
-    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, { locByIndex });
-  }, [pins, cells, nodeSlots, labels, locByIndex]);
+    return computeMapComparisonBadges(pins, cells, nodeSlots, labels, {
+      locByIndex,
+      pairs: roadCorridors?.pairs,
+    });
+  }, [pins, cells, nodeSlots, labels, locByIndex, roadCorridors]);
 
   const comparisonsByPinId = useMemo(() => {
     const byPin = {};
@@ -4231,6 +4287,8 @@ export default function BtFlowCompareMap({
             boundPulse={legsBoundPulse}
             comparisonBadges={badges}
             projectLocations={projectLocations}
+            roadCorridors={roadCorridors}
+            roadNetworkStatus={roadGraphState.status}
             mapsReady={isLoaded}
             theme={theme}
             d={d}

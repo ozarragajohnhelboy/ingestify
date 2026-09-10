@@ -325,3 +325,130 @@ export function mapCoordsForGridView({
   const target = visible.length ? visible : geoPins;
   return target.map((p) => ({ lat: p.lat, lng: p.lng }));
 }
+
+/** Mean meters per degree of latitude (WGS84-ish). */
+const METERS_PER_DEG_LAT = 111_320;
+
+/**
+ * Project pins to canvas-style XY (x east, y south) with uniform meters.
+ * Independent lat/lng stretch (SLD `toXY`) warps bearings on long corridors
+ * so a geographic east neighbor can sit NE on the grid — dashes then leave
+ * the wrong schematic tip. This stays conformal enough that layout sides
+ * still match the map.
+ */
+export function projectPinsToMeterXY(pins) {
+  const list = (pins || []).filter(
+    (p) => p && p.id != null && Number.isFinite(p.lat) && Number.isFinite(p.lng),
+  );
+  if (!list.length) return {};
+  const midLat = list.reduce((sum, p) => sum + p.lat, 0) / list.length;
+  const metersPerDegLng = METERS_PER_DEG_LAT * Math.max(
+    0.01,
+    Math.cos((midLat * Math.PI) / 180),
+  );
+  const minLng = Math.min(...list.map((p) => p.lng));
+  const maxLat = Math.max(...list.map((p) => p.lat));
+  const out = {};
+  for (const p of list) {
+    out[p.id] = {
+      x: (p.lng - minLng) * metersPerDegLng,
+      y: (maxLat - p.lat) * METERS_PER_DEG_LAT,
+    };
+  }
+  return out;
+}
+
+/**
+ * Named schematic leg whose rotated tip points at (dx, dy) in world space.
+ * `headingDeg` is the same tilt IntersectionSchematic uses (clockwise, y-down).
+ */
+export function schematicSideToward(dx, dy, headingDeg = 0) {
+  const rad = ((Number(headingDeg) || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = dx * cos + dy * sin;
+  const ly = -dx * sin + dy * cos;
+  if (Math.abs(lx) >= Math.abs(ly)) return lx >= 0 ? "east" : "west";
+  return ly >= 0 ? "south" : "north";
+}
+
+/** Layout-space sides to attach a corridor dash between two pin centers. */
+export function layoutApproachSides(fromPos, toPos, headingFrom = 0, headingTo = 0) {
+  const dx = Number(toPos?.x) - Number(fromPos?.x);
+  const dy = Number(toPos?.y) - Number(fromPos?.y);
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  return {
+    fromSide: schematicSideToward(dx, dy, headingFrom),
+    toSide: schematicSideToward(-dx, -dy, headingTo),
+  };
+}
+
+/**
+ * True when another pin's center lies on the layout segment (a skip-hop that
+ * would draw a dash through an in-between schematic). End caps are ignored so
+ * the pair's own frames do not count.
+ */
+export function layoutCorridorCrossesOtherNode(
+  x1,
+  y1,
+  x2,
+  y2,
+  positionsById,
+  idA,
+  idB,
+  radius = NODE_FRAME_PX * 0.42,
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-6) return false;
+  for (const [id, p] of Object.entries(positionsById || {})) {
+    if (id === idA || id === idB) continue;
+    if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) continue;
+    const t = ((p.x - x1) * dx + (p.y - y1) * dy) / len2;
+    if (t < 0.12 || t > 0.88) continue;
+    const dist = Math.hypot(p.x - (x1 + t * dx), p.y - (y1 + t * dy));
+    if (dist < radius) return true;
+  }
+  return false;
+}
+
+/**
+ * Sides to draw a corridor on from layout Δx/Δy and each pin's heading.
+ * Named street-facing approaches in the pair override these in the view.
+ */
+export function layoutCorridorLink(idA, idB, positionsById, headingA = 0, headingB = 0) {
+  const pa = positionsById?.[idA];
+  const pb = positionsById?.[idB];
+  if (!Number.isFinite(pa?.x) || !Number.isFinite(pa?.y)) return null;
+  if (!Number.isFinite(pb?.x) || !Number.isFinite(pb?.y)) return null;
+  return layoutApproachSides(pa, pb, headingA, headingB);
+}
+
+/** World-space box covering canvas plus overlay points (corridor tips, labels). */
+export function worldOverlayBox(points, canvasW, canvasH, pad = NODE_PX) {
+  let minX = 0;
+  let minY = 0;
+  let maxX = Number(canvasW) || 0;
+  let maxY = Number(canvasH) || 0;
+  for (const p of points || []) {
+    const x = Number(p?.x);
+    const y = Number(p?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  const p = Number.isFinite(pad) ? pad : NODE_PX;
+  minX -= p;
+  minY -= p;
+  maxX += p;
+  maxY += p;
+  return {
+    left: minX,
+    top: minY,
+    width: Math.max(maxX - minX, 1),
+    height: Math.max(maxY - minY, 1),
+  };
+}
