@@ -879,4 +879,34 @@ describe("flowCompareCore", () => {
     // 023 and 029 share Hill Top Rd, but 028 sits on the line between them.
     expect(keys).not.toContain("p23|p29");
   });
+
+  it("uses explicit corridor pairs for map percentages when auto pairing would skip them", () => {
+    const loc001 = { id: "p1", locIndex: "001", lat: 29.96, lng: -95.290 };
+    const loc003 = { id: "p3", locIndex: "003", lat: 29.96, lng: -95.275 };
+    expect(findCorridorNeighborPairs([loc001, loc003])).toEqual([]);
+    const cells = {
+      p1: { ET: "100", WT: "10", EL: "0", WL: "0" },
+      p3: { ET: "10", WT: "80", EL: "0", WL: "0" },
+    };
+    const badges = computeMapComparisonBadges(
+      [loc001, loc003],
+      cells,
+      {},
+      {},
+      {
+        pairs: [{
+          a: loc001,
+          b: loc003,
+          key: "p1|p3",
+          approachA: "east",
+          approachB: "west",
+        }],
+      },
+    );
+    expect(badges.length).toBeGreaterThan(0);
+    expect(badgesForPinPair(badges, "p1", "p3").length).toBeGreaterThan(0);
+    expect(badges.every((b) => b.direction === "h")).toBe(true);
+    const grouped = groupPinComparisonsByPartner(badges, "p1", (id) => id);
+    expect(grouped.map((g) => g.partnerId)).toEqual(["p3"]);
+  });
 });

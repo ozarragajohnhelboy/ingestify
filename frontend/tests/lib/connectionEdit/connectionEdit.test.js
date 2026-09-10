@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import {
+  clickConnectionCode,
+  clickConnectionLeg,
+  connectionEditHint,
+  emptyConnectionEdit,
+  pendingCreateCodeOf,
+  selectConnectionDash,
+  selectPendingTarget,
+  toggleConnectionDash,
+  unselectConnectionCode,
+} from "../../../src/lib/connectionEdit.js";
+
+describe("connection edit selection", () => {
+  it("selects both ends of a dashed connection", () => {
+    const next = selectConnectionDash("001|040");
+    expect(next.selectedCorridorKey).toBe("001|040");
+    expect(next.selectedCodes).toEqual(["001", "040"]);
+  });
+
+  it("toggles the same dash off", () => {
+    const selected = selectConnectionDash("001|040");
+    expect(toggleConnectionDash(selected, "040|001")).toEqual(emptyConnectionEdit());
+  });
+
+  it("unselects one end and keeps the dash waiting for a new partner", () => {
+    const selected = selectConnectionDash("001|040");
+    const next = unselectConnectionCode(selected, "040");
+    expect(next.selectedCodes).toEqual(["001"]);
+    expect(next.selectedCorridorKey).toBe("001|040");
+    expect(pendingCreateCodeOf(next)).toBeNull();
+  });
+
+  it("does not reassign while both ends are still selected", () => {
+    const selected = selectConnectionDash("001|040");
+    const next = clickConnectionCode(selected, "041");
+    expect(next.action).toBe("need_unselect");
+    expect(next.selectedCodes).toEqual(["001", "040"]);
+    expect(next.selectedCorridorKey).toBe("001|040");
+  });
+
+  it("reassigns the unselected end after the user picks a new location", () => {
+    const waiting = unselectConnectionCode(selectConnectionDash("001|040"), "040");
+    const next = clickConnectionCode(waiting, "055");
+    expect(next.action).toBe("reassign");
+    expect(next.keep).toBe("001");
+    expect(next.drop).toBe("040");
+    expect(next.next).toBe("055");
+    expect(next.selectedCorridorKey).toBe("001|055");
+    expect(next.selectedCodes).toEqual(["001", "055"]);
+  });
+
+  it("adds a missing connection from two list/grid picks", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    expect(pending.action).toBe("pending");
+    expect(pendingCreateCodeOf(pending)).toBe("001");
+    const added = clickConnectionCode(pending, "099");
+    expect(added.action).toBe("add");
+    expect(added.selectedCorridorKey).toBe("001|099");
+    expect(added.selectedCodes).toEqual(["001", "099"]);
+  });
+
+  it("selects an existing dash when the second pick is already linked", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = clickConnectionCode(pending, "040", { existingKey: "001|040" });
+    expect(next.action).toBe("select_existing");
+    expect(next.selectedCodes).toEqual(["001", "040"]);
+  });
+
+  it("tells the user to unselect one end first", () => {
+    expect(connectionEditHint(selectConnectionDash("001|040"))).toMatch(/unselect one location/i);
+    expect(connectionEditHint(unselectConnectionCode(selectConnectionDash("001|040"), "040")))
+      .toMatch(/pick the new location from the list/i);
+  });
+
+  it("list card only marks the destination until a free leg is chosen", () => {
+    const waiting = unselectConnectionCode(selectConnectionDash("001|040"), "040");
+    const targeted = selectPendingTarget(waiting, "055");
+    expect(targeted.action).toBe("pending_target");
+    expect(targeted.pendingTargetCode).toBe("055");
+    expect(targeted.selectedCorridorKey).toBe("001|040");
+    const connected = clickConnectionLeg(targeted, "055", "south");
+    expect(connected.action).toBe("reassign");
+    expect(connected.toSide).toBe("south");
+    expect(connected.keep).toBe("001");
+    expect(connected.next).toBe("055");
+    expect(connected.pendingTargetCode).toBeNull();
+  });
+});

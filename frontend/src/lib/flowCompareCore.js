@@ -1929,11 +1929,11 @@ export function findCardinalNeighborPairs(pins, options = {}) {
   const vertical = [];
   const seenH = new Set();
   const seenV = new Set();
-
-  const pairs = Array.isArray(options.pairs)
+  const source = Array.isArray(options.pairs)
     ? options.pairs
     : findCorridorNeighborPairs(pins, options);
-  for (const { a, b, key, approachA } of pairs) {
+
+  for (const { a, b, key, approachA } of source) {
     let horizontalPair;
     if (approachA === "east" || approachA === "west") {
       horizontalPair = true;

@@ -11,6 +11,33 @@ import {
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
+  cloneCorridorOverrides,
+  corridorOverridesEqual,
+  effectiveCorridorNeighborPairs,
+  EMPTY_CORRIDOR_OVERRIDES,
+  hasCorridorOverrides,
+  inferApproachSides,
+  locPairKey,
+  locApproachSide,
+  occupiedSidesByLocCode,
+  orderPinsByCorridorPairs,
+  pinLocCode,
+  sanitizeCorridorOverrides,
+  withAddedPair,
+  withReassignedPair,
+  withRemovedPair,
+} from "../lib/corridorOverrides.js";
+import {
+  clickConnectionCode,
+  clickConnectionLeg,
+  connectionEditHint,
+  emptyConnectionEdit,
+  pendingCreateCodeOf,
+  selectPendingTarget,
+  toggleConnectionDash,
+  unselectConnectionCode,
+} from "../lib/connectionEdit.js";
+import {
   useVisualViewportBox,
   visualViewportFillStyle,
   visualViewportModalStyle,
@@ -664,6 +691,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const iterateSelectionStashRef = useRef([]);
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
+  const [savedCorridorOverrides, setSavedCorridorOverrides] = useState(
+    () => cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES),
+  );
+  const [draftCorridorOverrides, setDraftCorridorOverrides] = useState(
+    () => cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES),
+  );
+  const [connectionEditMode, setConnectionEditMode] = useState(false);
+  const [connectionSel, setConnectionSel] = useState(emptyConnectionEdit);
+  const selectedCorridorKey = connectionSel.selectedCorridorKey;
+  const selectedEndpointCodes = connectionSel.selectedCodes;
+  const pendingTargetCode = connectionSel.pendingTargetCode;
+  const pendingCreateCode = pendingCreateCodeOf(connectionSel);
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
   const [hydratedFromDb, setHydratedFromDb] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
@@ -720,6 +759,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   /** Off → stash + clear selection. On → restore previous selection. */
   const handleIterateModeChange = useCallback((on) => {
     if (on) {
+      setConnectionEditMode(false);
+      setConnectionSel(emptyConnectionEdit());
+      setDraftCorridorOverrides(cloneCorridorOverrides(savedCorridorOverrides));
       setIterateMode(true);
       const stash = iterateSelectionStashRef.current;
       if (stash.length) setSelectedKeys(stash);
@@ -730,12 +772,182 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       return [];
     });
     setIterateMode(false);
-  }, []);
+  }, [savedCorridorOverrides]);
 
   const handleClearSelectedPins = useCallback(() => {
     setSelectedKeys([]);
     iterateSelectionStashRef.current = [];
   }, []);
+
+  const effectiveCorridorOverrides = connectionEditMode
+    ? draftCorridorOverrides
+    : savedCorridorOverrides;
+
+  const pinByLocCode = useMemo(() => {
+    const map = new Map();
+    for (const pin of mapPins) {
+      const code = pinLocCode(pin, labels);
+      if (code && !map.has(code)) map.set(code, pin);
+    }
+    return map;
+  }, [mapPins, labels]);
+
+  const exitConnectionEdit = useCallback((restoreSaved) => {
+    if (restoreSaved) {
+      setDraftCorridorOverrides(cloneCorridorOverrides(savedCorridorOverrides));
+    }
+    setConnectionEditMode(false);
+    setConnectionSel(emptyConnectionEdit());
+  }, [savedCorridorOverrides]);
+
+  const handleConnectionEditModeChange = useCallback((on) => {
+    if (on) {
+      if (iterateMode) handleIterateModeChange(false);
+      setViewMode("legs");
+      setDraftCorridorOverrides(cloneCorridorOverrides(savedCorridorOverrides));
+      setConnectionSel(emptyConnectionEdit());
+      setConnectionEditMode(true);
+      return;
+    }
+    exitConnectionEdit(true);
+  }, [iterateMode, handleIterateModeChange, savedCorridorOverrides, exitConnectionEdit]);
+
+  const handleSelectCorridor = useCallback((locKey) => {
+    const key = String(locKey || "").trim();
+    setConnectionSel((prev) => toggleConnectionDash(prev, key));
+  }, []);
+
+  const handleRemoveSelectedConnection = useCallback(() => {
+    if (!selectedCorridorKey) return;
+    const [codeA, codeB] = selectedCorridorKey.split("|");
+    setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB));
+    setConnectionSel(emptyConnectionEdit());
+  }, [selectedCorridorKey]);
+
+  const handleConnectionPinClick = useCallback((pinId) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+
+    const selected = connectionSel.selectedCodes || [];
+    const keep = selected.length === 1 ? selected[0] : "";
+    const nextKey = keep ? locPairKey(keep, code) : "";
+    const alreadyLinked = Boolean(nextKey) && effectiveCorridorNeighborPairs(mapPins, {
+      corridorOverrides: draftCorridorOverrides,
+      labels,
+    }).some((pair) => locPairKey(pinLocCode(pair.a, labels), pinLocCode(pair.b, labels)) === nextKey);
+
+    const result = clickConnectionCode(connectionSel, code, {
+      existingKey: alreadyLinked ? nextKey : "",
+    });
+    if (result.action === "need_unselect" || result.action === "noop") return;
+
+    if (result.action === "reassign") {
+      if (!result.keep || !result.next || !result.oldA || !result.oldB) return;
+      const keepPin = pinByLocCode.get(result.keep);
+      const nextPin = pinByLocCode.get(result.next);
+      if (!keepPin || !nextPin) return;
+      const sides = inferApproachSides(keepPin, nextPin);
+      setDraftCorridorOverrides((prev) => (
+        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
+      ));
+    } else if (result.action === "add") {
+      const pinA = pinByLocCode.get(result.keep);
+      const pinB = pinByLocCode.get(result.next);
+      if (!pinA || !pinB) return;
+      const sides = inferApproachSides(pinA, pinB);
+      setDraftCorridorOverrides((prev) => (
+        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
+      ));
+    }
+
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: result.pendingTargetCode || null,
+    });
+  }, [mapPins, labels, connectionSel, pinByLocCode, draftCorridorOverrides]);
+
+  const handleConnectionListPick = useCallback((pinId) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+    const result = selectPendingTarget(connectionSel, code);
+    if (result.action === "need_unselect" || result.action === "noop") return;
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: result.pendingTargetCode || null,
+    });
+  }, [mapPins, labels, connectionSel]);
+
+  const handleConnectionLegClick = useCallback((pinId, side) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+    const pairs = effectiveCorridorNeighborPairs(mapPins, {
+      corridorOverrides: draftCorridorOverrides,
+      labels,
+    });
+    if (occupiedSidesByLocCode(pairs, labels)[code]?.[side]) return;
+    const result = clickConnectionLeg(connectionSel, code, side);
+    if (result.action !== "reassign" && result.action !== "add") return;
+    const keepPin = pinByLocCode.get(result.keep);
+    const nextPin = pinByLocCode.get(result.next);
+    if (!keepPin || !nextPin) return;
+    const inferred = inferApproachSides(keepPin, nextPin);
+    const sides = {
+      fromSide: locApproachSide(pairs, result.keep, labels) || inferred.fromSide,
+      toSide: result.toSide,
+    };
+    if (result.action === "reassign") {
+      if (!result.oldA || !result.oldB) return;
+      setDraftCorridorOverrides((prev) => (
+        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
+      ));
+    } else {
+      setDraftCorridorOverrides((prev) => (
+        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
+      ));
+    }
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: null,
+    });
+  }, [mapPins, labels, connectionSel, pinByLocCode, draftCorridorOverrides]);
+
+  const handleConnectionUnselectPin = useCallback((pinId) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+    setConnectionSel((prev) => unselectConnectionCode(prev, code));
+  }, [mapPins, labels]);
+
+  const handleSaveConnections = useCallback(() => {
+    setSavedCorridorOverrides(cloneCorridorOverrides(draftCorridorOverrides));
+    exitConnectionEdit(false);
+  }, [draftCorridorOverrides, exitConnectionEdit]);
+
+  const handleCancelConnections = useCallback(() => {
+    exitConnectionEdit(true);
+  }, [exitConnectionEdit]);
+
+  const handleResetConnections = useCallback(() => {
+    setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setConnectionSel(emptyConnectionEdit());
+  }, []);
+
+  const handleViewModeChange = useCallback((next) => {
+    if (next === "map" && connectionEditMode) {
+      const snapshot = cloneCorridorOverrides(draftCorridorOverrides);
+      setSavedCorridorOverrides(snapshot);
+      setDraftCorridorOverrides(snapshot);
+      setConnectionEditMode(false);
+      setConnectionSel(emptyConnectionEdit());
+    }
+    setViewMode(next);
+  }, [connectionEditMode, draftCorridorOverrides]);
 
   const clearPinFlowData = useCallback((pinId) => {
     setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
@@ -915,6 +1127,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setGridHeadingOffsetByPinId({});
     setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
+    setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setConnectionEditMode(false);
+    setConnectionSel(emptyConnectionEdit());
     setIterateMode(false);
     iterateSelectionStashRef.current = [];
     setHydratedFromDb(false);
@@ -1038,6 +1254,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
           setViewMode(hydrated.ui.view_mode);
         }
+        const loadedOverrides = sanitizeCorridorOverrides(hydrated.ui?.corridor_overrides);
+        setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+        setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+        setConnectionEditMode(false);
+        setConnectionSel(emptyConnectionEdit());
         setHydratedFromDb(true);
         setLayoutReady(true);
         setSaveStatus("saved");
@@ -1238,6 +1459,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setGridHeadingOffsetByPinId({});
     setConfirmedLegsByPinId({});
     setIterateAdjByPairKey({});
+    setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setConnectionEditMode(false);
+    setConnectionSel(emptyConnectionEdit());
     setSelectedKeys([]);
     setIterateMode(false);
     iterateSelectionStashRef.current = [];
@@ -1398,9 +1623,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     }
     const horizontal = (lngMax - lngMin) >= (latMax - latMin);
 
-    const ordered = [...selectedPins].sort((a, b) => (
+    const geoOrdered = [...selectedPins].sort((a, b) => (
       horizontal ? (a.lng - b.lng) : (b.lat - a.lat)
     ));
+    const corridorPairs = effectiveCorridorNeighborPairs(selectedPins, {
+      corridorOverrides: effectiveCorridorOverrides,
+      labels,
+    });
+    const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
     const sectionDefs = horizontal ? H_ITER_SECTIONS : V_ITER_SECTIONS;
     const sections = buildChainSections(ordered, sectionDefs);
     if (!sections.some((s) => s.rows.length)) return [];
@@ -1411,7 +1641,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       pinLabels: ordered.map((p) => pinDisplayNames[p.id] || pinMatchName(p.id) || p.id),
       sections,
     }];
-  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, selectedSet]);
+  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, selectedSet, effectiveCorridorOverrides, labels]);
 
   // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
   useEffect(() => {
@@ -1487,6 +1717,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               })
               .filter(Boolean),
           ),
+          corridor_overrides: sanitizeCorridorOverrides(savedCorridorOverrides),
         },
       });
       setSaveStatus("saving");
@@ -1513,6 +1744,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     gridHeadingOffsetByPinId,
     confirmedLegsByPinId,
     iterateAdjByPairKey,
+    savedCorridorOverrides,
     selectedTypes,
     selectedKeys,
     fromMin,
@@ -1520,6 +1752,30 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     activePeriods,
     viewMode,
   ]);
+
+  useEffect(() => {
+    if (!connectionEditMode) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        if (selectedCorridorKey || selectedEndpointCodes.length) {
+          setConnectionSel(emptyConnectionEdit());
+          return;
+        }
+        exitConnectionEdit(true);
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedCorridorKey) {
+        const tag = String(e.target?.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
+        e.preventDefault();
+        const [codeA, codeB] = selectedCorridorKey.split("|");
+        setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB));
+        setConnectionSel(emptyConnectionEdit());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [connectionEditMode, selectedCorridorKey, selectedEndpointCodes.length, exitConnectionEdit]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
     const digits = sanitizeSignedDigitsInput(raw);
@@ -1683,11 +1939,21 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               d={d}
               toolsApiRef={gridMapToolsRef}
               viewMode={viewMode}
-              onViewModeChange={setViewMode}
+              onViewModeChange={handleViewModeChange}
               iterateMode={iterateMode}
               onIterateModeChange={handleIterateModeChange}
               selectedCount={selectedKeys.length}
               onClearSelectedPins={handleClearSelectedPins}
+              connectionEditMode={connectionEditMode}
+              onConnectionEditModeChange={handleConnectionEditModeChange}
+              connectionSelected={Boolean(selectedCorridorKey)}
+              connectionDirty={!corridorOverridesEqual(draftCorridorOverrides, savedCorridorOverrides)}
+              canResetConnections={hasCorridorOverrides(draftCorridorOverrides)}
+              onRemoveConnection={handleRemoveSelectedConnection}
+              onSaveConnections={handleSaveConnections}
+              onCancelConnections={handleCancelConnections}
+              onResetConnections={handleResetConnections}
+              connectionHint={connectionEditHint(connectionSel)}
             />
           </div>
         </div>
@@ -1758,6 +2024,17 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             iterateMode={iterateMode}
+            corridorOverrides={effectiveCorridorOverrides}
+            connectionEditMode={connectionEditMode}
+            selectedCorridorKey={selectedCorridorKey}
+            pendingCreateCode={pendingCreateCode}
+            selectedEndpointCodes={selectedEndpointCodes}
+            pendingTargetCode={pendingTargetCode}
+            onSelectCorridor={handleSelectCorridor}
+            onConnectionPinClick={handleConnectionPinClick}
+            onConnectionUnselectPin={handleConnectionUnselectPin}
+            onConnectionListPick={handleConnectionListPick}
+            onConnectionLegClick={handleConnectionLegClick}
             onAddPin={handleAddPin}
             onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
