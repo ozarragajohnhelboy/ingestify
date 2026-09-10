@@ -296,7 +296,9 @@ export function locApproachSide(pairs, code, labels = {}) {
 }
 
 export function effectiveCorridorNeighborPairs(pins, options = {}) {
-  const auto = findCorridorNeighborPairs(pins, options);
+  const auto = Array.isArray(options.pairs)
+    ? options.pairs
+    : findCorridorNeighborPairs(pins, options);
   return applyCorridorOverrides(auto, options.corridorOverrides, pins, options.labels);
 }
 

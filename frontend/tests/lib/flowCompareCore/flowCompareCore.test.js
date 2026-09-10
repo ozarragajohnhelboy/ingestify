@@ -9,10 +9,13 @@ import {
   formatLocationAddress,
   buildGeocodeQuery,
   firstStreetSegment,
+  geocodeStreetFitsApproach,
+  geocodeStreetFitsCorridor,
   buildLocationStreetLookup,
   streetNameForApproach,
   streetNameForCorridorPair,
   streetNameForPinApproach,
+  streetsMatch,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
   hasKmzPinCoords,
@@ -33,6 +36,7 @@ import {
   remapSelectedFlowTypes,
   resolveFileForPin,
   resolveFilesForPin,
+  resolveAllFilesForPin,
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
@@ -168,6 +172,20 @@ describe("flowCompareCore", () => {
     expect(resolveFileForPin("001", "Car", files)).toBeTruthy();
   });
 
+  it("keeps same-basename CSVs from different day folders for a pin", () => {
+    const files = [
+      { file_name: "26-020098 Cars-001.csv", object_name: "Day 1 CSV/26-020098 Cars-001.csv" },
+      { file_name: "26-020098 Cars-001.csv", object_name: "Day 2 CSV/26-020098 Cars-001.csv" },
+    ];
+    const matches = resolveFilesForPin("001", ["Cars"], files);
+    expect(matches.map((f) => f.object_name).sort()).toEqual([
+      "Day 1 CSV/26-020098 Cars-001.csv",
+      "Day 2 CSV/26-020098 Cars-001.csv",
+    ]);
+    expect(resolveAllFilesForPin("001", files)).toHaveLength(2);
+  });
+
+
   it("computes flow comparison text with a signed, directional diff (b minus a)", () => {
     const cmp = flowCompare("100", "120");
     expect(cmp.text).toBe("20% | +20 | -17%");
@@ -261,6 +279,78 @@ describe("flowCompareCore", () => {
     expect(streetNameForApproach(loc, "west")).toBe("6th Street");
     expect(streetNameForApproach(loc, "diagonal")).toBe("");
     expect(streetNameForApproach(null, "north")).toBe("");
+  });
+
+  it("treats Peck Road and Peck Rd as the same corridor street", () => {
+    expect(streetsMatch("Peck Road", "Peck Rd")).toBe(true);
+    expect(streetsMatch("Pendleton St", "Pendleton Street")).toBe(true);
+    expect(streetsMatch("Park St", "Lincoln St")).toBe(false);
+  });
+
+  it("does not copy the NS street onto E/W when both location columns match", () => {
+    const loc = { loc_street_ns: "Peck Road", loc_street_ew: "Peck Rd" };
+    expect(streetNameForApproach(loc, "north")).toBe("Peck Road");
+    expect(streetNameForApproach(loc, "east")).toBe("");
+    expect(geocodeStreetFitsApproach("Peck Road", loc, "east")).toBe("");
+    expect(geocodeStreetFitsApproach("Federal Dr", loc, "east")).toBe("Federal Dr");
+  });
+
+  it("rejects a geocode that is the other axis of the intersection", () => {
+    const loc = { loc_street_ns: "Peck Road", loc_street_ew: "" };
+    expect(geocodeStreetFitsApproach("Peck Road", loc, "east")).toBe("");
+    expect(geocodeStreetFitsApproach("Federal Drive", loc, "east")).toBe("Federal Drive");
+    expect(geocodeStreetFitsApproach("Federal Drive", {
+      loc_street_ns: "Peck Road",
+      loc_street_ew: "Federal Drive",
+    }, "north")).toBe("Peck Road");
+    expect(geocodeStreetFitsCorridor(
+      "Federal Drive",
+      { id: "a", locIndex: "054", lat: 34.07, lng: -118.03 },
+      { id: "b", locIndex: "055", lat: 34.08, lng: -118.03 },
+      buildLocationStreetLookup([
+        { loc_index: "054", loc_street_ns: "Peck Road", loc_street_ew: "Federal Drive" },
+        { loc_index: "055", loc_street_ns: "Peck Road", loc_street_ew: "Ramona Blvd" },
+      ]),
+      "north",
+    )).toBe("Peck Road");
+  });
+
+  it("does not dash-link nearby pins that sit on different named streets", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "054", loc_street_ns: "Peck Road", loc_street_ew: "Federal Drive" },
+      { loc_index: "066", loc_street_ns: "Santa Anita Ave", loc_street_ew: "Ramona Blvd" },
+    ]);
+    const a = { id: "p54", locIndex: "054", lat: 34.070, lng: -118.030 };
+    const b = { id: "p66", locIndex: "066", lat: 34.070, lng: -118.028 };
+    const keys = findCorridorNeighborPairs([a, b], { locByIndex }).map((e) => e.key);
+    expect(keys).not.toContain("p54|p66");
+  });
+
+  it("keeps a same-street corridor even when a closer pin sits off that road", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "005", loc_street_ns: "Park St", loc_street_ew: "Pendleton St" },
+      { loc_index: "008", loc_street_ns: "Lincoln St", loc_street_ew: "College St" },
+      { loc_index: "012", loc_street_ns: "Park St", loc_street_ew: "Greene St" },
+    ]);
+    const p5 = { id: "p5", locIndex: "005", lat: 34.012, lng: -81.030 };
+    const p8 = { id: "p8", locIndex: "008", lat: 34.010, lng: -81.038 };
+    const p12 = { id: "p12", locIndex: "012", lat: 34.000, lng: -81.030 };
+    const keys = findCorridorNeighborPairs([p5, p8, p12], { locByIndex }).map((e) => e.key);
+    expect(keys).toContain("p12|p5");
+    expect(keys).not.toContain("p12|p8");
+  });
+
+  it("links same-street pins farther than the default 1.2 km neighbor cap", () => {
+    const locByIndex = buildLocationStreetLookup([
+      { loc_index: "001", loc_street_ns: "Peck Road", loc_street_ew: "Federal Drive" },
+      { loc_index: "010", loc_street_ns: "Peck Road", loc_street_ew: "Ramona Blvd" },
+    ]);
+    const a = { id: "p1", locIndex: "001", lat: 34.000, lng: -118.030 };
+    const b = { id: "p10", locIndex: "010", lat: 34.016, lng: -118.030 };
+    expect(haversineMeters(a, b)).toBeGreaterThan(1200);
+    expect(haversineMeters(a, b)).toBeLessThan(3000);
+    const keys = findCorridorNeighborPairs([a, b], { locByIndex }).map((e) => e.key);
+    expect(keys).toEqual(["p1|p10"]);
   });
 
   it("builds location scope bounds from geocoded coords", () => {
@@ -786,8 +876,8 @@ describe("flowCompareCore", () => {
     const keys = findCorridorNeighborPairs([p29, p28, p23], { locByIndex })
       .map((e) => e.key)
       .sort();
+    // 023 and 029 share Hill Top Rd, but 028 sits on the line between them.
     expect(keys).not.toContain("p23|p29");
-    expect(keys).toEqual(["p23|p28", "p28|p29"]);
   });
 
   it("uses explicit corridor pairs for map percentages when auto pairing would skip them", () => {

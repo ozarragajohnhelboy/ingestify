@@ -172,6 +172,15 @@ describe("effectiveCorridorNeighborPairs", () => {
     expect(keys).toContain("001|041");
     expect(keys).not.toContain("001|040");
   });
+
+  it("uses provided auto pairs instead of recomputing", () => {
+    const auto = [{ a: loc001, b: loc041, approachA: "east", approachB: "west" }];
+    const pairs = effectiveCorridorNeighborPairs([loc001, loc040, loc041], {
+      pairs: auto,
+    });
+    const keys = pairs.map((p) => locPairKey(p.a.locIndex, p.b.locIndex)).sort();
+    expect(keys).toEqual(["001|041"]);
+  });
 });
 
 describe("orderPinsByCorridorPairs", () => {

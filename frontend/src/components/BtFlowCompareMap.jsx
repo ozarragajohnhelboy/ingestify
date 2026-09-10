@@ -45,6 +45,11 @@ import {
   occupiedSidesByLocCode,
 } from "../lib/corridorOverrides.js";
 import {
+  analyzeRoadCorridors,
+  loadRoadGraphForPins,
+  roadNetworkCacheKey,
+} from "../lib/roadNetwork.js";
+import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
   GRID_MAP_VIEW_PX,
@@ -3081,6 +3086,54 @@ export default function BtFlowCompareMap({
     [projectLocations],
   );
 
+  /**
+   * Real road network (OSM) around the pins. Corridor dashes, leg street names
+   * and default schematic tilt all derive from it; geometric heuristics are
+   * only the fallback while loading or when Overpass is unreachable.
+   */
+  const roadPinKey = useMemo(() => roadNetworkCacheKey(pins), [pins]);
+  const roadPinsRef = useRef(pins);
+  roadPinsRef.current = pins;
+  const [roadGraphState, setRoadGraphState] = useState({ key: "", graph: null, status: "idle" });
+  useEffect(() => {
+    if (!roadPinKey) {
+      setRoadGraphState({ key: "", graph: null, status: "idle" });
+      return undefined;
+    }
+    let cancelled = false;
+    setRoadGraphState((prev) => (prev.key === roadPinKey ? prev : { ...prev, status: "loading" }));
+    const timer = window.setTimeout(async () => {
+      try {
+        const graph = await loadRoadGraphForPins(roadPinsRef.current);
+        if (!cancelled) setRoadGraphState({ key: roadPinKey, graph, status: "ready" });
+      } catch (err) {
+        if (!cancelled) {
+          setRoadGraphState((prev) => ({ key: roadPinKey, graph: prev.graph, status: "error" }));
+        }
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [roadPinKey]);
+
+  const roadCorridors = useMemo(() => {
+    if (!roadGraphState.graph) return null;
+    const enriched = pins.map((pin) => {
+      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+      const fromLabel = labels?.[pin.id];
+      return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
+    });
+    return {
+      ...analyzeRoadCorridors(enriched, roadGraphState.graph, {
+        headingOverrides: gridHeadingOffsetByPinId,
+        locByIndex,
+      }),
+      status: roadGraphState.status,
+    };
+  }, [pins, labels, roadGraphState, gridHeadingOffsetByPinId, locByIndex]);
+
   const corridorPairs = useMemo(() => {
     if (pins.length < 2) return [];
     const enriched = pins.map((pin) => {
@@ -3093,8 +3146,9 @@ export default function BtFlowCompareMap({
       locByIndex,
       corridorOverrides,
       labels,
+      pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
     });
-  }, [pins, labels, locByIndex, corridorOverrides]);
+  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors]);
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
@@ -3153,9 +3207,9 @@ export default function BtFlowCompareMap({
     if (!mapInstance || !window.google?.maps?.event) return;
     window.google.maps.event.trigger(mapInstance, "resize");
     const c = mapInstance.getCenter();
-    const z = mapInstance.getZoom();
-    if (c) mapInstance.setCenter(c);
-    if (z != null) mapInstance.setZoom(z);
+    // Recenter after resize so tiles refill. Do not setZoom here — that
+    // interrupts in-progress zoom and blanks the map + adjacent overlays.
+    if (c) mapInstance.panTo(c);
   }, []);
 
   const handlePinInteractionStart = useCallback(() => {
@@ -3323,16 +3377,13 @@ export default function BtFlowCompareMap({
     const tilesLoaded = mapInstance.addListener("tilesloaded", () => {
       refreshOverlays(mapInstance);
     });
-    const zoomChanged = mapInstance.addListener("zoom_changed", () => {
-      const mz = mapInstance.getZoom();
-      if (mz != null) setZoom(mz);
-    });
+    // Zoom is synced on idle. Updating React `zoom` on every zoom_changed tick
+    // re-applies the GoogleMap zoom prop mid-gesture and blanks the tiles.
 
     mapListenersRef.current = [
       dragStart,
       dragEnd,
       tilesLoaded,
-      zoomChanged,
       ...(streetViewVisible ? [streetViewVisible] : []),
       ...(streetViewMoved ? [streetViewMoved] : []),
     ];
@@ -4164,7 +4215,7 @@ export default function BtFlowCompareMap({
         className="relative min-h-0 min-w-0 flex-1"
         style={
           fillViewport
-            ? { height: "100%", minHeight: 0 }
+            ? { height: "100%", minHeight: 160 }
             : { minHeight: MAP_MIN_HEIGHT_PX }
         }
       >
@@ -4332,6 +4383,8 @@ export default function BtFlowCompareMap({
             boundPulse={legsBoundPulse}
             comparisonBadges={badges}
             projectLocations={projectLocations}
+            roadCorridors={roadCorridors}
+            roadNetworkStatus={roadGraphState.status}
             mapsReady={isLoaded}
             theme={theme}
             d={d}
