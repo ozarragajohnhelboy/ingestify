@@ -731,7 +731,7 @@ export function BtFlowMapToolbar({
                 }`}
               >
                 {connectionHint
-                  || "Click a dashed line to select it, or click two locations to add a missing connection"}
+                  || "Click a dashed line to select both locations, or pick two locations to add a connection"}
               </p>
             </div>
           </div>,
@@ -779,7 +779,7 @@ export function BtFlowMapToolbar({
           aria-expanded={connectionEditMode}
           title={
             connectionEditMode
-              ? "Editing diagram connections — click a dash to select, click two locations to add"
+              ? "Editing diagram connections — unselect one end, then pick the new location"
               : "Edit diagram connections — fix dashed links between locations"
           }
         >

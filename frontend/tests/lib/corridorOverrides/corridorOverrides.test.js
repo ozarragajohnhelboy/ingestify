@@ -7,6 +7,8 @@ import {
   inferApproachSides,
   keepAndReplaceForReassign,
   locPairKey,
+  locApproachSide,
+  occupiedSidesByLocCode,
   orderPinsByCorridorPairs,
   pinLocCode,
   sanitizeCorridorOverrides,
@@ -192,5 +194,23 @@ describe("inferApproachSides", () => {
       fromSide: "east",
       toSide: "west",
     });
+  });
+});
+
+describe("occupiedSidesByLocCode", () => {
+  it("marks connected N/S/E/W as occupied so the list can disable them", () => {
+    const pairs = [{
+      a: loc001,
+      b: loc041,
+      approachA: "east",
+      approachB: "south",
+    }];
+    const occ = occupiedSidesByLocCode(pairs, {});
+    expect(occ["001"].east).toBe(true);
+    expect(occ["001"].south).toBeUndefined();
+    expect(occ["041"].south).toBe(true);
+    expect(occ["041"].west).toBeUndefined();
+    expect(locApproachSide(pairs, "001", {})).toBe("east");
+    expect(locApproachSide(pairs, "041", {})).toBe("south");
   });
 });

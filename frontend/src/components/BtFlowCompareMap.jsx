@@ -42,6 +42,7 @@ import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
 import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
 import {
   effectiveCorridorNeighborPairs,
+  occupiedSidesByLocCode,
 } from "../lib/corridorOverrides.js";
 import {
   BtFlowGridMapModal,
@@ -51,6 +52,7 @@ import {
   SVG_SIZE as GRID_SVG_SIZE,
 } from "./BtFlowGridMapModal.jsx";
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
+import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 import {
   ARROW_TEMPLATE_META,
@@ -2588,6 +2590,13 @@ function FlowCompareMapSidebar({
   onIterateBoundSelect = null,
   onIterateUnselectPin = null,
   onIterateUnselectAll = null,
+  connectionEditMode = false,
+  selectedEndpointCodes = [],
+  pendingTargetCode = "",
+  occupiedByCode = {},
+  onConnectionUnselectPin = null,
+  onConnectionListPick = null,
+  onConnectionLegClick = null,
 }) {
   const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const undoCls = d
@@ -2626,6 +2635,8 @@ function FlowCompareMapSidebar({
   );
 
   const iterateSidebar = legsMode && iterateMode;
+  const connectionSidebar = legsMode && connectionEditMode;
+  const listSidebar = iterateSidebar || connectionSidebar;
   const scrollCls = d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light";
   const mapSidebar = !legsMode;
   const viewportScale = useViewportScale();
@@ -2656,7 +2667,7 @@ function FlowCompareMapSidebar({
     ro.observe(bodyEl);
     sync();
     return () => ro.disconnect();
-  }, [mapSidebar, legsMode, iterateMode, pins.length, showKmzPanel, sidebarFilters]);
+  }, [mapSidebar, legsMode, iterateMode, connectionEditMode, pins.length, showKmzPanel, sidebarFilters]);
 
   const asideCls = `flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden border-r ${theme.divider} ${
     d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
@@ -2667,7 +2678,7 @@ function FlowCompareMapSidebar({
       <div
         ref={scrollRef}
         className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden px-3.5 py-3 ${
-          compactScroll || (!mapSidebar && !iterateSidebar)
+          compactScroll || (!mapSidebar && !listSidebar)
             ? `overflow-y-auto overscroll-contain ${scrollCls}`
             : "overflow-hidden"
         }`}
@@ -2708,6 +2719,33 @@ function FlowCompareMapSidebar({
             <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
           </section>
         )}
+
+        {legsMode && connectionEditMode ? (
+          <section className={`flex min-h-0 flex-1 flex-col gap-2 border-t pt-3 ${theme.divider}`}>
+            <SectionHeader
+              icon="⌖"
+              title="Locations"
+              trailing={
+                <span className={`text-[10px] font-semibold ${theme.textSub}`}>
+                  {selectedEndpointCodes.length} selected
+                </span>
+              }
+            />
+            <ConnectionLocationsPanel
+              pins={pins}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              selectedCodes={selectedEndpointCodes}
+              pendingTargetCode={pendingTargetCode}
+              occupiedByCode={occupiedByCode}
+              onPickPin={onConnectionListPick}
+              onUnselectPin={onConnectionUnselectPin}
+              onPickLeg={onConnectionLegClick}
+              theme={theme}
+              d={d}
+            />
+          </section>
+        ) : null}
 
         {legsMode && iterateMode ? (
           <section className={`flex min-h-0 flex-1 flex-col gap-2 border-t pt-3 ${theme.divider}`}>
@@ -2831,8 +2869,13 @@ export default function BtFlowCompareMap({
   connectionEditMode = false,
   selectedCorridorKey = null,
   pendingCreateCode = null,
+  selectedEndpointCodes = [],
+  pendingTargetCode = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
+  onConnectionUnselectPin = null,
+  onConnectionListPick = null,
+  onConnectionLegClick = null,
   onAddPin,
   onScopeUpdated,
   onRemovePin,
@@ -4107,6 +4150,13 @@ export default function BtFlowCompareMap({
         onIterateUnselectAll={() => {
           (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
+        connectionEditMode={connectionEditMode}
+        selectedEndpointCodes={selectedEndpointCodes}
+        pendingTargetCode={pendingTargetCode}
+        occupiedByCode={occupiedSidesByLocCode(corridorPairs, labels)}
+        onConnectionUnselectPin={onConnectionUnselectPin}
+        onConnectionListPick={onConnectionListPick}
+        onConnectionLegClick={onConnectionLegClick}
       />
       <div
         ref={mapContainerRef}
@@ -4252,6 +4302,8 @@ export default function BtFlowCompareMap({
             connectionEditMode={connectionEditMode}
             selectedCorridorKey={selectedCorridorKey}
             pendingCreateCode={pendingCreateCode}
+            selectedEndpointCodes={selectedEndpointCodes}
+            pendingTargetCode={pendingTargetCode}
             onSelectCorridor={onSelectCorridor}
             onConnectionPinClick={onConnectionPinClick}
             corridorPairs={corridorPairs}

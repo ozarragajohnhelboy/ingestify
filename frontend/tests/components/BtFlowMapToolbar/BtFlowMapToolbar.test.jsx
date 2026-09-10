@@ -83,7 +83,7 @@ describe("BtFlowMapToolbar edit connections", () => {
     const toolbar = screen.getByRole("toolbar", { name: /map tools/i });
     expect(toolbar.textContent).not.toMatch(/Reset to auto/);
     expect(screen.getByRole("menu", { name: /edit diagram connections/i }).textContent).toMatch(
-      /click a dashed line to select it/i,
+      /click a dashed line to select both locations/i,
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /^save$/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /^cancel$/i }));

@@ -13,6 +13,13 @@ import {
 
 export const EMPTY_CORRIDOR_OVERRIDES = { removed: [], added: [] };
 
+export const CONNECTION_LEGS = [
+  { id: "north", label: "N" },
+  { id: "south", label: "S" },
+  { id: "east", label: "E" },
+  { id: "west", label: "W" },
+];
+
 const VALID_SIDES = new Set(["north", "south", "east", "west"]);
 
 function pinNeighborKey(aId, bId) {
@@ -254,6 +261,38 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
   }
 
   return out;
+}
+
+/** Loc-code → { north|south|east|west: true } for sides that already have a dash. */
+export function occupiedSidesByLocCode(pairs, labels = {}) {
+  const out = {};
+  for (const pair of pairs || []) {
+    if (!pair?.a || !pair?.b) continue;
+    const codeA = pinLocCode(pair.a, labels);
+    const codeB = pinLocCode(pair.b, labels);
+    if (!codeA || !codeB) continue;
+    const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+    if (!out[codeA]) out[codeA] = {};
+    if (!out[codeB]) out[codeB] = {};
+    out[codeA][sides.fromSide] = true;
+    out[codeB][sides.toSide] = true;
+  }
+  return out;
+}
+
+/** Current corridor approach for a loc code, if it is on one of the pairs. */
+export function locApproachSide(pairs, code, labels = {}) {
+  const want = normLoc(code);
+  if (!want) return "";
+  for (const pair of pairs || []) {
+    if (!pair?.a || !pair?.b) continue;
+    const codeA = pinLocCode(pair.a, labels);
+    const codeB = pinLocCode(pair.b, labels);
+    const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+    if (codeA === want) return sides.fromSide;
+    if (codeB === want) return sides.toSide;
+  }
+  return "";
 }
 
 export function effectiveCorridorNeighborPairs(pins, options = {}) {

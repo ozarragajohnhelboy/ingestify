@@ -1539,6 +1539,8 @@ export function BtFlowLegsView({
   connectionEditMode = false,
   selectedCorridorKey = null,
   pendingCreateCode = null,
+  selectedEndpointCodes = [],
+  pendingTargetCode = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
   corridorPairs: corridorPairsProp = null,
@@ -2631,9 +2633,11 @@ export function BtFlowLegsView({
               connectionMark={
                 pendingCreateCode && pinLocCode(pin, labels) === pendingCreateCode
                   ? "pending"
-                  : selectedCorridorKey && selectedCorridorKey.split("|").includes(pinLocCode(pin, labels))
-                    ? "connected"
-                    : null
+                  : pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode
+                    ? "pending"
+                    : selectedEndpointCodes.includes(pinLocCode(pin, labels))
+                      ? "connected"
+                      : null
               }
               onConnectionPinClick={onConnectionPinClick}
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
