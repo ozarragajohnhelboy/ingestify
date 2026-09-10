@@ -4,7 +4,9 @@ import { useLayoutEffect, useState } from "react";
  * Visible viewport box for fullscreen shells.
  *
  * CSS `100vh` / `window.innerHeight` can be stale on Windows at non-100% OS DPI
- * until a browser zoom or resize. `visualViewport` is the live visible area.
+ * until a browser zoom or resize. `visualViewport` is the live visible area
+ * at 100% zoom. Pinch / Ctrl+/- zoom must NOT shrink or offset the shell —
+ * that leaves a blank frame around a postage-stamp UI and blanks the map.
  */
 
 function positive(value, fallback = 0) {
@@ -12,18 +14,35 @@ function positive(value, fallback = 0) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-function offset(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
+function nearlyOne(scale) {
+  return !(scale < 0.999 || scale > 1.001);
 }
 
 export function readVisualViewportBox(win = globalThis) {
+  const innerW = positive(win?.innerWidth);
+  const innerH = positive(win?.innerHeight);
   const vv = win?.visualViewport;
+  const scale = readViewportScale(win);
+  const vvW = positive(vv?.width);
+  const vvH = positive(vv?.height);
+
+  // Zoomed in/out: keep the fullscreen shell on the layout viewport. Sizing to
+  // the visual subset (plus offsetTop/Left) is what punches a white hole
+  // around All Flow when the tester zooms.
+  if (!nearlyOne(scale)) {
+    return {
+      width: Math.round(innerW || vvW),
+      height: Math.round(innerH || vvH),
+      top: 0,
+      left: 0,
+    };
+  }
+
   return {
-    width: Math.round(positive(vv?.width, positive(win?.innerWidth))),
-    height: Math.round(positive(vv?.height, positive(win?.innerHeight))),
-    top: offset(vv?.offsetTop),
-    left: offset(vv?.offsetLeft),
+    width: Math.round(vvW || innerW),
+    height: Math.round(vvH || innerH),
+    top: 0,
+    left: 0,
   };
 }
 
@@ -33,8 +52,8 @@ export function visualViewportFillStyle(box) {
   const sized = width > 0 && height > 0;
   return {
     position: "fixed",
-    top: sized ? offset(box.top) : 0,
-    left: sized ? offset(box.left) : 0,
+    top: 0,
+    left: 0,
     width: sized ? `${width}px` : "100dvw",
     height: sized ? `${height}px` : "100dvh",
   };
