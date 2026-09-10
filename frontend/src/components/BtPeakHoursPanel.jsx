@@ -234,7 +234,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
           <div className="min-w-0">
             <table className="w-full table-fixed border-collapse text-[10px]">
               <colgroup>
-                <col className="w-[7.25rem]" />
+                <col className="w-[8.25rem]" />
                 {model.cols.map((c) => (
                   <col key={c} />
                 ))}
@@ -279,31 +279,34 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                     }`}
                   >
                     <tr>
-                      <td className={`${sectionPad} pb-1 pr-2 align-middle`}>
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: winColor[blk.key] }}
-                          />
-                          <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
-                            {blk.label}
-                          </span>
-                          {pinnedRange?.key === blk.key ? (
-                            <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
-                              d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
-                            }`}
-                            >
-                              pinned
+                      <td className={`${sectionPad} pb-1 pr-2 align-top`}>
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: winColor[blk.key] }}
+                            />
+                            <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
+                              {blk.label}
                             </span>
-                          ) : null}
-                        </span>
+                            {pinnedRange?.key === blk.key ? (
+                              <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
+                                d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
+                              }`}
+                              >
+                                pinned
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className={`pl-[0.875rem] leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}>
+                            {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
+                          </span>
+                        </div>
                       </td>
                       <td
                         colSpan={Math.max(model.cols.length, 1)}
-                        className={`${sectionPad} pb-1 pl-0.5 text-left leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}
-                      >
-                        {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
-                      </td>
+                        className={`${sectionPad} pb-1`}
+                      />
                     </tr>
                     {rows.map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
