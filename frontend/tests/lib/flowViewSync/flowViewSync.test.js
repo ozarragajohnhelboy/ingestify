@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   fitOverviewToPositions,
+  fitScaleForPositions,
   gridViewForMapBounds,
   gridZoomFloor,
   mapBoundsForGridView,
@@ -115,6 +116,17 @@ describe("flowViewSync", () => {
     expect(world.maxX).toBeGreaterThanOrEqual(9000 + half);
   });
 
+  it("stops wheel zoom-out at the scale that frames every pin", () => {
+    const clustered = {
+      a: { x: 200, y: 200 },
+      b: { x: 320, y: 240 },
+    };
+    const kFit = fitScaleForPositions(clustered, 800, 600);
+    const floor = gridZoomFloor(clustered, 800, 600);
+    expect(floor).toBeCloseTo(kFit, 8);
+    expect(floor).toBeGreaterThan(ZOOM_MIN);
+  });
+
   it("lowers the wheel zoom floor when pins cannot fit at 0.28", () => {
     const wide = {
       a: { x: 0, y: 400 },
@@ -123,5 +135,6 @@ describe("flowViewSync", () => {
     const floor = gridZoomFloor(wide, 800, 600);
     expect(floor).toBeLessThan(ZOOM_MIN);
     expect(floor).toBeGreaterThan(0);
+    expect(floor).toBeCloseTo(fitScaleForPositions(wide, 800, 600), 8);
   });
 });

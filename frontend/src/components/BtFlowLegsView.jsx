@@ -80,7 +80,7 @@ const EMPTY_SIDES = [];
 
 /**
  * How far canvas-wide guides run past the measured canvas, in world px.
- * The camera can pan and zoom out well beyond the original rect, so guides
+ * The camera can pan well beyond the original rect, so guides
  * sized to the canvas alone stop mid-view.
  */
 const CANVAS_OVERSCAN_PX = 8000;
@@ -1563,6 +1563,8 @@ export function BtFlowLegsView({
   const userCameraRef = useRef(false);
   const overviewPinKeyRef = useRef("");
   const appliedMapSyncRef = useRef({ token: null, canvasKey: null });
+  /** Camera from before Close View — restored on exit instead of fit-all. */
+  const preCloseViewRef = useRef(null);
 
   const markUserCamera = useCallback(() => {
     userCameraRef.current = true;
@@ -1763,22 +1765,39 @@ export function BtFlowLegsView({
     onActivePinChange?.(activePinId);
   }, [activePinId, onActivePinChange]);
 
+  const restoreCameraAfterCloseView = useCallback((animate = true) => {
+    const saved = preCloseViewRef.current;
+    preCloseViewRef.current = null;
+    const k = Number(saved?.k);
+    if (saved && Number.isFinite(k) && k > 0) {
+      userCameraRef.current = true;
+      setView({
+        x: Number(saved.x) || 0,
+        y: Number(saved.y) || 0,
+        k,
+        r: Number(saved.r) || 0,
+        animate,
+      });
+      return;
+    }
+    userCameraRef.current = false;
+    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate }));
+  }, [positionsById, canvasSize.w, canvasSize.h]);
+
   useEffect(() => {
     if (focusedPinId && !geoPins.some((p) => p.id === focusedPinId)) {
       setFocusedPinId(null);
-      userCameraRef.current = false;
-      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+      restoreCameraAfterCloseView(false);
     }
-  }, [geoPins, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
+  }, [geoPins, focusedPinId, restoreCameraAfterCloseView]);
 
   const exitCloseView = useCallback(() => {
     setFocusedPinId(null);
     setSummaryPinId(null);
     setRevealedUturn(null);
     setBoundAnimateIds(new Set());
-    userCameraRef.current = false;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
-  }, [positionsById, canvasSize.w, canvasSize.h]);
+    restoreCameraAfterCloseView(true);
+  }, [restoreCameraAfterCloseView]);
 
   const toggleCloseView = useCallback((pinId) => {
     if (focusedPinId === pinId) {
@@ -1787,6 +1806,16 @@ export function BtFlowLegsView({
     }
     const pos = positionsById[pinId];
     if (!pos) return;
+    if (!focusedPinId) {
+      const cur = viewRef.current || {};
+      preCloseViewRef.current = {
+        x: Number(cur.x) || 0,
+        y: Number(cur.y) || 0,
+        k: Number(cur.k) > 0 ? Number(cur.k) : 1,
+        r: Number(cur.r) || 0,
+        animate: false,
+      };
+    }
     // Fit one node to a normal on-screen size — ignore current canvas zoom/pan.
     const shortSide = Math.min(canvasSize.w, canvasSize.h) || 640;
     const k = Math.min(
@@ -1837,6 +1866,7 @@ export function BtFlowLegsView({
     setSummaryPinId(null);
     setRevealedUturn(null);
     setBoundAnimateIds(new Set());
+    preCloseViewRef.current = null;
     userCameraRef.current = false;
     setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
   }, [positionsById, canvasSize.w, canvasSize.h]);
@@ -2372,10 +2402,9 @@ export function BtFlowLegsView({
     if (!flowTypeSelected && focusedPinId) {
       setFocusedPinId(null);
       setSummaryPinId(null);
-      userCameraRef.current = false;
-      setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
+      restoreCameraAfterCloseView(true);
     }
-  }, [flowTypeSelected, focusedPinId, positionsById, canvasSize.w, canvasSize.h]);
+  }, [flowTypeSelected, focusedPinId, restoreCameraAfterCloseView]);
 
   useEffect(() => {
     if (!toolsApiRef) return undefined;

@@ -10,8 +10,6 @@ export const ZOOM_MIN = 0.28;
 /** Hard floor so k never hits 0 on very wide layouts. */
 export const ZOOM_ABS_MIN = 0.02;
 export const ZOOM_MAX = 6;
-/** Wheel / − button may go slightly past the fit scale. */
-const FIT_ZOOM_SLACK = 0.9;
 
 export const DEFAULT_GRID_VIEW = { x: 0, y: 0, k: OVERVIEW_FILL, r: 0, animate: false };
 
@@ -51,10 +49,10 @@ export function fitScaleForPositions(positionsById, canvasW, canvasH, fill = OVE
   return Number.isFinite(kFit) ? kFit : fill;
 }
 
-/** Lowest k the camera may use so all current pins can still fit on screen. */
+/** Lowest k the camera may use — the scale that frames every current pin. */
 export function gridZoomFloor(positionsById, canvasW, canvasH) {
   const kFit = fitScaleForPositions(positionsById, canvasW, canvasH);
-  return Math.max(ZOOM_ABS_MIN, Math.min(ZOOM_MIN, kFit * FIT_ZOOM_SLACK));
+  return Math.max(ZOOM_ABS_MIN, kFit);
 }
 
 /** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
