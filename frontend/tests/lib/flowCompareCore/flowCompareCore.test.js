@@ -36,6 +36,7 @@ import {
   remapSelectedFlowTypes,
   resolveFileForPin,
   resolveFilesForPin,
+  resolveAllFilesForPin,
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
@@ -170,6 +171,20 @@ describe("flowCompareCore", () => {
     ]);
     expect(resolveFileForPin("001", "Car", files)).toBeTruthy();
   });
+
+  it("keeps same-basename CSVs from different day folders for a pin", () => {
+    const files = [
+      { file_name: "26-020098 Cars-001.csv", object_name: "Day 1 CSV/26-020098 Cars-001.csv" },
+      { file_name: "26-020098 Cars-001.csv", object_name: "Day 2 CSV/26-020098 Cars-001.csv" },
+    ];
+    const matches = resolveFilesForPin("001", ["Cars"], files);
+    expect(matches.map((f) => f.object_name).sort()).toEqual([
+      "Day 1 CSV/26-020098 Cars-001.csv",
+      "Day 2 CSV/26-020098 Cars-001.csv",
+    ]);
+    expect(resolveAllFilesForPin("001", files)).toHaveLength(2);
+  });
+
 
   it("computes flow comparison text with a signed, directional diff (b minus a)", () => {
     const cmp = flowCompare("100", "120");

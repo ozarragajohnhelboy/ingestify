@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
+import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
 import {
@@ -43,6 +44,12 @@ import {
   isPointInScopeRadius,
   movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
+import {
+  filterFilesByUploadDays,
+  inspectUploadDayScope,
+  syncSelectedUploadDays,
+  writeStoredUploadDays,
+} from "../lib/uploadDayScope.js";
 
 /**
  * Flow Comparison — drag-and-drop intersection grid (Excel All Flow layout).
@@ -591,18 +598,40 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const files = useMemo(() => result?.files || [], [result]);
+  const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
+  /** null = not synced yet (select all / restore). [] = user cleared every day. */
+  const [selectedUploadDays, setSelectedUploadDays] = useState(null);
+
+  useEffect(() => {
+    if (!open || !dayScope.showPicker) {
+      setSelectedUploadDays(null);
+      return;
+    }
+    setSelectedUploadDays((prev) => syncSelectedUploadDays(dayScope.days, prev, projectId));
+  }, [open, dayScope.showPicker, dayScope.days.join("|"), projectId]);
+
+  useEffect(() => {
+    if (!open || !dayScope.showPicker || !projectId || selectedUploadDays == null) return;
+    writeStoredUploadDays(projectId, selectedUploadDays);
+  }, [open, dayScope.showPicker, projectId, selectedUploadDays]);
+
+  const scopedFiles = useMemo(() => {
+    if (!dayScope.showPicker) return files;
+    const days = selectedUploadDays == null ? dayScope.days : selectedUploadDays;
+    return filterFilesByUploadDays(files, days, { showPicker: true });
+  }, [files, dayScope, selectedUploadDays]);
 
   const availableTimes = useMemo(() => {
     const set = new Set();
-    for (const f of files)
+    for (const f of scopedFiles)
       for (const iv of f.intervals || []) {
         const m = intervalMinutes(iv);
         if (m != null) set.add(m);
       }
     return [...set].sort((a, b) => a - b);
-  }, [files]);
+  }, [scopedFiles]);
 
-  const types = useMemo(() => collectFlowCompareTypes(files), [files]);
+  const types = useMemo(() => collectFlowCompareTypes(scopedFiles), [scopedFiles]);
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -677,9 +706,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const populated = nodeKeys.length > 0;
 
   const fileForPinName = useCallback((name) => {
-    const matches = resolveFilesForPin(name, selectedTypes, files);
+    const matches = resolveFilesForPin(name, selectedTypes, scopedFiles);
     return mergeFlowFiles(matches);
-  }, [files, selectedTypes]);
+  }, [scopedFiles, selectedTypes]);
 
   const toggleNodeSelection = useCallback((key, on) => {
     setSelectedKeys((prev) => {
@@ -902,6 +931,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
+    setSelectedUploadDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId]);
@@ -1138,6 +1168,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys([]);
   }, []);
 
+  const handleUploadDaysChange = useCallback((next) => {
+    skipApplyPinDataRef.current = false;
+    setSelectedUploadDays(Array.isArray(next) ? next : []);
+    setCells({});
+    setNodeSlots({});
+    setNodeKeys([]);
+  }, []);
+
   // Load pin values once time window is ready or when pins / codes change
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
@@ -1268,11 +1306,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     mapPins.forEach((pin) => {
       const code = String(labels[pin.id] || "").trim();
       if (!code) return;
-      const file = mergeFlowFiles(resolveAllFilesForPin(code, files));
+      const file = mergeFlowFiles(resolveAllFilesForPin(code, scopedFiles));
       if (file) map[pin.id] = file;
     });
     return map;
-  }, [mapPins, labels, files]);
+  }, [mapPins, labels, scopedFiles]);
 
   const pinDisplayNames = useMemo(() => {
     const map = {};
@@ -1555,6 +1593,17 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           </select>
         </label>
       </div>
+
+      {dayScope.showPicker ? (
+        <UploadDayPicker
+          days={dayScope.days}
+          selectedDays={selectedUploadDays == null ? dayScope.days : selectedUploadDays}
+          onChange={handleUploadDaysChange}
+          theme={theme}
+          d={d}
+          labelCls={labelCls}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
         <span className={labelCls}>
