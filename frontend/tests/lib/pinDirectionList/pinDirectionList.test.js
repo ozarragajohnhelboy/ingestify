@@ -199,5 +199,12 @@ describe("bike flow arrows", () => {
     expect(legend.turns.map((t) => t.code)).toEqual(["WL", "WT", "WR", "WU"]);
     expect(legend.turns.find((t) => t.turn === "T")?.color).toBe("#2563eb");
     expect(boundFigureLegend("north").bound).toBe("NB");
+    const remapped = boundFigureLegend("NB", "east");
+    expect(remapped.bound).toBe("NB");
+    expect(remapped.approach).toBe("north");
+    expect(remapped.travelName).toBe("northbound");
+    expect(remapped.entrySide).toBe("west");
+    expect(remapped.entryLetter).toBe("S");
+    expect(remapped.turns.map((t) => t.code)).toEqual(["NL", "NT", "NR", "NU"]);
   });
 });
