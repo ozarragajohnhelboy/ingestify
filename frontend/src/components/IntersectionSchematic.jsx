@@ -289,11 +289,70 @@ function AllFlowSlotCell({ slotKey, value, angleDeg, d }) {
   );
 }
 
+function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick }) {
+  const tip = LEG_TIP[side];
+  if (!tip || !onPick) return null;
+  const isNS = side === "north" || side === "south";
+  const hubR = 42;
+  const hitW = 52;
+  const fill = taken
+    ? "transparent"
+    : highlighted
+      ? "rgba(34, 211, 238, 0.22)"
+      : "rgba(34, 211, 238, 0.06)";
+  const stroke = taken ? "none" : highlighted ? "#22d3ee" : "rgba(34, 211, 238, 0.35)";
+  return (
+    <g
+      style={{ pointerEvents: "auto", cursor: taken ? "not-allowed" : "pointer" }}
+      data-no-pan="1"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        if (!taken) onPick(side);
+      }}
+    >
+      <title>
+        {taken
+          ? occupied
+            ? `${LEG_LABEL[side]} is already connected`
+            : `${LEG_LABEL[side]} is not an active road`
+          : `Connect to ${LEG_LABEL[side]}`}
+      </title>
+      {isNS ? (
+        <rect
+          x={200 - hitW / 2}
+          y={side === "north" ? tip.y : 200 + hubR}
+          width={hitW}
+          height={side === "north" ? 200 - hubR - tip.y : tip.y - 200 - hubR}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={highlighted && !taken ? 2 : 1}
+          rx="6"
+        />
+      ) : (
+        <rect
+          x={side === "west" ? tip.x : 200 + hubR}
+          y={200 - hitW / 2}
+          width={side === "west" ? 200 - hubR - tip.x : tip.x - 200 - hubR}
+          height={hitW}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={highlighted && !taken ? 2 : 1}
+          rx="6"
+        />
+      )}
+    </g>
+  );
+}
+
 /**
  * @param {string[]} sides — physical legs with volume (already flipped from travel direction)
  * @param {number} angleDeg — per-pin road tilt (manual), not shared corridor
  * @param {string[]} confirmedSides — zero-volume legs the user marked as real
  * @param {Function} onToggleSide — (side, next) => void; enables the leg checkboxes
+ * @param {Function} onPickConnectionSide — (side) => void; Edit Connections arm pick
+ * @param {Record<string, boolean>} [occupiedSides] — N/S/E/W already used by a dash
+ * @param {boolean} [connectionPickActive] — this loc is the pending destination
  * @param {Record<string, string>} [slotValues] — All Flow startSlotValues (NL/NT/…)
  * @param {"full"|"roads"|"slots"} [layer] — "roads" under arrows, "slots" above arrows
  */
@@ -304,6 +363,9 @@ export function IntersectionSchematic({
   angleDeg,
   confirmedSides = [],
   onToggleSide = null,
+  onPickConnectionSide = null,
+  occupiedSides = null,
+  connectionPickActive = false,
   slotValues = null,
   layer = "full",
   d,
@@ -316,6 +378,8 @@ export function IntersectionSchematic({
   // user confirms it exists, so a 3-leg reading is a choice and not a guess.
   const withVolume = new Set(sides || []);
   const confirmed = new Set(confirmedSides || []);
+  const knownLegs = withVolume.size > 0 || confirmed.size > 0;
+  const armActive = (side) => !knownLegs || withVolume.has(side) || confirmed.has(side);
   const zeroSides = ALL_LEG_SIDES.filter((s) => !withVolume.has(s));
   const legCount = withVolume.size + zeroSides.filter((s) => confirmed.has(s)).length;
   const legOpacity = (side) => (
@@ -327,7 +391,7 @@ export function IntersectionSchematic({
     <svg
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
       className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-      aria-hidden={!onToggleSide || layer === "slots"}
+      aria-hidden={(!onToggleSide && !onPickConnectionSide) || layer === "slots"}
     >
       <g transform={spin}>
         {drawRoads ? (
@@ -387,6 +451,19 @@ export function IntersectionSchematic({
                 <LegTipLabel side={side} angleDeg={angleDeg} d={d} />
               </g>
             ))}
+
+            {onPickConnectionSide
+              ? ALL_LEG_SIDES.map((side) => (
+                <ConnectionSideHit
+                  key={`connect-${side}`}
+                  side={side}
+                  taken={Boolean(occupiedSides?.[side]) || !armActive(side)}
+                  occupied={Boolean(occupiedSides?.[side])}
+                  highlighted={connectionPickActive}
+                  onPick={onPickConnectionSide}
+                />
+              ))
+              : null}
 
             {onToggleSide
               ? zeroSides.map((side) => (

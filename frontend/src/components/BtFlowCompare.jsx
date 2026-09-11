@@ -18,8 +18,11 @@ import {
   hasCorridorOverrides,
   inferApproachSides,
   locPairKey,
-  locApproachSide,
+  locApproachOnPair,
+  mergeActiveConnectionSides,
   occupiedSidesByLocCode,
+  pickFreeConnectionSide,
+  isConnectionSideBlocked,
   orderPinsByCorridorPairs,
   pinLocCode,
   sanitizeCorridorOverrides,
@@ -28,15 +31,16 @@ import {
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import {
-  clickConnectionCode,
   clickConnectionLeg,
   connectionEditHint,
   emptyConnectionEdit,
   pendingCreateCodeOf,
+  prepareConnectionDestination,
   selectPendingTarget,
   toggleConnectionDash,
   unselectConnectionCode,
 } from "../lib/connectionEdit.js";
+import { volumeSchematicSides } from "../lib/pinDirectionList.js";
 import {
   useVisualViewportBox,
   visualViewportFillStyle,
@@ -824,99 +828,6 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setConnectionSel(emptyConnectionEdit());
   }, [selectedCorridorKey]);
 
-  const handleConnectionPinClick = useCallback((pinId) => {
-    const pin = mapPins.find((p) => p.id === pinId);
-    const code = pinLocCode(pin, labels);
-    if (!code) return;
-
-    const selected = connectionSel.selectedCodes || [];
-    const keep = selected.length === 1 ? selected[0] : "";
-    const nextKey = keep ? locPairKey(keep, code) : "";
-    const alreadyLinked = Boolean(nextKey) && effectiveCorridorNeighborPairs(mapPins, {
-      corridorOverrides: draftCorridorOverrides,
-      labels,
-    }).some((pair) => locPairKey(pinLocCode(pair.a, labels), pinLocCode(pair.b, labels)) === nextKey);
-
-    const result = clickConnectionCode(connectionSel, code, {
-      existingKey: alreadyLinked ? nextKey : "",
-    });
-    if (result.action === "need_unselect" || result.action === "noop") return;
-
-    if (result.action === "reassign") {
-      if (!result.keep || !result.next || !result.oldA || !result.oldB) return;
-      const keepPin = pinByLocCode.get(result.keep);
-      const nextPin = pinByLocCode.get(result.next);
-      if (!keepPin || !nextPin) return;
-      const sides = inferApproachSides(keepPin, nextPin);
-      setDraftCorridorOverrides((prev) => (
-        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
-      ));
-    } else if (result.action === "add") {
-      const pinA = pinByLocCode.get(result.keep);
-      const pinB = pinByLocCode.get(result.next);
-      if (!pinA || !pinB) return;
-      const sides = inferApproachSides(pinA, pinB);
-      setDraftCorridorOverrides((prev) => (
-        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
-      ));
-    }
-
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: result.pendingTargetCode || null,
-    });
-  }, [mapPins, labels, connectionSel, pinByLocCode, draftCorridorOverrides]);
-
-  const handleConnectionListPick = useCallback((pinId) => {
-    const pin = mapPins.find((p) => p.id === pinId);
-    const code = pinLocCode(pin, labels);
-    if (!code) return;
-    const result = selectPendingTarget(connectionSel, code);
-    if (result.action === "need_unselect" || result.action === "noop") return;
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: result.pendingTargetCode || null,
-    });
-  }, [mapPins, labels, connectionSel]);
-
-  const handleConnectionLegClick = useCallback((pinId, side) => {
-    const pin = mapPins.find((p) => p.id === pinId);
-    const code = pinLocCode(pin, labels);
-    if (!code) return;
-    const pairs = effectiveCorridorNeighborPairs(mapPins, {
-      corridorOverrides: draftCorridorOverrides,
-      labels,
-    });
-    if (occupiedSidesByLocCode(pairs, labels)[code]?.[side]) return;
-    const result = clickConnectionLeg(connectionSel, code, side);
-    if (result.action !== "reassign" && result.action !== "add") return;
-    const keepPin = pinByLocCode.get(result.keep);
-    const nextPin = pinByLocCode.get(result.next);
-    if (!keepPin || !nextPin) return;
-    const inferred = inferApproachSides(keepPin, nextPin);
-    const sides = {
-      fromSide: locApproachSide(pairs, result.keep, labels) || inferred.fromSide,
-      toSide: result.toSide,
-    };
-    if (result.action === "reassign") {
-      if (!result.oldA || !result.oldB) return;
-      setDraftCorridorOverrides((prev) => (
-        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
-      ));
-    } else {
-      setDraftCorridorOverrides((prev) => (
-        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
-      ));
-    }
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: null,
-    });
-  }, [mapPins, labels, connectionSel, pinByLocCode, draftCorridorOverrides]);
-
   const handleConnectionUnselectPin = useCallback((pinId) => {
     const pin = mapPins.find((p) => p.id === pinId);
     const code = pinLocCode(pin, labels);
@@ -1537,6 +1448,128 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return map;
   }, [mapPins, labels, scopedFiles]);
 
+  const activeSidesByLocCode = useMemo(() => {
+    const out = {};
+    for (const pin of mapPins) {
+      const code = pinLocCode(pin, labels);
+      if (!code) continue;
+      const file = pinFileMap[pin.id];
+      const geometryFile = pinGeometryFileMap[pin.id] || file;
+      const volume = volumeSchematicSides(file, geometryFile, fromMin, toMin);
+      out[code] = mergeActiveConnectionSides(volume, confirmedLegsByPinId[pin.id]);
+    }
+    return out;
+  }, [
+    mapPins,
+    labels,
+    pinFileMap,
+    pinGeometryFileMap,
+    fromMin,
+    toMin,
+    confirmedLegsByPinId,
+  ]);
+
+  const applyConnectionResult = useCallback((result, pairs, occupied) => {
+    if (result.action !== "reassign" && result.action !== "add") return;
+    const keepPin = pinByLocCode.get(result.keep);
+    const nextPin = pinByLocCode.get(result.next);
+    if (!keepPin || !nextPin) return;
+    const destActive = activeSidesByLocCode[result.next] || null;
+    if (isConnectionSideBlocked(result.toSide, occupied?.[result.next], destActive)) return;
+    const inferred = inferApproachSides(keepPin, nextPin);
+    const toSide = result.toSide || inferred.toSide;
+    if (isConnectionSideBlocked(toSide, occupied?.[result.next], destActive)) return;
+    let fromSide = inferred.fromSide;
+    if (result.action === "reassign") {
+      fromSide = locApproachOnPair(pairs, result.oldA, result.oldB, result.keep, labels)
+        || inferred.fromSide;
+    } else {
+      fromSide = pickFreeConnectionSide(
+        occupied?.[result.keep],
+        inferred.fromSide,
+        activeSidesByLocCode[result.keep] || null,
+      );
+      if (!fromSide) return;
+    }
+    const sides = { fromSide, toSide };
+    if (result.action === "reassign") {
+      if (!result.oldA || !result.oldB) return;
+      setDraftCorridorOverrides((prev) => (
+        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
+      ));
+    } else {
+      setDraftCorridorOverrides((prev) => (
+        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
+      ));
+    }
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: null,
+    });
+  }, [pinByLocCode, labels, activeSidesByLocCode]);
+
+  const handleConnectionPinClick = useCallback((pinId) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+
+    const selected = connectionSel.selectedCodes || [];
+    const keep = selected.length === 1 ? selected[0] : "";
+    const nextKey = keep ? locPairKey(keep, code) : "";
+    const pairs = effectiveCorridorNeighborPairs(mapPins, {
+      corridorOverrides: draftCorridorOverrides,
+      labels,
+    });
+    const alreadyLinked = Boolean(nextKey) && pairs.some((pair) => (
+      locPairKey(pinLocCode(pair.a, labels), pinLocCode(pair.b, labels)) === nextKey
+    ));
+    const occupied = occupiedSidesByLocCode(pairs, labels);
+    const result = prepareConnectionDestination(connectionSel, code, occupied[code] || {}, {
+      existingKey: alreadyLinked ? nextKey : "",
+      activeForDest: activeSidesByLocCode[code] || null,
+    });
+    if (result.action === "need_unselect" || result.action === "noop") return;
+
+    if (result.action === "reassign" || result.action === "add") {
+      applyConnectionResult(result, pairs, occupied);
+      return;
+    }
+
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: result.pendingTargetCode || null,
+    });
+  }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
+
+  const handleConnectionListPick = useCallback((pinId) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+    const result = selectPendingTarget(connectionSel, code);
+    if (result.action === "need_unselect" || result.action === "noop") return;
+    setConnectionSel({
+      selectedCorridorKey: result.selectedCorridorKey,
+      selectedCodes: result.selectedCodes,
+      pendingTargetCode: result.pendingTargetCode || null,
+    });
+  }, [mapPins, labels, connectionSel]);
+
+  const handleConnectionLegClick = useCallback((pinId, side) => {
+    const pin = mapPins.find((p) => p.id === pinId);
+    const code = pinLocCode(pin, labels);
+    if (!code) return;
+    const pairs = effectiveCorridorNeighborPairs(mapPins, {
+      corridorOverrides: draftCorridorOverrides,
+      labels,
+    });
+    const occupied = occupiedSidesByLocCode(pairs, labels);
+    if (isConnectionSideBlocked(side, occupied[code], activeSidesByLocCode[code])) return;
+    const result = clickConnectionLeg(connectionSel, code, side);
+    applyConnectionResult(result, pairs, occupied);
+  }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
+
   const pinDisplayNames = useMemo(() => {
     const map = {};
     mapPins.forEach((pin) => {
@@ -2035,6 +2068,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             onConnectionUnselectPin={handleConnectionUnselectPin}
             onConnectionListPick={handleConnectionListPick}
             onConnectionLegClick={handleConnectionLegClick}
+            activeSidesByLocCode={activeSidesByLocCode}
             onAddPin={handleAddPin}
             onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}

@@ -42,7 +42,7 @@ import {
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
-import { locPairKey, pinLocCode } from "../lib/corridorOverrides.js";
+import { locPairKey, occupiedSidesByLocCode, pinLocCode } from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -962,6 +962,9 @@ function LegNode({
   connectionEditMode = false,
   connectionMark = null,
   onConnectionPinClick = null,
+  onConnectionLegClick = null,
+  occupiedConnectionSides = null,
+  connectionPickActive = false,
   confirmedSides = [],
   onToggleSide,
   savedArrows = null,
@@ -1368,7 +1371,14 @@ function LegNode({
           extraLegs={extraLegs}
           angleDeg={angleDeg}
           confirmedSides={confirmedSides}
-          onToggleSide={disabled ? null : onToggleSide}
+          onToggleSide={disabled || connectionEditMode ? null : onToggleSide}
+          onPickConnectionSide={
+            connectionEditMode && onConnectionLegClick
+              ? (side) => onConnectionLegClick(pin.id, side)
+              : null
+          }
+          occupiedSides={occupiedConnectionSides}
+          connectionPickActive={connectionPickActive}
           layer="roads"
           d={false}
         />
@@ -1607,6 +1617,7 @@ export function BtFlowLegsView({
   pendingTargetCode = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
+  onConnectionLegClick = null,
   corridorPairs: corridorPairsProp = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
@@ -1733,6 +1744,11 @@ export function BtFlowLegsView({
     if (roadReady) return roadCorridors.pairs || [];
     return findCorridorNeighborPairs(geoPins, { locByIndex });
   }, [corridorPairsProp, roadReady, roadCorridors, geoPins, locByIndex]);
+
+  const occupiedByCode = useMemo(
+    () => occupiedSidesByLocCode(corridorPairs, labels),
+    [corridorPairs, labels],
+  );
 
   useEffect(() => {
     if (connectionEditMode) setFocusedPinId(null);
@@ -2737,6 +2753,11 @@ export function BtFlowLegsView({
                       : null
               }
               onConnectionPinClick={onConnectionPinClick}
+              onConnectionLegClick={onConnectionLegClick}
+              occupiedConnectionSides={occupiedByCode[pinLocCode(pin, labels)] || null}
+              connectionPickActive={
+                Boolean(pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode)
+              }
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)

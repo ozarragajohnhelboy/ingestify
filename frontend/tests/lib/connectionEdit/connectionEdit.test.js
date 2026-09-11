@@ -5,6 +5,7 @@ import {
   connectionEditHint,
   emptyConnectionEdit,
   pendingCreateCodeOf,
+  prepareConnectionDestination,
   selectConnectionDash,
   selectPendingTarget,
   toggleConnectionDash,
@@ -85,5 +86,53 @@ describe("connection edit selection", () => {
     expect(connected.keep).toBe("001");
     expect(connected.next).toBe("055");
     expect(connected.pendingTargetCode).toBeNull();
+  });
+
+  it("manual second loc waits for a free N/S/E/W when more than one arm is open", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", { east: true });
+    expect(next.action).toBe("pending_target");
+    expect(next.pendingTargetCode).toBe("055");
+    expect(next.freeSides).toEqual(["north", "south", "west"]);
+    expect(next.selectedCorridorKey).toBeNull();
+  });
+
+  it("manual second loc auto-connects when exactly one N/S/E/W is free", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", {
+      north: true,
+      east: true,
+      west: true,
+    });
+    expect(next.action).toBe("add");
+    expect(next.toSide).toBe("south");
+    expect(next.next).toBe("055");
+    expect(next.pendingTargetCode).toBeNull();
+  });
+
+  it("manual second loc ignores inactive 3-leg arms so one real vacancy auto-connects", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "006");
+    const next = prepareConnectionDestination(
+      pending,
+      "011",
+      { north: true, east: true },
+      { activeForDest: { north: true, east: true, west: true } },
+    );
+    expect(next.action).toBe("add");
+    expect(next.toSide).toBe("west");
+    expect(next.next).toBe("011");
+  });
+
+  it("manual second loc does not steal an occupied arm when none are free", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", {
+      north: true,
+      south: true,
+      east: true,
+      west: true,
+    });
+    expect(next.action).toBe("pending_target");
+    expect(next.pendingTargetCode).toBe("055");
+    expect(next.freeSides).toEqual([]);
   });
 });

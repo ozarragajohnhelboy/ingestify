@@ -2599,6 +2599,7 @@ function FlowCompareMapSidebar({
   selectedEndpointCodes = [],
   pendingTargetCode = "",
   occupiedByCode = {},
+  activeByCode = {},
   onConnectionUnselectPin = null,
   onConnectionListPick = null,
   onConnectionLegClick = null,
@@ -2743,6 +2744,7 @@ function FlowCompareMapSidebar({
               selectedCodes={selectedEndpointCodes}
               pendingTargetCode={pendingTargetCode}
               occupiedByCode={occupiedByCode}
+              activeByCode={activeByCode}
               onPickPin={onConnectionListPick}
               onUnselectPin={onConnectionUnselectPin}
               onPickLeg={onConnectionLegClick}
@@ -2881,6 +2883,7 @@ export default function BtFlowCompareMap({
   onConnectionUnselectPin = null,
   onConnectionListPick = null,
   onConnectionLegClick = null,
+  activeSidesByLocCode = {},
   onAddPin,
   onScopeUpdated,
   onRemovePin,
@@ -4205,6 +4208,7 @@ export default function BtFlowCompareMap({
         selectedEndpointCodes={selectedEndpointCodes}
         pendingTargetCode={pendingTargetCode}
         occupiedByCode={occupiedSidesByLocCode(corridorPairs, labels)}
+        activeByCode={activeSidesByLocCode}
         onConnectionUnselectPin={onConnectionUnselectPin}
         onConnectionListPick={onConnectionListPick}
         onConnectionLegClick={onConnectionLegClick}
@@ -4357,6 +4361,7 @@ export default function BtFlowCompareMap({
             pendingTargetCode={pendingTargetCode}
             onSelectCorridor={onSelectCorridor}
             onConnectionPinClick={onConnectionPinClick}
+            onConnectionLegClick={onConnectionLegClick}
             corridorPairs={corridorPairs}
             onIterateFocus={(pinId) => {
               if (pinId) setIterateSummaryFocusId(pinId);

@@ -1,4 +1,4 @@
-import { locPairKey } from "./corridorOverrides.js";
+import { freeConnectionSides, locPairKey } from "./corridorOverrides.js";
 
 const LEGS = new Set(["north", "south", "east", "west"]);
 
@@ -143,6 +143,44 @@ export function clickConnectionLeg(state, targetCode, side) {
   });
 }
 
+/**
+ * Manual schematic click: first loc starts a pending dash; second loc waits
+ * for a free N/S/E/W unless exactly one arm is open (then auto-attach).
+ */
+export function prepareConnectionDestination(
+  state,
+  code,
+  occupiedForDest = {},
+  { existingKey = "", activeForDest = null } = {},
+) {
+  const next = String(code || "").trim();
+  const selected = (state?.selectedCodes || []).filter(Boolean);
+  if (!next) {
+    return snap(state?.selectedCorridorKey, selected, state?.pendingTargetCode, { action: "noop" });
+  }
+  if (selected.includes(next)) {
+    return { ...unselectConnectionCode(state, next), action: "unselect" };
+  }
+  if (selected.length >= 2) {
+    return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
+  }
+  if (selected.length === 0) {
+    return snap(null, [next], null, { action: "pending" });
+  }
+  if (existingKey) {
+    const pair = codesOfCorridorKey(existingKey);
+    return snap(existingKey, pair.length === 2 ? pair : [selected[0], next], null, {
+      action: "select_existing",
+    });
+  }
+  const targeted = selectPendingTarget(state, next);
+  const free = freeConnectionSides(occupiedForDest, activeForDest);
+  if (free.length === 1) {
+    return clickConnectionLeg(targeted, next, free[0]);
+  }
+  return { ...targeted, freeSides: free };
+}
+
 export function pendingCreateCodeOf(state) {
   const codes = state?.selectedCodes || [];
   if (codes.length === 1 && !state?.selectedCorridorKey) return codes[0];
@@ -155,7 +193,7 @@ export function connectionEditHint(state) {
     return "Unselect one location, then pick the new location from the list and a free N / S / E / W leg";
   }
   if (state?.pendingTargetCode) {
-    return `Pick a free N, S, E, or W on Loc ${state.pendingTargetCode}`;
+    return `Pick a free N, S, E, or W on Loc ${state.pendingTargetCode} (list or schematic)`;
   }
   if (codes.length === 1 && state?.selectedCorridorKey) {
     return `Pick the new location from the list, then a free N / S / E / W for Loc ${codes[0]}`;
