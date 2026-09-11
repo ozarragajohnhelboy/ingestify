@@ -478,6 +478,17 @@ export function physicalSidesFromTravel(travel) {
   return APPROACH_ORDER.filter((s) => sides.has(s));
 }
 
+/** Arms that exist on the schematic (volume in CSV), before user confirm. */
+export function volumeSchematicSides(file, geometryFile = null, fromMin = null, toMin = null) {
+  const travel = locationTravelApproaches(geometryFile || file);
+  const fromTravel = new Set(physicalSidesFromTravel(travel));
+  const slots = file && fromMin != null && toMin != null
+    ? startSlotValues(file, fromMin, toMin)
+    : null;
+  const fromSlots = new Set(physicalSidesFromSlotValues(slots));
+  return APPROACH_ORDER.filter((side) => fromTravel.has(side) || fromSlots.has(side));
+}
+
 /** Numbered extra legs (E2, S2…) that carry traffic — same zero test. */
 export function activeExtraLegs(file, fromMin = null, toMin = null) {
   const intervals = file?.intervals || [];

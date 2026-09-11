@@ -18,6 +18,7 @@ export function ConnectionLocationsPanel({
   selectedCodes = [],
   pendingTargetCode = "",
   occupiedByCode = {},
+  activeByCode = {},
   onPickPin = null,
   onUnselectPin = null,
   onPickLeg = null,
@@ -166,7 +167,9 @@ export function ConnectionLocationsPanel({
               </div>
               <div className="mt-1.5 grid grid-cols-4 gap-1">
                 {CONNECTION_LEGS.map((leg) => {
-                  const taken = Boolean(occupied[leg.id]);
+                  const armOccupied = Boolean(occupied[leg.id]);
+                  const inactive = Boolean(activeByCode[e.code]) && !activeByCode[e.code][leg.id];
+                  const taken = armOccupied || inactive;
                   const canClick = legsEnabled && !taken;
                   return (
                     <button
@@ -174,13 +177,15 @@ export function ConnectionLocationsPanel({
                       type="button"
                       disabled={!canClick}
                       title={
-                        taken
+                        armOccupied
                           ? `${leg.label} is already connected`
-                          : canClick
-                            ? `Connect to ${leg.label}`
-                            : waiting
-                              ? "Click this location first, then pick a free leg"
-                              : "Unselect one end of a dash first"
+                          : inactive
+                            ? `${leg.label} is not an active road on this location`
+                            : canClick
+                              ? `Connect to ${leg.label}`
+                              : waiting
+                                ? "Click this location first, then pick a free leg"
+                                : "Unselect one end of a dash first"
                       }
                       onClick={(ev) => {
                         ev.stopPropagation();

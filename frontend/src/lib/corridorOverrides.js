@@ -13,6 +13,8 @@ import {
 
 export const EMPTY_CORRIDOR_OVERRIDES = { removed: [], added: [] };
 
+export const CONNECTION_SIDES = ["north", "south", "east", "west"];
+
 export const CONNECTION_LEGS = [
   { id: "north", label: "N" },
   { id: "south", label: "S" },
@@ -20,7 +22,7 @@ export const CONNECTION_LEGS = [
   { id: "west", label: "W" },
 ];
 
-const VALID_SIDES = new Set(["north", "south", "east", "west"]);
+const VALID_SIDES = new Set(CONNECTION_SIDES);
 
 function pinNeighborKey(aId, bId) {
   return [String(aId), String(bId)].sort().join("|");
@@ -280,6 +282,70 @@ export function occupiedSidesByLocCode(pairs, labels = {}) {
   return out;
 }
 
+export function freeConnectionSides(occupiedForCode = {}, activeForCode = null) {
+  const active = asConnectionSideMap(activeForCode);
+  const pool = active
+    ? CONNECTION_SIDES.filter((side) => active[side])
+    : CONNECTION_SIDES;
+  return pool.filter((side) => !occupiedForCode[side]);
+}
+
+/**
+ * Volume ∪ confirmed schematic arms. If neither is known, all four are eligible
+ * so locs without CSV still accept a dash.
+ */
+export function mergeActiveConnectionSides(volumeSides, confirmedSides) {
+  const volume = asConnectionSideMap(volumeSides) || {};
+  const confirmed = asConnectionSideMap(confirmedSides) || {};
+  const known = CONNECTION_SIDES.some((side) => volume[side] || confirmed[side]);
+  if (!known) {
+    return Object.fromEntries(CONNECTION_SIDES.map((side) => [side, true]));
+  }
+  const out = {};
+  for (const side of CONNECTION_SIDES) {
+    if (volume[side] || confirmed[side]) out[side] = true;
+  }
+  return out;
+}
+
+export function isConnectionSideBlocked(side, occupiedForCode = {}, activeForCode = null) {
+  const want = String(side || "").trim().toLowerCase();
+  if (!VALID_SIDES.has(want)) return true;
+  if (occupiedForCode[want]) return true;
+  const active = asConnectionSideMap(activeForCode);
+  if (active && !active[want]) return true;
+  return false;
+}
+
+function asConnectionSideMap(raw) {
+  if (raw == null) return null;
+  if (raw instanceof Set) {
+    const out = {};
+    for (const side of CONNECTION_SIDES) {
+      if (raw.has(side)) out[side] = true;
+    }
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    const out = {};
+    for (const item of raw) {
+      const side = String(item || "").trim().toLowerCase();
+      if (VALID_SIDES.has(side)) out[side] = true;
+    }
+    return out;
+  }
+  if (typeof raw === "object") return raw;
+  return null;
+}
+
+/** Prefer `preferred` when it is free; otherwise the first open N/S/E/W. */
+export function pickFreeConnectionSide(occupiedForCode = {}, preferred = "", activeForCode = null) {
+  const free = freeConnectionSides(occupiedForCode, activeForCode);
+  const want = String(preferred || "").trim().toLowerCase();
+  if (want && free.includes(want)) return want;
+  return free[0] || "";
+}
+
 /** Current corridor approach for a loc code, if it is on one of the pairs. */
 export function locApproachSide(pairs, code, labels = {}) {
   const want = normLoc(code);
@@ -291,6 +357,22 @@ export function locApproachSide(pairs, code, labels = {}) {
     const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
     if (codeA === want) return sides.fromSide;
     if (codeB === want) return sides.toSide;
+  }
+  return "";
+}
+
+/** Approach of `wantCode` on the specific loc-code pair, not any other dash. */
+export function locApproachOnPair(pairs, codeA, codeB, wantCode, labels = {}) {
+  const key = locPairKey(codeA, codeB);
+  const want = normLoc(wantCode);
+  if (!key || !want) return "";
+  for (const pair of pairs || []) {
+    if (locKeyOfPair(pair, labels) !== key) continue;
+    const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+    const a = pinLocCode(pair.a, labels);
+    const b = pinLocCode(pair.b, labels);
+    if (a === want) return sides.fromSide;
+    if (b === want) return sides.toSide;
   }
   return "";
 }
