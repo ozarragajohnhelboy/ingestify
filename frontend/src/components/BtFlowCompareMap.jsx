@@ -2869,6 +2869,7 @@ export default function BtFlowCompareMap({
   setNodeKeys,
   selectedKeys,
   toggleNodeSelection,
+  onClearSelectedPins = null,
   iterateMode = false,
   corridorOverrides = null,
   connectionEditMode = false,
@@ -4199,6 +4200,10 @@ export default function BtFlowCompareMap({
           toggleNodeSelection?.(pinId, false);
         }}
         onIterateUnselectAll={() => {
+          if (onClearSelectedPins) {
+            onClearSelectedPins();
+            return;
+          }
           (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
         connectionEditMode={connectionEditMode}
