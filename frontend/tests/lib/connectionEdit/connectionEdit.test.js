@@ -5,6 +5,7 @@ import {
   connectionEditHint,
   emptyConnectionEdit,
   pendingCreateCodeOf,
+  prepareConnectionDestination,
   selectConnectionDash,
   selectPendingTarget,
   toggleConnectionDash,
@@ -67,10 +68,26 @@ describe("connection edit selection", () => {
     expect(next.selectedCodes).toEqual(["001", "040"]);
   });
 
-  it("tells the user to unselect one end first", () => {
-    expect(connectionEditHint(selectConnectionDash("001|040"))).toMatch(/unselect one location/i);
+  it("tells the user they can move a selected dash onto a vacant leg", () => {
+    expect(connectionEditHint(selectConnectionDash("001|040"))).toMatch(/vacant n \/ s \/ e \/ w/i);
     expect(connectionEditHint(unselectConnectionCode(selectConnectionDash("001|040"), "040")))
-      .toMatch(/pick the new location from the list/i);
+      .toMatch(/vacant n \/ s \/ e \/ w/i);
+  });
+
+  it("moves an existing dash onto a vacant leg without removing it first", () => {
+    const selected = selectConnectionDash("005|006");
+    const moved = clickConnectionLeg(selected, "005", "north");
+    expect(moved.action).toBe("relocate");
+    expect(moved.moveCode).toBe("005");
+    expect(moved.toSide).toBe("north");
+    expect(moved.selectedCorridorKey).toBe("005|006");
+  });
+
+  it("moves a dash when the vacant leg is on the loc that already owns it", () => {
+    const moved = clickConnectionLeg(emptyConnectionEdit(), "005", "north", { pairKey: "005|006" });
+    expect(moved.action).toBe("relocate");
+    expect(moved.moveCode).toBe("005");
+    expect(moved.toSide).toBe("north");
   });
 
   it("list card only marks the destination until a free leg is chosen", () => {
@@ -85,5 +102,53 @@ describe("connection edit selection", () => {
     expect(connected.keep).toBe("001");
     expect(connected.next).toBe("055");
     expect(connected.pendingTargetCode).toBeNull();
+  });
+
+  it("manual second loc waits for a free N/S/E/W when more than one arm is open", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", { east: true });
+    expect(next.action).toBe("pending_target");
+    expect(next.pendingTargetCode).toBe("055");
+    expect(next.freeSides).toEqual(["north", "south", "west"]);
+    expect(next.selectedCorridorKey).toBeNull();
+  });
+
+  it("manual second loc auto-connects when exactly one N/S/E/W is free", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", {
+      north: true,
+      east: true,
+      west: true,
+    });
+    expect(next.action).toBe("add");
+    expect(next.toSide).toBe("south");
+    expect(next.next).toBe("055");
+    expect(next.pendingTargetCode).toBeNull();
+  });
+
+  it("manual second loc ignores inactive 3-leg arms so one real vacancy auto-connects", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "006");
+    const next = prepareConnectionDestination(
+      pending,
+      "011",
+      { north: true, east: true },
+      { activeForDest: { north: true, east: true, west: true } },
+    );
+    expect(next.action).toBe("add");
+    expect(next.toSide).toBe("west");
+    expect(next.next).toBe("011");
+  });
+
+  it("manual second loc does not steal an occupied arm when none are free", () => {
+    const pending = clickConnectionCode(emptyConnectionEdit(), "001");
+    const next = prepareConnectionDestination(pending, "055", {
+      north: true,
+      south: true,
+      east: true,
+      west: true,
+    });
+    expect(next.action).toBe("pending_target");
+    expect(next.pendingTargetCode).toBe("055");
+    expect(next.freeSides).toEqual([]);
   });
 });

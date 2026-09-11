@@ -6,14 +6,14 @@ import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - KMZ pins or Locations List already plotted → open a new tab immediately
- *   (sync window.open to avoid popup blockers). The new tab fetches full-project
- *   BT series itself.
- * - Neither yet → upload modal first (KMZ preferred), then same sync open.
+ * The button is shown immediately on Analytics (no wait for file load / readiness).
+ * Click opens a new tab synchronously (window.open before any await) so popup
+ * blockers do not swallow it. Loading happens on that tab.
+ * If we already know the project has no KMZ / Locations List, show the upload
+ * modal instead.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
-  const [allFlowReady, setAllFlowReady] = useState(null); // null = unknown/loading
-  const [checking, setChecking] = useState(false);
+  const [allFlowReady, setAllFlowReady] = useState(null); // null = unknown
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
   const refreshAllFlowReadiness = useCallback(async () => {
@@ -21,7 +21,6 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       setAllFlowReady(null);
       return;
     }
-    setChecking(true);
     try {
       const payload = await fetchProjectLocations(projectId);
       const locations = payload?.locations;
@@ -30,8 +29,6 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       );
     } catch {
       setAllFlowReady(null);
-    } finally {
-      setChecking(false);
     }
   }, [projectId]);
 
@@ -50,34 +47,27 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
 
   const onClick = useCallback(() => {
     // Keep this path synchronous so window.open is not blocked.
-    // Status is usually already known from the mount-time refresh.
-    if (allFlowReady == null) {
-      refreshAllFlowReadiness();
+    // Unknown / still checking → open the tab; it loads files and layout itself.
+    if (allFlowReady === false) {
+      setUploadModalOpen(true);
       return;
     }
-    if (allFlowReady) {
-      openAllFlow();
-    } else {
-      setUploadModalOpen(true);
-    }
-  }, [allFlowReady, openAllFlow, refreshAllFlowReadiness]);
+    openAllFlow();
+  }, [allFlowReady, openAllFlow]);
 
   return (
     <>
       <button
         type="button"
         onClick={onClick}
-        disabled={checking}
         title="Open All Flow for the whole project in a new tab"
         className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-          checking
-            ? theme.btnDisabled
-            : d
-              ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
-              : "border-violet-300 text-violet-700 hover:bg-violet-50"
+          d
+            ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
+            : "border-violet-300 text-violet-700 hover:bg-violet-50"
         }`}
       >
-        {checking ? "All Flow…" : "All Flow"}
+        All Flow
       </button>
 
       {uploadModalOpen ? (

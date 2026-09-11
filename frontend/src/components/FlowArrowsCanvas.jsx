@@ -8,6 +8,7 @@ import {
   isDecorativeThroughArrow,
   nearestArrowLayoutId,
 } from "../lib/flowArrowDraw.js";
+import { boundDrawApproach } from "../lib/locationOrientation.js";
 import { formatPinSlotValue } from "../lib/pinDirectionList.js";
 
 export const PIN_MAP_ZOOM = 19;
@@ -71,33 +72,57 @@ export function defaultGridArrowLayout(row, { decorativeThrough = false } = {}) 
   };
 }
 
+/** Pose a bound arrow on the physical arm that currently shows that compass letter. */
+export function orientedBoundArrowLayout(row, northPhysical, opts = {}) {
+  const draw = boundDrawApproach(row?.approach, northPhysical) || row?.approach;
+  const pose = defaultGridArrowLayout({ ...row, approach: draw }, opts);
+  return {
+    ...pose,
+    id: row?.id,
+    approach: row?.approach,
+    code: row?.code,
+    template: row?.template,
+  };
+}
+
 /**
  * Decorative idle through hugs the loc box. Classic / manual through keep the
  * normal mid-arm pose (bound reveal + Arrows tool).
  */
-export function resolveGridArrowLayout(row, saved, { decorativeThrough = false } = {}) {
-  const def = defaultGridArrowLayout(row, { decorativeThrough });
-  if (!saved || typeof saved !== "object") return def;
+export function resolveGridArrowLayout(row, saved, { decorativeThrough = false, northPhysical = null } = {}) {
+  const drawApproach = (!decorativeThrough && northPhysical)
+    ? (boundDrawApproach(row?.approach, northPhysical) || row?.approach)
+    : row?.approach;
+  const def = defaultGridArrowLayout({ ...row, approach: drawApproach }, { decorativeThrough });
+  const posed = {
+    ...def,
+    id: row?.id,
+    approach: row?.approach,
+    code: row?.code,
+    template: row?.template,
+  };
+  if (!saved || typeof saved !== "object") return posed;
   const template = ARROW_TEMPLATES.includes(row?.template)
     ? row.template
     : (ARROW_TEMPLATES.includes(saved.template) ? saved.template : "through");
   const isManual = String(row?.id || saved?.id || "").startsWith("manual-");
   if (template === "through" && (decorativeThrough || !isManual)) {
-    // Auto through: always use the pose for the current visual mode so bound
-    // reveal can swap white triangles ↔ classic blue without stale coords.
+    // Auto through: snap to the current visual pose (idle triangle vs classic
+    // bound shaft). When North is remapped, that pose follows the new compass.
+    const keepRot = drawApproach === row?.approach;
     return {
-      ...def,
-      rotation: Number.isFinite(saved.rotation) ? saved.rotation : def.rotation,
+      ...posed,
+      rotation: keepRot && Number.isFinite(saved.rotation) ? saved.rotation : posed.rotation,
       flipX: Boolean(saved.flipX ?? saved.flipped),
       flipY: Boolean(saved.flipY),
     };
   }
-  if (!Number.isFinite(saved.x) || !Number.isFinite(saved.y)) return def;
+  if (!Number.isFinite(saved.x) || !Number.isFinite(saved.y)) return posed;
   return {
-    ...def,
+    ...posed,
     x: saved.x,
     y: saved.y,
-    rotation: Number.isFinite(saved.rotation) ? saved.rotation : def.rotation,
+    rotation: Number.isFinite(saved.rotation) ? saved.rotation : posed.rotation,
     flipX: Boolean(saved.flipX ?? saved.flipped),
     flipY: Boolean(saved.flipY),
   };
@@ -154,6 +179,10 @@ export function FlowArrowsCanvas({
   /** Glyph size in SVG units (toolbar Size slider). */
   arrowSize = GRID_ARROW_SIZE,
   editable = true,
+  /** Physical approach currently labeled North — remaps auto-through pose. */
+  northApproach = null,
+  /** Extra SVG units around the 400 box (Traffic Flow panel). */
+  viewPad = 0,
   className = "pointer-events-none absolute inset-0 h-full w-full",
 }) {
   const svgRef = useRef(null);
@@ -163,6 +192,7 @@ export function FlowArrowsCanvas({
   const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
   const pulseSet = animateIds instanceof Set ? animateIds : new Set(animateIds || []);
   const scale = Number(layerScale) > 0 ? Number(layerScale) : 1;
+  const pad = Math.max(0, Number(viewPad) || 0);
   const baseSize = Number(arrowSize) > 0 ? Number(arrowSize) : GRID_ARROW_SIZE;
   // Counter-scale glyphs so a larger rotated layer does not make arrows look bigger.
   const glyphSize = baseSize / scale;
@@ -252,7 +282,7 @@ export function FlowArrowsCanvas({
   return (
     <svg
       ref={svgRef}
-      viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+      viewBox={`${-pad} ${-pad} ${SVG_SIZE + pad * 2} ${SVG_SIZE + pad * 2}`}
       overflow="visible"
       className={className}
       style={{ overflow: "visible" }}
@@ -271,7 +301,7 @@ export function FlowArrowsCanvas({
         if (!saved) return null;
         const decorativeThrough = isDecorativeThroughArrow(row, valueApproach);
         const layout = row.template === "through"
-          ? resolveGridArrowLayout(row, saved, { decorativeThrough })
+          ? resolveGridArrowLayout(row, saved, { decorativeThrough, northPhysical: northApproach })
           : saved;
         const selected = !decorativeThrough && selectedSet.has(row.id);
         const bouncing = !decorativeThrough && bounceId === row.id;
@@ -341,7 +371,7 @@ export function FlowArrowsCanvas({
             const decorativeThrough = isDecorativeThroughArrow(row, valueApproach);
             // Match glyph pose (idle triangles snap; bound/tool through use classic).
             const layout = row.template === "through"
-              ? resolveGridArrowLayout(row, saved, { decorativeThrough })
+              ? resolveGridArrowLayout(row, saved, { decorativeThrough, northPhysical: northApproach })
               : saved;
             const anchors = valueLabelAnchors(row.template, glyphSize);
             const rot = layout.rotation ?? 0;

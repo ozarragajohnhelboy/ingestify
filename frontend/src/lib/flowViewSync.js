@@ -2,6 +2,8 @@
 export const NODE_PX = 400;
 export const NODE_FRAME_PAD = 36;
 export const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
+/** Extra world-px around the cluster so zoomed-in pan can clear street pills / N-E-S-W. */
+export const VIEW_CLAMP_PAD = 168;
 
 /** Overview camera fill fraction (lower = more zoomed out). */
 export const OVERVIEW_FILL = 0.72;
@@ -55,9 +57,170 @@ export function gridZoomFloor(positionsById, canvasW, canvasH) {
   return Math.max(ZOOM_ABS_MIN, kFit);
 }
 
+/**
+ * Keep the leg cluster on screen without fighting zoom-to-cursor.
+ * Does not change k — only nudges x/y.
+ * Zoomed out (content fits): stop pan before any schematic leaves the canvas.
+ * Zoomed in (content larger): pad the box so street pills / N-E-S-W can clear
+ * the edge, then stop pan before the viewport leaves that padded cluster.
+ */
+function padExtent(ext, pad = VIEW_CLAMP_PAD) {
+  if (!ext) return null;
+  const px = pad && typeof pad === "object"
+    ? Math.max(0, Number(pad.x) || 0)
+    : Math.max(0, Number(pad) || 0);
+  const py = pad && typeof pad === "object"
+    ? Math.max(0, Number(pad.y) || 0)
+    : Math.max(0, Number(pad) || 0);
+  return {
+    minX: ext.minX - px,
+    maxX: ext.maxX + px,
+    minY: ext.minY - py,
+    maxY: ext.maxY + py,
+    cx: ext.cx,
+    cy: ext.cy,
+  };
+}
+
+function screenBoxForExtent(ext, view) {
+  const corners = [
+    worldToScreen(ext.minX, ext.minY, view),
+    worldToScreen(ext.maxX, ext.minY, view),
+    worldToScreen(ext.maxX, ext.maxY, view),
+    worldToScreen(ext.minX, ext.maxY, view),
+  ];
+  let minSX = Infinity;
+  let maxSX = -Infinity;
+  let minSY = Infinity;
+  let maxSY = -Infinity;
+  for (const c of corners) {
+    minSX = Math.min(minSX, c.x);
+    maxSX = Math.max(maxSX, c.x);
+    minSY = Math.min(minSY, c.y);
+    maxSY = Math.max(maxSY, c.y);
+  }
+  return { minSX, maxSX, minSY, maxSY };
+}
+
+export function clampViewToContent(view, positionsById, canvasW, canvasH) {
+  const base = positionsExtent(positionsById);
+  if (!base || canvasW < 1 || canvasH < 1) return view;
+  const next = {
+    x: Number(view?.x) || 0,
+    y: Number(view?.y) || 0,
+    k: Number(view?.k) > 0 ? Number(view.k) : 1,
+    r: Number(view?.r) || 0,
+    animate: Boolean(view?.animate),
+  };
+  const fitted = screenBoxForExtent(base, next);
+  const ext = padExtent(base, {
+    x: (fitted.maxSX - fitted.minSX) <= canvasW ? 0 : VIEW_CLAMP_PAD,
+    y: (fitted.maxSY - fitted.minSY) <= canvasH ? 0 : VIEW_CLAMP_PAD,
+  });
+  const box = screenBoxForExtent(ext, next);
+  const dx = clampAxisShift(box.minSX, box.maxSX, canvasW);
+  const dy = clampAxisShift(box.minSY, box.maxSY, canvasH);
+  if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) return view;
+  return { ...next, x: next.x + dx, y: next.y + dy };
+}
+
+/** Nudge along one axis so content stays visible (small) or covers the view (large). */
+function clampAxisShift(minS, maxS, viewSize) {
+  const span = maxS - minS;
+  if (!(span > 0) || !(viewSize > 0)) return 0;
+  if (span <= viewSize) {
+    if (minS < 0) return -minS;
+    if (maxS > viewSize) return viewSize - maxS;
+    return 0;
+  }
+  if (minS > 0) return -minS;
+  if (maxS < viewSize) return viewSize - maxS;
+  return 0;
+}
+
 /** CSS camera: translate(x,y) scale(k) rotate(r) with origin 0 0. */
 export function viewAngleRad(v) {
   return ((Number(v?.r) || 0) * Math.PI) / 180;
+}
+
+export const GRID_PAPER_STEP = 24;
+export const CAMERA_TRANSITION_CSS = "transform 520ms cubic-bezier(0.22, 0.61, 0.36, 1)";
+
+export function cameraTransformCss(v) {
+  const x = Number(v?.x) || 0;
+  const y = Number(v?.y) || 0;
+  const k = Number(v?.k) > 0 ? Number(v.k) : 1;
+  const r = Number(v?.r) || 0;
+  return `translate(${x}px, ${y}px) scale(${k}) rotate(${r}deg)`;
+}
+
+export function cameraTransitionCss(v) {
+  return v?.animate ? CAMERA_TRANSITION_CSS : "none";
+}
+
+/** Wheel deltaY in CSS pixels (deltaMode 1 = lines, 2 = pages). */
+export function wheelDeltaPixels(deltaY, deltaMode = 0) {
+  const dy = Number(deltaY) || 0;
+  if (deltaMode === 1) return dy * 16;
+  if (deltaMode === 2) return dy * 400;
+  return dy;
+}
+
+/**
+ * One animation-frame of wheel zoom. Caps |dy| so a burst of notches
+ * cannot explode k / x / y in a single tick.
+ */
+export function consumeWheelZoomDelta(deltaY, { maxStep = 180, pixelScale = 0.00175 } = {}) {
+  const dy = Number(deltaY) || 0;
+  const step = Math.max(-maxStep, Math.min(maxStep, dy));
+  return {
+    factor: Math.exp(-step * pixelScale),
+    leftover: dy - step,
+  };
+}
+
+/** Viewport-sized world grid — infinite, no giant transformed DOM layer. */
+export function paintWorldGrid(ctx, view, canvasW, canvasH, {
+  step = GRID_PAPER_STEP,
+  color = "#cbd5e1",
+} = {}) {
+  if (!ctx || !(canvasW > 0) || !(canvasH > 0)) return;
+  ctx.clearRect(0, 0, canvasW, canvasH);
+  const k = Number(view?.k) > 0 ? Number(view.k) : 1;
+  const bounds = visibleWorldBounds(view, canvasW, canvasH);
+  const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, step);
+  let worldStep = step;
+  const screenStep = worldStep * k;
+  if (screenStep < 10) {
+    worldStep = step * Math.max(1, Math.ceil(10 / Math.max(screenStep, 1e-6)));
+  }
+  const maxLines = 72;
+  if (span / worldStep > maxLines) {
+    worldStep = span / maxLines;
+  }
+  if (!(worldStep > 0) || !Number.isFinite(worldStep)) return;
+  const pad = worldStep;
+  const x0 = Math.floor((bounds.minX - pad) / worldStep) * worldStep;
+  const y0 = Math.floor((bounds.minY - pad) / worldStep) * worldStep;
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = x0; x <= bounds.maxX + pad; x += worldStep) {
+    const a = worldToScreen(x, bounds.minY - pad, view);
+    const b = worldToScreen(x, bounds.maxY + pad, view);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+  }
+  for (let y = y0; y <= bounds.maxY + pad; y += worldStep) {
+    const a = worldToScreen(bounds.minX - pad, y, view);
+    const b = worldToScreen(bounds.maxX + pad, y, view);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 export function screenToWorld(sx, sy, v) {

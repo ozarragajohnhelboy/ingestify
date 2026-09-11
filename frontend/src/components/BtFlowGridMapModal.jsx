@@ -12,12 +12,15 @@ import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
   BOUND_REVEAL_ARROW_TEMPLATES,
+  isEphemeralBoundRevealLayout,
+  nextFigureBoundApproach,
   activeExtraLegs,
   approachesForPin,
   arrowIdsForApproach,
   buildGridMapArrowRow,
   buildGridMapArrowRows,
   cardinalDeviationDeg,
+  normalizeHeadingDeg,
   locationTravelApproaches,
   physicalSidesFromTravel,
   physicalSidesFromSlotValues,
@@ -30,6 +33,7 @@ import {
   SVG_SIZE,
   GRID_MAP_VIEW_PX,
   defaultGridArrowLayout,
+  orientedBoundArrowLayout,
   resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
@@ -38,6 +42,8 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 export { PIN_MAP_ZOOM, GRID_ARROW_SIZE, SVG_SIZE, GRID_MAP_VIEW_PX, defaultGridArrowLayout };
 
 const MAP_ROTATE_FILL = Math.SQRT2;
+/** Extra SVG units around the 400 schematic so the N/E/S/W plus is not clipped. */
+const TRAFFIC_FLOW_VIEW_PAD = 96;
 
 const PIN_MAP_OPTIONS = {
   disableDefaultUI: true,
@@ -74,7 +80,7 @@ export function BtFlowGridMapModal({
   fromMin = null,
   toMin = null,
   savedArrows = null,
-  savedHeadingOffset = 0,
+  savedHeadingOffset = null,
   confirmedSides = [],
   onToggleSide = null,
   onArrowsChange,
@@ -90,6 +96,8 @@ export function BtFlowGridMapModal({
   selectApproach = null,
   /** Fired when a Data Summary bound is picked (exact map uses this to pulse the schematic). */
   onFigureBoundSelect = null,
+  northApproach = null,
+  onSetNorthApproach = null,
   theme,
   d,
 }) {
@@ -132,20 +140,26 @@ export function BtFlowGridMapModal({
       seededForPinRef.current = null;
       return;
     }
-    // Exact map has no arrows — north-up in this panel only. Bound clicks
-    // pulse the close-view schematic instead.
     if (exactMap) {
       setSelectedIds(new Set());
       setBounceId(null);
       setBoundAnimateIds(new Set());
-      setHeadingOffset(0);
+    }
+  }, [open, pinId, exactMap]);
+
+  /**
+   * Keep this panel's tilt in lockstep with Grid View: stored override when
+   * present, otherwise the auto corridor lean. CSS rotate uses the same sign
+   * as IntersectionSchematic (positive = clockwise).
+   */
+  useEffect(() => {
+    if (!open) return;
+    if (savedHeadingOffset != null && Number.isFinite(Number(savedHeadingOffset))) {
+      setHeadingOffset(Number(savedHeadingOffset));
       return;
     }
-    // Traffic flow: follow corridor lean (or saved tilt).
     let next = 0;
-    if (Number.isFinite(Number(savedHeadingOffset)) && Number(savedHeadingOffset) !== 0) {
-      next = Number(savedHeadingOffset);
-    } else if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
+    if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
       next = cardinalDeviationDeg(
         estimateCorridorHeadingDeg(
           { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
@@ -154,10 +168,9 @@ export function BtFlowGridMapModal({
       );
     }
     setHeadingOffset(next);
-    onHeadingOffsetChange?.(next);
-    // Intentionally omit onHeadingOffsetChange from deps (inline parent callback).
+    if (!exactMap) onHeadingOffsetChange?.(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, pinId, exactMap]);
+  }, [open, pinId, exactMap, savedHeadingOffset, pinLat, pinLng, neighborPins]);
 
   /** Legs the user confirmed despite zero volume, as travel directions. */
   const confirmedKey = useMemo(
@@ -300,44 +313,42 @@ export function BtFlowGridMapModal({
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
-        if (next[row.id]) continue;
-        next[row.id] = defaultGridArrowLayout(row);
-        changed = true;
-      }
-      const throughId = `${approach}-through`;
-      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
-      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
-      const cur = next[throughId];
-      if (cur) {
-        const fixed = {
-          ...classic,
-          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
-          flipX: Boolean(cur.flipX ?? cur.flipped),
-          flipY: Boolean(cur.flipY),
-        };
+        const placed = orientedBoundArrowLayout(row, northApproach, { decorativeThrough: false });
+        const cur = next[row.id];
         if (
-          cur.x !== fixed.x
-          || cur.y !== fixed.y
-          || cur.approach !== approach
-          || cur.template !== "through"
+          !cur
+          || cur.x !== placed.x
+          || cur.y !== placed.y
+          || cur.rotation !== placed.rotation
+          || cur.approach !== placed.approach
+          || cur.template !== placed.template
         ) {
-          next[throughId] = fixed;
+          next[row.id] = placed;
           changed = true;
         }
-      } else {
-        next[throughId] = classic;
-        changed = true;
       }
       if (!changed) return prev;
       publishLayoutsRef.current?.(next);
       return next;
     });
-  }, [open, exactMap, activeBoundApproach, file, fromMin, toMin, geometryApproaches]);
+  }, [open, exactMap, activeBoundApproach, file, fromMin, toMin, geometryApproaches, northApproach]);
 
   useEffect(() => {
     if (!open || exactMap) return;
     if (!activeBoundApproach) {
       setBoundAnimateIds(new Set());
+      setLayoutsById((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, layout] of Object.entries(prev)) {
+          if (!isEphemeralBoundRevealLayout(layout)) continue;
+          delete next[id];
+          changed = true;
+        }
+        if (!changed) return prev;
+        publishLayoutsRef.current?.(next);
+        return next;
+      });
       return;
     }
     const ids = arrowIdsForApproach(layoutsById, activeBoundApproach);
@@ -592,7 +603,7 @@ export function BtFlowGridMapModal({
 
   const nudgeHeading = (delta) => {
     setHeadingOffset((prev) => {
-      const next = prev + delta;
+      const next = normalizeHeadingDeg(prev + delta);
       onHeadingOffsetChange?.(next);
       return next;
     });
@@ -673,7 +684,7 @@ export function BtFlowGridMapModal({
                     top: "50%",
                     width: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
                     height: headingDeg === 0 ? "100%" : `${MAP_ROTATE_FILL * 100}%`,
-                    transform: `translate(-50%, -50%) rotate(${-headingDeg}deg)`,
+                    transform: `translate(-50%, -50%) rotate(${headingDeg}deg)`,
                   }}
                 >
                   <GoogleMap
@@ -693,16 +704,10 @@ export function BtFlowGridMapModal({
           ) : (
             <div className="absolute inset-0 overflow-hidden bg-slate-100">
               {/*
-                Scale down so rotated legs + In/Out chips stay inside the frame.
-                Full-bleed 400 viewBox clips tip labels once the road is tilted.
+                Expanded viewBox (not an inward picker) so rotated legs, In/Out
+                chips, and the N/E/S/W plus stay inside the clipped square.
               */}
-              <div
-                className="absolute inset-0"
-                style={{
-                  transform: "scale(0.82)",
-                  transformOrigin: "center center",
-                }}
-              >
+              <div className="absolute inset-0">
               <div
                 className="pointer-events-none absolute inset-0 opacity-50"
                 style={{
@@ -728,6 +733,9 @@ export function BtFlowGridMapModal({
                 angleDeg={cardinalDeviationDeg(headingOffset)}
                 confirmedSides={confirmedSides}
                 onToggleSide={onToggleSide}
+                northApproach={northApproach}
+                onSetNorthApproach={onSetNorthApproach}
+                viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 layer="roads"
                 d={false}
               />
@@ -750,6 +758,8 @@ export function BtFlowGridMapModal({
                     valueApproach={activeBoundApproach}
                     alwaysAnimate={false}
                     editable={false}
+                    northApproach={northApproach}
+                    viewPad={TRAFFIC_FLOW_VIEW_PAD}
                   />
                 </div>
               ) : null}
@@ -760,6 +770,8 @@ export function BtFlowGridMapModal({
                 angleDeg={cardinalDeviationDeg(headingOffset)}
                 layer="slots"
                 slotValues={slotValues}
+                northApproach={northApproach}
+                viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 d={false}
               />
               </div>
@@ -775,7 +787,7 @@ export function BtFlowGridMapModal({
               <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden>
                 <circle cx="24" cy="24" r="22" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.25" />
                 <circle cx="24" cy="24" r="15" fill="#eef2f7" stroke="#cbd5e1" strokeWidth="0.75" />
-                <g transform={`rotate(${exactMap ? -headingDeg : 0} 24 24)`}>
+                <g transform={`rotate(${exactMap ? headingDeg : 0} 24 24)`}>
                   <polygon points="24,11 20.8,24 27.2,24" fill="#dc2626" />
                   <polygon points="24,37 20.8,24 27.2,24" fill="#64748b" />
                   <circle cx="24" cy="24" r="2" fill="#0f172a" />
@@ -797,7 +809,7 @@ export function BtFlowGridMapModal({
               className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                 d ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]" : "border-slate-300 text-slate-700 hover:bg-white"
               }`}
-              title="Rotate map −5°"
+              title="Rotate counter-clockwise (same as Grid View)"
             >
               ↶
             </button>
@@ -827,7 +839,7 @@ export function BtFlowGridMapModal({
               className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                 d ? "border-[#1e3052] text-slate-200 hover:bg-[#122447]" : "border-slate-300 text-slate-700 hover:bg-white"
               }`}
-              title="Rotate map +5°"
+              title="Rotate clockwise (same as Grid View)"
             >
               ↷
             </button>
@@ -858,9 +870,11 @@ export function BtFlowGridMapModal({
               d={d}
               compact={false}
               showFigureLegend
+              northApproach={northApproach}
               onBoundSelect={(approach) => {
-                setActiveBoundApproach(approach || null);
-                onFigureBoundSelect?.(approach || null);
+                const next = nextFigureBoundApproach(activeBoundApproach, approach);
+                setActiveBoundApproach(next);
+                onFigureBoundSelect?.(next);
               }}
             />
           </div>

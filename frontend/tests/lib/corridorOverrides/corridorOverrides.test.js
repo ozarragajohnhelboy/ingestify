@@ -7,12 +7,18 @@ import {
   inferApproachSides,
   keepAndReplaceForReassign,
   locPairKey,
+  locApproachOnPair,
   locApproachSide,
   occupiedSidesByLocCode,
+  pickFreeConnectionSide,
+  freeConnectionSides,
+  isConnectionSideBlocked,
+  mergeActiveConnectionSides,
   orderPinsByCorridorPairs,
   pinLocCode,
   sanitizeCorridorOverrides,
   withAddedPair,
+  withMovedConnectionSide,
   withReassignedPair,
   withRemovedPair,
 } from "../../../src/lib/corridorOverrides.js";
@@ -91,6 +97,57 @@ describe("applyCorridorOverrides", () => {
     expect(locPairKey(result[0].a.locIndex, result[0].b.locIndex)).toBe("001|041");
     expect(result[0].approachA).toBe("east");
     expect(result[0].approachB).toBe("west");
+  });
+
+  it("reconnect of a removed auto pair keeps the chosen legs, not the original sides", () => {
+    const loc005 = pin("p5", "005", 34.07, -118.018);
+    const loc006 = pin("p6", "006", 34.07, -118.02);
+    const autoEW = [{
+      a: loc006,
+      b: loc005,
+      key: "p6|p5",
+      approachA: "east",
+      approachB: "west",
+    }];
+    const afterRemove = withRemovedPair({ removed: [], added: [] }, "006", "005");
+    const afterReconnect = withAddedPair(afterRemove, {
+      a: "006",
+      b: "005",
+      fromSide: "east",
+      toSide: "north",
+    });
+    const result = applyCorridorOverrides(
+      autoEW,
+      afterReconnect,
+      [loc005, loc006],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].approachA).toBe("east");
+    expect(result[0].approachB).toBe("north");
+  });
+
+  it("moves one end of a live dash onto a vacant leg", () => {
+    const loc005 = pin("p5", "005", 34.07, -118.018);
+    const loc006 = pin("p6", "006", 34.07, -118.02);
+    const pair = {
+      a: loc006,
+      b: loc005,
+      key: "p6|p5",
+      approachA: "east",
+      approachB: "west",
+    };
+    const moved = withMovedConnectionSide(
+      { removed: [], added: [] },
+      pair,
+      {},
+      "005",
+      "north",
+    );
+    const result = applyCorridorOverrides([pair], moved, [loc005, loc006], {});
+    expect(result).toHaveLength(1);
+    expect(result[0].approachA).toBe("east");
+    expect(result[0].approachB).toBe("north");
   });
 
   it("reassign occupies the same approach and drops the old auto dash", () => {
@@ -221,5 +278,17 @@ describe("occupiedSidesByLocCode", () => {
     expect(occ["041"].west).toBeUndefined();
     expect(locApproachSide(pairs, "001", {})).toBe("east");
     expect(locApproachSide(pairs, "041", {})).toBe("south");
+    expect(locApproachOnPair(pairs, "001", "041", "001", {})).toBe("east");
+    expect(freeConnectionSides(occ["001"])).toEqual(["north", "south", "west"]);
+    expect(pickFreeConnectionSide(occ["001"], "east")).toBe("north");
+    expect(pickFreeConnectionSide(occ["001"], "south")).toBe("south");
+    expect(freeConnectionSides(occ["001"], { north: true, east: true, west: true }))
+      .toEqual(["north", "west"]);
+    expect(isConnectionSideBlocked("south", occ["001"], { north: true, east: true, west: true })).toBe(true);
+    expect(mergeActiveConnectionSides(["north", "east", "west"], [])).toEqual({
+      north: true,
+      east: true,
+      west: true,
+    });
   });
 });

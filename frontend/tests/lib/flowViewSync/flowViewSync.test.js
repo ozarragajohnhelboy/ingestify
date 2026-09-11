@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  alignViewToScreen,
+  cameraTransformCss,
+  cameraTransitionCss,
+  clampViewToContent,
+  consumeWheelZoomDelta,
   fitOverviewToPositions,
   fitScaleForPositions,
   gridViewForMapBounds,
@@ -10,6 +15,7 @@ import {
   mapBoundsForGridView,
   mapCoordsForGridView,
   NODE_FRAME_PX,
+  VIEW_CLAMP_PAD,
   pinCenterInWorldBounds,
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
@@ -17,6 +23,7 @@ import {
   schematicSideToward,
   screenToWorld,
   visibleWorldBounds,
+  wheelDeltaPixels,
   worldOverlayBox,
   worldToScreen,
   ZOOM_MIN,
@@ -142,6 +149,121 @@ describe("flowViewSync", () => {
     expect(floor).toBeLessThan(ZOOM_MIN);
     expect(floor).toBeGreaterThan(0);
     expect(floor).toBeCloseTo(fitScaleForPositions(wide, 800, 600), 8);
+  });
+
+  it("keeps zoomed-out legs on screen without recentering a small pan", () => {
+    const clustered = {
+      a: { x: 200, y: 200 },
+      b: { x: 320, y: 240 },
+    };
+    const overview = fitOverviewToPositions(clustered, 800, 600);
+    const nudged = clampViewToContent(
+      { ...overview, x: overview.x + 8, y: overview.y, animate: false },
+      clustered,
+      800,
+      600,
+    );
+    expect(nudged.x).toBeCloseTo(overview.x + 8, 5);
+    expect(nudged.k).toBeCloseTo(overview.k, 8);
+
+    const dragged = clampViewToContent(
+      { ...overview, x: overview.x + 4000, y: overview.y - 2500, animate: false },
+      clustered,
+      800,
+      600,
+    );
+    const half = NODE_FRAME_PX / 2;
+    const corners = [
+      worldToScreen(200 - half, 200 - half, dragged),
+      worldToScreen(320 + half, 200 - half, dragged),
+      worldToScreen(320 + half, 240 + half, dragged),
+      worldToScreen(200 - half, 240 + half, dragged),
+    ];
+    const minSX = Math.min(...corners.map((c) => c.x));
+    const maxSX = Math.max(...corners.map((c) => c.x));
+    const minSY = Math.min(...corners.map((c) => c.y));
+    const maxSY = Math.max(...corners.map((c) => c.y));
+    expect(minSX).toBeGreaterThanOrEqual(-0.5);
+    expect(maxSX).toBeLessThanOrEqual(800.5);
+    expect(minSY).toBeGreaterThanOrEqual(-0.5);
+    expect(maxSY).toBeLessThanOrEqual(600.5);
+  });
+
+  it("stops zoomed-in pan at the content edge so legs cannot leave the frame", () => {
+    const clustered = {
+      a: { x: 200, y: 200 },
+      b: { x: 320, y: 240 },
+    };
+    const far = clampViewToContent(
+      { x: 20000, y: -15000, k: 4, r: 0, animate: false },
+      clustered,
+      800,
+      600,
+    );
+    const half = NODE_FRAME_PX / 2 + VIEW_CLAMP_PAD;
+    const corners = [
+      worldToScreen(200 - half, 200 - half, far),
+      worldToScreen(320 + half, 200 - half, far),
+      worldToScreen(320 + half, 240 + half, far),
+      worldToScreen(200 - half, 240 + half, far),
+    ];
+    const minSX = Math.min(...corners.map((c) => c.x));
+    const maxSX = Math.max(...corners.map((c) => c.x));
+    const minSY = Math.min(...corners.map((c) => c.y));
+    const maxSY = Math.max(...corners.map((c) => c.y));
+    expect(minSX).toBeLessThanOrEqual(0.5);
+    expect(maxSX).toBeGreaterThanOrEqual(799.5);
+    expect(minSY).toBeLessThanOrEqual(0.5);
+    expect(maxSY).toBeGreaterThanOrEqual(599.5);
+  });
+
+  it("leaves a little zoomed-in pan slack so tip letters are not flush with the canvas", () => {
+    const clustered = {
+      a: { x: 200, y: 200 },
+      b: { x: 320, y: 240 },
+    };
+    const fromTop = clampViewToContent(
+      { x: 0, y: 20000, k: 4, r: 0, animate: false },
+      clustered,
+      800,
+      600,
+    );
+    const frameHalf = NODE_FRAME_PX / 2;
+    const frameTop = Math.min(
+      worldToScreen(200, 200 - frameHalf, fromTop).y,
+      worldToScreen(320, 240 - frameHalf, fromTop).y,
+    );
+    expect(frameTop).toBeGreaterThan(1);
+    expect(frameTop).toBeCloseTo(VIEW_CLAMP_PAD * 4, 5);
+  });
+
+  it("keeps the cursor world point stable after zoom in then out", () => {
+    let v = { x: 12, y: -8, k: 1, r: 15, animate: false };
+    const sx = 410;
+    const sy = 290;
+    for (let i = 0; i < 40; i += 1) {
+      const factor = i % 2 === 0 ? 1.12 : 1 / 1.12;
+      const world = screenToWorld(sx, sy, v);
+      v = alignViewToScreen(world.x, world.y, sx, sy, { ...v, k: v.k * factor });
+    }
+    expect(v.x).toBeCloseTo(12, 5);
+    expect(v.y).toBeCloseTo(-8, 5);
+    expect(v.k).toBeCloseTo(1, 5);
+  });
+
+  it("caps a burst of wheel notches so one frame cannot explode scale", () => {
+    expect(wheelDeltaPixels(3, 1)).toBe(48);
+    const burst = consumeWheelZoomDelta(2400);
+    expect(burst.leftover).toBe(2220);
+    expect(burst.factor).toBeCloseTo(Math.exp(-180 * 0.00175), 8);
+    expect(burst.factor).toBeGreaterThan(0.7);
+  });
+
+  it("builds a CSS camera string without animating by default", () => {
+    expect(cameraTransformCss({ x: 10, y: 20, k: 2, r: 90 }))
+      .toBe("translate(10px, 20px) scale(2) rotate(90deg)");
+    expect(cameraTransitionCss({ animate: false })).toBe("none");
+    expect(cameraTransitionCss({ animate: true })).toContain("transform");
   });
 });
 

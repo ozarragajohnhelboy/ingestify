@@ -5,8 +5,10 @@ import {
   approachMovementSummary,
   boundFigureLegend,
   buildGridMapArrowRows,
+  isEphemeralBoundRevealLayout,
   liveTravelApproaches,
   locationTravelApproaches,
+  nextFigureBoundApproach,
   physicalSidesFromTravel,
 } from "../../../src/lib/pinDirectionList.js";
 
@@ -88,6 +90,20 @@ describe("bike flow arrows", () => {
     });
     expect(rows.map((r) => r.code).sort()).toEqual(["NT"]);
     expect(AUTO_PLOT_ARROW_TEMPLATES).not.toContain("uturn");
+  });
+
+  it("toggles the same bound off and switches to a new bound", () => {
+    expect(nextFigureBoundApproach(null, "north")).toBe("north");
+    expect(nextFigureBoundApproach("north", "north")).toBeNull();
+    expect(nextFigureBoundApproach("north", null)).toBeNull();
+    expect(nextFigureBoundApproach("north", "south")).toBe("south");
+    expect(nextFigureBoundApproach("NORTH", "North")).toBeNull();
+  });
+
+  it("treats auto L/R/U as ephemeral and keeps manual placements", () => {
+    expect(isEphemeralBoundRevealLayout({ id: "north-left", template: "left" })).toBe(true);
+    expect(isEphemeralBoundRevealLayout({ id: "north-through", template: "through" })).toBe(false);
+    expect(isEphemeralBoundRevealLayout({ id: "manual-left-1", template: "left" })).toBe(false);
   });
 
   it("does not plot arrows when every bike movement is zero", () => {
@@ -199,5 +215,12 @@ describe("bike flow arrows", () => {
     expect(legend.turns.map((t) => t.code)).toEqual(["WL", "WT", "WR", "WU"]);
     expect(legend.turns.find((t) => t.turn === "T")?.color).toBe("#2563eb");
     expect(boundFigureLegend("north").bound).toBe("NB");
+    const remapped = boundFigureLegend("NB", "east");
+    expect(remapped.bound).toBe("NB");
+    expect(remapped.approach).toBe("north");
+    expect(remapped.travelName).toBe("northbound");
+    expect(remapped.entrySide).toBe("west");
+    expect(remapped.entryLetter).toBe("S");
+    expect(remapped.turns.map((t) => t.code)).toEqual(["NL", "NT", "NR", "NU"]);
   });
 });
