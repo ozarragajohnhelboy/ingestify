@@ -195,11 +195,15 @@ function resolvedSides(pairA, pairB, fromSide, toSide) {
 
 /**
  * Overlay removals / additions on auto-generated corridor pairs.
+ * An added loc-pair replaces the auto dash (so reconnect can change N/S/E/W).
  * Added links occupy a pin+side; a conflicting auto (or earlier added) link is dropped.
  */
 export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels = {}) {
   const { removed, added } = sanitizeCorridorOverrides(overrides);
   const removedSet = new Set(removed);
+  const addedKeys = new Set(
+    added.map((row) => locPairKey(row.a, row.b)).filter(Boolean),
+  );
   const pinByCode = new Map();
   for (const pin of pins || []) {
     const code = pinLocCode(pin, labels);
@@ -212,6 +216,7 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     if (!pair?.a || !pair?.b) continue;
     const locKey = locKeyOfPair(pair, labels);
     if (locKey && removedSet.has(locKey)) continue;
+    if (locKey && addedKeys.has(locKey)) continue;
     if (locKey && seenLoc.has(locKey)) continue;
     if (locKey) seenLoc.add(locKey);
     out.push(pair);
@@ -362,6 +367,34 @@ export function locApproachSide(pairs, code, labels = {}) {
 }
 
 /** Approach of `wantCode` on the specific loc-code pair, not any other dash. */
+/** Pairs that already touch this loc code. */
+export function pairsForLocCode(pairs, code, labels = {}) {
+  const want = normLoc(code);
+  if (!want) return [];
+  return (pairs || []).filter((pair) => {
+    if (!pair?.a || !pair?.b) return false;
+    return pinLocCode(pair.a, labels) === want || pinLocCode(pair.b, labels) === want;
+  });
+}
+
+/** Move one end of an existing dash onto a vacant N/S/E/W. */
+export function withMovedConnectionSide(overrides, pair, labels, moveCode, newSide) {
+  const codeA = pinLocCode(pair?.a, labels);
+  const codeB = pinLocCode(pair?.b, labels);
+  const want = normLoc(moveCode);
+  const nextSide = sanitizeSide(newSide);
+  if (!codeA || !codeB || !want || !nextSide || (want !== codeA && want !== codeB)) {
+    return cloneCorridorOverrides(overrides);
+  }
+  const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+  return withAddedPair(overrides, {
+    a: codeA,
+    b: codeB,
+    fromSide: want === codeA ? nextSide : sides.fromSide,
+    toSide: want === codeB ? nextSide : sides.toSide,
+  });
+}
+
 export function locApproachOnPair(pairs, codeA, codeB, wantCode, labels = {}) {
   const key = locPairKey(codeA, codeB);
   const want = normLoc(wantCode);

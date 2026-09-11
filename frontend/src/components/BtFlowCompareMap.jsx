@@ -4572,11 +4572,10 @@ export default function BtFlowCompareMap({
             selectApproach={gridModalBoundApproach}
             onFigureBoundSelect={gridModalMode === "exactMap"
               ? (approach) => {
-                if (!approach) return;
                 setLegsBoundPulse({
                   pinId: modalPin.id,
-                  approach,
-                  key: `${approach}-${Date.now()}`,
+                  approach: approach || null,
+                  key: `${approach || "clear"}-${Date.now()}`,
                 });
               }
               : null}

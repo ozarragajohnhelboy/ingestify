@@ -866,7 +866,7 @@ function LegApproachStreetLabels({
     labels.flatMap((s) => [{ x: s.x, y: s.y }, { x: s.cx, y: s.cy }]),
     width,
     height,
-    NODE_PX + 140,
+    NODE_PX + 220,
   );
 
   return (

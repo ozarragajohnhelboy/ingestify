@@ -2,6 +2,8 @@
 export const NODE_PX = 400;
 export const NODE_FRAME_PAD = 36;
 export const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
+/** Extra world-px around the cluster so zoomed-in pan can clear street pills / N-E-S-W. */
+export const VIEW_CLAMP_PAD = 168;
 
 /** Overview camera fill fraction (lower = more zoomed out). */
 export const OVERVIEW_FILL = 0.72;
@@ -59,23 +61,33 @@ export function gridZoomFloor(positionsById, canvasW, canvasH) {
  * Keep the leg cluster on screen without fighting zoom-to-cursor.
  * Does not change k — only nudges x/y.
  * Zoomed out (content fits): stop pan before any schematic leaves the canvas.
- * Zoomed in (content larger): stop pan before the viewport leaves the cluster.
+ * Zoomed in (content larger): pad the box so street pills / N-E-S-W can clear
+ * the edge, then stop pan before the viewport leaves that padded cluster.
  */
-export function clampViewToContent(view, positionsById, canvasW, canvasH) {
-  const ext = positionsExtent(positionsById);
-  if (!ext || canvasW < 1 || canvasH < 1) return view;
-  const next = {
-    x: Number(view?.x) || 0,
-    y: Number(view?.y) || 0,
-    k: Number(view?.k) > 0 ? Number(view.k) : 1,
-    r: Number(view?.r) || 0,
-    animate: Boolean(view?.animate),
+function padExtent(ext, pad = VIEW_CLAMP_PAD) {
+  if (!ext) return null;
+  const px = pad && typeof pad === "object"
+    ? Math.max(0, Number(pad.x) || 0)
+    : Math.max(0, Number(pad) || 0);
+  const py = pad && typeof pad === "object"
+    ? Math.max(0, Number(pad.y) || 0)
+    : Math.max(0, Number(pad) || 0);
+  return {
+    minX: ext.minX - px,
+    maxX: ext.maxX + px,
+    minY: ext.minY - py,
+    maxY: ext.maxY + py,
+    cx: ext.cx,
+    cy: ext.cy,
   };
+}
+
+function screenBoxForExtent(ext, view) {
   const corners = [
-    worldToScreen(ext.minX, ext.minY, next),
-    worldToScreen(ext.maxX, ext.minY, next),
-    worldToScreen(ext.maxX, ext.maxY, next),
-    worldToScreen(ext.minX, ext.maxY, next),
+    worldToScreen(ext.minX, ext.minY, view),
+    worldToScreen(ext.maxX, ext.minY, view),
+    worldToScreen(ext.maxX, ext.maxY, view),
+    worldToScreen(ext.minX, ext.maxY, view),
   ];
   let minSX = Infinity;
   let maxSX = -Infinity;
@@ -87,8 +99,27 @@ export function clampViewToContent(view, positionsById, canvasW, canvasH) {
     minSY = Math.min(minSY, c.y);
     maxSY = Math.max(maxSY, c.y);
   }
-  const dx = clampAxisShift(minSX, maxSX, canvasW);
-  const dy = clampAxisShift(minSY, maxSY, canvasH);
+  return { minSX, maxSX, minSY, maxSY };
+}
+
+export function clampViewToContent(view, positionsById, canvasW, canvasH) {
+  const base = positionsExtent(positionsById);
+  if (!base || canvasW < 1 || canvasH < 1) return view;
+  const next = {
+    x: Number(view?.x) || 0,
+    y: Number(view?.y) || 0,
+    k: Number(view?.k) > 0 ? Number(view.k) : 1,
+    r: Number(view?.r) || 0,
+    animate: Boolean(view?.animate),
+  };
+  const fitted = screenBoxForExtent(base, next);
+  const ext = padExtent(base, {
+    x: (fitted.maxSX - fitted.minSX) <= canvasW ? 0 : VIEW_CLAMP_PAD,
+    y: (fitted.maxSY - fitted.minSY) <= canvasH ? 0 : VIEW_CLAMP_PAD,
+  });
+  const box = screenBoxForExtent(ext, next);
+  const dx = clampAxisShift(box.minSX, box.maxSX, canvasW);
+  const dy = clampAxisShift(box.minSY, box.maxSY, canvasH);
   if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) return view;
   return { ...next, x: next.x + dx, y: next.y + dy };
 }

@@ -68,10 +68,26 @@ describe("connection edit selection", () => {
     expect(next.selectedCodes).toEqual(["001", "040"]);
   });
 
-  it("tells the user to unselect one end first", () => {
-    expect(connectionEditHint(selectConnectionDash("001|040"))).toMatch(/unselect one location/i);
+  it("tells the user they can move a selected dash onto a vacant leg", () => {
+    expect(connectionEditHint(selectConnectionDash("001|040"))).toMatch(/vacant n \/ s \/ e \/ w/i);
     expect(connectionEditHint(unselectConnectionCode(selectConnectionDash("001|040"), "040")))
-      .toMatch(/pick the new location from the list/i);
+      .toMatch(/vacant n \/ s \/ e \/ w/i);
+  });
+
+  it("moves an existing dash onto a vacant leg without removing it first", () => {
+    const selected = selectConnectionDash("005|006");
+    const moved = clickConnectionLeg(selected, "005", "north");
+    expect(moved.action).toBe("relocate");
+    expect(moved.moveCode).toBe("005");
+    expect(moved.toSide).toBe("north");
+    expect(moved.selectedCorridorKey).toBe("005|006");
+  });
+
+  it("moves a dash when the vacant leg is on the loc that already owns it", () => {
+    const moved = clickConnectionLeg(emptyConnectionEdit(), "005", "north", { pairKey: "005|006" });
+    expect(moved.action).toBe("relocate");
+    expect(moved.moveCode).toBe("005");
+    expect(moved.toSide).toBe("north");
   });
 
   it("list card only marks the destination until a free leg is chosen", () => {

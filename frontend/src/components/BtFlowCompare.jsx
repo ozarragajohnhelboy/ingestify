@@ -21,6 +21,7 @@ import {
   inferApproachSides,
   locPairKey,
   locApproachOnPair,
+  pairsForLocCode,
   mergeActiveConnectionSides,
   occupiedSidesByLocCode,
   pickFreeConnectionSide,
@@ -29,11 +30,13 @@ import {
   pinLocCode,
   sanitizeCorridorOverrides,
   withAddedPair,
+  withMovedConnectionSide,
   withReassignedPair,
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import {
   clickConnectionLeg,
+  codesOfCorridorKey,
   connectionEditHint,
   emptyConnectionEdit,
   pendingCreateCodeOf,
@@ -1605,7 +1608,40 @@ export function BtFlowCompareModal({
     });
     const occupied = occupiedSidesByLocCode(pairs, labels);
     if (isConnectionSideBlocked(side, occupied[code], activeSidesByLocCode[code])) return;
-    const result = clickConnectionLeg(connectionSel, code, side);
+    const selected = connectionSel.selectedCodes || [];
+    const selectedKey = connectionSel.selectedCorridorKey || "";
+    const hits = pairsForLocCode(pairs, code, labels);
+    let pairKey = "";
+    if (selectedKey && codesOfCorridorKey(selectedKey).includes(code)) {
+      pairKey = selectedKey;
+    } else if (selected.length === 0 && hits.length === 1) {
+      pairKey = locPairKey(pinLocCode(hits[0].a, labels), pinLocCode(hits[0].b, labels));
+    } else if (selected.length === 1) {
+      const withKeep = hits.find((pair) => {
+        const a = pinLocCode(pair.a, labels);
+        const b = pinLocCode(pair.b, labels);
+        return a === selected[0] || b === selected[0];
+      });
+      if (withKeep) {
+        pairKey = locPairKey(pinLocCode(withKeep.a, labels), pinLocCode(withKeep.b, labels));
+      }
+    }
+    const result = clickConnectionLeg(connectionSel, code, side, { pairKey });
+    if (result.action === "relocate") {
+      const pair = hits.find((row) => (
+        locPairKey(pinLocCode(row.a, labels), pinLocCode(row.b, labels)) === result.selectedCorridorKey
+      )) || hits[0];
+      if (!pair) return;
+      setDraftCorridorOverrides((prev) => (
+        withMovedConnectionSide(prev, pair, labels, code, side)
+      ));
+      setConnectionSel({
+        selectedCorridorKey: result.selectedCorridorKey,
+        selectedCodes: result.selectedCodes,
+        pendingTargetCode: null,
+      });
+      return;
+    }
     applyConnectionResult(result, pairs, occupied);
   }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
 

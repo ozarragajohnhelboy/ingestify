@@ -12,6 +12,8 @@ import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
   BOUND_REVEAL_ARROW_TEMPLATES,
+  isEphemeralBoundRevealLayout,
+  nextFigureBoundApproach,
   activeExtraLegs,
   approachesForPin,
   arrowIdsForApproach,
@@ -40,6 +42,8 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 export { PIN_MAP_ZOOM, GRID_ARROW_SIZE, SVG_SIZE, GRID_MAP_VIEW_PX, defaultGridArrowLayout };
 
 const MAP_ROTATE_FILL = Math.SQRT2;
+/** Extra SVG units around the 400 schematic so the N/E/S/W plus is not clipped. */
+const TRAFFIC_FLOW_VIEW_PAD = 96;
 
 const PIN_MAP_OPTIONS = {
   disableDefaultUI: true,
@@ -333,6 +337,18 @@ export function BtFlowGridMapModal({
     if (!open || exactMap) return;
     if (!activeBoundApproach) {
       setBoundAnimateIds(new Set());
+      setLayoutsById((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, layout] of Object.entries(prev)) {
+          if (!isEphemeralBoundRevealLayout(layout)) continue;
+          delete next[id];
+          changed = true;
+        }
+        if (!changed) return prev;
+        publishLayoutsRef.current?.(next);
+        return next;
+      });
       return;
     }
     const ids = arrowIdsForApproach(layoutsById, activeBoundApproach);
@@ -688,16 +704,10 @@ export function BtFlowGridMapModal({
           ) : (
             <div className="absolute inset-0 overflow-hidden bg-slate-100">
               {/*
-                Scale down so rotated legs + In/Out chips stay inside the frame.
-                Full-bleed 400 viewBox clips tip labels once the road is tilted.
+                Expanded viewBox (not an inward picker) so rotated legs, In/Out
+                chips, and the N/E/S/W plus stay inside the clipped square.
               */}
-              <div
-                className="absolute inset-0"
-                style={{
-                  transform: "scale(0.82)",
-                  transformOrigin: "center center",
-                }}
-              >
+              <div className="absolute inset-0">
               <div
                 className="pointer-events-none absolute inset-0 opacity-50"
                 style={{
@@ -725,6 +735,7 @@ export function BtFlowGridMapModal({
                 onToggleSide={onToggleSide}
                 northApproach={northApproach}
                 onSetNorthApproach={onSetNorthApproach}
+                viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 layer="roads"
                 d={false}
               />
@@ -748,6 +759,7 @@ export function BtFlowGridMapModal({
                     alwaysAnimate={false}
                     editable={false}
                     northApproach={northApproach}
+                    viewPad={TRAFFIC_FLOW_VIEW_PAD}
                   />
                 </div>
               ) : null}
@@ -759,6 +771,7 @@ export function BtFlowGridMapModal({
                 layer="slots"
                 slotValues={slotValues}
                 northApproach={northApproach}
+                viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 d={false}
               />
               </div>
@@ -859,8 +872,9 @@ export function BtFlowGridMapModal({
               showFigureLegend
               northApproach={northApproach}
               onBoundSelect={(approach) => {
-                setActiveBoundApproach(approach || null);
-                onFigureBoundSelect?.(approach || null);
+                const next = nextFigureBoundApproach(activeBoundApproach, approach);
+                setActiveBoundApproach(next);
+                onFigureBoundSelect?.(next);
               }}
             />
           </div>
