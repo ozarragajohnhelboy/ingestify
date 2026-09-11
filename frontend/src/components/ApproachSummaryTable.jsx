@@ -5,8 +5,8 @@ import {
   formatPinSlotValue,
 } from "../lib/pinDirectionList.js";
 
-function BoundFigureLegend({ bound, d }) {
-  const legend = boundFigureLegend(bound);
+function BoundFigureLegend({ bound, northApproach, d }) {
+  const legend = boundFigureLegend(bound, northApproach);
   if (!legend) return null;
   return (
     <div
@@ -58,6 +58,8 @@ export function ApproachSummaryTable({
   showFigureLegend = false,
   /** When true, clicks bubble to a parent card (Iterate Mode summary list). */
   allowParentFocus = false,
+  /** Physical approach currently labeled North (display remap only). */
+  northApproach = null,
 }) {
   const summary = approachMovementSummary(file, fromMin, toMin);
   const figureMode = typeof onBoundSelect === "function";
@@ -180,7 +182,9 @@ export function ApproachSummaryTable({
         </table>
       ) : null}
 
-      {showFigureLegend && bound ? <BoundFigureLegend bound={bound} d={d} /> : null}
+      {showFigureLegend && bound ? (
+        <BoundFigureLegend bound={active?.approach || bound} northApproach={northApproach} d={d} />
+      ) : null}
     </div>
   );
 }

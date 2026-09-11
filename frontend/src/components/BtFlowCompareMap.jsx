@@ -59,6 +59,7 @@ import {
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
 import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
+import { remapBoundLabel } from "../lib/locationOrientation.js";
 import {
   ARROW_TEMPLATE_META,
   arrowFlowChevronsMarkup,
@@ -228,6 +229,11 @@ const PIN_W = 40;
 const PIN_H = FLOW_PIN_H;
 const POPUP_W = FLOW_POPUP_W;
 /**
+ * Loc chip under the pin — keep it narrower than the overlay so a long name
+ * does not steal clicks / hover from a neighboring marker.
+ */
+const PIN_LABEL_MAX_W = 96;
+/**
  * Info box sits to the upper-right of the pin (not centered on it) so the pin
  * stays visible and the caret on the box’s bottom-left still points at it.
  */
@@ -260,6 +266,7 @@ function PinDirectionValueList({
   values,
   visibleSlots,
   d,
+  northApproach = null,
 }) {
   if (file && fromMin != null && toMin != null) {
     return (
@@ -269,6 +276,7 @@ function PinDirectionValueList({
         toMin={toMin}
         d={d}
         compact
+        northApproach={northApproach}
       />
     );
   }
@@ -328,20 +336,25 @@ function getPinOffset() {
 
 
 // SVG teardrop pin — tip at the bottom-center
-function PinSVG({ fillColor, highlighted = false }) {
+function PinSVG({ fillColor, highlighted = false, ...svgProps }) {
   return (
     <svg
       width={PIN_W}
       height={PIN_H}
       viewBox="0 0 28 36"
+      {...svgProps}
       style={{
         display: "block",
+        pointerEvents: "auto",
+        cursor: "pointer",
+        outline: "none",
         transform: highlighted ? "scale(1.12)" : "scale(1)",
         transformOrigin: "bottom center",
         transition: "transform 120ms ease-out, filter 120ms ease-out",
         filter: highlighted
           ? "drop-shadow(0 4px 10px rgba(0,0,0,0.55)) drop-shadow(0 0 6px rgba(59,130,246,0.85))"
           : "drop-shadow(0 2px 4px rgba(0,0,0,0.45))",
+        ...(svgProps.style || {}),
       }}
     >
       <path
@@ -620,15 +633,21 @@ function PinMarker({
   isStackBounceActive = false,
   showStackHint = false,
   stackCount = 0,
+  iterateHovered = false,
+  onIterateHoverChange = null,
   theme,
   d,
   zIndex,
+  northApproach = null,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
-  const [hovered, setHovered] = useState(false);
+  const [localHovered, setLocalHovered] = useState(false);
   const [compareOpen, setCompareOpen] = useState(true);
   const hoverLeaveTimerRef = useRef(null);
+  const pinHostRef = useRef(null);
+  const cardRef = useRef(null);
   const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
+  const hovered = iterateMode ? iterateHovered : localHovered;
 
   useEffect(() => {
     ensurePinBounceStyles();
@@ -639,10 +658,10 @@ function PinMarker({
   }, [displayName, pinCode, pin.id]);
 
   useEffect(() => {
-    if (!iterateMode && isOpen) setHovered(false);
+    if (!iterateMode && isOpen) setLocalHovered(false);
   }, [iterateMode, isOpen]);
 
-  const showInfoBox = iterateMode ? hovered : isOpen;
+  const showInfoBox = iterateMode ? iterateHovered : isOpen;
 
   // New / changed partners — expand so the updated compare is visible.
   useEffect(() => {
@@ -689,6 +708,7 @@ function PinMarker({
   const handlePinToggle = (e) => {
     stopMapClick(e);
     if (iterateMode) {
+      onIterateHoverChange?.(pin.id, false);
       if (!inScope) return;
       onCheckedChange?.(!checked);
       return;
@@ -696,26 +716,32 @@ function PinMarker({
     onToggleOpen?.();
   };
 
+  const preventPinFocus = (e) => {
+    stopMapClick(e);
+    e.preventDefault();
+  };
+
   const handlePinHoverEnter = () => {
     if (hoverLeaveTimerRef.current) {
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverLeaveTimerRef.current = null;
     }
-    setHovered(true);
+    if (iterateMode) onIterateHoverChange?.(pin.id, true);
+    else if (!isOpen) setLocalHovered(true);
     onStackHoverEnter?.(pin);
   };
 
   const handlePinHoverLeave = () => {
     if (!iterateMode) {
-      setHovered(false);
+      setLocalHovered(false);
       onStackHoverLeave?.(pin);
       return;
     }
     hoverLeaveTimerRef.current = window.setTimeout(() => {
       hoverLeaveTimerRef.current = null;
-      setHovered(false);
+      onIterateHoverChange?.(pin.id, false);
       onStackHoverLeave?.(pin);
-    }, 120);
+    }, 80);
   };
 
   useEffect(() => () => {
@@ -723,6 +749,27 @@ function PinMarker({
       window.clearTimeout(hoverLeaveTimerRef.current);
     }
   }, []);
+
+  useEffect(() => {
+    if (!iterateMode || !iterateHovered) return undefined;
+    const over = (node, x, y) => {
+      if (!node?.getBoundingClientRect) return false;
+      const r = node.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    const onMove = (e) => {
+      if (over(pinHostRef.current, e.clientX, e.clientY)) return;
+      if (over(cardRef.current, e.clientX, e.clientY)) return;
+      if (hoverLeaveTimerRef.current) {
+        window.clearTimeout(hoverLeaveTimerRef.current);
+        hoverLeaveTimerRef.current = null;
+      }
+      onIterateHoverChange?.(pin.id, false);
+      onStackHoverLeave?.(pin);
+    };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onMove);
+  }, [iterateMode, iterateHovered, onIterateHoverChange, onStackHoverLeave, pin]);
 
   return (
     <OverlayView
@@ -741,13 +788,12 @@ function PinMarker({
           width: POPUP_W,
           height: PIN_H + 22,
           overflow: "visible",
-          pointerEvents: "auto",
+          pointerEvents: "none",
         }}
-        onMouseEnter={iterateMode ? handlePinHoverEnter : undefined}
-        onMouseLeave={iterateMode ? handlePinHoverLeave : undefined}
       >
         {showInfoBox && (
           <div
+            ref={cardRef}
             style={{
               position: "absolute",
               bottom: PIN_H + 2,
@@ -755,6 +801,7 @@ function PinMarker({
               left: POPUP_W / 2 + INFO_BOX_SIDE_OFFSET_PX,
               width: POPUP_W,
               zIndex: 20,
+              pointerEvents: "auto",
             }}
             className={`overflow-visible rounded-xl border shadow-2xl ring-1 ${
               d ? "border-[#1e3052] bg-[#0a1525] ring-black/20" : "border-slate-200 bg-white ring-black/5"
@@ -762,8 +809,8 @@ function PinMarker({
             onMouseDown={startPinInteraction}
             onMouseUp={endPinInteraction}
             onClick={stopMapClick}
-            onMouseEnter={iterateMode ? handlePinHoverEnter : undefined}
-            onMouseLeave={iterateMode ? handlePinHoverLeave : undefined}
+            onMouseEnter={handlePinHoverEnter}
+            onMouseLeave={handlePinHoverLeave}
           >
             <div className="overflow-hidden rounded-xl">
               <div className="h-[3px] w-full" style={{ background: pinColor }} aria-hidden />
@@ -844,7 +891,13 @@ function PinMarker({
                             </p>
                           ) : null}
                           <div className="flex flex-col gap-1.5">
-                            {sortComparisonBadgesByBound(group.badges).map((badge) => {
+                            {sortComparisonBadgesByBound(group.badges.map((badge) => ({
+                              ...badge,
+                              boundLabel: remapBoundLabel(
+                                comparisonBadgeBoundLabel(badge),
+                                northApproach,
+                              ),
+                            }))).map((badge) => {
                               const bound = comparisonBadgeBoundLabel(badge);
                               return (
                               <span
@@ -889,6 +942,7 @@ function PinMarker({
                     values={values}
                     visibleSlots={visibleSlots}
                     d={d}
+                    northApproach={northApproach}
                   />
                   <button
                     type="button"
@@ -954,53 +1008,53 @@ function PinMarker({
         )}
 
         <div
+          ref={pinHostRef}
           style={{
             position: "absolute",
             left: "50%",
             top: 0,
             transform: "translateX(-50%)",
             lineHeight: 0,
-            cursor: "pointer",
+            pointerEvents: "none",
             animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
           }}
-          onClick={handlePinToggle}
-          onMouseEnter={iterateMode ? undefined : () => {
-            if (!isOpen) setHovered(true);
-            onStackHoverEnter?.(pin);
-          }}
-          onMouseLeave={iterateMode ? undefined : () => {
-            setHovered(false);
-            onStackHoverLeave?.(pin);
-          }}
-          role="button"
-          tabIndex={0}
-          aria-expanded={showInfoBox}
-          aria-label={
-            iterateMode
-              ? (checked
-                ? "Deselect pin for Iterate"
-                : "Select pin for Iterate — hover for details")
-              : isInStack
-                ? `Open pin info — ${stackCount} markers overlap`
-                : isOpen
-                  ? "Close pin info"
-                  : "Open pin info"
-          }
-          title={
-            iterateMode
-              ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
-              : isInStack
-                ? `${stackCount} markers overlap`
-                : "Open pin info"
-          }
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              handlePinToggle(e);
-            }
-          }}
         >
-          <PinSVG fillColor={pinColor} highlighted={showHoverFx} />
+          <PinSVG
+            fillColor={pinColor}
+            highlighted={showHoverFx}
+            onMouseDown={preventPinFocus}
+            onPointerDown={preventPinFocus}
+            onClick={handlePinToggle}
+            onMouseEnter={handlePinHoverEnter}
+            onMouseLeave={handlePinHoverLeave}
+            role="button"
+            tabIndex={-1}
+            aria-expanded={showInfoBox}
+            aria-label={
+              iterateMode
+                ? (checked
+                  ? "Deselect pin for Iterate"
+                  : "Select pin for Iterate — hover for details")
+                : isInStack
+                  ? `Open pin info — ${stackCount} markers overlap`
+                  : isOpen
+                    ? "Close pin info"
+                    : "Open pin info"
+            }
+            title={
+              iterateMode
+                ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
+                : isInStack
+                  ? `${stackCount} markers overlap`
+                  : "Open pin info"
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handlePinToggle(e);
+              }
+            }}
+          />
         </div>
 
         {showStackHint && !showInfoBox ? (
@@ -1031,12 +1085,17 @@ function PinMarker({
               top: PIN_H + 4,
               left: "50%",
               transform: "translateX(-50%)",
-              maxWidth: POPUP_W,
+              maxWidth: PIN_LABEL_MAX_W,
+              pointerEvents: "auto",
               cursor: "pointer",
             }}
             onClick={handlePinToggle}
+            onMouseDown={preventPinFocus}
+            onPointerDown={preventPinFocus}
+            onMouseEnter={handlePinHoverEnter}
+            onMouseLeave={handlePinHoverLeave}
             role="button"
-            tabIndex={0}
+            tabIndex={-1}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
@@ -2392,6 +2451,7 @@ function IterateModeSummariesPanel({
   onBoundSelect = null,
   onUnselectPin = null,
   onUnselectAll = null,
+  northApproachByPinId = {},
   theme,
   d,
 }) {
@@ -2531,6 +2591,7 @@ function IterateModeSummariesPanel({
                 d={d}
                 compact
                 allowParentFocus
+                northApproach={northApproachByPinId?.[e.id] || null}
                 onBoundSelect={
                   onBoundSelect
                     ? (approach) => {
@@ -2595,6 +2656,7 @@ function FlowCompareMapSidebar({
   onIterateBoundSelect = null,
   onIterateUnselectPin = null,
   onIterateUnselectAll = null,
+  northApproachByPinId = {},
   connectionEditMode = false,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
@@ -2778,6 +2840,7 @@ function FlowCompareMapSidebar({
               onBoundSelect={onIterateBoundSelect}
               onUnselectPin={onIterateUnselectPin}
               onUnselectAll={onIterateUnselectAll}
+              northApproachByPinId={northApproachByPinId}
               theme={theme}
               d={d}
             />
@@ -2905,6 +2968,8 @@ export default function BtFlowCompareMap({
   setGridHeadingOffsetByPinId,
   confirmedLegsByPinId = {},
   setConfirmedLegsByPinId,
+  northApproachByPinId = {},
+  setNorthApproachByPinId,
   gridMapToolsRef = null,
   viewMode = "legs",
   skipAutoPinAll = false,
@@ -2941,9 +3006,11 @@ export default function BtFlowCompareMap({
   useEffect(() => {
     if (!iterateMode) {
       setIterateSummaryFocusId(null);
+      setIterateHoverPinId(null);
       return;
     }
     setOpenPinIds(new Set());
+    setIterateHoverPinId(null);
     if (!selectedKeys?.length) {
       setIterateSummaryFocusId(null);
       return;
@@ -2961,6 +3028,7 @@ export default function BtFlowCompareMap({
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
   const stackHoverLeaveTimerRef = useRef(null);
+  const [iterateHoverPinId, setIterateHoverPinId] = useState(null);
   const [streetViewOpen, setStreetViewOpen] = useState(false);
   const [streetViewPos, setStreetViewPos] = useState(null);
   const [previewPinId, setPreviewPinId] = useState("");
@@ -4087,6 +4155,13 @@ export default function BtFlowCompareMap({
     });
   }, []);
 
+  const handleIterateHoverChange = useCallback((pinId, on) => {
+    setIterateHoverPinId((prev) => {
+      if (on) return pinId;
+      return prev === pinId ? null : prev;
+    });
+  }, []);
+
   const handleStackHoverEnter = useCallback((pin) => {
     if (stackHoverLeaveTimerRef.current) {
       window.clearTimeout(stackHoverLeaveTimerRef.current);
@@ -4204,6 +4279,7 @@ export default function BtFlowCompareMap({
         onIterateUnselectAll={() => {
           (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
+        northApproachByPinId={northApproachByPinId}
         connectionEditMode={connectionEditMode}
         selectedEndpointCodes={selectedEndpointCodes}
         pendingTargetCode={pendingTargetCode}
@@ -4316,10 +4392,13 @@ export default function BtFlowCompareMap({
                 comparisonGroups={comparisonsByPinId[pin.id] || []}
                 onStackHoverEnter={handleStackHoverEnter}
                 onStackHoverLeave={handleStackHoverLeave}
+                iterateHovered={iterateHoverPinId === pin.id}
+                onIterateHoverChange={handleIterateHoverChange}
                 isInStack={inStack}
                 isStackBounceActive={Boolean(bounceId && bounceId === pin.id)}
                 showStackHint={Boolean(inStack && hoveredStackIds[0] === pin.id)}
                 stackCount={inStack ? hoveredStackIds.length : 0}
+                northApproach={northApproachByPinId?.[pin.id] || null}
                 theme={theme}
                 d={d}
               />
@@ -4351,6 +4430,8 @@ export default function BtFlowCompareMap({
             setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
             confirmedLegsByPinId={confirmedLegsByPinId}
             setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            northApproachByPinId={northApproachByPinId}
+            setNorthApproachByPinId={setNorthApproachByPinId}
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             iterateMode={iterateMode}
@@ -4441,7 +4522,11 @@ export default function BtFlowCompareMap({
             fromMin={fromMin}
             toMin={toMin}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
-            savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            savedHeadingOffset={
+              gridHeadingOffsetByPinId?.[modalPin.id] != null
+                ? Number(gridHeadingOffsetByPinId[modalPin.id])
+                : undefined
+            }
             confirmedSides={confirmedLegsByPinId?.[modalPin.id] || EMPTY_CONFIRMED_SIDES}
             onToggleSide={setConfirmedLegsByPinId
               ? (side, on) => {
@@ -4466,6 +4551,17 @@ export default function BtFlowCompareMap({
                 [modalPin.id]: Number(off) || 0,
               }));
             }}
+            northApproach={northApproachByPinId?.[modalPin.id] || null}
+            onSetNorthApproach={setNorthApproachByPinId
+              ? (side) => {
+                setNorthApproachByPinId((prev) => {
+                  const next = { ...prev };
+                  if (!side || side === "north") delete next[modalPin.id];
+                  else next[modalPin.id] = side;
+                  return next;
+                });
+              }
+              : null}
             arrowsEditable={false}
             panelMode={gridModalMode}
             selectApproach={gridModalBoundApproach}

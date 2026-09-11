@@ -2,12 +2,19 @@
  * Legged intersection schematic shared by the legs canvas and the
  * View Traffic Flow panel, so both draw the same roads under the same arrows.
  */
+import { useEffect, useState } from "react";
 import { APPROACH_OPPOSITE, formatPinSlotValue } from "../lib/pinDirectionList.js";
 import {
   FLOW_SLOT_ORDER,
   SLOT_COORDS,
   slotFlowKind,
 } from "../lib/flowCompareCore.js";
+import {
+  CARDINAL_LETTER,
+  displayLetterForPhysical,
+  northApproachFromBadge,
+  remapSlotValuesForOrientation,
+} from "../lib/locationOrientation.js";
 import { APPROACH_ARM, SVG_SIZE } from "./FlowArrowsCanvas.jsx";
 
 export const LEG_LABEL = { north: "N", south: "S", east: "E", west: "W" };
@@ -165,12 +172,29 @@ function LegConfirmCheckbox({ side, checked, onToggle, angleDeg, d }) {
   );
 }
 
+const CARDINAL_PICKER = [
+  { letter: "N", x: 0, y: -28 },
+  { letter: "E", x: 28, y: 0 },
+  { letter: "S", x: 0, y: 28 },
+  { letter: "W", x: -28, y: 0 },
+];
+
 /**
- * Compass letter at the end of a leg — inside the road spin group so N stays on
- * the north arm when tilted. Text is counter-rotated to stay screen-upright.
- * Pushed past All Flow slot cells so N/S/E/W never covers In/Out chips.
+ * Compass letter at the end of a leg — inside the road spin group so the badge
+ * stays on that physical arm when tilted. Text is counter-rotated to stay
+ * screen-upright. Clicking (when editable) sets that arm's letter; the other
+ * three rotate with it. Roads / street names do not move.
  */
-function LegTipLabel({ side, angleDeg, d }) {
+function LegTipLabel({
+  side,
+  angleDeg,
+  d,
+  letter,
+  editable = false,
+  pickerOpen = false,
+  onTogglePicker,
+  onPickLetter,
+}) {
   const tip = LEG_TIP[side];
   if (!tip) return null;
   const dx = tip.x - 200;
@@ -184,9 +208,37 @@ function LegTipLabel({ side, angleDeg, d }) {
   const w = 30;
   const h = 22;
   const rot = -(Number(angleDeg) || 0);
+  const shown = letter || LEG_LABEL[side] || CARDINAL_LETTER[side];
   return (
-    <g transform={`translate(${at.x} ${at.y})`}>
+    <g
+      transform={`translate(${at.x} ${at.y})`}
+      style={{ pointerEvents: editable ? "auto" : "none", cursor: editable ? "pointer" : "default" }}
+      data-no-pan="1"
+      data-cardinal-edit={editable ? "1" : undefined}
+      role={editable ? "button" : undefined}
+      tabIndex={editable ? 0 : undefined}
+      aria-label={`${shown} — click to set this leg's compass letter`}
+      aria-expanded={editable ? pickerOpen : undefined}
+      onPointerDown={(e) => {
+        if (!editable) return;
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        if (!editable) return;
+        e.stopPropagation();
+        onTogglePicker?.();
+      }}
+      onKeyDown={(e) => {
+        if (!editable) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          onTogglePicker?.();
+        }
+      }}
+    >
       <g transform={`rotate(${rot})`}>
+        <title>{editable ? "Set compass letter — other letters follow" : shown}</title>
         <rect
           x={-w / 2}
           y={-h / 2}
@@ -194,8 +246,8 @@ function LegTipLabel({ side, angleDeg, d }) {
           height={h}
           rx={6}
           fill={d ? "#0b1730" : "#ffffff"}
-          stroke={d ? "#64748b" : "#334155"}
-          strokeWidth="1.75"
+          stroke={pickerOpen ? "#2563eb" : (d ? "#64748b" : "#334155")}
+          strokeWidth={pickerOpen ? 2.25 : 1.75}
         />
         <text
           x={0}
@@ -206,8 +258,53 @@ function LegTipLabel({ side, angleDeg, d }) {
           fontWeight="800"
           fontFamily="system-ui,sans-serif"
         >
-          {LEG_LABEL[side]}
+          {shown}
         </text>
+        {pickerOpen && editable ? (
+          <g>
+            {CARDINAL_PICKER.map((opt) => {
+              const on = opt.letter === shown;
+              const bw = 22;
+              const bh = 20;
+              return (
+                <g
+                  key={opt.letter}
+                  transform={`translate(${opt.x} ${opt.y})`}
+                  data-cardinal-edit="1"
+                  role="button"
+                  aria-label={`Set this leg to ${opt.letter}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPickLetter?.(opt.letter);
+                  }}
+                >
+                  <rect
+                    x={-bw / 2}
+                    y={-bh / 2}
+                    width={bw}
+                    height={bh}
+                    rx={5}
+                    fill={on ? "#2563eb" : (d ? "#0f1c33" : "#ffffff")}
+                    stroke={on ? "#1d4ed8" : (d ? "#64748b" : "#334155")}
+                    strokeWidth="1.5"
+                  />
+                  <text
+                    x={0}
+                    y={4}
+                    textAnchor="middle"
+                    fill={on ? "#ffffff" : (d ? "#e2e8f0" : "#0f172a")}
+                    fontSize="11"
+                    fontWeight="800"
+                    fontFamily="system-ui,sans-serif"
+                  >
+                    {opt.letter}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        ) : null}
       </g>
     </g>
   );
@@ -355,6 +452,8 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
  * @param {boolean} [connectionPickActive] — this loc is the pending destination
  * @param {Record<string, string>} [slotValues] — All Flow startSlotValues (NL/NT/…)
  * @param {"full"|"roads"|"slots"} [layer] — "roads" under arrows, "slots" above arrows
+ * @param {string} [northApproach] — physical approach currently labeled North
+ * @param {Function} [onSetNorthApproach] — (physicalNorth) => void; enables badge editing
  */
 export function IntersectionSchematic({
   locCode,
@@ -368,8 +467,11 @@ export function IntersectionSchematic({
   connectionPickActive = false,
   slotValues = null,
   layer = "full",
+  northApproach = null,
+  onSetNorthApproach = null,
   d,
 }) {
+  const [editSide, setEditSide] = useState(null);
   const spin = `rotate(${angleDeg || 0} 200 200)`;
   const drawRoads = layer === "full" || layer === "roads";
   const drawSlots = layer === "full" || layer === "slots";
@@ -385,13 +487,25 @@ export function IntersectionSchematic({
   const legOpacity = (side) => (
     withVolume.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
   );
-  const showSlots = drawSlots && slotValues && typeof slotValues === "object";
+  const displaySlots = remapSlotValuesForOrientation(slotValues, northApproach);
+  const showSlots = drawSlots && displaySlots && typeof displaySlots === "object";
+  const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads;
+
+  useEffect(() => {
+    if (!canEditCardinals || !editSide) return undefined;
+    const close = (e) => {
+      if (e.target?.closest?.("[data-cardinal-edit]")) return;
+      setEditSide(null);
+    };
+    document.addEventListener("pointerdown", close, true);
+    return () => document.removeEventListener("pointerdown", close, true);
+  }, [canEditCardinals, editSide]);
 
   return (
     <svg
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
       className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-      aria-hidden={(!onToggleSide && !onPickConnectionSide) || layer === "slots"}
+      aria-hidden={(!onToggleSide && !onPickConnectionSide && !canEditCardinals) || layer === "slots"}
     >
       <g transform={spin}>
         {drawRoads ? (
@@ -445,10 +559,23 @@ export function IntersectionSchematic({
               strokeWidth="2.25"
             />
 
-            {/* N/S/E/W ride the same spin as the roads. */}
+            {/* N/S/E/W stay on the physical arm; only the letter remaps. */}
             {ALL_LEG_SIDES.map((side) => (
               <g key={`tip-${side}`} opacity={legOpacity(side)}>
-                <LegTipLabel side={side} angleDeg={angleDeg} d={d} />
+                <LegTipLabel
+                  side={side}
+                  angleDeg={angleDeg}
+                  d={d}
+                  letter={displayLetterForPhysical(side, northApproach) || LEG_LABEL[side]}
+                  editable={canEditCardinals}
+                  pickerOpen={editSide === side}
+                  onTogglePicker={() => setEditSide((cur) => (cur === side ? null : side))}
+                  onPickLetter={(letter) => {
+                    const next = northApproachFromBadge(side, letter);
+                    if (next) onSetNorthApproach(next);
+                    setEditSide(null);
+                  }}
+                />
               </g>
             ))}
 
@@ -486,7 +613,7 @@ export function IntersectionSchematic({
             <AllFlowSlotCell
               key={`slot-${slotKey}`}
               slotKey={slotKey}
-              value={slotValues?.[slotKey]}
+              value={displaySlots?.[slotKey]}
               angleDeg={angleDeg}
               d={d}
             />

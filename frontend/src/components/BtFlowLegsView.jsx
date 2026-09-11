@@ -41,12 +41,14 @@ import {
   streetNameForCorridorPair,
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
+import { remapBoundLabel } from "../lib/locationOrientation.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
 import { locPairKey, occupiedSidesByLocCode, pinLocCode } from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
   defaultGridArrowLayout,
+  orientedBoundArrowLayout,
   resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import {
@@ -56,6 +58,10 @@ import {
 } from "./IntersectionSchematic.jsx";
 import {
   alignViewToScreen,
+  cameraTransformCss,
+  cameraTransitionCss,
+  clampViewToContent,
+  consumeWheelZoomDelta,
   DEFAULT_GRID_VIEW,
   fitOverviewToPositions,
   gridViewForMapBounds,
@@ -64,8 +70,10 @@ import {
   NODE_FRAME_PAD,
   NODE_FRAME_PX,
   NODE_PX,
+  paintWorldGrid,
   projectPinsToMeterXY,
   screenToWorld,
+  wheelDeltaPixels,
   worldOverlayBox,
   worldToScreen,
   ZOOM_ABS_MIN,
@@ -82,13 +90,6 @@ const MIN_NODE_GAP_PX = Math.round(NODE_FRAME_PX * 1.35);
 
 /** Stable empty array so LegNode memo deps do not churn. */
 const EMPTY_SIDES = [];
-
-/**
- * How far canvas-wide guides run past the measured canvas, in world px.
- * The camera can pan well beyond the original rect, so guides
- * sized to the canvas alone stop mid-view.
- */
-const CANVAS_OVERSCAN_PX = 8000;
 
 /** Close-view: fill ~70% of the shorter canvas side with one schematic frame. */
 const CLOSE_VIEW_FILL = 0.70;
@@ -192,6 +193,7 @@ function LegsSummaryPanel({
   /** Grid view: clear the action stack under the blue frame. */
   belowActions = false,
   onBoundSelect = null,
+  northApproach = null,
 }) {
   if (!open) return null;
 
@@ -233,6 +235,7 @@ function LegsSummaryPanel({
         compact={!large}
         onBoundSelect={onBoundSelect}
         showFigureLegend={large}
+        northApproach={northApproach}
       />
     </div>
   );
@@ -360,6 +363,7 @@ function GridComparisonTooltip({
   pinDisplayNames,
   d,
   transform = "translate(-50%, calc(-100% - 8px))",
+  northApproachByPinId = {},
 }) {
   if (!badges?.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const labelFor = (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || pinId;
@@ -381,7 +385,13 @@ function GridComparisonTooltip({
         </p>
       ) : null}
       <div className="flex flex-col gap-1">
-        {sortComparisonBadgesByBound(badges).map((badge) => {
+        {sortComparisonBadgesByBound(badges.map((badge) => ({
+          ...badge,
+          boundLabel: remapBoundLabel(
+            comparisonBadgeBoundLabel(badge),
+            northApproachByPinId?.[badge.aPinId],
+          ),
+        }))).map((badge) => {
           const bound = comparisonBadgeBoundLabel(badge);
           return (
             <span
@@ -967,6 +977,8 @@ function LegNode({
   connectionPickActive = false,
   confirmedSides = [],
   onToggleSide,
+  northApproach = null,
+  onSetNorthApproach = null,
   savedArrows = null,
   uiScale = 1,
   left,
@@ -1152,39 +1164,25 @@ function LegNode({
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
-        if (next[row.id]) continue;
-        next[row.id] = defaultGridArrowLayout(row);
-        changed = true;
-      }
-      const throughId = `${approach}-through`;
-      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
-      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
-      const cur = next[throughId];
-      if (cur) {
-        const fixed = {
-          ...classic,
-          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
-          flipX: Boolean(cur.flipX ?? cur.flipped),
-          flipY: Boolean(cur.flipY),
-        };
+        const placed = orientedBoundArrowLayout(row, northApproach, { decorativeThrough: false });
+        const cur = next[row.id];
         if (
-          cur.x !== fixed.x
-          || cur.y !== fixed.y
-          || cur.approach !== approach
-          || cur.template !== "through"
+          !cur
+          || cur.x !== placed.x
+          || cur.y !== placed.y
+          || cur.rotation !== placed.rotation
+          || cur.approach !== placed.approach
+          || cur.template !== placed.template
         ) {
-          next[throughId] = fixed;
+          next[row.id] = placed;
           changed = true;
         }
-      } else {
-        next[throughId] = classic;
-        changed = true;
       }
       if (!changed) return prev;
       publish(next);
       return next;
     });
-  }, [disabled, revealUturnApproach, file, fromMin, toMin, geometryTravel, publish]);
+  }, [disabled, revealUturnApproach, file, fromMin, toMin, geometryTravel, publish, northApproach]);
 
   const handleLayoutChange = useCallback((id, pos, commit) => {
     onActivate?.();
@@ -1285,7 +1283,7 @@ function LegNode({
         }
         // Buttons / Iterate fire pointerdown on this node first — don't toggle off.
         const fromControl = e.target?.closest?.(
-          "button, [role='checkbox'], input, select, textarea, a, label",
+          "button, [role='checkbox'], [role='button'], [data-cardinal-edit], input, select, textarea, a, label",
         );
         if (!fromControl) {
           // Grid: click again to unselect. Close view: keep selected.
@@ -1379,6 +1377,8 @@ function LegNode({
           }
           occupiedSides={occupiedConnectionSides}
           connectionPickActive={connectionPickActive}
+          northApproach={northApproach}
+          onSetNorthApproach={disabled || connectionEditMode ? null : onSetNorthApproach}
           layer="roads"
           d={false}
         />
@@ -1404,6 +1404,7 @@ function LegNode({
               valueApproach={revealUturnApproach}
               alwaysAnimate={false}
               editable={!disabled}
+              northApproach={northApproach}
               arrowSize={arrowSize}
               className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
             />
@@ -1419,6 +1420,7 @@ function LegNode({
             angleDeg={angleDeg}
             layer="slots"
             slotValues={slotValues}
+            northApproach={northApproach}
             d={false}
           />
         </div>
@@ -1581,6 +1583,7 @@ function LegNode({
             onActivate?.();
             onSelectApproach?.(approach);
           }}
+          northApproach={northApproach}
         />
       ) : null}
     </div>
@@ -1606,6 +1609,8 @@ export function BtFlowLegsView({
   setGridHeadingOffsetByPinId,
   confirmedLegsByPinId = {},
   setConfirmedLegsByPinId,
+  northApproachByPinId = {},
+  setNorthApproachByPinId,
   selectedKeys = [],
   toggleNodeSelection,
   iterateMode = false,
@@ -1653,8 +1658,52 @@ export function BtFlowLegsView({
   const [revealedUturn, setRevealedUturn] = useState(null);
   const [canvasSize, setCanvasSize] = useState({ w: 800, h: 600 });
   const canvasRef = useRef(null);
-  const viewRef = useRef(view);
-  viewRef.current = view;
+  const cameraLayerRef = useRef(null);
+  const gridPaperRef = useRef(null);
+  const viewRef = useRef({ ...DEFAULT_GRID_VIEW });
+  const wheelZoomRef = useRef({ dy: 0, x: 0, y: 0, raf: 0 });
+  const viewIdleTimerRef = useRef(0);
+  const paintCamera = useCallback((v) => {
+    const layer = cameraLayerRef.current;
+    if (layer) {
+      // Write transform before React — CSS transition leftover from Close View
+      // / Fit All is what makes rapid scroll zoom smear.
+      layer.style.transition = cameraTransitionCss(v);
+      layer.style.transform = cameraTransformCss(v);
+    }
+    const paper = gridPaperRef.current;
+    if (!paper) return;
+    const cssW = Math.max(1, paper.clientWidth || canvasSize.w);
+    const cssH = Math.max(1, paper.clientHeight || canvasSize.h);
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const bw = Math.max(1, Math.round(cssW * dpr));
+    const bh = Math.max(1, Math.round(cssH * dpr));
+    if (paper.width !== bw) paper.width = bw;
+    if (paper.height !== bh) paper.height = bh;
+    const ctx = paper.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintWorldGrid(ctx, v, cssW, cssH);
+  }, [canvasSize.w, canvasSize.h]);
+  const commitView = useCallback((next, opts = {}) => {
+    const resolved = typeof next === "function" ? next(viewRef.current) : next;
+    if (!resolved) return;
+    viewRef.current = resolved;
+    paintCamera(resolved);
+    if (opts.live) {
+      if (viewIdleTimerRef.current) window.clearTimeout(viewIdleTimerRef.current);
+      viewIdleTimerRef.current = window.setTimeout(() => {
+        viewIdleTimerRef.current = 0;
+        setView({ ...viewRef.current });
+      }, 80);
+      return;
+    }
+    if (viewIdleTimerRef.current) {
+      window.clearTimeout(viewIdleTimerRef.current);
+      viewIdleTimerRef.current = 0;
+    }
+    setView(resolved);
+  }, [paintCamera]);
   const arrowSizeRef = useRef(arrowSize);
   arrowSizeRef.current = arrowSize;
   const selectedIdsRef = useRef(selectedIds);
@@ -1716,6 +1765,10 @@ export function BtFlowLegsView({
     const h = Math.max(320, Math.round(r.height));
     setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
   }, [gridVisible]);
+
+  useLayoutEffect(() => {
+    paintCamera(viewRef.current);
+  }, [canvasSize.w, canvasSize.h, gridVisible, paintCamera]);
 
   const geoPins = useMemo(
     () => pins
@@ -1845,7 +1898,7 @@ export function BtFlowLegsView({
     setFocusedPinId(null);
     setSummaryPinId(null);
     userCameraRef.current = true;
-    setView(gridViewForMapBounds({
+    commitView(gridViewForMapBounds({
       bounds: mapSyncRequest.bounds,
       pins: geoPins,
       positionsById,
@@ -1858,6 +1911,7 @@ export function BtFlowLegsView({
     positionsById,
     canvasSize.w,
     canvasSize.h,
+    commitView,
   ]);
 
   // Entering Grid View (and pin-set changes): start zoomed out to frame all legs.
@@ -1870,8 +1924,8 @@ export function BtFlowLegsView({
       userCameraRef.current = false;
     }
     if (userCameraRef.current) return;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
-  }, [positionsById, canvasSize.w, canvasSize.h, focusedPinId]);
+    commitView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+  }, [positionsById, canvasSize.w, canvasSize.h, focusedPinId, commitView]);
 
   useLayoutEffect(() => {
     if (!gridVisible) return;
@@ -1881,8 +1935,8 @@ export function BtFlowLegsView({
       || !Number.isFinite(v?.k) || v.k < ZOOM_ABS_MIN || v.k > ZOOM_MAX;
     if (!broken) return;
     userCameraRef.current = false;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
-  }, [gridVisible, positionsById, canvasSize.w, canvasSize.h]);
+    commitView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h));
+  }, [gridVisible, positionsById, canvasSize.w, canvasSize.h, commitView]);
 
   useEffect(() => {
     if (!geoPins.length) {
@@ -1911,7 +1965,7 @@ export function BtFlowLegsView({
     const k = Number(saved?.k);
     if (saved && Number.isFinite(k) && k > 0) {
       userCameraRef.current = true;
-      setView({
+      commitView({
         x: Number(saved.x) || 0,
         y: Number(saved.y) || 0,
         k,
@@ -1921,8 +1975,8 @@ export function BtFlowLegsView({
       return;
     }
     userCameraRef.current = false;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate }));
-  }, [positionsById, canvasSize.w, canvasSize.h]);
+    commitView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate }));
+  }, [positionsById, canvasSize.w, canvasSize.h, commitView]);
 
   useEffect(() => {
     if (focusedPinId && !geoPins.some((p) => p.id === focusedPinId)) {
@@ -1965,34 +2019,34 @@ export function BtFlowLegsView({
     setFocusedPinId(pinId);
     setSummaryPinId(null);
     setActivePinId(pinId);
-    setView(alignViewToScreen(pos.x, pos.y, canvasSize.w / 2, canvasSize.h / 2, {
+    commitView(alignViewToScreen(pos.x, pos.y, canvasSize.w / 2, canvasSize.h / 2, {
       x: 0,
       y: 0,
       k,
       r: 0,
       animate: true,
     }));
-  }, [focusedPinId, exitCloseView, positionsById, canvasSize.w, canvasSize.h]);
+  }, [focusedPinId, exitCloseView, positionsById, canvasSize.w, canvasSize.h, commitView]);
 
-  const zoomAt = useCallback((clientX, clientY, factor) => {
+  const zoomAt = useCallback((clientX, clientY, factor, opts = {}) => {
     const el = canvasRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
+    const prev = viewRef.current;
     const zoomFloor = gridZoomFloor(positionsById, canvasSize.w, canvasSize.h);
-    setView((prev) => {
-      const nextK = Math.min(ZOOM_MAX, Math.max(zoomFloor, prev.k * factor));
-      if (nextK === prev.k) return prev;
-      markUserCamera();
-      const world = screenToWorld(mx, my, prev);
-      return alignViewToScreen(world.x, world.y, mx, my, {
-        ...prev,
-        k: nextK,
-        animate: false,
-      });
-    });
-  }, [markUserCamera, positionsById, canvasSize.w, canvasSize.h]);
+    const nextK = Math.min(ZOOM_MAX, Math.max(zoomFloor, prev.k * factor));
+    if (Math.abs(nextK - prev.k) < 1e-6) return false;
+    markUserCamera();
+    const world = screenToWorld(mx, my, prev);
+    commitView(alignViewToScreen(world.x, world.y, mx, my, {
+      ...prev,
+      k: nextK,
+      animate: false,
+    }), { live: Boolean(opts.live) });
+    return true;
+  }, [markUserCamera, positionsById, canvasSize.w, canvasSize.h, commitView]);
 
   const zoomByButton = useCallback((dir) => {
     const el = canvasRef.current;
@@ -2008,8 +2062,8 @@ export function BtFlowLegsView({
     setBoundAnimateIds(new Set());
     preCloseViewRef.current = null;
     userCameraRef.current = false;
-    setView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
-  }, [positionsById, canvasSize.w, canvasSize.h]);
+    commitView(fitOverviewToPositions(positionsById, canvasSize.w, canvasSize.h, { animate: true }));
+  }, [positionsById, canvasSize.w, canvasSize.h, commitView]);
 
   /** Pan on empty drag; Ctrl/Cmd+drag rotates the whole canvas (leg tilt only in close view). */
   const onCanvasPointerDown = useCallback((e) => {
@@ -2043,16 +2097,22 @@ export function BtFlowLegsView({
           markUserCamera();
           captureCloseUndoRef.current?.(focusedPinIdRef.current, { view: base });
         }
-        setView(alignViewToScreen(pivot.x, pivot.y, cx, cy, {
-          ...base,
-          r: base.r + deltaDeg,
-          animate: false,
-        }));
+        commitView(clampViewToContent(
+          alignViewToScreen(pivot.x, pivot.y, cx, cy, {
+            ...base,
+            r: base.r + deltaDeg,
+            animate: false,
+          }),
+          positionsById,
+          canvasSize.w,
+          canvasSize.h,
+        ), { live: true });
       };
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        commitView({ ...viewRef.current });
         setPanning(false);
       };
       window.addEventListener("pointermove", onMove);
@@ -2069,24 +2129,25 @@ export function BtFlowLegsView({
 
     const onMove = (ev) => {
       markUserCamera();
-      setView({
+      commitView(clampViewToContent({
         x: base.x + (ev.clientX - startX),
         y: base.y + (ev.clientY - startY),
         k: base.k,
         r: base.r,
         animate: false,
-      });
+      }, positionsById, canvasSize.w, canvasSize.h), { live: true });
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      commitView({ ...viewRef.current });
       setPanning(false);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
-  }, [markUserCamera]);
+  }, [markUserCamera, positionsById, canvasSize.w, canvasSize.h, commitView]);
 
   /**
    * Grid zoom markup strategy:
@@ -2117,8 +2178,24 @@ export function BtFlowLegsView({
     if (!onGridSurface) return;
 
     e.preventDefault();
-    const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-    zoomAt(e.clientX, e.clientY, factor);
+    const w = wheelZoomRef.current;
+    w.x = e.clientX;
+    w.y = e.clientY;
+    w.dy += wheelDeltaPixels(e.deltaY, e.deltaMode);
+    if (w.raf) return;
+    const tick = () => {
+      w.raf = 0;
+      const total = w.dy;
+      w.dy = 0;
+      if (!total) return;
+      const { factor, leftover } = consumeWheelZoomDelta(total);
+      const moved = zoomAt(w.x, w.y, factor, { live: true });
+      if (leftover && moved) {
+        w.dy += leftover;
+        w.raf = window.requestAnimationFrame(tick);
+      }
+    };
+    w.raf = window.requestAnimationFrame(tick);
   }, [zoomAt]);
 
   useEffect(() => {
@@ -2126,7 +2203,19 @@ export function BtFlowLegsView({
     if (!el) return undefined;
     // Non-passive so preventDefault blocks page scroll while zooming the grid.
     el.addEventListener("wheel", onCanvasWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onCanvasWheel);
+    return () => {
+      el.removeEventListener("wheel", onCanvasWheel);
+      const w = wheelZoomRef.current;
+      if (w.raf) {
+        window.cancelAnimationFrame(w.raf);
+        w.raf = 0;
+        w.dy = 0;
+      }
+      if (viewIdleTimerRef.current) {
+        window.clearTimeout(viewIdleTimerRef.current);
+        viewIdleTimerRef.current = 0;
+      }
+    };
   }, [onCanvasWheel]);
 
   const toggleSummary = useCallback((pinId, force) => {
@@ -2171,8 +2260,7 @@ export function BtFlowLegsView({
   const applyCloseHistory = useCallback((entry) => {
     if (!entry) return;
     if (entry.view) {
-      setView(cloneView(entry.view));
-      viewRef.current = cloneView(entry.view);
+      commitView(cloneView(entry.view));
     }
     if (!entry.pinId) return;
     const api = pinApisRef.current[entry.pinId];
@@ -2195,7 +2283,7 @@ export function BtFlowLegsView({
       };
       setConfirmedLegsByPinId((prev) => ({ ...prev, [entry.pinId]: sides }));
     }
-  }, [setGridHeadingOffsetByPinId, setConfirmedLegsByPinId]);
+  }, [setGridHeadingOffsetByPinId, setConfirmedLegsByPinId, commitView]);
 
   /**
    * Snapshot layouts / leg tilt / confirmed legs / canvas camera for Undo.
@@ -2621,33 +2709,21 @@ export function BtFlowLegsView({
       onPointerDown={onCanvasPointerDown}
       title="Drag to pan · Ctrl+drag empty grid to rotate canvas · Ctrl+drag a node to tilt roads"
     >
+      <canvas
+        ref={gridPaperRef}
+        className="pointer-events-none absolute inset-0"
+        aria-hidden
+      />
       <div
+        ref={cameraLayerRef}
         className="absolute inset-0"
         data-grid-zoom-surface="1"
         style={{
-          transform: `translate(${view.x}px, ${view.y}px) scale(${view.k}) rotate(${view.r || 0}deg)`,
+          transform: cameraTransformCss(viewRef.current),
           transformOrigin: "0 0",
-          transition: view.animate
-            ? "transform 520ms cubic-bezier(0.22, 0.61, 0.36, 1)"
-            : "none",
-          willChange: "transform",
+          transition: cameraTransitionCss(viewRef.current),
         }}
       >
-        {/* Grid paper lives in world space so it rotates with the canvas. */}
-        <div
-          className="pointer-events-none absolute opacity-50"
-          style={{
-            left: -CANVAS_OVERSCAN_PX,
-            top: -CANVAS_OVERSCAN_PX,
-            width: canvasSize.w + CANVAS_OVERSCAN_PX * 2,
-            height: canvasSize.h + CANVAS_OVERSCAN_PX * 2,
-            backgroundImage:
-              "linear-gradient(#cbd5e1 1px, transparent 1px), linear-gradient(90deg, #cbd5e1 1px, transparent 1px)",
-            backgroundSize: "24px 24px",
-          }}
-          aria-hidden
-        />
-
         {/* Close view: hide neighbor links and other pins. */}
         {!focusedPinId ? (
           <>
@@ -2762,6 +2838,17 @@ export function BtFlowLegsView({
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
                 : null}
+              northApproach={northApproachByPinId?.[pin.id] || null}
+              onSetNorthApproach={setNorthApproachByPinId
+                ? (side) => {
+                  setNorthApproachByPinId((prev) => {
+                    const next = { ...prev };
+                    if (!side || side === "north") delete next[pin.id];
+                    else next[pin.id] = side;
+                    return next;
+                  });
+                }
+                : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
               labels={labels}
               uiScale={1}
@@ -2785,6 +2872,7 @@ export function BtFlowLegsView({
             pinDisplayNames={pinDisplayNames}
             d={d}
             transform={compareHover.transform}
+            northApproachByPinId={northApproachByPinId}
           />
         );
       })() : null}
@@ -2841,6 +2929,7 @@ export function BtFlowLegsView({
           d={d}
           large
           onBoundSelect={(approach) => selectApproachArrows(focusedPinId, approach)}
+          northApproach={northApproachByPinId?.[focusedPinId] || null}
         />
       ) : null}
 
