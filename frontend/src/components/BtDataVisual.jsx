@@ -1374,7 +1374,7 @@ export function BtDataVisualPanel({
             theme={theme}
             d={d}
           />
-          {BT_FLOW_COMPARE_ENABLED && files.length > 0 ? (
+          {BT_FLOW_COMPARE_ENABLED && projectId ? (
             <BtFlowCompareLauncher projectId={projectId} files={allFiles} theme={theme} d={d} />
           ) : null}
           <button

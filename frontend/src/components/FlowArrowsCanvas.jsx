@@ -181,6 +181,8 @@ export function FlowArrowsCanvas({
   editable = true,
   /** Physical approach currently labeled North — remaps auto-through pose. */
   northApproach = null,
+  /** Extra SVG units around the 400 box (Traffic Flow panel). */
+  viewPad = 0,
   className = "pointer-events-none absolute inset-0 h-full w-full",
 }) {
   const svgRef = useRef(null);
@@ -190,6 +192,7 @@ export function FlowArrowsCanvas({
   const selectedSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
   const pulseSet = animateIds instanceof Set ? animateIds : new Set(animateIds || []);
   const scale = Number(layerScale) > 0 ? Number(layerScale) : 1;
+  const pad = Math.max(0, Number(viewPad) || 0);
   const baseSize = Number(arrowSize) > 0 ? Number(arrowSize) : GRID_ARROW_SIZE;
   // Counter-scale glyphs so a larger rotated layer does not make arrows look bigger.
   const glyphSize = baseSize / scale;
@@ -279,7 +282,7 @@ export function FlowArrowsCanvas({
   return (
     <svg
       ref={svgRef}
-      viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+      viewBox={`${-pad} ${-pad} ${SVG_SIZE + pad * 2} ${SVG_SIZE + pad * 2}`}
       overflow="visible"
       className={className}
       style={{ overflow: "visible" }}

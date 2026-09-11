@@ -152,6 +152,25 @@ export const AUTO_PLOT_ARROW_TEMPLATES = ["through"];
 /** Templates revealed when a Data Summary bound is selected. */
 export const BOUND_REVEAL_ARROW_TEMPLATES = ["through", "left", "right", "uturn"];
 
+/**
+ * Second click on the same bound (or an explicit null) clears the figure reveal.
+ * `incoming` is the physical approach from Data Summary (`"north"`), not NB/SB.
+ */
+export function nextFigureBoundApproach(current, incoming) {
+  if (incoming == null || incoming === "") return null;
+  const next = String(incoming).toLowerCase();
+  const cur = String(current || "").toLowerCase();
+  return cur === next ? null : next;
+}
+
+/** Auto-revealed L/R/U (not toolbar/manual placements). */
+export function isEphemeralBoundRevealLayout(layout) {
+  if (!layout) return false;
+  if (String(layout.id || "").startsWith("manual-")) return false;
+  const template = String(layout.template || "");
+  return Boolean(template) && template !== "through";
+}
+
 const MOVEMENT_LEG_RE = /^([NSEW])(\d*)([LTRU])(\d*)$/i;
 const LETTER_TO_APPROACH = { N: "north", S: "south", E: "east", W: "west" };
 const APPROACH_ORDER = ["north", "south", "east", "west"];

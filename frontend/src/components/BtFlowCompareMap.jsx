@@ -2934,6 +2934,7 @@ export default function BtFlowCompareMap({
   setNodeKeys,
   selectedKeys,
   toggleNodeSelection,
+  onClearSelectedPins = null,
   iterateMode = false,
   corridorOverrides = null,
   connectionEditMode = false,
@@ -4277,6 +4278,10 @@ export default function BtFlowCompareMap({
           toggleNodeSelection?.(pinId, false);
         }}
         onIterateUnselectAll={() => {
+          if (onClearSelectedPins) {
+            onClearSelectedPins();
+            return;
+          }
           (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
         northApproachByPinId={northApproachByPinId}
@@ -4567,11 +4572,10 @@ export default function BtFlowCompareMap({
             selectApproach={gridModalBoundApproach}
             onFigureBoundSelect={gridModalMode === "exactMap"
               ? (approach) => {
-                if (!approach) return;
                 setLegsBoundPulse({
                   pinId: modalPin.id,
-                  approach,
-                  key: `${approach}-${Date.now()}`,
+                  approach: approach || null,
+                  key: `${approach || "clear"}-${Date.now()}`,
                 });
               }
               : null}

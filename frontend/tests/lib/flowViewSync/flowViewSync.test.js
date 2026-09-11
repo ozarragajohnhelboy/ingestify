@@ -15,6 +15,7 @@ import {
   mapBoundsForGridView,
   mapCoordsForGridView,
   NODE_FRAME_PX,
+  VIEW_CLAMP_PAD,
   pinCenterInWorldBounds,
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
@@ -199,7 +200,7 @@ describe("flowViewSync", () => {
       800,
       600,
     );
-    const half = NODE_FRAME_PX / 2;
+    const half = NODE_FRAME_PX / 2 + VIEW_CLAMP_PAD;
     const corners = [
       worldToScreen(200 - half, 200 - half, far),
       worldToScreen(320 + half, 200 - half, far),
@@ -214,6 +215,26 @@ describe("flowViewSync", () => {
     expect(maxSX).toBeGreaterThanOrEqual(799.5);
     expect(minSY).toBeLessThanOrEqual(0.5);
     expect(maxSY).toBeGreaterThanOrEqual(599.5);
+  });
+
+  it("leaves a little zoomed-in pan slack so tip letters are not flush with the canvas", () => {
+    const clustered = {
+      a: { x: 200, y: 200 },
+      b: { x: 320, y: 240 },
+    };
+    const fromTop = clampViewToContent(
+      { x: 0, y: 20000, k: 4, r: 0, animate: false },
+      clustered,
+      800,
+      600,
+    );
+    const frameHalf = NODE_FRAME_PX / 2;
+    const frameTop = Math.min(
+      worldToScreen(200, 200 - frameHalf, fromTop).y,
+      worldToScreen(320, 240 - frameHalf, fromTop).y,
+    );
+    expect(frameTop).toBeGreaterThan(1);
+    expect(frameTop).toBeCloseTo(VIEW_CLAMP_PAD * 4, 5);
   });
 
   it("keeps the cursor world point stable after zoom in then out", () => {

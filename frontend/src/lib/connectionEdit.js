@@ -113,11 +113,33 @@ export function selectPendingTarget(state, code) {
 }
 
 /** Complete the dash onto an explicit N/S/E/W of the destination loc. */
-export function clickConnectionLeg(state, targetCode, side) {
+export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {}) {
   const target = String(targetCode || "").trim();
   const toSide = String(side || "").trim().toLowerCase();
   const selected = (state?.selectedCodes || []).filter(Boolean);
-  if (!target || !LEGS.has(toSide) || selected.length !== 1 || selected[0] === target) {
+  if (!target || !LEGS.has(toSide)) {
+    return snap(state?.selectedCorridorKey, selected, state?.pendingTargetCode, { action: "noop" });
+  }
+  const existingKey = locPairKey(
+    ...(codesOfCorridorKey(state?.selectedCorridorKey || pairKey)),
+  ) || String(pairKey || "").trim();
+  const pairCodes = codesOfCorridorKey(existingKey);
+  const onExistingDash = pairCodes.includes(target);
+  const canRelocate = onExistingDash && (
+    selected.length === 0
+    || (selected.length === 1 && (selected[0] === target || pairCodes.includes(selected[0])))
+    || (selected.length === 2 && selected.includes(target))
+  );
+  if (canRelocate) {
+    return snap(existingKey, pairCodes, null, {
+      action: "relocate",
+      moveCode: target,
+      toSide,
+      oldA: pairCodes[0] || "",
+      oldB: pairCodes[1] || "",
+    });
+  }
+  if (selected.length !== 1 || selected[0] === target) {
     return snap(state?.selectedCorridorKey, selected, state?.pendingTargetCode, { action: "noop" });
   }
   const keep = selected[0];
@@ -190,16 +212,16 @@ export function pendingCreateCodeOf(state) {
 export function connectionEditHint(state) {
   const codes = state?.selectedCodes || [];
   if (codes.length === 2) {
-    return "Unselect one location, then pick the new location from the list and a free N / S / E / W leg";
+    return "Click a vacant N / S / E / W to move this dash, or unselect one location to connect somewhere else";
   }
   if (state?.pendingTargetCode) {
     return `Pick a free N, S, E, or W on Loc ${state.pendingTargetCode} (list or schematic)`;
   }
   if (codes.length === 1 && state?.selectedCorridorKey) {
-    return `Pick the new location from the list, then a free N / S / E / W for Loc ${codes[0]}`;
+    return `Pick a vacant N / S / E / W to move this dash, or a new location to reconnect Loc ${codes[0]}`;
   }
   if (codes.length === 1) {
     return `Pick a second location from the list, then a free N / S / E / W to connect to Loc ${codes[0]}`;
   }
-  return "Click a dashed line to select both locations, or pick two locations from the list";
+  return "Click a vacant N / S / E / W to move a dash, or pick two locations to add one";
 }

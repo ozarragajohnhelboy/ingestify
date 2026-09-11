@@ -1,7 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
-import { Spinner } from "./icons.jsx";
+import {
+  allFlowLoadStageMeta,
+  nextAllFlowLoadStage,
+  tickAllFlowLoadPercent,
+} from "../lib/allFlowLoadProgress.js";
+import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 
 const BtFlowCompareModal = lazy(() =>
   import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })),
@@ -25,20 +30,45 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? [] : fallbackFiles,
   );
-  const [loading, setLoading] = useState(() => Boolean(loadAllLocations));
   const [error, setError] = useState("");
+  const [loadStage, setLoadStage] = useState(() => (loadAllLocations ? "files" : "layout"));
+  const [percent, setPercent] = useState(() => allFlowLoadStageMeta(loadAllLocations ? "files" : "layout").percent);
   const refreshInFlightRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
+  const overlayDoneRef = useRef(false);
+
+  const setLoadStageMonotonic = useCallback((next) => {
+    setLoadStage((prev) => nextAllFlowLoadStage(prev, next));
+  }, []);
 
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
   }, [projectId]);
 
+  useEffect(() => {
+    const meta = allFlowLoadStageMeta(loadStage);
+    setPercent((prev) => Math.max(prev, meta.percent));
+  }, [loadStage]);
+
+  useEffect(() => {
+    if (loadStage === "ready") return undefined;
+    const meta = allFlowLoadStageMeta(loadStage);
+    const id = window.setInterval(() => {
+      setPercent((prev) => tickAllFlowLoadPercent(prev, meta.cap));
+    }, 400);
+    return () => window.clearInterval(id);
+  }, [loadStage]);
+
   const refreshFiles = useCallback(async ({ showSpinner = false } = {}) => {
     if (!loadAllLocations) {
       setResolvedFiles(fallbackFiles);
-      setLoading(false);
-      setError(fallbackFiles.length ? "" : "This All Flow session has expired or could not be loaded.");
+      if (!fallbackFiles.length) {
+        setError("This All Flow session has expired or could not be loaded.");
+        setLoadStageMonotonic("ready");
+        return;
+      }
+      setError("");
+      setLoadStageMonotonic("layout");
       return;
     }
     if (refreshInFlightRef.current) return;
@@ -47,7 +77,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     if (!showSpinner && now - lastRefreshAtRef.current < 1500) return;
     refreshInFlightRef.current = true;
     lastRefreshAtRef.current = now;
-    if (showSpinner) setLoading(true);
+    if (showSpinner && !overlayDoneRef.current) setLoadStageMonotonic("files");
     setError("");
     try {
       const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles);
@@ -56,12 +86,14 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
         setError(
           "No BT files found for this project. Please reopen All Flow from the BT Analytics tab.",
         );
+        setLoadStageMonotonic("ready");
+      } else {
+        setLoadStageMonotonic("layout");
       }
     } finally {
       refreshInFlightRef.current = false;
-      setLoading(false);
     }
-  }, [projectId, loadAllLocations, fallbackFiles]);
+  }, [projectId, loadAllLocations, fallbackFiles, setLoadStageMonotonic]);
 
   useEffect(() => {
     let alive = true;
@@ -88,18 +120,17 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     };
   }, [loadAllLocations, refreshFiles]);
 
+  const handleLayoutReady = useCallback(() => {
+    overlayDoneRef.current = true;
+    setLoadStage("ready");
+    setPercent(100);
+  }, []);
+
   const btResult = useMemo(() => ({ files: resolvedFiles }), [resolvedFiles]);
+  const stageMeta = allFlowLoadStageMeta(loadStage);
+  const showProgress = loadStage !== "ready" && !overlayDoneRef.current;
 
-  if (loading) {
-    return (
-      <div className={`flex min-h-screen items-center justify-center gap-2 ${theme.bg} ${theme.textSub}`}>
-        <Spinner size={20} />
-        <span className="text-sm">Loading All Flow for {projectId || "project"}…</span>
-      </div>
-    );
-  }
-
-  if (error || !resolvedFiles.length) {
+  if (!showProgress && (error || !resolvedFiles.length)) {
     return (
       <div className={`flex min-h-screen w-full items-start justify-center px-4 py-10 ${theme.bg}`}>
         <div className={`w-full max-w-lg rounded-xl border px-4 py-3 text-sm ${theme.errBox}`}>
@@ -111,23 +142,31 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   }
 
   return (
-    <Suspense
-      fallback={
-        <div className={`flex min-h-screen items-center justify-center gap-2 ${theme.bg} ${theme.textSub}`}>
-          <Spinner size={20} />
-          <span className="text-sm">Loading All Flow…</span>
+    <div className={`relative min-h-screen ${theme.bg}`}>
+      {resolvedFiles.length ? (
+        <Suspense fallback={null}>
+          <BtFlowCompareModal
+            open
+            onClose={() => window.close()}
+            result={btResult}
+            projectId={projectId}
+            theme={theme}
+            d={d}
+            variant="page"
+            onLayoutReady={handleLayoutReady}
+          />
+        </Suspense>
+      ) : null}
+      {showProgress ? (
+        <div className={`fixed inset-0 z-50 ${theme.bg}`}>
+          <AllFlowLoadProgress
+            percent={percent}
+            label={stageMeta.label}
+            projectId={projectId}
+            theme={theme}
+          />
         </div>
-      }
-    >
-      <BtFlowCompareModal
-        open
-        onClose={() => window.close()}
-        result={btResult}
-        projectId={projectId}
-        theme={theme}
-        d={d}
-        variant="page"
-      />
-    </Suspense>
+      ) : null}
+    </div>
   );
 }

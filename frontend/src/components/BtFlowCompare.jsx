@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
+import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
@@ -20,6 +21,7 @@ import {
   inferApproachSides,
   locPairKey,
   locApproachOnPair,
+  pairsForLocCode,
   mergeActiveConnectionSides,
   occupiedSidesByLocCode,
   pickFreeConnectionSide,
@@ -28,11 +30,13 @@ import {
   pinLocCode,
   sanitizeCorridorOverrides,
   withAddedPair,
+  withMovedConnectionSide,
   withReassignedPair,
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import {
   clickConnectionLeg,
+  codesOfCorridorKey,
   connectionEditHint,
   emptyConnectionEdit,
   pendingCreateCodeOf,
@@ -626,7 +630,16 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
 
 
 /* ─── Modal ─────────────────────────────────────────────────────────── */
-export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d, variant = "modal" }) {
+export function BtFlowCompareModal({
+  open,
+  onClose,
+  result,
+  projectId,
+  theme,
+  d,
+  variant = "modal",
+  onLayoutReady = null,
+}) {
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const files = useMemo(() => result?.files || [], [result]);
@@ -1213,6 +1226,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId]);
 
+  useEffect(() => {
+    if (!layoutReady) return;
+    onLayoutReady?.();
+  }, [layoutReady, onLayoutReady]);
+
   const applyPeriodPreset = useCallback((nextPeriod) => {
     skipApplyPinDataRef.current = false;
     setActivePeriods([nextPeriod]);
@@ -1443,6 +1461,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [syncCanUndo, syncReleasedPinCodes]);
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const deferredSelectedSet = useDeferredValue(selectedSet);
 
   // Always resolve files by loc code (001), not the display title — otherwise a
   // stale "… HT-001" edit breaks Cars matching and the info box falls back to
@@ -1589,7 +1608,40 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
     const occupied = occupiedSidesByLocCode(pairs, labels);
     if (isConnectionSideBlocked(side, occupied[code], activeSidesByLocCode[code])) return;
-    const result = clickConnectionLeg(connectionSel, code, side);
+    const selected = connectionSel.selectedCodes || [];
+    const selectedKey = connectionSel.selectedCorridorKey || "";
+    const hits = pairsForLocCode(pairs, code, labels);
+    let pairKey = "";
+    if (selectedKey && codesOfCorridorKey(selectedKey).includes(code)) {
+      pairKey = selectedKey;
+    } else if (selected.length === 0 && hits.length === 1) {
+      pairKey = locPairKey(pinLocCode(hits[0].a, labels), pinLocCode(hits[0].b, labels));
+    } else if (selected.length === 1) {
+      const withKeep = hits.find((pair) => {
+        const a = pinLocCode(pair.a, labels);
+        const b = pinLocCode(pair.b, labels);
+        return a === selected[0] || b === selected[0];
+      });
+      if (withKeep) {
+        pairKey = locPairKey(pinLocCode(withKeep.a, labels), pinLocCode(withKeep.b, labels));
+      }
+    }
+    const result = clickConnectionLeg(connectionSel, code, side, { pairKey });
+    if (result.action === "relocate") {
+      const pair = hits.find((row) => (
+        locPairKey(pinLocCode(row.a, labels), pinLocCode(row.b, labels)) === result.selectedCorridorKey
+      )) || hits[0];
+      if (!pair) return;
+      setDraftCorridorOverrides((prev) => (
+        withMovedConnectionSide(prev, pair, labels, code, side)
+      ));
+      setConnectionSel({
+        selectedCorridorKey: result.selectedCorridorKey,
+        selectedCodes: result.selectedCodes,
+        pendingTargetCode: null,
+      });
+      return;
+    }
     applyConnectionResult(result, pairs, occupied);
   }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
 
@@ -1660,10 +1712,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames]);
 
   const iterateChains = useMemo(() => {
-    if (fromMin == null || toMin == null || selectedSet.size < 2) return [];
+    if (!iterateMode) return [];
+    if (fromMin == null || toMin == null || deferredSelectedSet.size < 2) return [];
 
     const selectedPins = mapPins.filter(
-      (pin) => selectedSet.has(pin.id) && pinFileMap[pin.id],
+      (pin) => deferredSelectedSet.has(pin.id) && pinFileMap[pin.id],
     );
     if (selectedPins.length < 2) return [];
 
@@ -1697,7 +1750,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       pinLabels: ordered.map((p) => pinDisplayNames[p.id] || pinMatchName(p.id) || p.id),
       sections,
     }];
-  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, selectedSet, effectiveCorridorOverrides, labels]);
+  }, [iterateMode, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels]);
 
   // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
   useEffect(() => {
@@ -2071,9 +2124,17 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             </div>
           </div>
         ) : !layoutReady ? (
-          <div className="flex flex-1 items-center justify-center px-5 py-10">
-            <p className={`text-sm ${theme.textSub}`}>Loading saved All Flow layout…</p>
-          </div>
+          isPage ? (
+            <div className="flex flex-1" aria-hidden />
+          ) : (
+            <AllFlowLoadProgress
+              percent={82}
+              label="Loading saved layout…"
+              projectId={projectId}
+              theme={theme}
+              fillViewport={false}
+            />
+          )
         ) : (
           <BtFlowCompareMap
             key={mapSessionKey}
@@ -2089,6 +2150,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             setNodeKeys={setNodeKeys}
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
+            onClearSelectedPins={handleClearSelectedPins}
             iterateMode={iterateMode}
             corridorOverrides={effectiveCorridorOverrides}
             connectionEditMode={connectionEditMode}

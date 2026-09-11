@@ -5,8 +5,10 @@ import {
   approachMovementSummary,
   boundFigureLegend,
   buildGridMapArrowRows,
+  isEphemeralBoundRevealLayout,
   liveTravelApproaches,
   locationTravelApproaches,
+  nextFigureBoundApproach,
   physicalSidesFromTravel,
 } from "../../../src/lib/pinDirectionList.js";
 
@@ -88,6 +90,20 @@ describe("bike flow arrows", () => {
     });
     expect(rows.map((r) => r.code).sort()).toEqual(["NT"]);
     expect(AUTO_PLOT_ARROW_TEMPLATES).not.toContain("uturn");
+  });
+
+  it("toggles the same bound off and switches to a new bound", () => {
+    expect(nextFigureBoundApproach(null, "north")).toBe("north");
+    expect(nextFigureBoundApproach("north", "north")).toBeNull();
+    expect(nextFigureBoundApproach("north", null)).toBeNull();
+    expect(nextFigureBoundApproach("north", "south")).toBe("south");
+    expect(nextFigureBoundApproach("NORTH", "North")).toBeNull();
+  });
+
+  it("treats auto L/R/U as ephemeral and keeps manual placements", () => {
+    expect(isEphemeralBoundRevealLayout({ id: "north-left", template: "left" })).toBe(true);
+    expect(isEphemeralBoundRevealLayout({ id: "north-through", template: "through" })).toBe(false);
+    expect(isEphemeralBoundRevealLayout({ id: "manual-left-1", template: "left" })).toBe(false);
   });
 
   it("does not plot arrows when every bike movement is zero", () => {

@@ -454,6 +454,7 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
  * @param {"full"|"roads"|"slots"} [layer] — "roads" under arrows, "slots" above arrows
  * @param {string} [northApproach] — physical approach currently labeled North
  * @param {Function} [onSetNorthApproach] — (physicalNorth) => void; enables badge editing
+ * @param {number} [viewPad] — extra SVG units around the 400 box (Traffic Flow panel)
  */
 export function IntersectionSchematic({
   locCode,
@@ -469,6 +470,7 @@ export function IntersectionSchematic({
   layer = "full",
   northApproach = null,
   onSetNorthApproach = null,
+  viewPad = 0,
   d,
 }) {
   const [editSide, setEditSide] = useState(null);
@@ -501,9 +503,10 @@ export function IntersectionSchematic({
     return () => document.removeEventListener("pointerdown", close, true);
   }, [canEditCardinals, editSide]);
 
+  const pad = Math.max(0, Number(viewPad) || 0);
   return (
     <svg
-      viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+      viewBox={`${-pad} ${-pad} ${SVG_SIZE + pad * 2} ${SVG_SIZE + pad * 2}`}
       className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
       aria-hidden={(!onToggleSide && !onPickConnectionSide && !canEditCardinals) || layer === "slots"}
     >
