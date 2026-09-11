@@ -7,8 +7,13 @@ import {
   inferApproachSides,
   keepAndReplaceForReassign,
   locPairKey,
+  locApproachOnPair,
   locApproachSide,
   occupiedSidesByLocCode,
+  pickFreeConnectionSide,
+  freeConnectionSides,
+  isConnectionSideBlocked,
+  mergeActiveConnectionSides,
   orderPinsByCorridorPairs,
   pinLocCode,
   sanitizeCorridorOverrides,
@@ -221,5 +226,17 @@ describe("occupiedSidesByLocCode", () => {
     expect(occ["041"].west).toBeUndefined();
     expect(locApproachSide(pairs, "001", {})).toBe("east");
     expect(locApproachSide(pairs, "041", {})).toBe("south");
+    expect(locApproachOnPair(pairs, "001", "041", "001", {})).toBe("east");
+    expect(freeConnectionSides(occ["001"])).toEqual(["north", "south", "west"]);
+    expect(pickFreeConnectionSide(occ["001"], "east")).toBe("north");
+    expect(pickFreeConnectionSide(occ["001"], "south")).toBe("south");
+    expect(freeConnectionSides(occ["001"], { north: true, east: true, west: true }))
+      .toEqual(["north", "west"]);
+    expect(isConnectionSideBlocked("south", occ["001"], { north: true, east: true, west: true })).toBe(true);
+    expect(mergeActiveConnectionSides(["north", "east", "west"], [])).toEqual({
+      north: true,
+      east: true,
+      west: true,
+    });
   });
 });

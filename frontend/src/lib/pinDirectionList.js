@@ -21,6 +21,7 @@ import {
   movementInFlowAllowlist,
   startSlotValues,
 } from "./flowCompareCore.js";
+import { applyOrientationToLegend } from "./locationOrientation.js";
 
 /** Compact through pairs — fallback when CSV movements are unavailable. */
 export const PIN_DIRECTION_LIST_ROWS = [
@@ -308,14 +309,14 @@ const APPROACH_TRAVEL_NAME = {
  * Close-view Data Summary ↔ figure mapping for the selected bound.
  * WB → westbound arrows (WL/WT/WR/WU), entering from the east leg.
  */
-export function boundFigureLegend(boundOrApproach) {
+export function boundFigureLegend(boundOrApproach, northPhysical) {
   const raw = String(boundOrApproach || "").trim();
   const approach = BOUND_TO_APPROACH[raw.toUpperCase()]
     || (ARROW_APPROACHES.includes(raw.toLowerCase()) ? raw.toLowerCase() : null);
   if (!approach) return null;
   const letter = APPROACH_LETTER[approach];
   const entry = APPROACH_OPPOSITE[approach] || approach;
-  return {
+  return applyOrientationToLegend({
     bound: APPROACH_BOUND_LABEL[approach],
     approach,
     travelName: APPROACH_TRAVEL_NAME[approach],
@@ -332,7 +333,7 @@ export function boundFigureLegend(boundOrApproach) {
         color: meta.color,
       };
     }),
-  };
+  }, northPhysical);
 }
 
 /** Arrow layout/row ids whose travel approach matches (NB → north, …). */
@@ -475,6 +476,17 @@ export function physicalSidesFromTravel(travel) {
     (travel || []).map((a) => APPROACH_OPPOSITE[a] || a),
   );
   return APPROACH_ORDER.filter((s) => sides.has(s));
+}
+
+/** Arms that exist on the schematic (volume in CSV), before user confirm. */
+export function volumeSchematicSides(file, geometryFile = null, fromMin = null, toMin = null) {
+  const travel = locationTravelApproaches(geometryFile || file);
+  const fromTravel = new Set(physicalSidesFromTravel(travel));
+  const slots = file && fromMin != null && toMin != null
+    ? startSlotValues(file, fromMin, toMin)
+    : null;
+  const fromSlots = new Set(physicalSidesFromSlotValues(slots));
+  return APPROACH_ORDER.filter((side) => fromTravel.has(side) || fromSlots.has(side));
 }
 
 /** Numbered extra legs (E2, S2…) that carry traffic — same zero test. */
