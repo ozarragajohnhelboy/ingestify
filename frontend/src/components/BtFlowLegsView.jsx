@@ -41,12 +41,14 @@ import {
   streetNameForCorridorPair,
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
+import { remapBoundLabel } from "../lib/locationOrientation.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
 import { locPairKey, pinLocCode } from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
   defaultGridArrowLayout,
+  orientedBoundArrowLayout,
   resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import {
@@ -192,6 +194,7 @@ function LegsSummaryPanel({
   /** Grid view: clear the action stack under the blue frame. */
   belowActions = false,
   onBoundSelect = null,
+  northApproach = null,
 }) {
   if (!open) return null;
 
@@ -233,6 +236,7 @@ function LegsSummaryPanel({
         compact={!large}
         onBoundSelect={onBoundSelect}
         showFigureLegend={large}
+        northApproach={northApproach}
       />
     </div>
   );
@@ -360,6 +364,7 @@ function GridComparisonTooltip({
   pinDisplayNames,
   d,
   transform = "translate(-50%, calc(-100% - 8px))",
+  northApproachByPinId = {},
 }) {
   if (!badges?.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const labelFor = (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]) || pinId;
@@ -381,7 +386,13 @@ function GridComparisonTooltip({
         </p>
       ) : null}
       <div className="flex flex-col gap-1">
-        {sortComparisonBadgesByBound(badges).map((badge) => {
+        {sortComparisonBadgesByBound(badges.map((badge) => ({
+          ...badge,
+          boundLabel: remapBoundLabel(
+            comparisonBadgeBoundLabel(badge),
+            northApproachByPinId?.[badge.aPinId],
+          ),
+        }))).map((badge) => {
           const bound = comparisonBadgeBoundLabel(badge);
           return (
             <span
@@ -964,6 +975,8 @@ function LegNode({
   onConnectionPinClick = null,
   confirmedSides = [],
   onToggleSide,
+  northApproach = null,
+  onSetNorthApproach = null,
   savedArrows = null,
   uiScale = 1,
   left,
@@ -1149,39 +1162,25 @@ function LegNode({
       let changed = false;
       const next = { ...prev };
       for (const row of made) {
-        if (next[row.id]) continue;
-        next[row.id] = defaultGridArrowLayout(row);
-        changed = true;
-      }
-      const throughId = `${approach}-through`;
-      const throughRow = buildGridMapArrowRow("through", approach, file, fromMin, toMin, throughId);
-      const classic = defaultGridArrowLayout(throughRow, { decorativeThrough: false });
-      const cur = next[throughId];
-      if (cur) {
-        const fixed = {
-          ...classic,
-          rotation: Number.isFinite(cur.rotation) ? cur.rotation : classic.rotation,
-          flipX: Boolean(cur.flipX ?? cur.flipped),
-          flipY: Boolean(cur.flipY),
-        };
+        const placed = orientedBoundArrowLayout(row, northApproach, { decorativeThrough: false });
+        const cur = next[row.id];
         if (
-          cur.x !== fixed.x
-          || cur.y !== fixed.y
-          || cur.approach !== approach
-          || cur.template !== "through"
+          !cur
+          || cur.x !== placed.x
+          || cur.y !== placed.y
+          || cur.rotation !== placed.rotation
+          || cur.approach !== placed.approach
+          || cur.template !== placed.template
         ) {
-          next[throughId] = fixed;
+          next[row.id] = placed;
           changed = true;
         }
-      } else {
-        next[throughId] = classic;
-        changed = true;
       }
       if (!changed) return prev;
       publish(next);
       return next;
     });
-  }, [disabled, revealUturnApproach, file, fromMin, toMin, geometryTravel, publish]);
+  }, [disabled, revealUturnApproach, file, fromMin, toMin, geometryTravel, publish, northApproach]);
 
   const handleLayoutChange = useCallback((id, pos, commit) => {
     onActivate?.();
@@ -1282,7 +1281,7 @@ function LegNode({
         }
         // Buttons / Iterate fire pointerdown on this node first — don't toggle off.
         const fromControl = e.target?.closest?.(
-          "button, [role='checkbox'], input, select, textarea, a, label",
+          "button, [role='checkbox'], [role='button'], [data-cardinal-edit], input, select, textarea, a, label",
         );
         if (!fromControl) {
           // Grid: click again to unselect. Close view: keep selected.
@@ -1369,6 +1368,8 @@ function LegNode({
           angleDeg={angleDeg}
           confirmedSides={confirmedSides}
           onToggleSide={disabled ? null : onToggleSide}
+          northApproach={northApproach}
+          onSetNorthApproach={disabled ? null : onSetNorthApproach}
           layer="roads"
           d={false}
         />
@@ -1394,6 +1395,7 @@ function LegNode({
               valueApproach={revealUturnApproach}
               alwaysAnimate={false}
               editable={!disabled}
+              northApproach={northApproach}
               arrowSize={arrowSize}
               className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
             />
@@ -1409,6 +1411,7 @@ function LegNode({
             angleDeg={angleDeg}
             layer="slots"
             slotValues={slotValues}
+            northApproach={northApproach}
             d={false}
           />
         </div>
@@ -1571,6 +1574,7 @@ function LegNode({
             onActivate?.();
             onSelectApproach?.(approach);
           }}
+          northApproach={northApproach}
         />
       ) : null}
     </div>
@@ -1596,6 +1600,8 @@ export function BtFlowLegsView({
   setGridHeadingOffsetByPinId,
   confirmedLegsByPinId = {},
   setConfirmedLegsByPinId,
+  northApproachByPinId = {},
+  setNorthApproachByPinId,
   selectedKeys = [],
   toggleNodeSelection,
   iterateMode = false,
@@ -2741,6 +2747,17 @@ export function BtFlowLegsView({
               onToggleSide={setConfirmedLegsByPinId
                 ? (side, on) => toggleConfirmedLeg(pin.id, side, on)
                 : null}
+              northApproach={northApproachByPinId?.[pin.id] || null}
+              onSetNorthApproach={setNorthApproachByPinId
+                ? (side) => {
+                  setNorthApproachByPinId((prev) => {
+                    const next = { ...prev };
+                    if (!side || side === "north") delete next[pin.id];
+                    else next[pin.id] = side;
+                    return next;
+                  });
+                }
+                : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
               labels={labels}
               uiScale={1}
@@ -2764,6 +2781,7 @@ export function BtFlowLegsView({
             pinDisplayNames={pinDisplayNames}
             d={d}
             transform={compareHover.transform}
+            northApproachByPinId={northApproachByPinId}
           />
         );
       })() : null}
@@ -2820,6 +2838,7 @@ export function BtFlowLegsView({
           d={d}
           large
           onBoundSelect={(approach) => selectApproachArrows(focusedPinId, approach)}
+          northApproach={northApproachByPinId?.[focusedPinId] || null}
         />
       ) : null}
 

@@ -59,6 +59,7 @@ import {
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
 import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
+import { remapBoundLabel } from "../lib/locationOrientation.js";
 import {
   ARROW_TEMPLATE_META,
   arrowFlowChevronsMarkup,
@@ -260,6 +261,7 @@ function PinDirectionValueList({
   values,
   visibleSlots,
   d,
+  northApproach = null,
 }) {
   if (file && fromMin != null && toMin != null) {
     return (
@@ -269,6 +271,7 @@ function PinDirectionValueList({
         toMin={toMin}
         d={d}
         compact
+        northApproach={northApproach}
       />
     );
   }
@@ -623,6 +626,7 @@ function PinMarker({
   theme,
   d,
   zIndex,
+  northApproach = null,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
   const [hovered, setHovered] = useState(false);
@@ -844,7 +848,13 @@ function PinMarker({
                             </p>
                           ) : null}
                           <div className="flex flex-col gap-1.5">
-                            {sortComparisonBadgesByBound(group.badges).map((badge) => {
+                            {sortComparisonBadgesByBound(group.badges.map((badge) => ({
+                              ...badge,
+                              boundLabel: remapBoundLabel(
+                                comparisonBadgeBoundLabel(badge),
+                                northApproach,
+                              ),
+                            }))).map((badge) => {
                               const bound = comparisonBadgeBoundLabel(badge);
                               return (
                               <span
@@ -889,6 +899,7 @@ function PinMarker({
                     values={values}
                     visibleSlots={visibleSlots}
                     d={d}
+                    northApproach={northApproach}
                   />
                   <button
                     type="button"
@@ -2392,6 +2403,7 @@ function IterateModeSummariesPanel({
   onBoundSelect = null,
   onUnselectPin = null,
   onUnselectAll = null,
+  northApproachByPinId = {},
   theme,
   d,
 }) {
@@ -2531,6 +2543,7 @@ function IterateModeSummariesPanel({
                 d={d}
                 compact
                 allowParentFocus
+                northApproach={northApproachByPinId?.[e.id] || null}
                 onBoundSelect={
                   onBoundSelect
                     ? (approach) => {
@@ -2595,6 +2608,7 @@ function FlowCompareMapSidebar({
   onIterateBoundSelect = null,
   onIterateUnselectPin = null,
   onIterateUnselectAll = null,
+  northApproachByPinId = {},
   connectionEditMode = false,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
@@ -2776,6 +2790,7 @@ function FlowCompareMapSidebar({
               onBoundSelect={onIterateBoundSelect}
               onUnselectPin={onIterateUnselectPin}
               onUnselectAll={onIterateUnselectAll}
+              northApproachByPinId={northApproachByPinId}
               theme={theme}
               d={d}
             />
@@ -2902,6 +2917,8 @@ export default function BtFlowCompareMap({
   setGridHeadingOffsetByPinId,
   confirmedLegsByPinId = {},
   setConfirmedLegsByPinId,
+  northApproachByPinId = {},
+  setNorthApproachByPinId,
   gridMapToolsRef = null,
   viewMode = "legs",
   skipAutoPinAll = false,
@@ -4201,6 +4218,7 @@ export default function BtFlowCompareMap({
         onIterateUnselectAll={() => {
           (selectedKeys || []).forEach((id) => toggleNodeSelection?.(id, false));
         }}
+        northApproachByPinId={northApproachByPinId}
         connectionEditMode={connectionEditMode}
         selectedEndpointCodes={selectedEndpointCodes}
         pendingTargetCode={pendingTargetCode}
@@ -4316,6 +4334,7 @@ export default function BtFlowCompareMap({
                 isStackBounceActive={Boolean(bounceId && bounceId === pin.id)}
                 showStackHint={Boolean(inStack && hoveredStackIds[0] === pin.id)}
                 stackCount={inStack ? hoveredStackIds.length : 0}
+                northApproach={northApproachByPinId?.[pin.id] || null}
                 theme={theme}
                 d={d}
               />
@@ -4347,6 +4366,8 @@ export default function BtFlowCompareMap({
             setGridHeadingOffsetByPinId={setGridHeadingOffsetByPinId}
             confirmedLegsByPinId={confirmedLegsByPinId}
             setConfirmedLegsByPinId={setConfirmedLegsByPinId}
+            northApproachByPinId={northApproachByPinId}
+            setNorthApproachByPinId={setNorthApproachByPinId}
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             iterateMode={iterateMode}
@@ -4436,7 +4457,11 @@ export default function BtFlowCompareMap({
             fromMin={fromMin}
             toMin={toMin}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
-            savedHeadingOffset={gridHeadingOffsetByPinId?.[modalPin.id] || 0}
+            savedHeadingOffset={
+              gridHeadingOffsetByPinId?.[modalPin.id] != null
+                ? Number(gridHeadingOffsetByPinId[modalPin.id])
+                : undefined
+            }
             confirmedSides={confirmedLegsByPinId?.[modalPin.id] || EMPTY_CONFIRMED_SIDES}
             onToggleSide={setConfirmedLegsByPinId
               ? (side, on) => {
@@ -4461,6 +4486,17 @@ export default function BtFlowCompareMap({
                 [modalPin.id]: Number(off) || 0,
               }));
             }}
+            northApproach={northApproachByPinId?.[modalPin.id] || null}
+            onSetNorthApproach={setNorthApproachByPinId
+              ? (side) => {
+                setNorthApproachByPinId((prev) => {
+                  const next = { ...prev };
+                  if (!side || side === "north") delete next[modalPin.id];
+                  else next[modalPin.id] = side;
+                  return next;
+                });
+              }
+              : null}
             arrowsEditable={false}
             panelMode={gridModalMode}
             selectApproach={gridModalBoundApproach}
