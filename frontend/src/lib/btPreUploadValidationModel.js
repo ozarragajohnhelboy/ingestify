@@ -1,9 +1,12 @@
-/** Location-grouped BT pre-upload validation report for the upload banner UI. */
+/** Day- and location-grouped BT pre-upload validation report for the upload banner UI. */
 
 import { extractLocIndexForTree } from "./btFileTree.js";
+import { getBaseName } from "./uploadClassification.js";
+import { displayBtValidationFileLabel } from "./btDbValidationModel.js";
+import { fileUploadDayFolder, inspectUploadDayScope } from "./uploadDayScope.js";
 
 const INTRO = {
-  lead: "Items to review before upload:"
+  lead: "Items to review before upload:",
 };
 
 function locFromFileName(fileName, objectName = fileName) {
@@ -11,97 +14,210 @@ function locFromFileName(fileName, objectName = fileName) {
   return loc && loc !== "unknown" ? loc : null;
 }
 
-function pushIssue(byLoc, loc, issue) {
-  const key = loc || "unknown";
-  if (!byLoc.has(key)) byLoc.set(key, []);
-  byLoc.get(key).push(issue);
+function fileNameInDaySection(fileName, sourceFolder) {
+  const label = String(fileName || "");
+  const folder = String(sourceFolder || "");
+  if (!folder || !label.startsWith(`${folder}/`)) return label;
+  return label.slice(folder.length + 1);
 }
 
-function pushUniqueIssue(byLoc, loc, issue) {
-  const key = loc || "unknown";
-  if (!byLoc.has(key)) byLoc.set(key, []);
-  const list = byLoc.get(key);
+function pushIssue(byDay, sourceFolder, loc, issue) {
+  const dayKey = sourceFolder || "";
+  if (!byDay.has(dayKey)) byDay.set(dayKey, new Map());
+  const byLoc = byDay.get(dayKey);
+  const locKey = loc || "unknown";
+  if (!byLoc.has(locKey)) byLoc.set(locKey, []);
+  byLoc.get(locKey).push({
+    ...issue,
+    sourceFolder: sourceFolder || null,
+  });
+}
+
+function pushUniqueIssue(byDay, sourceFolder, loc, issue) {
+  const dayKey = sourceFolder || "";
+  if (!byDay.has(dayKey)) byDay.set(dayKey, new Map());
+  const byLoc = byDay.get(dayKey);
+  const locKey = loc || "unknown";
+  if (!byLoc.has(locKey)) byLoc.set(locKey, []);
+  const list = byLoc.get(locKey);
   const dedupeKey = `${issue.kind}|${issue.fileName}|${issue.title}|${issue.tag}`;
   if (list.some((row) => `${row.kind}|${row.fileName}|${row.title}|${row.tag}` === dedupeKey)) return;
-  list.push(issue);
+  list.push({
+    ...issue,
+    sourceFolder: sourceFolder || null,
+  });
 }
 
-function missingClassFileDescription(fileName, loc) {
+function dayScopeFromPath(path) {
+  return fileUploadDayFolder({ object_name: path }) || null;
+}
+
+function parseLocFileAlertItem(item) {
+  const match = String(item || "").match(/^Location\s+(\S+)\s+·\s+(.+?)(?:\s+\((.+)\))?$/);
+  if (!match) return null;
+  const fileName = match[2];
+  return {
+    loc: match[1],
+    fileName,
+    detail: match[3] || null,
+    sourceFolder: dayScopeFromPath(fileName),
+  };
+}
+
+function missingClassFileDescription(fileName, loc, sourceFolder) {
   const locLabel = loc ? `Location ${loc}` : "this location";
-  return `\`${fileName}\` is missing from ${locLabel}. Since this file type is included in your other locations, please upload it here to complete the set.`;
+  const label = fileNameInDaySection(fileName, sourceFolder);
+  return `\`${label}\` is missing from ${locLabel}. Since this file type is included in your other locations, please upload it here to complete the set.`;
+}
+
+function misspellingFileLabel(row) {
+  return row.displayLabel
+    || displayBtValidationFileLabel(row.generatedPath, row.fileName)
+    || row.fileName;
+}
+
+function misspellingDescription(row) {
+  const label = fileNameInDaySection(misspellingFileLabel(row), row.sourceFolder);
+  return `\`${label}\` contains an unknown vehicle class, which may trigger extra missing-file warnings.`;
+}
+
+function buildLocationRows(byLoc) {
+  return [...byLoc.entries()]
+    .map(([loc, issues]) => {
+      const blockingCount = issues.filter((i) => i.severity === "blocking").length;
+      const reviewCount = issues.filter((i) => i.severity === "review").length;
+      return { loc, issues, blockingCount, reviewCount };
+    })
+    .sort((a, b) => a.loc.localeCompare(b.loc, undefined, { numeric: true }));
+}
+
+function buildDayRows(byDay) {
+  return [...byDay.entries()]
+    .map(([sourceFolder, byLoc]) => {
+      const locations = buildLocationRows(byLoc);
+      const blockingCount = locations.reduce((sum, row) => sum + row.blockingCount, 0);
+      const reviewCount = locations.reduce((sum, row) => sum + row.reviewCount, 0);
+      return {
+        sourceFolder: sourceFolder || null,
+        label: sourceFolder || "Upload",
+        locations,
+        blockingCount,
+        reviewCount,
+      };
+    })
+    .sort((a, b) => (a.sourceFolder || "").localeCompare(b.sourceFolder || "", undefined, { numeric: true }));
+}
+
+function flattenLocationRows(dayRows) {
+  /** @type {Map<string, { loc: string; issues: object[]; blockingCount: number; reviewCount: number }>} */
+  const byLoc = new Map();
+  for (const day of dayRows) {
+    for (const row of day.locations) {
+      if (!byLoc.has(row.loc)) {
+        byLoc.set(row.loc, {
+          loc: row.loc,
+          issues: [...row.issues],
+          blockingCount: row.blockingCount,
+          reviewCount: row.reviewCount,
+        });
+        continue;
+      }
+      const existing = byLoc.get(row.loc);
+      existing.issues.push(...row.issues);
+      existing.blockingCount += row.blockingCount;
+      existing.reviewCount += row.reviewCount;
+    }
+  }
+  return [...byLoc.values()].sort((a, b) => a.loc.localeCompare(b.loc, undefined, { numeric: true }));
+}
+
+/** Day folders present in the upload selection (empty when a single day folder was picked as root). */
+export function uploadDayFoldersFromFileItems(fileItems) {
+  const files = (fileItems || []).map((item) => {
+    const path = String(item.relativePath || item.generatedPath || item.file?.name || "").replace(/\\/g, "/");
+    return { object_name: path, file_name: getBaseName(path) };
+  });
+  return inspectUploadDayScope(files).days;
 }
 
 /**
  * @param {{
- *   misspellings?: { loc: string; fileName: string; token: string; expected: string }[];
- *   gaps?: { loc: string; type: string; exampleFileName: string }[];
+ *   misspellings?: { loc: string; fileName: string; token: string; expected: string; generatedPath?: string; sourceFolder?: string; displayLabel?: string }[];
+ *   gaps?: { loc: string; type: string; exampleFileName: string; sourceFolder?: string }[];
  *   duplicateGroups?: { files: string[] }[];
  *   dataQualityCategories?: { name: string; items: string[] }[];
  *   blockingCategories?: { name: string; items: string[] }[];
+ *   dayFoldersInUpload?: string[];
  * }} input
  */
 export function buildBtPreUploadLocationReport(input = {}) {
-  /** @type {Map<string, object[]>} */
-  const byLoc = new Map();
+  /** @type {Map<string, Map<string, object[]>>} */
+  const byDay = new Map();
 
   for (const row of input.misspellings || []) {
-    pushIssue(byLoc, row.loc, {
+    const sourceFolder = row.sourceFolder || dayScopeFromPath(row.generatedPath || row.displayLabel) || "";
+    pushIssue(byDay, sourceFolder, row.loc, {
       kind: "misspelled",
       severity: "blocking",
       tag: "FIX FILENAME",
       title: "Misspelled classification",
       loc: row.loc,
-      fileName: row.fileName,
+      fileName: fileNameInDaySection(misspellingFileLabel(row), sourceFolder),
       token: row.token,
       expected: row.expected,
-      description: `\`${row.fileName}\` contains an unknown vehicle class, which may trigger extra missing-file warnings.`,
+      description: misspellingDescription(row),
     });
   }
 
   for (const gap of input.gaps || []) {
-    pushIssue(byLoc, gap.loc, {
+    const sourceFolder = gap.sourceFolder || "";
+    pushIssue(byDay, sourceFolder, gap.loc, {
       kind: "missing",
       severity: "blocking",
       tag: "NOT FOUND",
       title: "Missing Class File",
       loc: gap.loc,
       fileName: gap.exampleFileName,
-      description: missingClassFileDescription(gap.exampleFileName, gap.loc),
+      description: missingClassFileDescription(gap.exampleFileName, gap.loc, sourceFolder),
     });
   }
 
   for (const cat of input.blockingCategories || []) {
     for (const item of cat.items || []) {
-      const match = item.match(/^Location\s+(\S+)\s+·\s+(.+?)(?:\s+\((.+)\))?$/);
-      pushIssue(byLoc, match?.[1] || null, {
+      const parsed = parseLocFileAlertItem(item);
+      if (!parsed) continue;
+      const sourceFolder = parsed.sourceFolder || "";
+      pushIssue(byDay, sourceFolder, parsed.loc, {
         kind: "blocking",
         severity: "blocking",
         tag: cat.name === "Invalid CSV" ? "INVALID CSV" : "FIX FILE",
         title: cat.name,
-        loc: match?.[1] || null,
-        fileName: match?.[2] || item,
-        detail: match?.[3] || null,
-        description: match?.[3]
-          ? `\`${match[2]}\` — ${match[3]}`
-          : `\`${match?.[2] || item}\` — ${cat.name}.`,
+        loc: parsed.loc,
+        fileName: fileNameInDaySection(parsed.fileName, sourceFolder),
+        detail: parsed.detail,
+        description: parsed.detail
+          ? `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
+          : `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${cat.name}.`,
       });
     }
   }
 
   for (const cat of input.dataQualityCategories || []) {
     for (const item of cat.items || []) {
-      const match = item.match(/^Location\s+(\S+)\s+·\s+(.+?)(?:\s+\((.+)\))?$/);
-      pushUniqueIssue(byLoc, match?.[1] || null, {
+      const parsed = parseLocFileAlertItem(item);
+      if (!parsed) continue;
+      const sourceFolder = parsed.sourceFolder || "";
+      pushUniqueIssue(byDay, sourceFolder, parsed.loc, {
         kind: "data_quality",
         severity: "review",
         tag: "REVIEW",
         title: cat.name,
-        loc: match?.[1] || null,
-        fileName: match?.[2] || item,
-        detail: match?.[3] || null,
-        description: match?.[3]
-          ? `\`${match[2]}\` — ${match[3]}`
-          : `\`${match?.[2] || item}\` — review before upload if needed.`,
+        loc: parsed.loc,
+        fileName: fileNameInDaySection(parsed.fileName, sourceFolder),
+        detail: parsed.detail,
+        description: parsed.detail
+          ? `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
+          : `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — review before upload if needed.`,
       });
     }
   }
@@ -109,31 +225,36 @@ export function buildBtPreUploadLocationReport(input = {}) {
   for (const group of input.duplicateGroups || []) {
     const [first, ...rest] = group.files || [];
     for (const name of rest) {
-      const loc = locFromFileName(name);
-      pushIssue(byLoc, loc, {
+      const sourceFolder = dayScopeFromPath(name) || "";
+      const loc = locFromFileName(name, name);
+      pushIssue(byDay, sourceFolder, loc, {
         kind: "duplicate",
         severity: "review",
         tag: "DUPLICATE",
         title: "Duplicate content",
         loc,
-        fileName: name,
-        description: `\`${name}\` has the same data as \`${first}\`.`,
+        fileName: fileNameInDaySection(name, sourceFolder),
+        description: `\`${fileNameInDaySection(name, sourceFolder)}\` has the same data as \`${fileNameInDaySection(first, dayScopeFromPath(first))}\`.`,
       });
     }
   }
 
-  if (!byLoc.size) return null;
+  if (!byDay.size) return null;
 
-  const locations = [...byLoc.entries()]
-    .map(([loc, issues]) => {
-      const blockingCount = issues.filter((i) => i.severity === "blocking").length;
-      const reviewCount = issues.filter((i) => i.severity === "review").length;
-      return { loc, issues, blockingCount, reviewCount };
-    })
-    .sort((a, b) => a.loc.localeCompare(b.loc, undefined, { numeric: true }));
+  const days = buildDayRows(byDay);
+  const useDayHierarchy = (input.dayFoldersInUpload || []).length >= 2;
+
+  if (useDayHierarchy) {
+    return {
+      intro: INTRO,
+      days,
+      locations: null,
+    };
+  }
 
   return {
     intro: INTRO,
-    locations,
+    days: null,
+    locations: flattenLocationRows(days),
   };
 }

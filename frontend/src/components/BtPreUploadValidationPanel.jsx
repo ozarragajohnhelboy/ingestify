@@ -8,12 +8,18 @@ function panelTone(isDark) {
       : "border border-amber-300/70 bg-amber-50/80 text-amber-950",
     introLead: isDark ? "text-amber-100" : "text-amber-950",
     introSub: isDark ? "text-amber-200/85" : "text-amber-800",
+    dayShell: isDark
+      ? "border-[#24304a] bg-[#0a1020]/55"
+      : "border-amber-300/80 bg-amber-50/50",
+    dayHover: isDark ? "hover:bg-[#0c1424]/80" : "hover:bg-amber-100/70",
     locShell: isDark
       ? "border-[#1e3052] bg-[#0a1020]/40"
       : "border-amber-200/80 bg-white/70",
     locHover: isDark ? "hover:bg-[#0c1424]/80" : "hover:bg-amber-50/80",
     locTitle: isDark ? "text-slate-100" : "text-slate-900",
+    dayTitle: isDark ? "text-amber-100" : "text-amber-950",
     locBorder: isDark ? "border-[#1e3052]" : "border-amber-100",
+    dayBorder: isDark ? "border-[#24304a]" : "border-amber-200",
     issueCard: isDark
       ? "border-[#24304a] bg-[#070d1a]/70"
       : "border-slate-200 bg-white",
@@ -30,7 +36,7 @@ function panelTone(isDark) {
   };
 }
 
-function LocBadge({ blockingCount, reviewCount, tone }) {
+function CountBadge({ blockingCount, reviewCount, tone }) {
   const total = blockingCount + reviewCount;
   if (!total) return null;
   return (
@@ -97,17 +103,97 @@ function IntroBanner({ intro, tone }) {
   );
 }
 
+function Chevron({ open, tone }) {
+  return (
+    <svg
+      className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-90" : ""} ${tone.chevron}`}
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      aria-hidden
+    >
+      <path
+        fillRule="evenodd"
+        d="M7.21 14.77a.75.75 0 01.02-1.06L10.94 10 7.23 6.29a.75.75 0 111.06-1.06l4.25 4.25a.75.75 0 010 1.06l-4.25 4.25a.75.75 0 01-1.06 0z"
+        clipRule="evenodd"
+      />
+    </svg>
+  );
+}
+
+function LocationSection({ row, tone, expanded, onToggle, keyPrefix = "" }) {
+  const locKey = `${keyPrefix}loc::${row.loc}`;
+  const isOpen = expanded.has(locKey);
+  return (
+    <div className={`overflow-hidden rounded-lg border ${tone.locShell}`}>
+      <button
+        type="button"
+        onClick={() => onToggle(locKey)}
+        className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left sm:gap-3 ${tone.locHover}`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Chevron open={isOpen} tone={tone} />
+          <span className={`truncate font-semibold ${tone.locTitle}`}>Location {row.loc}</span>
+        </span>
+        <CountBadge blockingCount={row.blockingCount} reviewCount={row.reviewCount} tone={tone} />
+      </button>
+      {isOpen ? (
+        <div className={`space-y-2 border-t px-3 py-2.5 ${tone.locBorder}`}>
+          {row.issues.map((issue, idx) => (
+            <IssueCard key={`${locKey}-${issue.kind}-${idx}`} issue={issue} tone={tone} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DaySection({ day, tone, expanded, onToggle }) {
+  const dayKey = `day::${day.sourceFolder || day.label}`;
+  const isOpen = expanded.has(dayKey);
+  return (
+    <div className={`overflow-hidden rounded-lg border ${tone.dayShell}`}>
+      <button
+        type="button"
+        onClick={() => onToggle(dayKey)}
+        className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left sm:gap-3 ${tone.dayHover}`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Chevron open={isOpen} tone={tone} />
+          <span className={`truncate font-semibold ${tone.dayTitle}`}>{day.label}</span>
+        </span>
+        <CountBadge blockingCount={day.blockingCount} reviewCount={day.reviewCount} tone={tone} />
+      </button>
+      {isOpen ? (
+        <div className={`space-y-2 border-t px-3 py-2.5 ${tone.dayBorder}`}>
+          {day.locations.map((row) => (
+            <LocationSection
+              key={`${dayKey}-${row.loc}`}
+              row={row}
+              tone={tone}
+              expanded={expanded}
+              onToggle={onToggle}
+              keyPrefix={`${dayKey}::`}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function BtPreUploadValidationPanel({ report, isDark = true }) {
   const tone = panelTone(isDark);
   const [expanded, setExpanded] = useState(() => new Set());
 
-  if (!report?.locations?.length) return null;
+  const hasDayHierarchy = Boolean(report?.days?.length);
+  const hasFlatLocations = Boolean(report?.locations?.length);
+  if (!hasDayHierarchy && !hasFlatLocations) return null;
 
-  const toggle = (loc) => {
+  const toggle = (key) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(loc)) next.delete(loc);
-      else next.add(loc);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -117,42 +203,25 @@ export function BtPreUploadValidationPanel({ report, isDark = true }) {
       {report.intro?.lead ? <IntroBanner intro={report.intro} tone={tone} /> : null}
 
       <div className="space-y-2">
-        {report.locations.map((row) => {
-          const isOpen = expanded.has(row.loc);
-          return (
-            <div key={row.loc} className={`overflow-hidden rounded-lg border ${tone.locShell}`}>
-              <button
-                type="button"
-                onClick={() => toggle(row.loc)}
-                className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left sm:gap-3 ${tone.locHover}`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <svg
-                    className={`h-4 w-4 shrink-0 transition-transform ${isOpen ? "rotate-90" : ""} ${tone.chevron}`}
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    aria-hidden
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M7.21 14.77a.75.75 0 01.02-1.06L10.94 10 7.23 6.29a.75.75 0 111.06-1.06l4.25 4.25a.75.75 0 010 1.06l-4.25 4.25a.75.75 0 01-1.06 0z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                  <span className={`truncate font-semibold ${tone.locTitle}`}>Location {row.loc}</span>
-                </span>
-                <LocBadge blockingCount={row.blockingCount} reviewCount={row.reviewCount} tone={tone} />
-              </button>
-              {isOpen ? (
-                <div className={`space-y-2 border-t px-3 py-2.5 ${tone.locBorder}`}>
-                  {row.issues.map((issue, idx) => (
-                    <IssueCard key={`${row.loc}-${issue.kind}-${idx}`} issue={issue} tone={tone} />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {hasDayHierarchy
+          ? report.days.map((day) => (
+            <DaySection
+              key={day.sourceFolder || day.label}
+              day={day}
+              tone={tone}
+              expanded={expanded}
+              onToggle={toggle}
+            />
+          ))
+          : report.locations.map((row) => (
+            <LocationSection
+              key={row.loc}
+              row={row}
+              tone={tone}
+              expanded={expanded}
+              onToggle={toggle}
+            />
+          ))}
       </div>
     </div>
   );
