@@ -110,6 +110,8 @@ describe("isLikelyVehicleTypeFolder", () => {
     expect(isLikelyVehicleTypeFolder("Cars", "25-150018 Cars-001.csv")).toBe(true);
     expect(isLikelyVehicleTypeFolder("Peds", "25-150018 Peds-001.csv")).toBe(true);
     expect(isLikelyVehicleTypeFolder("Others", "25-150018 Others-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Totals", "25-150018 Total-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Total", "25-150018 Totals-001.csv")).toBe(true);
     expect(isLikelyVehicleTypeFolder("Counted Data", "25-150018 Cars-001.csv")).toBe(false);
   });
 });

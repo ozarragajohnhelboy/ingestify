@@ -37,6 +37,7 @@ import {
   resolveFileForPin,
   resolveFilesForPin,
   resolveAllFilesForPin,
+  isFlowCompareSkipType,
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
@@ -117,6 +118,15 @@ describe("flowCompareCore", () => {
     expect(detectFlowType("26-450017 Bobtail-001.csv")).toBe("Bobtail");
     expect(detectFlowType("25-480042 Fork lift Tow-003.csv")).toBe("Fork lift Tow");
     expect(detectFlowType("26-450017 unknown.csv")).toBeNull();
+    expect(detectFlowType("26-450017 Total-001.csv")).toBe("Total");
+    expect(detectFlowType("26-450017 Totals-002.csv")).toBe("Totals");
+  });
+
+  it("treats Totals as a selectable All Flow type, unlike Peds/Others", () => {
+    expect(isFlowCompareSkipType("Peds")).toBe(true);
+    expect(isFlowCompareSkipType("Others")).toBe(true);
+    expect(isFlowCompareSkipType("Totals")).toBe(false);
+    expect(isFlowCompareSkipType("Total")).toBe(false);
   });
 
   it("matches pin names to BT file labels", () => {
@@ -146,8 +156,10 @@ describe("flowCompareCore", () => {
       { file_name: "26-450017 car-004.csv", movements: ["NL"] },
       { file_name: "26-450017 Bikes-001.csv", movements: ["NL"] },
       { file_name: "26-450017 Peds-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Total-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Totals-002.csv", movements: ["NL"] },
     ];
-    expect(collectFlowCompareTypes(files)).toEqual(["Bikes", "Cars"]);
+    expect(collectFlowCompareTypes(files)).toEqual(["Bikes", "Cars", "Total"]);
   });
 
   it("remaps selected Flow Types onto preferred display names by key", () => {
@@ -170,6 +182,22 @@ describe("flowCompareCore", () => {
       "26-450017 car-001.csv",
     ]);
     expect(resolveFileForPin("001", "Car", files)).toBeTruthy();
+  });
+
+  it("resolves Total and Totals CSVs for a pin when either spelling is selected", () => {
+    const files = [
+      { file_name: "26-450017 Total-001.csv", movements: ["NL"] },
+      { file_name: "26-450017 Totals-001.csv", movements: ["NT"] },
+      { file_name: "26-450017 Cars-001.csv", movements: ["NR"] },
+    ];
+    expect(resolveFilesForPin("001", ["Totals"], files).map((f) => f.file_name).sort()).toEqual([
+      "26-450017 Total-001.csv",
+      "26-450017 Totals-001.csv",
+    ]);
+    expect(resolveFilesForPin("001", ["Total"], files).map((f) => f.file_name).sort()).toEqual([
+      "26-450017 Total-001.csv",
+      "26-450017 Totals-001.csv",
+    ]);
   });
 
   it("keeps same-basename CSVs from different day folders for a pin", () => {

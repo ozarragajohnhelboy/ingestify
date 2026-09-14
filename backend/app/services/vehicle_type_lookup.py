@@ -32,6 +32,7 @@ _FOLDER_TITLE = {
     "BUSES": "Buses",
     "DUALS": "Duals",
     "TTST": "TTST",
+    "TOTAL": "Totals",
     "TOTALS": "Totals",
     "RTOR": "RTOR",
     "C-E-SCOOTER": "C-E-scooter",
@@ -74,6 +75,8 @@ def normalize_bt_type_code(raw: str | None) -> str | None:
     body = collapse_non_alnum_to_dash(body)
     if not body:
         return None
+    if body == "TOTAL":
+        body = "TOTALS"
     code = f"BT-{body}"
     return code[:_BT_TYPE_CODE_MAX_LEN]
 
