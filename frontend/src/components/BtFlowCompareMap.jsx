@@ -1236,8 +1236,14 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
               {segments.map((seg, i) => (
                 <Fragment key={`h-${i}`}>
                   <th className={thCls}>Dif</th>
-                  <th className={`${thCls} max-w-[4.5rem] truncate`} title={seg.headA}>{seg.headA}</th>
-                  <th className={`${thCls} max-w-[4.5rem] truncate`} title={seg.headB}>{seg.headB}</th>
+                  <th className={`${thCls} max-w-[5.5rem] truncate`} title={`${seg.headA}${seg.boundA ? ` ${seg.boundA}` : ""}`}>
+                    {seg.headA}
+                    {seg.boundA ? <span className="ml-0.5 font-bold">{seg.boundA}</span> : null}
+                  </th>
+                  <th className={`${thCls} max-w-[5.5rem] truncate`} title={`${seg.headB}${seg.boundB ? ` ${seg.boundB}` : ""}`}>
+                    {seg.headB}
+                    {seg.boundB ? <span className="ml-0.5 font-bold">{seg.boundB}</span> : null}
+                  </th>
                 </Fragment>
               ))}
             </tr>
@@ -1334,6 +1340,7 @@ function writeIteratePanelSession(size, pos) {
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
+  onIterateBoundChange = null,
   theme,
   d,
 }) {
@@ -1395,7 +1402,7 @@ function MapIteratePanel({
 
   const onHeaderPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    if (e.target?.closest?.("button")) return;
+    if (e.target?.closest?.("button, select, label")) return;
     if (resizeRef.current) return;
     const el = panelRef.current;
     if (!el) return;
@@ -1690,17 +1697,45 @@ function MapIteratePanel({
             className={`rounded-lg border ${d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"}`}
           >
             <div className={`flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px] font-semibold ${d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-700"}`}>
-              {(chain.pinLabels || []).map((lab, li) => (
-                <Fragment key={`${chain.key || i}-lab-${li}`}>
+              {(chain.pinDirs?.length ? chain.pinDirs : (chain.pinLabels || []).map((label) => ({ id: label, label, bound: "", bounds: [] }))).map((pin, li) => (
+                <Fragment key={`${chain.key || i}-lab-${pin.id || li}`}>
                   {li > 0 ? <span className={d ? "text-slate-500" : "text-slate-400"}>↔</span> : null}
-                  <span className="truncate max-w-[9rem]" title={lab}>{lab}</span>
+                  <div className="flex min-w-0 max-w-[16rem] items-center gap-1">
+                    <span className="truncate" title={pin.label}>{pin.label}</span>
+                    {pin.bounds?.length ? (
+                      <span className="flex shrink-0 gap-0.5" role="group" aria-label={`Direction for ${pin.label}`}>
+                        {pin.bounds.map((bound) => {
+                          const on = pin.bound === bound;
+                          return (
+                            <button
+                              key={bound}
+                              type="button"
+                              aria-pressed={on}
+                              disabled={!onIterateBoundChange || (pin.bounds.length < 2 && on)}
+                              title={`Compare ${pin.label} ${bound}`}
+                              onClick={() => onIterateBoundChange?.(pin.id, bound)}
+                              className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                                on
+                                  ? (d ? "bg-amber-500/25 text-amber-200" : "bg-amber-100 text-amber-800")
+                                  : (d
+                                    ? "bg-[#0b1730] text-slate-400 hover:text-slate-200"
+                                    : "bg-slate-100 text-slate-500 hover:text-slate-800")
+                              }`}
+                            >
+                              {bound}
+                            </button>
+                          );
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
                 </Fragment>
               ))}
             </div>
             <div className="space-y-2 p-2">
-              {(chain.sections || []).map((sec) => (
+              {(chain.sections || []).map((sec, si) => (
                 <MapIterateSectionTable
-                  key={sec.title}
+                  key={`${chain.key || i}-${sec.title}-${si}`}
                   title={sec.title}
                   segments={sec.segments}
                   rows={sec.rows}
@@ -2917,6 +2952,7 @@ export default function BtFlowCompareMap({
   iteratePairs,
   iterateAdjByPairKey = {},
   onIterateLocChange,
+  onIterateBoundChange = null,
   projectId,
   fileLocIndexes = [],
   fillViewport = false,
@@ -4376,6 +4412,7 @@ export default function BtFlowCompareMap({
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
+            onIterateBoundChange={onIterateBoundChange}
             theme={theme}
             d={d}
           />
