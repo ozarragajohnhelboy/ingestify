@@ -15,7 +15,7 @@
  * (e.g. "Counted Data 26-510022 Day 3" above CSV/).
  */
 
-import { detectFlowType, normalizeLocIndex, parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
+import { detectFlowType, normalizeClassificationTypeKey, normalizeLocIndex, parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { displayUploadFileName } from "./uploadHistory.js";
 import { toSearchableToken } from "./textChars.js";
 
@@ -88,10 +88,12 @@ export function isLikelyVehicleTypeFolder(folderName, fileName) {
 
   const folderType = detectFlowType(folder);
   if (folderType && folderType === detected) return true;
+  if (normalizeClassificationTypeKey(detected) === normalizeClassificationTypeKey(folder)) return true;
 
   const searchable = toSearchableToken(folder);
   if (detected === "Peds" && /\bpeds?\b/.test(searchable)) return true;
   if (detected === "Others" && /\bothers?\b/.test(searchable)) return true;
+  if (/\btotals?\b/.test(toSearchableToken(detected)) && /\btotals?\b/.test(searchable)) return true;
   if (detected.toLowerCase() === folder.toLowerCase()) return true;
   return false;
 }

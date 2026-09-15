@@ -615,7 +615,6 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
               result={btVisibleResult}
               loading={false}
               error={result.bt?.error || null}
-              onClose={() => {}}
               onRecheck={onSearch}
               theme={theme}
               d={d}

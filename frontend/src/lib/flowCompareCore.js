@@ -185,8 +185,8 @@ export function isPedsMovement(raw) {
   return PEDS_MOVEMENT_RE.test(String(raw || "").trim());
 }
 
-/** Types excluded from the Flow Comparison type picker. */
-export const FLOW_COMPARE_SKIP_TYPES = new Set(["Others", "Peds", "Totals"]);
+/** Types excluded from the Flow Comparison type picker. Totals CSVs are included. */
+export const FLOW_COMPARE_SKIP_TYPES = new Set(["Others", "Peds"]);
 
 const FLOW_TYPE_RULES = [
   { type: "TTST", pattern: /\bttst\b/ },
@@ -289,7 +289,6 @@ export function isFlowCompareSkipType(typeName) {
   const searchable = toSearchableToken(raw);
   if (/\b(?:peds?|pedestrian)\b/.test(searchable)) return true;
   if (/\bothers?\b/.test(searchable)) return true;
-  if (/\btotals?\b/.test(searchable)) return true;
   return false;
 }
 

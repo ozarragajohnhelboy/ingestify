@@ -23,6 +23,8 @@ def test_normalize_bt_type_code_formats_new_name():
     assert normalize_bt_type_code("new name") == "BT-NEW-NAME"
     assert normalize_bt_type_code("BT-CARS") == "BT-CARS"
     assert normalize_bt_type_code("Custom/Vehicle") == "BT-CUSTOM-VEHICLE"
+    assert normalize_bt_type_code("Total") == "BT-TOTALS"
+    assert normalize_bt_type_code("BT-TOTAL") == "BT-TOTALS"
 
 
 def test_csv_type_codes_derive_from_folder_name():
@@ -31,6 +33,9 @@ def test_csv_type_codes_derive_from_folder_name():
     assert csv_type_code_for_folder("Peds") == "BT-PEDS"
     assert csv_type_code_for_folder("Bikes") == "BT-BIKES"
     assert csv_type_code_for_folder("TTST") == "BT-TTST"
+    assert csv_type_code_for_folder("Total") == "BT-TOTALS"
+    assert csv_type_code_for_folder("Totals") == "BT-TOTALS"
+    assert csv_type_code_for_folder("BT-TOTAL") == "BT-TOTALS"
 
 
 def test_manual_count_folder_from_peds_path():
