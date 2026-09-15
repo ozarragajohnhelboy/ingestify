@@ -25,6 +25,13 @@ describe("AnalyticsDateAndDayFilters layout", () => {
     expect(src).toContain("ANALYTICS_FILTERS_BUTTON_LABEL");
     expect(src).toContain("<span>{ANALYTICS_FILTERS_BUTTON_LABEL}</span>");
   });
+
+  it("keeps filter fields mounted while the popover is hidden", () => {
+    const src = readFileSync(componentPath, "utf8");
+    const block = src.slice(src.indexOf("export function AnalyticsFiltersMenu"));
+    expect(block).toContain('open ? "" : "hidden pointer-events-none"');
+    expect(block).not.toContain("{open ? (");
+  });
 });
 
 describe("analyticsFilterActiveCount", () => {

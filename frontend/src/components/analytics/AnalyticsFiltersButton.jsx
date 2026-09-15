@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_DAYS_OF_WEEK,
   ALL_WEEKDAYS,
-  availableWeekdaysFromDateKeys,
+  coalesceAvailableWeekdays,
+  resolvedAvailableWeekdays,
   ANALYTICS_FILTERS_BUTTON_LABEL,
   formatAnalyticsDateLabel,
   formatAnalyticsAllDatesLabel,
@@ -12,6 +13,7 @@ import {
   toggleAnalyticsWeekday,
   shouldResetWeekdaysWhenDateFilterOpens,
   weekdayForAnalyticsDateFilter,
+  weekdaysSelectionEqual,
 } from "../../lib/analyticsDateFilter.js";
 import { beginWindowScrollLock, usePreserveWindowScrollCallback } from "../../lib/preserveWindowScroll.js";
 import ScalableAnalyticsDateSelect from "./ScalableAnalyticsDateSelect.jsx";
@@ -133,33 +135,32 @@ export function AnalyticsFiltersMenu({
         onToggle={() => onToggle(!open)}
         activeCount={activeCount}
       />
-      {open ? (
-        <div
-          onPointerDownCapture={beginWindowScrollLock}
-          className={`absolute right-0 top-full mt-1.5 z-30 w-80 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
-            d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-[9px] font-bold uppercase tracking-wider ${d ? "text-blue-400" : "text-blue-600"}`}>
-              Filters
-            </span>
-            {onReset ? (
-              <button
-                type="button"
-                onClick={preserveReset}
-                className={`text-[9px] px-1.5 py-0.5 rounded border font-semibold transition-colors ${
-                  d ? "border-slate-700 text-slate-400 hover:text-red-400"
-                    : "border-slate-300 text-slate-500 hover:text-red-600"
-                }`}
-              >
-                Reset
-              </button>
-            ) : null}
-          </div>
-          {children}
+      <div
+        onPointerDownCapture={open ? beginWindowScrollLock : undefined}
+        className={`absolute right-0 top-full mt-1.5 z-30 w-80 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
+          open ? "" : "hidden pointer-events-none"
+        } ${d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"}`}
+        aria-hidden={!open}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className={`text-[9px] font-bold uppercase tracking-wider ${d ? "text-blue-400" : "text-blue-600"}`}>
+            Filters
+          </span>
+          {onReset ? (
+            <button
+              type="button"
+              onClick={preserveReset}
+              className={`text-[9px] px-1.5 py-0.5 rounded border font-semibold transition-colors ${
+                d ? "border-slate-700 text-slate-400 hover:text-red-400"
+                  : "border-slate-300 text-slate-500 hover:text-red-600"
+              }`}
+            >
+              Reset
+            </button>
+          ) : null}
         </div>
-      ) : null}
+        {children}
+      </div>
     </div>
   );
 }
@@ -199,11 +200,7 @@ export function AnalyticsDayOfWeekFilterField({
   availableWeekdays = null,
   lockedWeekday = null,
 }) {
-  const available = availableWeekdays instanceof Set
-    ? availableWeekdays
-    : availableWeekdays == null
-      ? null
-      : new Set(availableWeekdays);
+  const available = coalesceAvailableWeekdays(availableWeekdays);
   const dateLocked = lockedWeekday != null;
   const dayEnabled = (dayValue) => {
     if (dateLocked) return dayValue === lockedWeekday;
@@ -484,7 +481,7 @@ export function AnalyticsDateAndDayFilters({
   dateRangeActive = false,
 }) {
   const availableWeekdays = useMemo(
-    () => availableWeekdaysFromDateKeys(availableDates),
+    () => resolvedAvailableWeekdays(availableDates),
     [availableDates],
   );
   const lockedWeekday = useMemo(
@@ -511,14 +508,13 @@ export function AnalyticsDateAndDayFilters({
   useLayoutEffect(() => {
     if (!onDaysChange || lockedWeekday != null) return;
     const next = pruneSelectedWeekdays(selectedDays, availableWeekdays);
-    if (next !== selectedDays) onDaysChange(next);
+    if (!weekdaysSelectionEqual(next, selectedDays)) onDaysChange(next);
   }, [availableWeekdays, selectedDays, onDaysChange, lockedWeekday]);
 
   useLayoutEffect(() => {
     if (!onDaysChange || lockedWeekday == null) return;
     const locked = [lockedWeekday];
-    const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
-    if (current.length !== 1 || current[0] !== lockedWeekday) onDaysChange(locked);
+    if (!weekdaysSelectionEqual(selectedDays, locked)) onDaysChange(locked);
   }, [lockedWeekday, selectedDays, onDaysChange]);
 
   return (
@@ -632,9 +628,9 @@ export function analyticsFilterActiveCount(
 ) {
   const available = availableDates == null
     ? null
-    : availableWeekdaysFromDateKeys(availableDates);
+    : resolvedAvailableWeekdays(availableDates);
   let daysFiltered = !isAnalyticsDateFilterScoped(dateFilter) && !isAllWeekdays(selectedDays);
-  if (available && !isAnalyticsDateFilterScoped(dateFilter)) {
+  if (available != null && !isAnalyticsDateFilterScoped(dateFilter)) {
     const enabled = ALL_WEEKDAYS.filter((d) => available.has(d));
     const selected = [...new Set((selectedDays || []).filter((d) => available.has(d)))].sort((a, b) => a - b);
     const allEnabled = [...enabled].sort((a, b) => a - b);
