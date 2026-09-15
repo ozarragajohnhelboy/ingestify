@@ -189,6 +189,17 @@ export function validateBtFolderStructure(fileItems, options = {}) {
   }
 
   if (plottableCsv === 0) {
+    // Mixed-project queue: a sibling project may only have xlsx/xls supporting files.
+    if (options.requirePlottableCsv === false && csvFiles === 0) {
+      return {
+        ok: true,
+        summary: null,
+        plottableCsv: 0,
+        plottableExcel,
+        csvFiles,
+        plan,
+      };
+    }
     const csvHint =
       csvFiles > 0
         ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
@@ -317,6 +328,7 @@ export function csvTextHasTimeHeader(text) {
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
+  const { signal } = options;
   const allRows = allCsvUploadRows(fileItems);
   const plottablePaths = new Set(
     plottableCsvUploadRows(fileItems, options).map((row) =>
@@ -326,6 +338,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const failures = [];
 
   for (const row of allRows) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const label =
       getBaseName(row.relativePath || "") ||
       getBaseName(row.generatedPath || "") ||
@@ -387,10 +400,13 @@ export function formatLocalCsvValidationAlert(failures) {
  * @returns {Promise<{ files: string[]; content_hash: string }[]>}
  */
 export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
+  const { signal } = options;
   const rows = plottableCsvUploadRows(fileItems, options);
   if (rows.length < 2) return [];
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
   const hashes = await sha256HexOfFiles(rows.map((row) => row.file));
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const byHash = new Map();
 
   for (let index = 0; index < rows.length; index += 1) {
@@ -855,17 +871,22 @@ export async function buildCsvValidationPayload(fileItems) {
  * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
 export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
+  const { signal } = options;
   const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, options));
   const allResults = [];
 
   for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const batch = rows.slice(offset, offset + MAX_VALIDATE_FILES);
     try {
       const items = await buildCsvValidationPayloadFromRows(batch);
       if (!items.length) continue;
-      const data = await validateUploadCsvs(items, requestId);
+      const data = await validateUploadCsvs(items, requestId, signal);
       allResults.push(...(data?.results || []));
     } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+        throw new DOMException("Aborted", "AbortError");
+      }
       const message =
         err?.message ||
         "Validation request failed for this batch; other folders were still checked.";

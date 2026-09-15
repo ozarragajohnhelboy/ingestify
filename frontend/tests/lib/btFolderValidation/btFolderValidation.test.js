@@ -114,6 +114,22 @@ describe("validateBtFolderStructure", () => {
     ).toBe("song.wav");
   });
 
+  it("accepts xlsx-only when plottable CSVs are not required", () => {
+    const result = validateBtFolderStructure(
+      [{ relativePath: "25-010052/25-010052 Loc.xlsx", file: { name: "25-010052 Loc.xlsx" } }],
+      { requirePlottableCsv: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.csvFiles).toBe(0);
+  });
+
+  it("still requires a plottable CSV by default", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "25-010052/25-010052 Loc.xlsx", file: { name: "25-010052 Loc.xlsx" } },
+    ]);
+    expect(result.ok).toBe(false);
+  });
+
   it("accepts flowed csv selection", () => {
     const result = validateBtFolderStructure([
       {
@@ -188,6 +204,26 @@ describe("duplicate content among plottable CSVs", () => {
       },
     ]);
     expect(groups).toEqual([]);
+  });
+
+  it("aborts duplicate detection when the signal is already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      findDuplicateContentGroupsAmongPlottableCsvs(
+        [
+          {
+            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+            file: new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+          },
+          {
+            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-002.csv",
+            file: new File(["TIME,NL\n1/1/2024 8:15,2"], "26-430064 Cars-002.csv", { type: "text/csv" }),
+          },
+        ],
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("groups plottable CSVs with identical bytes and different filenames", async () => {
@@ -681,6 +717,22 @@ describe("buildCsvValidationPayload", () => {
   });
 });
 
+describe("validatePlottableCsvsLocally", () => {
+  it("aborts when the signal is already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      validatePlottableCsvsLocally(
+        [{
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        }],
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
 describe("validateAllPlottableCsvs", () => {
   it("batches API validation calls", async () => {
     const { results } = await validateAllPlottableCsvs([
@@ -698,6 +750,40 @@ describe("validateAllPlottableCsvs", () => {
       { relativePath: "readme.txt", file: new File(["x"], "readme.txt") },
     ]);
     expect(results).toEqual([]);
+  });
+
+  it("aborts when the signal is already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      validateAllPlottableCsvs(
+        [{
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        }],
+        "req-abort",
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("rethrows cancelled API requests as AbortError", async () => {
+    validateUploadCsvs.mockRejectedValueOnce(Object.assign(new Error("cancelled"), { code: "ERR_CANCELED" }));
+    try {
+      await expect(
+        validateAllPlottableCsvs(
+          [{
+            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+            file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+          }],
+          "req-cancel",
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      validateUploadCsvs.mockImplementation(async () => ({
+        results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }],
+      }));
+    }
   });
 
   it("keeps other folder batches when one validation request fails", async () => {
