@@ -45,7 +45,13 @@ import {
   toggleConnectionDash,
   unselectConnectionCode,
 } from "../lib/connectionEdit.js";
-import { volumeSchematicSides } from "../lib/pinDirectionList.js";
+import { locationTravelApproaches, volumeSchematicSides } from "../lib/pinDirectionList.js";
+import {
+  defaultIterateBound,
+  iterateBoundsForApproaches,
+  iterateSectionForBounds,
+  sanitizeIterateBound,
+} from "../lib/iterateDirectionCompare.js";
 import {
   useVisualViewportBox,
   visualViewportFillStyle,
@@ -59,12 +65,10 @@ import {
   FLOW_COMPARE_PERIOD_OPTIONS,
   isAutoFlowPinLabel,
   isFlowCompareSkipType,
-  H_ITER_SECTIONS,
   intervalMinutes,
   iterateLocHeader,
   iterateSlotDif,
   locationLabel,
-  V_ITER_SECTIONS,
   mergeFlowFiles,
   minutesToHHMM,
   newMapPinId,
@@ -711,6 +715,8 @@ export function BtFlowCompareModal({
   const iterateSelectionStashRef = useRef([]);
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
+  /** Per-pin Iterate bound override: NB, SB, EB, or WB. */
+  const [iterateBoundByPinId, setIterateBoundByPinId] = useState({});
   const [savedCorridorOverrides, setSavedCorridorOverrides] = useState(
     () => cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES),
   );
@@ -1061,6 +1067,7 @@ export function BtFlowCompareModal({
     setConfirmedLegsByPinId({});
     setNorthApproachByPinId({});
     setIterateAdjByPairKey({});
+    setIterateBoundByPinId({});
     setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setConnectionEditMode(false);
@@ -1411,6 +1418,7 @@ export function BtFlowCompareModal({
     setConfirmedLegsByPinId({});
     setNorthApproachByPinId({});
     setIterateAdjByPairKey({});
+    setIterateBoundByPinId({});
     setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setConnectionEditMode(false);
@@ -1664,7 +1672,7 @@ export function BtFlowCompareModal({
     return map;
   }, [mapPins, pinFileMap, labels, pinNameEdits]);
 
-  const buildChainSections = useCallback((orderedPins, sectionDefs) => {
+  const buildChainSections = useCallback((orderedPins, boundByPinId) => {
     const files = orderedPins.map((p) => pinFileMap[p.id]);
     const maps = files.map(buildIntervalMap);
     const minutes = Object.keys(maps[0] || {})
@@ -1672,14 +1680,27 @@ export function BtFlowCompareModal({
       .filter((m) => m >= fromMin && m <= toMin && maps.every((map) => m in map))
       .sort((a, b) => a - b);
 
-    return sectionDefs.map((sec) => {
+    const pairSections = [];
+    for (let i = 0; i < orderedPins.length - 1; i++) {
+      pairSections.push([iterateSectionForBounds(
+        boundByPinId[orderedPins[i].id],
+        boundByPinId[orderedPins[i + 1].id],
+      )]);
+    }
+    const sectionCount = pairSections[0]?.length || 0;
+
+    return Array.from({ length: sectionCount }, (_, secIdx) => {
       const segments = [];
       for (let i = 0; i < orderedPins.length - 1; i++) {
         const pinA = orderedPins[i];
         const pinB = orderedPins[i + 1];
+        const sec = pairSections[i][secIdx];
         const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
         const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
         segments.push({
+          title: sec.title,
+          boundA: sec.boundA,
+          boundB: sec.boundB,
           headA: iterateLocHeader(locCodeA, pinDisplayNames[pinA.id] || pinMatchName(pinA.id)),
           headB: iterateLocHeader(locCodeB, pinDisplayNames[pinB.id] || pinMatchName(pinB.id)),
           slotA: sec.slotA,
@@ -1698,14 +1719,20 @@ export function BtFlowCompareModal({
             return {
               valA,
               valB,
-              dif: iterateSlotDif(sec.title, valA, valB),
+              dif: iterateSlotDif(seg.boundA, valA, valB),
             };
           }),
         };
       });
+      const titles = [...new Set(segments.map((seg) => seg.title))];
       return {
-        title: sec.title,
-        segments: segments.map(({ headA, headB }) => ({ headA, headB })),
+        title: titles.length === 1 ? titles[0] : titles.join(" · "),
+        segments: segments.map(({ headA, headB, boundA, boundB }) => ({
+          headA,
+          headB,
+          boundA,
+          boundB,
+        })),
         rows,
       };
     });
@@ -1740,17 +1767,34 @@ export function BtFlowCompareModal({
       labels,
     });
     const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
-    const sectionDefs = horizontal ? H_ITER_SECTIONS : V_ITER_SECTIONS;
-    const sections = buildChainSections(ordered, sectionDefs);
+    const boundByPinId = {};
+    const pinDirs = ordered.map((p) => {
+      const travel = locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]);
+      const bounds = iterateBoundsForApproaches(travel);
+      const bound = sanitizeIterateBound(
+        iterateBoundByPinId[p.id],
+        bounds,
+        defaultIterateBound(horizontal, bounds),
+      );
+      boundByPinId[p.id] = bound;
+      return {
+        id: p.id,
+        label: pinDisplayNames[p.id] || pinMatchName(p.id) || p.id,
+        bound,
+        bounds: bounds.length ? bounds : [bound],
+      };
+    });
+    const sections = buildChainSections(ordered, boundByPinId);
     if (!sections.some((s) => s.rows.length)) return [];
 
     return [{
       key: ordered.map((p) => p.id).join("|"),
       horizontal,
-      pinLabels: ordered.map((p) => pinDisplayNames[p.id] || pinMatchName(p.id) || p.id),
+      pinLabels: pinDirs.map((p) => p.label),
+      pinDirs,
       sections,
     }];
-  }, [iterateMode, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels]);
+  }, [iterateMode, mapPins, pinFileMap, pinGeometryFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId]);
 
   // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
   useEffect(() => {
@@ -1916,6 +1960,11 @@ export function BtFlowCompareModal({
         },
       };
     });
+  }, []);
+
+  const handleIterateBoundChange = useCallback((pinId, bound) => {
+    if (!pinId) return;
+    setIterateBoundByPinId((prev) => ({ ...prev, [pinId]: bound }));
   }, []);
 
   if (!open) return null;
@@ -2171,6 +2220,7 @@ export function BtFlowCompareModal({
             iteratePairs={iterateChains}
             iterateAdjByPairKey={iterateAdjByPairKey}
             onIterateLocChange={handleIterateLocChange}
+            onIterateBoundChange={handleIterateBoundChange}
             onRequestClear={() => setShowClearConfirm(true)}
             canClear={mapPins.length > 0}
             onRequestUndo={undoLast}
