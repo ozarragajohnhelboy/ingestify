@@ -109,7 +109,7 @@ export default function McDailyStatisticsPanel({
         });
 
         return (
-          <div key={day.dayKey} className="flex flex-col xl:flex-row gap-4">
+          <div key={day.dayKey} className="flex flex-col xl:flex-row xl:items-stretch gap-4">
             <div className={`${card} p-4 w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0`}>
               <div className="flex items-baseline justify-between mb-3">
                 <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
@@ -186,34 +186,31 @@ export default function McDailyStatisticsPanel({
                         }`}
                       >
                         <tr>
-                          <td className={`${sectionPad} pb-1 pr-2 align-top`}>
-                            <div className="flex flex-col gap-0.5 min-w-0">
-                              <span className="inline-flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: winColor[blk.key] }}
-                                />
-                                <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
-                                  {blk.label}
-                                </span>
-                                {pinnedRange?.key === blk.key ? (
-                                  <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
-                                    d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
-                                  }`}
-                                  >
-                                    pinned
-                                  </span>
-                                ) : null}
+                          <td
+                            colSpan={day.cols.length + 1}
+                            className={`${sectionPad} pb-1 pr-2 align-top`}
+                          >
+                            <div className="flex items-baseline gap-x-1.5 flex-nowrap min-w-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0 self-center"
+                                style={{ backgroundColor: winColor[blk.key] }}
+                              />
+                              <span className={`font-bold uppercase tracking-wide leading-tight shrink-0 ${d ? "text-slate-300" : "text-slate-600"}`}>
+                                {blk.label}
                               </span>
-                              <span className={`pl-[0.875rem] leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}>
+                              {pinnedRange?.key === blk.key ? (
+                                <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
+                                  d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
+                                }`}
+                                >
+                                  pinned
+                                </span>
+                              ) : null}
+                              <span className={`leading-tight truncate ${d ? "text-slate-500" : "text-slate-400"}`}>
                                 {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
                               </span>
                             </div>
                           </td>
-                          <td
-                            colSpan={Math.max(day.cols.length, 1)}
-                            className={`${sectionPad} pb-1`}
-                          />
                         </tr>
                         {rows.map(([rowLabel, get]) => (
                           <tr key={rowLabel}>
@@ -241,8 +238,8 @@ export default function McDailyStatisticsPanel({
               </div>
             </div>
 
-            <div className={`${card} p-4 w-full flex-1 min-w-0 flex flex-col`}>
-              <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+            <div className={`${card} p-4 w-full flex-1 min-w-0 flex flex-col min-h-[280px]`}>
+              <div className="flex items-center justify-between mb-3 gap-2 flex-wrap shrink-0">
                 <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                   {day.slotMinutes >= 60 ? "Volume by Hour & Peak Hours" : "Volume by 15-min & Peak Hours"}
                 </p>
@@ -281,12 +278,13 @@ export default function McDailyStatisticsPanel({
                 </div>
               </div>
               <div
-                className="flex-1 min-h-0 select-none"
-                style={{ height: 240, userSelect: "none", WebkitUserSelect: "none" }}
+                className="relative w-full flex-1 min-h-[240px] select-none"
+                style={{ userSelect: "none", WebkitUserSelect: "none" }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={chartIntervals} margin={{ top: 18, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
+                <div className="absolute inset-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartIntervals} margin={{ top: 12, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     {dayMissingSpans.map((span, i) => (
                       <ReferenceArea
@@ -355,6 +353,7 @@ export default function McDailyStatisticsPanel({
                     </Bar>
                   </BarChart>
                 </ResponsiveContainer>
+                </div>
               </div>
             </div>
           </div>
