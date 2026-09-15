@@ -22,6 +22,7 @@ import {
   getBaseName,
   getExtension,
   buildBtProjectCodeGroups,
+  btProjectFileSignature,
   filterFileItemsByProjectCode,
   getMixedProjectCodesSummary,
   getPathInsideSelectedRoot,
@@ -434,6 +435,22 @@ describe("buildBtProjectCodeGroups", () => {
     expect(filterFileItemsByProjectCode(items, "25-010051")).toHaveLength(2);
     expect(filterFileItemsByProjectCode(items, "25-010052")).toHaveLength(1);
     expect(filterFileItemsByProjectCode(items, "25-010053")).toHaveLength(1);
+  });
+});
+
+describe("btProjectFileSignature", () => {
+  it("changes when file membership or metadata changes", () => {
+    const itemsA = [
+      { relativePath: "26-010051/a.csv", file: { size: 100, lastModified: 1 } },
+      { relativePath: "26-010051/b.csv", file: { size: 200, lastModified: 2 } },
+    ];
+    const itemsB = [
+      { relativePath: "26-010051/a.csv", file: { size: 100, lastModified: 1 } },
+    ];
+    const sigA = btProjectFileSignature(itemsA);
+    const sigB = btProjectFileSignature(itemsB);
+    expect(sigA).not.toBe(sigB);
+    expect(btProjectFileSignature(itemsA)).toBe(sigA);
   });
 });
 

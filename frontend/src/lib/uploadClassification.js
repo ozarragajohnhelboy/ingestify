@@ -670,6 +670,19 @@ export function filterFileItemsByProjectCode(items, projectCode) {
   });
 }
 
+/** Stable identity for a project-scoped file selection (paths, sizes, lastModified). */
+export function btProjectFileSignature(items) {
+  return (items || [])
+    .map((item) => {
+      const path = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
+      const size = item.file?.size ?? 0;
+      const modified = item.file?.lastModified ?? 0;
+      return `${path}:${size}:${modified}`;
+    })
+    .sort()
+    .join("|");
+}
+
 /** Count NN-NNNNNN codes across selected files (filename or folder path). */
 function countProjectCodesInFiles(items) {
   const counts = new Map();

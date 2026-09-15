@@ -114,6 +114,22 @@ describe("validateBtFolderStructure", () => {
     ).toBe("song.wav");
   });
 
+  it("accepts xlsx-only when plottable CSVs are not required", () => {
+    const result = validateBtFolderStructure(
+      [{ relativePath: "25-010052/25-010052 Loc.xlsx", file: { name: "25-010052 Loc.xlsx" } }],
+      { requirePlottableCsv: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.csvFiles).toBe(0);
+  });
+
+  it("still requires a plottable CSV by default", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "25-010052/25-010052 Loc.xlsx", file: { name: "25-010052 Loc.xlsx" } },
+    ]);
+    expect(result.ok).toBe(false);
+  });
+
   it("accepts flowed csv selection", () => {
     const result = validateBtFolderStructure([
       {
