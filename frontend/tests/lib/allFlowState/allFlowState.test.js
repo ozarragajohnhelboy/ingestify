@@ -55,6 +55,33 @@ describe("allFlowState", () => {
     expect(hydrated.ui.corridor_overrides.removed).toEqual(["001|040"]);
   });
 
+  it("treats saved out-of-scope pins as in-scope after Data Radius removal", () => {
+    const hydrated = hydrateAllFlowState({
+      version: ALL_FLOW_STATE_VERSION,
+      pins: [{
+        pin_key: "001",
+        loc_index: "001",
+        code: "001",
+        lat: 29.9,
+        lng: -95.1,
+        in_scope: false,
+      }],
+    });
+
+    expect(hydrated).not.toBeNull();
+    expect(hydrated.mapPins).toHaveLength(1);
+    expect(hydrated.mapPins[0].inScope).toBe(true);
+
+    const payload = buildAllFlowStatePayload({
+      pins: [{ id: "pin-b", lat: 29.9, lng: -95.1, inScope: false, locationKey: "001" }],
+      labels: { "pin-b": "001" },
+      pinDisplayNames: {},
+      cells: {},
+      nodeSlots: {},
+    });
+    expect(payload.pins[0].in_scope).toBe(true);
+  });
+
   it("returns null when snapshot has no usable pins", () => {
     expect(hydrateAllFlowState(null)).toBeNull();
     expect(hydrateAllFlowState({ pins: [] })).toBeNull();

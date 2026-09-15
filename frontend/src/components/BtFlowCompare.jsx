@@ -79,7 +79,6 @@ import {
   snapPeriodToAvailableTimes,
   takeNextPinCode,
   extractLocIndexesFromFiles,
-  isPointInScopeRadius,
   movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
 import {
@@ -736,7 +735,6 @@ export function BtFlowCompareModal({
   const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
-  const locationScopeRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -981,20 +979,6 @@ export function BtFlowCompareModal({
     });
   }, [syncReleasedPinCodes]);
 
-  const handleScopeUpdated = useCallback((scope) => {
-    locationScopeRef.current = scope;
-    setMapPins((prev) => {
-      let changed = false;
-      const next = prev.map((pin) => {
-        const inScope = !scope
-          || isPointInScopeRadius(pin.lat, pin.lng, scope.center, scope.radiusMeters);
-        if (pin.inScope !== inScope) changed = true;
-        return pin.inScope === inScope ? pin : { ...pin, inScope };
-      });
-      return changed ? next : prev;
-    });
-  }, []);
-
   useEffect(() => {
     mapPins.forEach((pin) => {
       if (pin.inScope === false) clearPinFlowData(pin.id);
@@ -1077,7 +1061,6 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     allowEmptySaveRef.current = false;
     syncReleasedPinCodes([]);
-    locationScopeRef.current = null;
     clearUndoStack();
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
@@ -2173,7 +2156,6 @@ export function BtFlowCompareModal({
             onConnectionLegClick={handleConnectionLegClick}
             activeSidesByLocCode={activeSidesByLocCode}
             onAddPin={handleAddPin}
-            onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iterateChains}

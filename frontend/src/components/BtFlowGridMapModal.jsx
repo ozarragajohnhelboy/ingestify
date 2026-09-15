@@ -12,6 +12,8 @@ import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
   BOUND_REVEAL_ARROW_TEMPLATES,
+  boundRevealShowsApproach,
+  figureRevealApproaches,
   isEphemeralBoundRevealLayout,
   nextFigureBoundApproach,
   activeExtraLegs,
@@ -270,7 +272,7 @@ export function BtFlowGridMapModal({
       // Toolbar/manual placements always stay visible.
       if (template !== "through") {
         const isManual = String(layout.id).startsWith("manual-");
-        if (!isManual && (!reveal || approach !== reveal)) return;
+        if (!isManual && !boundRevealShowsApproach(reveal, approach)) return;
       }
       list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
     };
@@ -284,9 +286,10 @@ export function BtFlowGridMapModal({
         fromLayouts.sort((a, b) => String(a.code).localeCompare(String(b.code)));
         return fromLayouts;
       }
+      const revealApproaches = figureRevealApproaches(reveal);
       return buildGridMapArrowRows(file, fromMin, toMin, {
-        templates: AUTO_PLOT_ARROW_TEMPLATES,
-        approaches: autoApproaches,
+        templates: revealApproaches.length ? BOUND_REVEAL_ARROW_TEMPLATES : AUTO_PLOT_ARROW_TEMPLATES,
+        approaches: revealApproaches.length ? revealApproaches : autoApproaches,
         geometryApproaches,
       });
     }
@@ -299,15 +302,15 @@ export function BtFlowGridMapModal({
   }, [arrowsEditable, layoutsById, file, fromMin, toMin, autoApproaches, geometryApproaches, activeBoundApproach]);
 
   useEffect(() => {
-    if (!open || exactMap || !activeBoundApproach) return;
-    const approach = String(activeBoundApproach || "").toLowerCase();
-    if (!ARROW_APPROACHES.includes(approach)) return;
+    if (!open || !activeBoundApproach) return;
+    const approaches = figureRevealApproaches(activeBoundApproach);
+    if (!approaches.length) return;
     if (!file || fromMin == null || toMin == null) return;
     setLayoutsById((prev) => {
       const made = buildGridMapArrowRows(file, fromMin, toMin, {
         templates: BOUND_REVEAL_ARROW_TEMPLATES,
-        approaches: [approach],
-        geometryApproaches: [...geometryApproaches, approach],
+        approaches,
+        geometryApproaches: [...geometryApproaches, ...approaches],
         requireVolume: false,
       });
       let changed = false;
@@ -354,9 +357,11 @@ export function BtFlowGridMapModal({
     const ids = arrowIdsForApproach(layoutsById, activeBoundApproach);
     const fromRows = arrowIdsForApproach(rows, activeBoundApproach);
     const next = ids.length ? ids : fromRows;
-    for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
-      const id = `${String(activeBoundApproach).toLowerCase()}-${t}`;
-      if (!next.includes(id)) next.push(id);
+    for (const a of figureRevealApproaches(activeBoundApproach)) {
+      for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
+        const id = `${a}-${t}`;
+        if (!next.includes(id)) next.push(id);
+      }
     }
     setBoundAnimateIds(new Set(next));
     setSelectedIds(new Set());
