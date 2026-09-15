@@ -442,6 +442,83 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
   );
 }
 
+/** Same road paint as the live schematic (asphalt, yellow, lane dashes). */
+function SchematicRoadArms({ extraLegs, legOpacity }) {
+  return (
+    <>
+      {ALL_LEG_SIDES.map((side) => (
+        <g key={`arm-${side}`} opacity={legOpacity(side)}>
+          <LaneArm approach={side} />
+        </g>
+      ))}
+      {(extraLegs || []).map((leg) => {
+        const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
+        const tip = LEG_TIP[side];
+        if (!tip) return null;
+        const fill = ROAD.asphalt;
+        const off = 46;
+        if (side === "north" || side === "south") {
+          return (
+            <rect
+              key={`extra-${leg.id}`}
+              x={200 - off - 7}
+              y={Math.min(200, tip.y)}
+              width={14}
+              height={Math.abs(tip.y - 200)}
+              fill={fill}
+              opacity="0.6"
+            />
+          );
+        }
+        return (
+          <rect
+            key={`extra-${leg.id}`}
+            x={Math.min(200, tip.x)}
+            y={200 - off - 7}
+            width={Math.abs(tip.x - 200)}
+            height={14}
+            fill={fill}
+            opacity="0.6"
+          />
+        );
+      })}
+      <rect
+        x="160"
+        y="160"
+        width="80"
+        height="80"
+        rx="18"
+        fill={ROAD.asphalt}
+        stroke={ROAD.edge}
+        strokeWidth="2.25"
+      />
+    </>
+  );
+}
+
+/**
+ * Copy of the live road design for close-view rotate preview (no labels).
+ * Drawn north-up; the parent CSS-rotates and fades it while the live schematic stays put.
+ */
+export function LegRotateShadow({ sides, extraLegs, confirmedSides = [] }) {
+  const withVolume = new Set(sides || []);
+  const confirmed = new Set(confirmedSides || []);
+  const knownLegs = withVolume.size > 0 || confirmed.size > 0;
+  const legOpacity = (side) => (
+    withVolume.has(side) || confirmed.has(side) || !knownLegs ? 1 : UNCONFIRMED_LEG_OPACITY
+  );
+  return (
+    <svg
+      viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+      aria-hidden
+      data-testid="leg-rotate-shadow"
+    >
+      <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} />
+    </svg>
+  );
+}
+
 /**
  * @param {string[]} sides — physical legs with volume (already flipped from travel direction)
  * @param {number} angleDeg — per-pin road tilt (manual), not shared corridor
@@ -513,54 +590,7 @@ export function IntersectionSchematic({
       <g transform={spin}>
         {drawRoads ? (
           <>
-            {ALL_LEG_SIDES.map((side) => (
-              <g key={`arm-${side}`} opacity={legOpacity(side)}>
-                <LaneArm approach={side} />
-              </g>
-            ))}
-
-            {(extraLegs || []).map((leg) => {
-              const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
-              const tip = LEG_TIP[side];
-              if (!tip) return null;
-              const fill = ROAD.asphalt;
-              const off = 46;
-              if (side === "north" || side === "south") {
-                return (
-                  <rect
-                    key={`extra-${leg.id}`}
-                    x={200 - off - 7}
-                    y={Math.min(200, tip.y)}
-                    width={14}
-                    height={Math.abs(tip.y - 200)}
-                    fill={fill}
-                    opacity="0.6"
-                  />
-                );
-              }
-              return (
-                <rect
-                  key={`extra-${leg.id}`}
-                  x={Math.min(200, tip.x)}
-                  y={200 - off - 7}
-                  width={Math.abs(tip.x - 200)}
-                  height={14}
-                  fill={fill}
-                  opacity="0.6"
-                />
-              );
-            })}
-
-            <rect
-              x="160"
-              y="160"
-              width="80"
-              height="80"
-              rx="18"
-              fill={ROAD.asphalt}
-              stroke={ROAD.edge}
-              strokeWidth="2.25"
-            />
+            <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} />
 
             {/* N/S/E/W stay on the physical arm; only the letter remaps. */}
             {ALL_LEG_SIDES.map((side) => (

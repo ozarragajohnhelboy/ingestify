@@ -5373,7 +5373,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     // Red bands over missing-file windows (no source TRJ uploaded).
                     const dayMissingSpans = buildMissingFileSpans(day.intervals);
                     return (
-                      <div key={day.dayKey} className="flex flex-col xl:flex-row gap-4">
+                      <div key={day.dayKey} className="flex flex-col xl:flex-row xl:items-stretch gap-4">
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
                         <div className={`${card} p-4 w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0`}>
                           <div className="flex items-baseline justify-between gap-2 mb-3 flex-wrap">
@@ -5433,26 +5433,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     }`}
                                   >
                                     <tr>
-                                      <td className={`${sectionPad} pb-1 pr-2 align-top`}>
-                                        <div className="flex flex-col gap-0.5 min-w-0">
-                                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                                            <span
-                                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                                              style={{ backgroundColor: winColor[blk.key] }}
-                                            />
-                                            <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
-                                              {blk.label}
-                                            </span>
+                                      <td
+                                        colSpan={day.cols.length + 1}
+                                        className={`${sectionPad} pb-1 pr-2 align-top`}
+                                      >
+                                        <div className="flex items-baseline gap-x-1.5 flex-nowrap min-w-0">
+                                          <span
+                                            className="w-1.5 h-1.5 rounded-full shrink-0 self-center"
+                                            style={{ backgroundColor: winColor[blk.key] }}
+                                          />
+                                          <span className={`font-bold uppercase tracking-wide leading-tight shrink-0 ${d ? "text-slate-300" : "text-slate-600"}`}>
+                                            {blk.label}
                                           </span>
-                                          <span className={`pl-[0.875rem] leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}>
+                                          <span className={`leading-tight truncate ${d ? "text-slate-500" : "text-slate-400"}`}>
                                             {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
                                           </span>
                                         </div>
                                       </td>
-                                      <td
-                                        colSpan={Math.max(day.cols.length, 1)}
-                                        className={`${sectionPad} pb-1`}
-                                      />
                                     </tr>
                                     {rows.map(([rowLabel, get]) => (
                                       <tr key={rowLabel}>
@@ -5481,8 +5478,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         </div>
 
                         {/* Peak-hour bar graph — 75% (matches Interval Distribution) */}
-                        <div className={`${card} p-4 w-full min-w-0 flex flex-col xl:flex-1`}>
-                          <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+                        <div className={`${card} p-4 w-full min-w-0 flex flex-col xl:flex-1 min-h-[280px]`}>
+                          <div className="flex items-center justify-between mb-3 gap-2 flex-wrap shrink-0">
                             <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                               Volume by 15-min &amp; Peak Hours
                             </p>
@@ -5521,12 +5518,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             </div>
                           </div>
                           <div
-                            className="relative w-full h-[240px] shrink-0 select-none"
+                            className="relative w-full flex-1 min-h-[240px] select-none"
                             style={{ userSelect: "none", WebkitUserSelect: "none" }}
                             onMouseDown={(e) => e.preventDefault()}
                           >
-                            <ResponsiveContainer width="100%" height={240}>
-                              <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
+                            <div className="absolute inset-0">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={day.intervals} margin={{ top: 12, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                                 {dayMissingSpans.map((span, i) => (
                                   <ReferenceArea
@@ -5608,6 +5606,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 </Bar>
                               </BarChart>
                             </ResponsiveContainer>
+                            </div>
                           </div>
                         </div>
                       </div>
