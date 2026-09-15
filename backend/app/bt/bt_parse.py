@@ -666,6 +666,8 @@ def _normalize_bt_type_code(raw: str | None) -> str | None:
     body = collapse_non_alnum_to_dash(body)
     if not body:
         return None
+    if body == "TOTAL":
+        body = "TOTALS"
     return f"BT-{body}"[:_BT_TYPE_CODE_MAX_LEN]
 
 

@@ -606,6 +606,70 @@ export function getMixedProjectCodesSummary(items) {
   return { codes };
 }
 
+/** @param {FileItem[]} items */
+function summarizeFileItemsByExtension(items) {
+  const byExt = new Map();
+  for (const item of items || []) {
+    const fileName = getBaseName(item.relativePath || item.file?.name || "");
+    const ext = getExtension(fileName) || "(no extension)";
+    byExt.set(ext, (byExt.get(ext) || 0) + 1);
+  }
+  return [...byExt.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/**
+ * Group BT folder/file selections by detected project code for multi-project picks.
+ * @param {FileItem[]} items
+ * @returns {{ code: string | null, label: string, count: number, byExtension: [string, number][] }[]}
+ */
+export function buildBtProjectCodeGroups(items) {
+  const groups = new Map();
+  const unassigned = [];
+
+  for (const item of items || []) {
+    const path = item.relativePath || item.file?.name || "";
+    const code = extractProjectCodeFromPath(path);
+    if (!code) {
+      unassigned.push(item);
+      continue;
+    }
+    const key = code.toUpperCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  const result = [...groups.entries()]
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+    .map(([code, groupItems]) => ({
+      code,
+      label: code,
+      count: groupItems.length,
+      byExtension: summarizeFileItemsByExtension(groupItems),
+    }));
+
+  if (unassigned.length) {
+    result.push({
+      code: null,
+      label: "Unassigned",
+      count: unassigned.length,
+      byExtension: summarizeFileItemsByExtension(unassigned),
+    });
+  }
+
+  return result;
+}
+
+/** Keep only files whose path/filename resolves to the given project code. */
+export function filterFileItemsByProjectCode(items, projectCode) {
+  const expected = String(projectCode || "").trim().toUpperCase();
+  if (!expected) return [];
+  return (items || []).filter((item) => {
+    const path = item.relativePath || item.file?.name || "";
+    const code = extractProjectCodeFromPath(path);
+    return code?.toUpperCase() === expected;
+  });
+}
+
 /** Count NN-NNNNNN codes across selected files (filename or folder path). */
 function countProjectCodesInFiles(items) {
   const counts = new Map();

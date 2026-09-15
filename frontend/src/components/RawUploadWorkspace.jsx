@@ -1,4 +1,4 @@
-import { Component, Fragment } from "react";
+import { Component, Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
@@ -77,6 +77,85 @@ function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+function formatBtProjectExtensionSegments(byExtension) {
+  return (byExtension || []).map(([ext, n]) => `${ext} (${n})`);
+}
+
+/** Show as many complete file-type segments as fit in the row; full list stays in title. */
+function BtProjectQueueExtensionSummary({ byExtension, className }) {
+  const containerRef = useRef(null);
+  const measureRef = useRef(null);
+  const segments = useMemo(() => formatBtProjectExtensionSegments(byExtension), [byExtension]);
+  const fullText = useMemo(() => segments.join(" · "), [segments]);
+  const [displayText, setDisplayText] = useState(fullText);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const measure = measureRef.current;
+    if (!container || !measure) return;
+
+    const fit = () => {
+      if (!segments.length) {
+        setDisplayText("");
+        return;
+      }
+
+      const width = container.clientWidth;
+      if (width <= 0) {
+        setDisplayText(fullText);
+        return;
+      }
+
+      const overflowSuffix = (remaining) =>
+        remaining > 0 ? ` · +${remaining} type${remaining === 1 ? "" : "s"}` : "";
+
+      measure.textContent = fullText;
+      if (measure.scrollWidth <= width) {
+        setDisplayText(fullText);
+        return;
+      }
+
+      let best = 0;
+      for (let count = segments.length; count >= 1; count -= 1) {
+        const remaining = segments.length - count;
+        measure.textContent = `${segments.slice(0, count).join(" · ")}${overflowSuffix(remaining)}`;
+        if (measure.scrollWidth <= width) {
+          best = count;
+          break;
+        }
+      }
+
+      if (best === 0) {
+        setDisplayText(segments[0]);
+        return;
+      }
+
+      const remaining = segments.length - best;
+      setDisplayText(`${segments.slice(0, best).join(" · ")}${overflowSuffix(remaining)}`);
+    };
+
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [segments, fullText]);
+
+  if (!segments.length) return null;
+
+  return (
+    <span className="relative min-w-0 flex-1">
+      <span ref={containerRef} className={`block truncate font-mono ${className}`} title={fullText}>
+        {displayText}
+      </span>
+      <span
+        ref={measureRef}
+        aria-hidden
+        className={`pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap font-mono ${className}`}
+      />
+    </span>
   );
 }
 
@@ -1014,14 +1093,24 @@ export default function RawUploadWorkspace({
                   {u.folderLabel || u.folderSummary?.rootName || "Files"}
                 </p>
                 <p className={`text-xs ${u.theme.textSub}`}>
-                  {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} queued for configuration
+                  {u.mixedProjectCodes && u.btSelectedProjectCode ? (
+                    <>
+                      <span className="font-mono">{u.btSelectedProjectCode}</span>:{" "}
+                      {(u.btActiveFileItems?.length ?? 0)} of {u.fileItems.length} file
+                      {u.fileItems.length === 1 ? "" : "s"} ready to upload
+                    </>
+                  ) : (
+                    <>
+                      {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} queued for configuration
+                    </>
+                  )}
                 </p>
                 <div className="mt-3">
                   <p className={`mb-2 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                    Files ({u.fileItems.length})
+                    Files ({(u.mixedProjectCodes ? u.btActiveFileItems?.length : u.fileItems.length) ?? 0})
                   </p>
                   <ul className="space-y-1.5 max-h-56 overflow-y-auto">
-                    {u.fileItems.map((item, index) => {
+                    {(u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems).map((item, index) => {
                       const fileName = getBaseName(item.relativePath || item.file?.name || "");
                       const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
                       const showPath = relativePath && relativePath !== fileName;
@@ -1047,21 +1136,97 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {/* Project ID mismatch alert — BT upload (folder + File(s) modes) */}
+            {/* Multi-project BT folder pick — choose which project to validate and upload */}
             {u.isBtUpload && u.mixedProjectCodes && (
-              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
-                <div className="flex gap-2">
-                  <span className="font-bold flex-shrink-0">⚠</span>
-                  <div className="space-y-1">
-                    <p className="font-semibold leading-snug">Multiple project IDs in selection</p>
-                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
-                      Selected files belong to more than one project. Use one project per upload:
-                      {" "}
-                      {u.mixedProjectCodes.codes
-                        .map((row) => `${row.code} (${row.count} file${row.count === 1 ? "" : "s"})`)
-                        .join(", ")}
-                      .
-                    </p>
+              <div className="space-y-2">
+                <div className={`rounded-lg border px-3 py-2 text-xs ${u.theme.warning}`}>
+                  <p className="font-semibold leading-snug">Multiple project IDs in selection</p>
+                  <p className={`mt-0.5 leading-relaxed ${u.theme.textSub}`}>
+                    {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} across{" "}
+                    {u.mixedProjectCodes.codes.length} projects — pick one to upload. Switch anytime without
+                    re-selecting the folder.
+                  </p>
+                </div>
+                <div>
+                  <p className={`mb-1.5 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                    Projects in queue ({u.btProjectCodeGroups.length})
+                  </p>
+                  <div
+                    className={`max-h-40 overflow-y-auto rounded-lg border divide-y ${
+                      u.d ? "border-[#1e3052] divide-[#1e3052]" : "border-slate-200 divide-slate-200"
+                    }`}
+                    role="listbox"
+                    aria-label="Projects in queue"
+                  >
+                    {u.btProjectCodeGroups.map((group) => {
+                      const isActive = group.code != null && group.code === u.btSelectedProjectCode;
+                      const canSelect = group.code != null;
+                      return (
+                        <button
+                          key={group.code ?? "unassigned"}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          disabled={!canSelect}
+                          onClick={() => {
+                            if (canSelect) u.selectBtProjectCode(group.code);
+                          }}
+                          className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] transition-colors sm:gap-2.5 sm:px-3 sm:py-2 sm:text-xs ${
+                            isActive
+                              ? u.d
+                                ? "bg-blue-950/30 text-blue-100"
+                                : "bg-blue-50 text-blue-950"
+                              : canSelect
+                                ? `${u.theme.cardInner} hover:bg-blue-500/5`
+                                : `${u.theme.cardInner} cursor-not-allowed opacity-60`
+                          }`}
+                        >
+                          {canSelect ? (
+                            <span
+                              className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border sm:h-4 sm:w-4 ${
+                                isActive
+                                  ? u.d
+                                    ? "border-blue-400 bg-blue-500"
+                                    : "border-blue-500 bg-blue-500"
+                                  : u.d
+                                    ? "border-slate-500"
+                                    : "border-slate-300"
+                              }`}
+                              aria-hidden
+                            >
+                              {isActive ? <span className="h-1 w-1 rounded-full bg-white sm:h-1.5 sm:w-1.5" /> : null}
+                            </span>
+                          ) : (
+                            <span className="inline-block h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden />
+                          )}
+                          <span className={`shrink-0 font-mono font-semibold tabular-nums ${u.theme.text}`}>
+                            {group.label}
+                          </span>
+                          <span className={`shrink-0 tabular-nums ${u.theme.textSub}`}>
+                            {group.count} file{group.count === 1 ? "" : "s"}
+                          </span>
+                          {canSelect && group.byExtension?.length ? (
+                            <BtProjectQueueExtensionSummary
+                              byExtension={group.byExtension}
+                              className={`text-[11px] sm:text-xs ${u.theme.textMuted}`}
+                            />
+                          ) : !canSelect ? (
+                            <span className={`min-w-0 flex-1 truncate ${u.theme.textMuted}`}>
+                              No project ID in path
+                            </span>
+                          ) : null}
+                          {isActive ? (
+                            <span
+                              className={`shrink-0 text-[9px] font-semibold uppercase tracking-wide sm:text-[10px] ${
+                                u.d ? "text-blue-300" : "text-blue-600"
+                              }`}
+                            >
+                              Active
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1571,6 +1736,13 @@ export default function RawUploadWorkspace({
                       {u.generatedPlan.totalClassified === 1 ? "" : "s"}) is ready to upload. Paths are kept as
                       selected (no automatic folder layout).
                     </>
+                  ) : u.isBtUpload && u.mixedProjectCodes && u.btSelectedProjectCode ? (
+                    <>
+                      Project <span className="font-mono text-blue-400">{u.btSelectedProjectCode}</span> from folder{" "}
+                      <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
+                      contains <strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                    </>
                   ) : (
                     <>
                       Selected folder{" "}
@@ -1856,9 +2028,9 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until Project ID is valid (e.g. 26-360050 or 26-NYS720).
                   </p>
                 )}
-                {u.isBtUpload && u.mixedProjectCodes && (
+                {u.isBtUpload && u.mixedProjectCodes && !u.btSelectedProjectCode && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while selected files contain multiple project IDs.
+                    Choose a project above before uploading.
                   </p>
                 )}
                 {u.isBtUpload && !u.mixedProjectCodes && u.filesProjectCodeMismatch?.length > 0 && (

@@ -21,6 +21,8 @@ import {
   formatFromFolderDisplayPath,
   getBaseName,
   getExtension,
+  buildBtProjectCodeGroups,
+  filterFileItemsByProjectCode,
   getMixedProjectCodesSummary,
   getPathInsideSelectedRoot,
   groupUploadedByExtension,
@@ -330,6 +332,159 @@ describe("getMixedProjectCodesSummary", () => {
   });
 });
 
+describe("buildBtProjectCodeGroups", () => {
+  it("groups files by detected project code with extension counts", () => {
+    const items = [
+      { relativePath: "25-010051/Cars/25-010051 Cars-001.csv" },
+      { relativePath: "25-010051/Data/report.xlsx" },
+      { relativePath: "25-010052/Cars/25-010052 Cars-001.csv" },
+    ];
+    const groups = buildBtProjectCodeGroups(items);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ code: "25-010051", count: 2 });
+    expect(groups[0].byExtension).toEqual(
+      expect.arrayContaining([
+        [".csv", 1],
+        [".xlsx", 1],
+      ]),
+    );
+    expect(groups[1]).toMatchObject({ code: "25-010052", count: 1 });
+  });
+
+  it("returns an empty list for empty or missing selections", () => {
+    expect(buildBtProjectCodeGroups([])).toEqual([]);
+    expect(buildBtProjectCodeGroups(null)).toEqual([]);
+    expect(buildBtProjectCodeGroups(undefined)).toEqual([]);
+  });
+
+  it("uses file.name when relativePath is missing", () => {
+    const groups = buildBtProjectCodeGroups([{ file: { name: "25-010052 Cars-001.csv" } }]);
+    expect(groups).toEqual([
+      expect.objectContaining({
+        code: "25-010052",
+        count: 1,
+        byExtension: [[".csv", 1]],
+      }),
+    ]);
+  });
+
+  it("counts extensionless files under (no extension)", () => {
+    const groups = buildBtProjectCodeGroups([{ relativePath: "25-010051/README" }]);
+    expect(groups[0].byExtension).toEqual([["(no extension)", 1]]);
+  });
+
+  it("includes unassigned files without a project code", () => {
+    const groups = buildBtProjectCodeGroups([
+      { relativePath: "notes/readme.txt" },
+      { relativePath: "25-010051/Cars/25-010051 Cars-001.csv" },
+    ]);
+    expect(groups).toHaveLength(2);
+    expect(groups.some((group) => group.code === null && group.label === "Unassigned")).toBe(true);
+  });
+
+  it("can return only an unassigned group", () => {
+    const groups = buildBtProjectCodeGroups([
+      { relativePath: "notes/readme.txt" },
+      { relativePath: "archive/export" },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      code: null,
+      label: "Unassigned",
+      count: 2,
+    });
+  });
+
+  it("merges multiple files into the same project group", () => {
+    const groups = buildBtProjectCodeGroups([
+      { relativePath: "25-010051/a.csv" },
+      { relativePath: "25-010051/b.xlsx" },
+      { relativePath: "25-010051/c.csv" },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].count).toBe(3);
+    expect(groups[0].byExtension).toEqual(
+      expect.arrayContaining([
+        [".csv", 2],
+        [".xlsx", 1],
+      ]),
+    );
+  });
+
+  it("sorts groups by file count then project code", () => {
+    const groups = buildBtProjectCodeGroups([
+      { relativePath: "25-010053/x.csv" },
+      { relativePath: "25-010051/a.csv" },
+      { relativePath: "25-010051/b.csv" },
+      { relativePath: "25-010052/y.csv" },
+    ]);
+    expect(groups.map((group) => group.code)).toEqual(["25-010051", "25-010052", "25-010053"]);
+  });
+
+  it("supports mixed nested folder picks like 25-010051/25-010051", () => {
+    const items = [
+      { relativePath: "25-010051/25-010051/Cars/25-010051 Cars-001.csv" },
+      { relativePath: "25-010051/25-010051/Data/25-010051 report.xlsx" },
+      { relativePath: "25-010051/25-010052/Cars/25-010052 Cars-001.csv" },
+      { relativePath: "25-010051/25-010053/Cars/25-010053 Cars-001.csv" },
+    ];
+    const groups = buildBtProjectCodeGroups(items);
+    expect(getMixedProjectCodesSummary(items)?.codes).toHaveLength(3);
+    expect(groups.map((group) => group.code)).toEqual(["25-010051", "25-010052", "25-010053"]);
+    expect(filterFileItemsByProjectCode(items, "25-010051")).toHaveLength(2);
+    expect(filterFileItemsByProjectCode(items, "25-010052")).toHaveLength(1);
+    expect(filterFileItemsByProjectCode(items, "25-010053")).toHaveLength(1);
+  });
+});
+
+describe("filterFileItemsByProjectCode", () => {
+  it("returns only files matching the requested project code", () => {
+    const items = [
+      { relativePath: "25-010051/Cars/25-010051 Cars-001.csv" },
+      { relativePath: "25-010052/Cars/25-010052 Cars-001.csv" },
+    ];
+    const filtered = filterFileItemsByProjectCode(items, "25-010051");
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].relativePath).toContain("25-010051");
+  });
+
+  it("returns empty when project code is blank or items are missing", () => {
+    expect(filterFileItemsByProjectCode(null, "25-010051")).toEqual([]);
+    expect(filterFileItemsByProjectCode([], "25-010051")).toEqual([]);
+    expect(filterFileItemsByProjectCode([{ relativePath: "25-010051/a.csv" }], "")).toEqual([]);
+    expect(filterFileItemsByProjectCode([{ relativePath: "25-010051/a.csv" }], "  ")).toEqual([]);
+  });
+
+  it("matches case-insensitively and ignores non-matching files", () => {
+    const items = [
+      { relativePath: "25-010051/Cars/25-010051 Cars-001.csv" },
+      { relativePath: "25-010052/Cars/25-010052 Cars-001.csv" },
+      { relativePath: "notes/readme.txt" },
+    ];
+    expect(filterFileItemsByProjectCode(items, "25-010051")).toHaveLength(1);
+    expect(filterFileItemsByProjectCode(items, "25-010052")).toHaveLength(1);
+    expect(filterFileItemsByProjectCode(items, "25-010051")).not.toEqual(
+      filterFileItemsByProjectCode(items, "25-010052"),
+    );
+  });
+
+  it("uses file.name when relativePath is missing", () => {
+    const filtered = filterFileItemsByProjectCode(
+      [{ file: { name: "25-010053 Cars-001.csv" } }],
+      "25-010053",
+    );
+    expect(filtered).toHaveLength(1);
+  });
+
+  it("excludes files whose path does not resolve to the requested project", () => {
+    const filtered = filterFileItemsByProjectCode(
+      [{ relativePath: "notes/readme.txt" }],
+      "25-010051",
+    );
+    expect(filtered).toEqual([]);
+  });
+});
+
 describe("folder upload without embedded project codes", () => {
   const items = [
     { relativePath: "manual-counts/Manual-counts/Cars/Cars-001.csv" },
@@ -516,6 +671,12 @@ describe("classify and generated upload plans", () => {
     );
     expect(classifyFileItem({ relativePath: "root/site cars-001.csv" }).folder).toBe(
       "Manual-counts/Cars"
+    );
+    expect(classifyFileItem({ relativePath: "root/26-450017 Total-001.csv" }).folder).toBe(
+      "Manual-counts/Totals"
+    );
+    expect(classifyFileItem({ relativePath: "root/26-450017 Totals-002.csv" }).folder).toBe(
+      "Manual-counts/Totals"
     );
     expect(classifyFileItem({ relativePath: "root/class 3 volume.csv" }).folder).toBe(
       "Manual-counts/Class 3"

@@ -36,7 +36,9 @@ import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
   dbPlotType,
+  buildBtProjectCodeGroups,
   checkProjectIdMajorityMismatch,
+  filterFileItemsByProjectCode,
   findFilesWithProjectCodeMismatch,
   getMixedProjectCodesSummary,
   findCsvFilesWithMalformedProjectId,
@@ -95,12 +97,18 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
-import { buildBtPreUploadLocationReport } from "../lib/btPreUploadValidationModel.js";
+import {
+  buildBtPreUploadLocationReport,
+  uploadDayFoldersFromFileItems,
+} from "../lib/btPreUploadValidationModel.js";
 import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
 
-function withBtLocationReport(alert, reportInput) {
+function withBtLocationReport(alert, reportInput, fileItems = []) {
   if (!alert) return null;
-  const locationReport = buildBtPreUploadLocationReport(reportInput);
+  const locationReport = buildBtPreUploadLocationReport({
+    ...reportInput,
+    dayFoldersInUpload: uploadDayFoldersFromFileItems(fileItems),
+  });
   if (!locationReport) return alert;
   const { technical: _technical, ...rest } = alert;
   return { ...rest, locationReport };
@@ -192,6 +200,8 @@ export function useBtUpload(shell = {}) {
   const [locationId, setLocationId] = useState("");
   const [folderLabel, setFolderLabel] = useState("");
   const [fileItems, setFileItems] = useState([]);
+  /** When a BT folder pick contains multiple project IDs, the active project to validate/upload. */
+  const [btSelectedProjectCode, setBtSelectedProjectCode] = useState(null);
   const [clientHint, setClientHint] = useState("");
   const [loading, setLoading] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
@@ -440,17 +450,36 @@ export function useBtUpload(shell = {}) {
     });
   }, []);
 
-  const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
+  const mixedProjectCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? getMixedProjectCodesSummary(fileItems) : null),
+    [isBtUpload, fileItems]
+  );
+  const btProjectCodeGroups = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? buildBtProjectCodeGroups(fileItems) : []),
+    [isBtUpload, fileItems]
+  );
+  const activeBtFileItems = useMemo(() => {
+    if (!isBtUpload || !fileItems.length) return fileItems;
+    if (!mixedProjectCodes) return fileItems;
+    if (!btSelectedProjectCode) return [];
+    return filterFileItemsByProjectCode(fileItems, btSelectedProjectCode);
+  }, [isBtUpload, fileItems, mixedProjectCodes, btSelectedProjectCode]);
+  const btUploadFileItems = isBtUpload ? activeBtFileItems : fileItems;
+
+  const folderSummary = useMemo(
+    () => computeFolderSelectionSummary(btUploadFileItems),
+    [btUploadFileItems]
+  );
   const manualCountProject = useMemo(
-    () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
-    [fileItems, isBtUpload]
+    () => (isBtUpload ? inferDominantManualCountProject(btUploadFileItems) : null),
+    [btUploadFileItems, isBtUpload]
   );
   const generatedPlan = useMemo(
     () =>
       isBtUpload
-        ? buildBtGeneratedUploadPlan(fileItems)
+        ? buildBtGeneratedUploadPlan(btUploadFileItems)
         : buildGeneratedUploadPlan(fileItems),
-    [isBtUpload, fileItems]
+    [isBtUpload, btUploadFileItems, fileItems]
   );
   const btPlotTypeFn = useMemo(
     () =>
@@ -600,10 +629,10 @@ export function useBtUpload(shell = {}) {
   const destinationReady = isBtUpload ? projectIdValid : projectIdValid && locationIdValid;
   const btFolderValidation = useMemo(
     () =>
-      isBtUpload && fileItems.length > 0
-        ? validateBtFolderStructure(fileItems, { filePickMode })
+      isBtUpload && btUploadFileItems.length > 0
+        ? validateBtFolderStructure(btUploadFileItems, { filePickMode })
         : { ok: true, summary: null },
-    [isBtUpload, fileItems, filePickMode]
+    [isBtUpload, btUploadFileItems, filePickMode]
   );
   const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
@@ -617,34 +646,30 @@ export function useBtUpload(shell = {}) {
    */
   const projectIdMajorityMismatch = useMemo(
     () =>
-      isBtUpload && fileItems.length > 0
-        ? checkProjectIdMajorityMismatch(fileItems, projectId)
+      isBtUpload && btUploadFileItems.length > 0
+        ? checkProjectIdMajorityMismatch(btUploadFileItems, projectId)
         : null,
-    [isBtUpload, fileItems, projectId]
+    [isBtUpload, btUploadFileItems, projectId]
   );
 
   const filesMissingProjectCode = useMemo(
     () =>
-      isBtUpload && filePickMode === "files" && fileItems.length > 0
-        ? findFilesWithoutProjectCode(fileItems)
+      isBtUpload && filePickMode === "files" && btUploadFileItems.length > 0
+        ? findFilesWithoutProjectCode(btUploadFileItems)
         : [],
-    [isBtUpload, filePickMode, fileItems]
+    [isBtUpload, filePickMode, btUploadFileItems]
   );
   const filesProjectCodeMismatch = useMemo(
     () =>
-      isBtUpload && fileItems.length > 0 && projectId.trim()
-        ? findFilesWithProjectCodeMismatch(fileItems, projectId)
+      isBtUpload && btUploadFileItems.length > 0 && projectId.trim()
+        ? findFilesWithProjectCodeMismatch(btUploadFileItems, projectId)
         : [],
-    [isBtUpload, fileItems, projectId]
-  );
-  const mixedProjectCodes = useMemo(
-    () => (isBtUpload && fileItems.length > 0 ? getMixedProjectCodesSummary(fileItems) : null),
-    [isBtUpload, fileItems]
+    [isBtUpload, btUploadFileItems, projectId]
   );
   const btFilePickValid =
     filesMissingProjectCode.length === 0 &&
     filesProjectCodeMismatch.length === 0 &&
-    !mixedProjectCodes;
+    (!mixedProjectCodes || Boolean(btSelectedProjectCode));
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -1202,13 +1227,31 @@ export function useBtUpload(shell = {}) {
     setCsvValidationOk(false);
 
     const requestId = newRequestId();
+    const classificationIssues = () => {
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, { filePickMode });
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
+      return { misspelledClassifications, classificationGaps };
+    };
+    const withClassificationReport = (alert, extra = {}) => {
+      const { misspelledClassifications, classificationGaps } = classificationIssues();
+      const merged = mergeUploadAlerts([
+        alert,
+        formatMisspelledClassificationAlert(misspelledClassifications),
+        formatMissingClassificationAlert(classificationGaps),
+      ]);
+      return withBtLocationReport(merged, {
+        misspellings: misspelledClassifications,
+        gaps: classificationGaps,
+        ...extra,
+      }, items);
+    };
     try {
       const localFailures = await validatePlottableCsvsLocally(items, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       if (localFailures.length) {
         const localAlert = formatLocalCsvValidationAlert(localFailures);
         setBannerAlert(
-          withBtLocationReport(localAlert, {
+          withClassificationReport(localAlert, {
             blockingCategories: localAlert?.categories,
           }),
         );
@@ -1222,7 +1265,7 @@ export function useBtUpload(shell = {}) {
       if (alert) {
         setCsvValidationOk(false);
         setBannerAlert(
-          withBtLocationReport(alert, {
+          withClassificationReport(alert, {
             blockingCategories: alert.categories,
           }),
         );
@@ -1233,8 +1276,7 @@ export function useBtUpload(shell = {}) {
         filePickMode,
       });
       if (gen !== csvValidationGen.current) return;
-      const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
-      const misspelledClassifications = findMisspelledClassificationsInUpload(items, { filePickMode });
+      const { misspelledClassifications, classificationGaps } = classificationIssues();
       const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
       const merged = mergeUploadAlerts([
         formatMisspelledClassificationAlert(misspelledClassifications),
@@ -1249,7 +1291,7 @@ export function useBtUpload(shell = {}) {
           gaps: classificationGaps,
           duplicateGroups,
           dataQualityCategories: dataQualityAlert?.categories,
-        }),
+        }, items),
       );
     } catch (err) {
       if (gen !== csvValidationGen.current) return;
@@ -1291,6 +1333,7 @@ export function useBtUpload(shell = {}) {
     const pickMode = btMode ? filePickMode : "folder";
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
+    if (btMode) setBtSelectedProjectCode(null);
     if (!items.length) {
       const folderName = String(rootName || "").trim();
       setFolderLabel(folderName);
@@ -1378,13 +1421,40 @@ export function useBtUpload(shell = {}) {
     setBannerAlert(null);
     setCsvValidationOk(false);
     setCsvValidating(true);
+
+    const mixed = btMode ? getMixedProjectCodesSummary(items) : null;
+    if (mixed?.codes?.length) {
+      const defaultCode = mixed.codes[0].code;
+      setBtSelectedProjectCode(defaultCode);
+      setProjectId((prev) => (String(prev || "").trim() ? prev : defaultCode));
+      void runBtCsvContentValidation(filterFileItemsByProjectCode(items, defaultCode));
+      return;
+    }
+
+    setBtSelectedProjectCode(null);
     void runBtCsvContentValidation(items);
   };
+
+  const selectBtProjectCode = useCallback(
+    (code) => {
+      const nextCode = String(code || "").trim().toUpperCase();
+      if (!nextCode || nextCode === btSelectedProjectCode) return;
+      setBtSelectedProjectCode(nextCode);
+      setProjectId(nextCode);
+      csvValidationGen.current += 1;
+      setCsvValidationOk(false);
+      setCsvValidating(true);
+      setBannerAlert(null);
+      void runBtCsvContentValidation(filterFileItemsByProjectCode(fileItems, nextCode));
+    },
+    [btSelectedProjectCode, fileItems]
+  );
 
   const ingestFromHome = async ({ targetTab, items, pickMode = "folder", rootName = "upload", files, projectId: suggestedProjectId }) => {
     resetUploadSession();
     setActiveUploadTab(targetTab);
     setProjectId(suggestedProjectId || "");
+    setBtSelectedProjectCode(null);
     setLocationId("");
     resetMetrocountBucketsState();
     setFileItems([]);
@@ -1602,6 +1672,7 @@ export function useBtUpload(shell = {}) {
   const onClearSelection = () => {
     setFolderLabel("");
     setProjectId("");
+    setBtSelectedProjectCode(null);
     setLocationId("");
     setMetrocountSingleGroupMode(false);
     resetMetrocountBucketsState();
@@ -2654,7 +2725,7 @@ export function useBtUpload(shell = {}) {
         !busy &&
         uploadOnlineReady &&
         !uploadWaitingForReconnect
-      : fileItems.length > 0 &&
+      : (isBtUpload ? btUploadFileItems.length > 0 : fileItems.length > 0) &&
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
@@ -2788,6 +2859,10 @@ export function useBtUpload(shell = {}) {
     filesMissingProjectCode,
     filesProjectCodeMismatch,
     mixedProjectCodes,
+    btProjectCodeGroups,
+    btSelectedProjectCode,
+    selectBtProjectCode,
+    btActiveFileItems: activeBtFileItems,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,
