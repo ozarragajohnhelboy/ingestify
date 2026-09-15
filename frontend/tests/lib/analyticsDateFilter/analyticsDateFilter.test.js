@@ -3,6 +3,8 @@ import {
   availableDatesFromBtIntervals,
   availableDatesFromRows,
   availableWeekdaysFromDateKeys,
+  coalesceAvailableWeekdays,
+  enabledWeekdaysFromAvailable,
   ANALYTICS_DATE_PAGE_SIZE,
   ANALYTICS_DATE_SEARCH_THRESHOLD,
   ANALYTICS_FILTERS_BUTTON_LABEL,
@@ -27,6 +29,7 @@ import {
   isAllWeekdays,
   isAnalyticsDateFilterScoped,
   pruneSelectedWeekdays,
+  resolvedAvailableWeekdays,
   selectedDaysForAnalyticsDateFilter,
   shouldResetWeekdaysWhenDateFilterOpens,
   SPEED_PERCENTILE_PRESETS,
@@ -37,6 +40,7 @@ import {
   weekdayFromBtLabel,
   weekdayFromDateKey,
   weekdayFromIso,
+  weekdaysSelectionEqual,
 } from "../../../src/lib/analyticsDateFilter.js";
 
 describe("analyticsDateFilter", () => {
@@ -231,6 +235,7 @@ describe("analyticsDateFilter", () => {
     const allDays = [0, 1, 2, 3, 4, 5, 6];
     expect(pruneSelectedWeekdays(allDays, new Set())).toBe(allDays);
     expect(pruneSelectedWeekdays(allDays, [])).toBe(allDays);
+    expect(pruneSelectedWeekdays(allDays, null)).toBe(allDays);
     expect(pruneSelectedWeekdays(allDays, new Set([1]))).toEqual([1]);
     expect(pruneSelectedWeekdays([], new Set([1]))).toEqual([]);
     expect(pruneSelectedWeekdays(null, new Set([1]))).toEqual([1]);
@@ -238,6 +243,23 @@ describe("analyticsDateFilter", () => {
       { interval_start: "2025-11-17T06:00:00.000Z" },
       { interval_start: "2025-11-17T07:00:00.000Z" },
     ])).toEqual(["2025-11-17"]);
+  });
+
+  it("treats empty weekday availability as unknown instead of disabling all days", () => {
+    expect(coalesceAvailableWeekdays(new Set())).toBeNull();
+    expect(coalesceAvailableWeekdays([])).toBeNull();
+    expect(coalesceAvailableWeekdays(null)).toBeNull();
+    expect(coalesceAvailableWeekdays(new Set([5]))).toEqual(new Set([5]));
+    expect(resolvedAvailableWeekdays([])).toBeNull();
+    expect(resolvedAvailableWeekdays(["2024-03-15"])).toEqual(new Set([5]));
+    expect(enabledWeekdaysFromAvailable(new Set([5, 6]))).toEqual([5, 6]);
+    expect(enabledWeekdaysFromAvailable(null)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  });
+
+  it("falls back to available weekdays instead of clearing a stale selection", () => {
+    expect(pruneSelectedWeekdays([1, 2, 3], new Set([5, 6]))).toEqual([5, 6]);
+    expect(weekdaysSelectionEqual([1, 2, 3], [3, 2, 1])).toBe(true);
+    expect(weekdaysSelectionEqual([1, 2, 3], [1, 2])).toBe(false);
   });
 
   it("maps TRJ speed percentile presets and custom ranks", () => {
