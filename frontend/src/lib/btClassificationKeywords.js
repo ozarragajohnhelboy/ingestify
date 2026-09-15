@@ -168,9 +168,25 @@ function correctCompoundMisspellings(raw) {
   return changed ? out.join("") : null;
 }
 
-function applyUploadTokenGuard(raw, resolution, uploadTokenCounts) {
+/**
+ * Scope repeated-typo suppression so the same token across Day 1–3 folders
+ * is still flagged; only duplicates within the same day folder + location
+ * are treated as intentional custom names.
+ */
+export function buildUploadTokenGuardKey({ sourceFolder = "", loc = "", token = "" } = {}) {
+  const folder = String(sourceFolder || "").trim();
+  const location = String(loc || "").trim();
+  const raw = String(token || "").trim();
+  if (folder && location) return `${folder}|${location}|${raw}`;
+  if (folder) return `${folder}|${raw}`;
+  if (location) return `${location}|${raw}`;
+  return raw;
+}
+
+function applyUploadTokenGuard(raw, resolution, options = {}) {
   if (resolution?.status !== "misspelled") return resolution;
-  if ((uploadTokenCounts?.get(raw) || 0) >= 2) return validCustomResolution(raw);
+  const key = options.uploadTokenGuardKey || raw;
+  if ((options.uploadTokenCounts?.get(key) || 0) >= 2) return validCustomResolution(raw);
   return resolution;
 }
 
@@ -194,13 +210,13 @@ export function resolveBtClassificationToken(token, options = {}) {
 
   const directionResult = resolveDirectionPrefixedToken(raw);
   if (directionResult) {
-    return applyUploadTokenGuard(raw, directionResult, options.uploadTokenCounts);
+    return applyUploadTokenGuard(raw, directionResult, options);
   }
 
   if (isSingleKeywordClassificationToken(raw)) {
     const misspelled = resolveKeywordSuffixMisspelling(raw, raw, (display) => display);
     if (misspelled) {
-      return applyUploadTokenGuard(raw, misspelled, options.uploadTokenCounts);
+      return applyUploadTokenGuard(raw, misspelled, options);
     }
   } else {
     const fixed = correctCompoundMisspellings(raw);
@@ -208,7 +224,7 @@ export function resolveBtClassificationToken(token, options = {}) {
       return applyUploadTokenGuard(
         raw,
         misspelledResolution(raw, fixed, normalizeClassificationTypeKey(fixed)),
-        options.uploadTokenCounts,
+        options,
       );
     }
   }

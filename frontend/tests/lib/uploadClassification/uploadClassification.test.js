@@ -517,6 +517,12 @@ describe("classify and generated upload plans", () => {
     expect(classifyFileItem({ relativePath: "root/site cars-001.csv" }).folder).toBe(
       "Manual-counts/Cars"
     );
+    expect(classifyFileItem({ relativePath: "root/26-450017 Total-001.csv" }).folder).toBe(
+      "Manual-counts/Totals"
+    );
+    expect(classifyFileItem({ relativePath: "root/26-450017 Totals-002.csv" }).folder).toBe(
+      "Manual-counts/Totals"
+    );
     expect(classifyFileItem({ relativePath: "root/class 3 volume.csv" }).folder).toBe(
       "Manual-counts/Class 3"
     );
