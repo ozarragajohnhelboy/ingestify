@@ -321,6 +321,35 @@ export function availableWeekdaysFromDateKeys(dateKeys) {
   return set;
 }
 
+/** Weekdays present in the file, or null when availability is not yet known. */
+export function resolvedAvailableWeekdays(dateKeys) {
+  const set = availableWeekdaysFromDateKeys(dateKeys);
+  return set.size > 0 ? set : null;
+}
+
+/** Treat an empty weekday set as unknown availability (all days enabled in UI). */
+export function coalesceAvailableWeekdays(availableWeekdays) {
+  if (availableWeekdays == null) return null;
+  const available = availableWeekdays instanceof Set
+    ? availableWeekdays
+    : new Set(availableWeekdays);
+  return available.size > 0 ? available : null;
+}
+
+export function weekdaysSelectionEqual(a, b) {
+  const left = Array.isArray(a) ? [...a].sort((x, y) => x - y) : [];
+  const right = Array.isArray(b) ? [...b].sort((x, y) => x - y) : [];
+  if (left.length !== right.length) return false;
+  return left.every((day, index) => day === right[index]);
+}
+
+/** Sorted weekday values enabled by known file availability. */
+export function enabledWeekdaysFromAvailable(availableWeekdays) {
+  const available = coalesceAvailableWeekdays(availableWeekdays);
+  if (available == null) return [...ALL_WEEKDAYS];
+  return ALL_WEEKDAYS.filter((day) => available.has(day));
+}
+
 /** Filter BT intervals by date + day-of-week multi-select. */
 export function filterBtIntervalsByAnalyticsFilters(intervals, dateFilter, selectedDays = ALL_WEEKDAYS) {
   if (hasNoWeekdaysSelected(selectedDays)) return [];
@@ -368,11 +397,13 @@ export function toggleAnalyticsWeekday(selectedDays, dayValue) {
  * keep the current selection so opening Filters cannot wipe class/volume data.
  */
 export function pruneSelectedWeekdays(selectedDays, availableWeekdays) {
-  const available = availableWeekdays instanceof Set
-    ? availableWeekdays
-    : new Set(availableWeekdays || []);
-  if (available.size === 0) return selectedDays;
+  const available = coalesceAvailableWeekdays(availableWeekdays);
+  if (available == null) {
+    return Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
+  }
   const current = Array.isArray(selectedDays) ? selectedDays : ALL_WEEKDAYS;
+  if (hasNoWeekdaysSelected(current)) return current;
   const next = current.filter((day) => available.has(day));
+  if (next.length === 0) return enabledWeekdaysFromAvailable(available);
   return next.length === current.length ? current : next;
 }
