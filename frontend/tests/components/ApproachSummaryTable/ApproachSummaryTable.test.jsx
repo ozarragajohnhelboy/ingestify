@@ -47,4 +47,29 @@ describe("ApproachSummaryTable figure bound toggle", () => {
     fireEvent.click(nb);
     expect(onBoundSelect).toHaveBeenLastCalledWith(null, null);
   });
+
+  it("adds an All bound that reveals every approach and toggles off", () => {
+    const onBoundSelect = vi.fn();
+    const file = mockFile({
+      NT: 12, NL: 4, NR: 3, NU: 0,
+      ST: 0, SL: 0, SR: 0, SU: 0,
+      ET: 0, EL: 0, ER: 0, EU: 0,
+      WT: 0, WL: 0, WR: 0, WU: 0,
+    });
+    render(
+      <ApproachSummaryTable
+        file={file}
+        fromMin={FROM}
+        toMin={TO}
+        d={false}
+        onBoundSelect={onBoundSelect}
+        showFigureLegend
+      />,
+    );
+    const all = screen.getByRole("button", { name: "All" });
+    fireEvent.click(all);
+    expect(onBoundSelect).toHaveBeenLastCalledWith("all", "ALL");
+    fireEvent.click(all);
+    expect(onBoundSelect).toHaveBeenLastCalledWith(null, null);
+  });
 });

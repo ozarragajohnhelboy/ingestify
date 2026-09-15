@@ -95,4 +95,49 @@ describe("ConnectionLocationsPanel", () => {
     fireEvent.click(sBtn);
     expect(onPickLeg).toHaveBeenCalledWith("c", "south");
   });
+
+  it("lets the user pick a free source leg before the destination card", () => {
+    const onPick = vi.fn();
+    const onPickLeg = vi.fn();
+    const { rerender } = render(
+      <ConnectionLocationsPanel
+        pins={pins}
+        labels={labels}
+        selectedCodes={["001"]}
+        pendingCreateCode="001"
+        occupiedByCode={{ "001": { east: true }, "040": { west: true } }}
+        onPickPin={onPick}
+        onPickLeg={onPickLeg}
+        theme={theme}
+        d={false}
+      />,
+    );
+    expect(screen.getByText(/source leg/i)).toBeTruthy();
+    const loc001 = screen.getByText("Loc 001").closest("div")?.parentElement;
+    const nBtn = [...loc001.querySelectorAll("button")].find((el) => el.textContent === "N");
+    const eBtn = [...loc001.querySelectorAll("button")].find((el) => el.textContent === "E");
+    expect(eBtn.disabled).toBe(true);
+    expect(nBtn.disabled).toBe(false);
+    fireEvent.click(screen.getByText("Loc 040"));
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.click(nBtn);
+    expect(onPickLeg).toHaveBeenCalledWith("a", "north");
+
+    rerender(
+      <ConnectionLocationsPanel
+        pins={pins}
+        labels={labels}
+        selectedCodes={["001"]}
+        pendingCreateCode="001"
+        pendingFromSide="north"
+        occupiedByCode={{ "001": { east: true }, "040": { west: true } }}
+        onPickPin={onPick}
+        onPickLeg={onPickLeg}
+        theme={theme}
+        d={false}
+      />,
+    );
+    fireEvent.click(screen.getByText("Loc 040"));
+    expect(onPick).toHaveBeenCalledWith("b");
+  });
 });

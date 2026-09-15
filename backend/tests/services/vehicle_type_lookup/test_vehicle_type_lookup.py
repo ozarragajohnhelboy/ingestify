@@ -1,4 +1,4 @@
-﻿"""Vehicle type resolution for CSV plot (folder + BT codes)."""
+"""Vehicle type resolution for CSV plot (folder + BT codes)."""
 
 from unittest.mock import MagicMock, patch
 

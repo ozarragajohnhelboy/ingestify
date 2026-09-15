@@ -2,10 +2,31 @@ import { useEffect, useRef, useState } from "react";
 import {
   approachMovementSummary,
   boundFigureLegend,
+  FIGURE_BOUND_ALL,
+  FIGURE_BOUND_ALL_LABEL,
   formatPinSlotValue,
+  isFigureBoundAll,
 } from "../lib/pinDirectionList.js";
 
 function BoundFigureLegend({ bound, northApproach, d }) {
+  if (isFigureBoundAll(bound)) {
+    return (
+      <div
+        className={`mt-2.5 rounded-md border px-2 py-2 ${
+          d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-50"
+        }`}
+      >
+        <p className={`text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
+          Figure legend
+        </p>
+        <p className={`mt-1 text-[11px] leading-snug ${d ? "text-slate-200" : "text-slate-700"}`}>
+          Highlighted arrows on the figure are{" "}
+          <span className="font-bold">all bounds</span>
+          {" "}(NB, SB, EB, WB).
+        </p>
+      </div>
+    );
+  }
   const legend = boundFigureLegend(bound, northApproach);
   if (!legend) return null;
   return (
@@ -75,7 +96,7 @@ export function ApproachSummaryTable({
       if (figureMode) setBound(null);
       return;
     }
-    if (bound && !summary.some((s) => s.bound === bound)) {
+    if (bound && bound !== FIGURE_BOUND_ALL_LABEL && !summary.some((s) => s.bound === bound)) {
       if (figureMode) {
         setBound(null);
         onBoundSelectRef.current?.(null, null);
@@ -93,7 +114,11 @@ export function ApproachSummaryTable({
     );
   }
 
-  const active = (bound && summary.find((s) => s.bound === bound)) || summary[0];
+  const allSelected = bound === FIGURE_BOUND_ALL_LABEL;
+  const active = allSelected
+    ? null
+    : ((bound && summary.find((s) => s.bound === bound)) || summary[0]);
+  const tables = allSelected ? summary : (active ? [active] : []);
   const btnPad = compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
   const cellPad = compact ? "px-1.5 py-1 text-[11px]" : "px-2 py-1.5 text-xs";
 
@@ -113,6 +138,10 @@ export function ApproachSummaryTable({
     onBoundSelect?.(row.approach, row.bound);
   };
 
+  const pickAll = (e) => {
+    pickBound({ bound: FIGURE_BOUND_ALL_LABEL, approach: FIGURE_BOUND_ALL }, e);
+  };
+
   return (
     <div
       className={className}
@@ -120,6 +149,29 @@ export function ApproachSummaryTable({
       onClick={allowParentFocus ? undefined : (e) => e.stopPropagation()}
     >
       <div className="mb-2 flex flex-wrap gap-1">
+        {figureMode ? (
+          <button
+            type="button"
+            onMouseDown={allowParentFocus ? undefined : (e) => {
+              e.stopPropagation();
+            }}
+            onPointerDown={allowParentFocus ? undefined : (e) => {
+              e.stopPropagation();
+            }}
+            onClick={pickAll}
+            className={`rounded-md border font-bold ${btnPad} ${
+              allSelected
+                ? d
+                  ? "border-blue-400/60 bg-blue-500/20 text-blue-100"
+                  : "border-blue-400 bg-blue-50 text-blue-800"
+                : d
+                  ? "border-[#1e3052] text-slate-300 hover:bg-[#122447]"
+                  : "border-slate-300 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            All
+          </button>
+        ) : null}
         {summary.map((row) => {
           const on = bound != null && row.bound === bound;
           return (
@@ -149,41 +201,50 @@ export function ApproachSummaryTable({
         })}
       </div>
 
-      {active?.turns?.length ? (
-        <table className="w-full border-collapse text-center font-mono tabular-nums">
-          <thead>
-            <tr>
-              {active.turns.map((t) => (
-                <th
-                  key={`h-${t.code}`}
-                  className={`border font-semibold ${cellPad} ${
-                    d ? "border-[#1e3052] text-slate-300" : "border-slate-200 text-slate-600"
-                  }`}
-                >
-                  {t.code}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              {active.turns.map((t) => (
-                <td
-                  key={`v-${t.code}`}
-                  className={`border ${cellPad} ${
-                    d ? "border-[#1e3052] text-amber-200" : "border-slate-200 text-slate-900"
-                  }`}
-                >
-                  {formatPinSlotValue(t.value)}
-                </td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
-      ) : null}
+      {tables.map((row) => (
+        row?.turns?.length ? (
+          <div key={row.bound} className={allSelected ? "mb-2 last:mb-0" : ""}>
+            {allSelected ? (
+              <p className={`mb-1 text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
+                {row.bound}
+              </p>
+            ) : null}
+            <table className="w-full border-collapse text-center font-mono tabular-nums">
+              <thead>
+                <tr>
+                  {row.turns.map((t) => (
+                    <th
+                      key={`h-${row.bound}-${t.code}`}
+                      className={`border font-semibold ${cellPad} ${
+                        d ? "border-[#1e3052] text-slate-300" : "border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {t.code}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  {row.turns.map((t) => (
+                    <td
+                      key={`v-${row.bound}-${t.code}`}
+                      className={`border ${cellPad} ${
+                        d ? "border-[#1e3052] text-amber-200" : "border-slate-200 text-slate-900"
+                      }`}
+                    >
+                      {formatPinSlotValue(t.value)}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        ) : null
+      ))}
 
       {showFigureLegend && bound ? (
-        <BoundFigureLegend bound={active?.approach || bound} northApproach={northApproach} d={d} />
+        <BoundFigureLegend bound={allSelected ? FIGURE_BOUND_ALL : (active?.approach || bound)} northApproach={northApproach} d={d} />
       ) : null}
     </div>
   );

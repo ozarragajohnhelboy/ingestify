@@ -6,6 +6,7 @@ import {
   emptyConnectionEdit,
   pendingCreateCodeOf,
   prepareConnectionDestination,
+  prepareConnectionOrigin,
   selectConnectionDash,
   selectPendingTarget,
   toggleConnectionDash,
@@ -150,5 +151,48 @@ describe("connection edit selection", () => {
     expect(next.action).toBe("pending_target");
     expect(next.pendingTargetCode).toBe("055");
     expect(next.freeSides).toEqual([]);
+  });
+
+  it("auto-picks the source leg when the first loc has exactly one free arm", () => {
+    const next = prepareConnectionOrigin("001", {
+      north: true,
+      east: true,
+      west: true,
+    });
+    expect(next.action).toBe("pending");
+    expect(next.pendingFromSide).toBe("south");
+    expect(next.needsFromSide).toBe(false);
+    expect(connectionEditHint(next)).toMatch(/source is loc 001 s/i);
+  });
+
+  it("waits for a source-leg click when the first loc has several free arms", () => {
+    const pending = prepareConnectionOrigin("001", { east: true });
+    expect(pending.needsFromSide).toBe(true);
+    expect(pending.pendingFromSide).toBeNull();
+    expect(connectionEditHint(pending)).toMatch(/source leg/i);
+    const destTooSoon = selectPendingTarget(pending, "055");
+    expect(destTooSoon.action).toBe("need_from_side");
+    expect(destTooSoon.pendingTargetCode).toBeNull();
+    const destLegTooSoon = clickConnectionLeg(pending, "055", "west");
+    expect(destLegTooSoon.action).toBe("need_from_side");
+    const sourced = clickConnectionLeg(pending, "001", "north");
+    expect(sourced.action).toBe("pick_from_side");
+    expect(sourced.pendingFromSide).toBe("north");
+    const targeted = selectPendingTarget(sourced, "055");
+    expect(targeted.action).toBe("pending_target");
+    const added = clickConnectionLeg(targeted, "055", "west");
+    expect(added.action).toBe("add");
+    expect(added.fromSide).toBe("north");
+    expect(added.toSide).toBe("west");
+    expect(added.keep).toBe("001");
+    expect(added.next).toBe("055");
+  });
+
+  it("does not relocate an existing dash when picking a source leg for a new connection", () => {
+    const pending = prepareConnectionOrigin("001", { east: true });
+    const sourced = clickConnectionLeg(pending, "001", "north", { pairKey: "001|040" });
+    expect(sourced.action).toBe("pick_from_side");
+    expect(sourced.pendingFromSide).toBe("north");
+    expect(sourced.selectedCorridorKey).toBeNull();
   });
 });

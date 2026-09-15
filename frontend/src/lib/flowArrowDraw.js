@@ -239,6 +239,7 @@ export function isDecorativeThroughArrow(row, valueApproach = null) {
   if (id.startsWith("manual-")) return false;
   const reveal = String(valueApproach || "").toLowerCase();
   if (!reveal) return true;
+  if (reveal === "all") return false;
   const approach = String(
     row.approach || approachFromArrowId(id) || "",
   ).toLowerCase();

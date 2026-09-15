@@ -38,9 +38,11 @@ import {
   clickConnectionLeg,
   codesOfCorridorKey,
   connectionEditHint,
+  connectionEditState,
   emptyConnectionEdit,
   pendingCreateCodeOf,
   prepareConnectionDestination,
+  prepareConnectionOrigin,
   selectPendingTarget,
   toggleConnectionDash,
   unselectConnectionCode,
@@ -81,7 +83,6 @@ import {
   snapPeriodToAvailableTimes,
   takeNextPinCode,
   extractLocIndexesFromFiles,
-  isPointInScopeRadius,
   movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
 import {
@@ -729,6 +730,7 @@ export function BtFlowCompareModal({
   const selectedEndpointCodes = connectionSel.selectedCodes;
   const pendingTargetCode = connectionSel.pendingTargetCode;
   const pendingCreateCode = pendingCreateCodeOf(connectionSel);
+  const pendingFromSide = connectionSel.pendingFromSide;
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
   const [hydratedFromDb, setHydratedFromDb] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
@@ -739,7 +741,6 @@ export function BtFlowCompareModal({
   const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
-  const locationScopeRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -984,20 +985,6 @@ export function BtFlowCompareModal({
     });
   }, [syncReleasedPinCodes]);
 
-  const handleScopeUpdated = useCallback((scope) => {
-    locationScopeRef.current = scope;
-    setMapPins((prev) => {
-      let changed = false;
-      const next = prev.map((pin) => {
-        const inScope = !scope
-          || isPointInScopeRadius(pin.lat, pin.lng, scope.center, scope.radiusMeters);
-        if (pin.inScope !== inScope) changed = true;
-        return pin.inScope === inScope ? pin : { ...pin, inScope };
-      });
-      return changed ? next : prev;
-    });
-  }, []);
-
   useEffect(() => {
     mapPins.forEach((pin) => {
       if (pin.inScope === false) clearPinFlowData(pin.id);
@@ -1081,7 +1068,6 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     allowEmptySaveRef.current = false;
     syncReleasedPinCodes([]);
-    locationScopeRef.current = null;
     clearUndoStack();
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
@@ -1524,23 +1510,25 @@ export function BtFlowCompareModal({
     const keepPin = pinByLocCode.get(result.keep);
     const nextPin = pinByLocCode.get(result.next);
     if (!keepPin || !nextPin) return;
+    const destOcc = occupied?.[result.next] || {};
     const destActive = activeSidesByLocCode[result.next] || null;
-    if (isConnectionSideBlocked(result.toSide, occupied?.[result.next], destActive)) return;
+    if (isConnectionSideBlocked(result.toSide, destOcc, destActive)) return;
     const inferred = inferApproachSides(keepPin, nextPin);
     const toSide = result.toSide || inferred.toSide;
-    if (isConnectionSideBlocked(toSide, occupied?.[result.next], destActive)) return;
-    let fromSide = inferred.fromSide;
-    if (result.action === "reassign") {
-      fromSide = locApproachOnPair(pairs, result.oldA, result.oldB, result.keep, labels)
-        || inferred.fromSide;
-    } else {
-      fromSide = pickFreeConnectionSide(
-        occupied?.[result.keep],
-        inferred.fromSide,
-        activeSidesByLocCode[result.keep] || null,
-      );
-      if (!fromSide) return;
+    if (isConnectionSideBlocked(toSide, destOcc, destActive)) return;
+    const srcOcc = occupied?.[result.keep] || {};
+    const srcActive = activeSidesByLocCode[result.keep] || null;
+    let fromSide = result.fromSide || "";
+    if (!fromSide) {
+      if (result.action === "reassign") {
+        fromSide = locApproachOnPair(pairs, result.oldA, result.oldB, result.keep, labels)
+          || inferred.fromSide;
+      } else {
+        fromSide = pickFreeConnectionSide(srcOcc, inferred.fromSide, srcActive);
+      }
     }
+    if (!fromSide) return;
+    if (result.action === "add" && isConnectionSideBlocked(fromSide, srcOcc, srcActive)) return;
     const sides = { fromSide, toSide };
     if (result.action === "reassign") {
       if (!result.oldA || !result.oldB) return;
@@ -1552,11 +1540,7 @@ export function BtFlowCompareModal({
         withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
       ));
     }
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: null,
-    });
+    setConnectionSel(connectionEditState(result));
   }, [pinByLocCode, labels, activeSidesByLocCode]);
 
   const handleConnectionPinClick = useCallback((pinId) => {
@@ -1579,32 +1563,37 @@ export function BtFlowCompareModal({
       existingKey: alreadyLinked ? nextKey : "",
       activeForDest: activeSidesByLocCode[code] || null,
     });
-    if (result.action === "need_unselect" || result.action === "noop") return;
+    if (result.action === "need_unselect" || result.action === "noop" || result.action === "need_from_side") return;
 
     if (result.action === "reassign" || result.action === "add") {
       applyConnectionResult(result, pairs, occupied);
       return;
     }
 
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: result.pendingTargetCode || null,
-    });
+    setConnectionSel(connectionEditState(result));
   }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
 
   const handleConnectionListPick = useCallback((pinId) => {
     const pin = mapPins.find((p) => p.id === pinId);
     const code = pinLocCode(pin, labels);
     if (!code) return;
+    const selected = connectionSel.selectedCodes || [];
+    if (selected.length === 0) {
+      const pairs = effectiveCorridorNeighborPairs(mapPins, {
+        corridorOverrides: draftCorridorOverrides,
+        labels,
+      });
+      const occupied = occupiedSidesByLocCode(pairs, labels);
+      const result = prepareConnectionOrigin(code, occupied[code] || {}, {
+        activeForSource: activeSidesByLocCode[code] || null,
+      });
+      setConnectionSel(connectionEditState(result));
+      return;
+    }
     const result = selectPendingTarget(connectionSel, code);
-    if (result.action === "need_unselect" || result.action === "noop") return;
-    setConnectionSel({
-      selectedCorridorKey: result.selectedCorridorKey,
-      selectedCodes: result.selectedCodes,
-      pendingTargetCode: result.pendingTargetCode || null,
-    });
-  }, [mapPins, labels, connectionSel]);
+    if (result.action === "need_unselect" || result.action === "noop" || result.action === "need_from_side") return;
+    setConnectionSel(connectionEditState(result));
+  }, [mapPins, labels, connectionSel, draftCorridorOverrides, activeSidesByLocCode]);
 
   const handleConnectionLegClick = useCallback((pinId, side) => {
     const pin = mapPins.find((p) => p.id === pinId);
@@ -1615,7 +1604,7 @@ export function BtFlowCompareModal({
       labels,
     });
     const occupied = occupiedSidesByLocCode(pairs, labels);
-    if (isConnectionSideBlocked(side, occupied[code], activeSidesByLocCode[code])) return;
+    if (isConnectionSideBlocked(side, occupied[code] || {}, activeSidesByLocCode[code])) return;
     const selected = connectionSel.selectedCodes || [];
     const selectedKey = connectionSel.selectedCorridorKey || "";
     const hits = pairsForLocCode(pairs, code, labels);
@@ -1635,6 +1624,11 @@ export function BtFlowCompareModal({
       }
     }
     const result = clickConnectionLeg(connectionSel, code, side, { pairKey });
+    if (result.action === "need_from_side" || result.action === "noop") return;
+    if (result.action === "pick_from_side") {
+      setConnectionSel(connectionEditState(result));
+      return;
+    }
     if (result.action === "relocate") {
       const pair = hits.find((row) => (
         locPairKey(pinLocCode(row.a, labels), pinLocCode(row.b, labels)) === result.selectedCorridorKey
@@ -1643,11 +1637,7 @@ export function BtFlowCompareModal({
       setDraftCorridorOverrides((prev) => (
         withMovedConnectionSide(prev, pair, labels, code, side)
       ));
-      setConnectionSel({
-        selectedCorridorKey: result.selectedCorridorKey,
-        selectedCodes: result.selectedCodes,
-        pendingTargetCode: null,
-      });
+      setConnectionSel(connectionEditState(result));
       return;
     }
     applyConnectionResult(result, pairs, occupied);
@@ -2207,6 +2197,7 @@ export function BtFlowCompareModal({
             pendingCreateCode={pendingCreateCode}
             selectedEndpointCodes={selectedEndpointCodes}
             pendingTargetCode={pendingTargetCode}
+            pendingFromSide={pendingFromSide}
             onSelectCorridor={handleSelectCorridor}
             onConnectionPinClick={handleConnectionPinClick}
             onConnectionUnselectPin={handleConnectionUnselectPin}
@@ -2214,7 +2205,6 @@ export function BtFlowCompareModal({
             onConnectionLegClick={handleConnectionLegClick}
             activeSidesByLocCode={activeSidesByLocCode}
             onAddPin={handleAddPin}
-            onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iterateChains}

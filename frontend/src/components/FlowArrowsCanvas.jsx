@@ -9,7 +9,7 @@ import {
   nearestArrowLayoutId,
 } from "../lib/flowArrowDraw.js";
 import { boundDrawApproach } from "../lib/locationOrientation.js";
-import { formatPinSlotValue } from "../lib/pinDirectionList.js";
+import { formatPinSlotValue, isFigureBoundAll } from "../lib/pinDirectionList.js";
 
 export const PIN_MAP_ZOOM = 19;
 /** Large enough that out/in value chips don't hide the glyph. */
@@ -363,7 +363,11 @@ export function FlowArrowsCanvas({
       {/* Value chips on top — never covered by neighboring arrows. */}
       {showValues
         ? rows.map((row) => {
-            if (valueApproach && String(row.approach || "").toLowerCase() !== String(valueApproach).toLowerCase()) {
+            if (
+              valueApproach
+              && !isFigureBoundAll(valueApproach)
+              && String(row.approach || "").toLowerCase() !== String(valueApproach).toLowerCase()
+            ) {
               return null;
             }
             const saved = layoutsById[row.id];

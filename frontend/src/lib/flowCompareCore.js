@@ -520,53 +520,6 @@ export function isPointInBounds(lat, lng, bounds) {
 export const OUT_OF_SCOPE_PIN_MESSAGE =
   "This area is not covered by the project location list.";
 
-/** Simple mean of geocoded coords — center point for the adjustable scope radius circle. */
-export function centroidOfCoords(coords) {
-  const points = (Array.isArray(coords) ? coords : []).filter(
-    (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
-  );
-  if (!points.length) return null;
-  const lat = points.reduce((sum, c) => sum + c.lat, 0) / points.length;
-  const lng = points.reduce((sum, c) => sum + c.lng, 0) / points.length;
-  return { lat, lng };
-}
-
-/** Extra margin (fraction of farthest-location distance) baked into the default scope radius. */
-export const LOCATION_SCOPE_RADIUS_PADDING_RATIO = 0.35;
-export const LOCATION_SCOPE_MIN_RADIUS_M = 400;
-export const LOCATION_SCOPE_MAX_RADIUS_M = 20000;
-
-/** Default scope radius (meters): covers the farthest geocoded location from center, plus padding. */
-export function defaultScopeRadiusMeters(coords, center) {
-  const points = (Array.isArray(coords) ? coords : []).filter(
-    (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
-  );
-  if (!points.length || !center) return LOCATION_SCOPE_MIN_RADIUS_M;
-  const farthest = points.reduce(
-    (max, c) => Math.max(max, haversineMeters(center, c)),
-    0,
-  );
-  const padded = farthest * (1 + LOCATION_SCOPE_RADIUS_PADDING_RATIO);
-  return Math.min(
-    LOCATION_SCOPE_MAX_RADIUS_M,
-    Math.max(LOCATION_SCOPE_MIN_RADIUS_M, Math.round(padded)),
-  );
-}
-
-/** True when a point is within radiusMeters of center (no center/radius set → always true). */
-export function isPointInScopeRadius(lat, lng, center, radiusMeters) {
-  if (!center || !Number.isFinite(radiusMeters)) return true;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
-  return haversineMeters({ lat, lng }, center) <= radiusMeters;
-}
-
-/** "350 m" / "1.2 km" label for the radius slider. */
-export function formatScopeRadiusLabel(radiusMeters) {
-  if (!Number.isFinite(radiusMeters)) return "—";
-  if (radiusMeters >= 1000) return `${(radiusMeters / 1000).toFixed(1)} km`;
-  return `${Math.round(radiusMeters)} m`;
-}
-
 export function firstStreetSegment(value) {
   const text = String(value || "").trim();
   if (!text) return "";

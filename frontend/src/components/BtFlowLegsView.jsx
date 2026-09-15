@@ -10,6 +10,8 @@ import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
   BOUND_REVEAL_ARROW_TEMPLATES,
+  boundRevealShowsApproach,
+  figureRevealApproaches,
   activeExtraLegs,
   approachesForPin,
   arrowIdsForApproach,
@@ -78,7 +80,6 @@ import {
   NODE_FRAME_PAD,
   NODE_FRAME_PX,
   NODE_PX,
-  paintWorldGrid,
   projectPinsToMeterXY,
   screenToWorld,
   wheelDeltaPixels,
@@ -160,7 +161,7 @@ function LegActionStack({ children, uiScale = 1 }) {
       className="absolute left-1/2 z-30 flex flex-col items-stretch gap-1"
       style={{
         top: "100%",
-        marginTop: "0.4rem",
+        marginTop: "0.45rem",
         transform: `translate(-50%, 0) scale(${uiScale})`,
         transformOrigin: "center top",
         width: "9.5rem",
@@ -1150,7 +1151,7 @@ function LegNode({
       // "unplottable" unless a matching bound happens to be selected).
       if (template !== "through") {
         const isManual = String(layout.id).startsWith("manual-");
-        if (!isManual && (!reveal || approach !== reveal)) continue;
+        if (!isManual && !boundRevealShowsApproach(reveal, approach)) continue;
       }
       list.push(buildGridMapArrowRow(template, approach, file, fromMin, toMin, layout.id));
     }
@@ -1162,13 +1163,13 @@ function LegNode({
   // and snap the matching through back to the classic blue-shaft pose.
   useEffect(() => {
     if (disabled || !revealUturnApproach || !file || fromMin == null || toMin == null) return;
-    const approach = String(revealUturnApproach || "").toLowerCase();
-    if (!ARROW_APPROACHES.includes(approach)) return;
+    const approaches = figureRevealApproaches(revealUturnApproach);
+    if (!approaches.length) return;
     setLayoutsById((prev) => {
       const made = buildGridMapArrowRows(file, fromMin, toMin, {
         templates: BOUND_REVEAL_ARROW_TEMPLATES,
-        approaches: [approach],
-        geometryApproaches: [...geometryTravel, approach],
+        approaches,
+        geometryApproaches: [...geometryTravel, ...approaches],
         requireVolume: false,
       });
       let changed = false;
@@ -1474,16 +1475,18 @@ function LegNode({
         </div>
       </div>
 
-      {/* File name on hover — never in close view */}
+      {/* File name sits on the blue frame, not on the schematic. */}
       {showHoverChrome && !focused ? (
         <div
-          className={`pointer-events-none absolute left-1/2 top-0 z-30 max-w-[14rem] rounded-md border px-2 py-1 text-center shadow-lg ${
+          className={`pointer-events-none absolute left-1/2 z-30 max-w-[14rem] rounded-md border px-2 py-1 text-center shadow-lg ${
             d
               ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
               : "border-slate-200 bg-white text-slate-800"
           }`}
           style={{
-            transform: `translate(-50%, calc(-100% - 6px)) scale(${uiScale})`,
+            bottom: "100%",
+            marginBottom: "0.35rem",
+            transform: `translate(-50%, 0) scale(${uiScale})`,
             transformOrigin: "center bottom",
           }}
         >
@@ -1669,32 +1672,17 @@ export function BtFlowLegsView({
   const [canvasSize, setCanvasSize] = useState({ w: 800, h: 600 });
   const canvasRef = useRef(null);
   const cameraLayerRef = useRef(null);
-  const gridPaperRef = useRef(null);
   const viewRef = useRef({ ...DEFAULT_GRID_VIEW });
   const wheelZoomRef = useRef({ dy: 0, x: 0, y: 0, raf: 0 });
   const viewIdleTimerRef = useRef(0);
   const paintCamera = useCallback((v) => {
     const layer = cameraLayerRef.current;
-    if (layer) {
-      // Write transform before React — CSS transition leftover from Close View
-      // / Fit All is what makes rapid scroll zoom smear.
-      layer.style.transition = cameraTransitionCss(v);
-      layer.style.transform = cameraTransformCss(v);
-    }
-    const paper = gridPaperRef.current;
-    if (!paper) return;
-    const cssW = Math.max(1, paper.clientWidth || canvasSize.w);
-    const cssH = Math.max(1, paper.clientHeight || canvasSize.h);
-    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    const bw = Math.max(1, Math.round(cssW * dpr));
-    const bh = Math.max(1, Math.round(cssH * dpr));
-    if (paper.width !== bw) paper.width = bw;
-    if (paper.height !== bh) paper.height = bh;
-    const ctx = paper.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    paintWorldGrid(ctx, v, cssW, cssH);
-  }, [canvasSize.w, canvasSize.h]);
+    if (!layer) return;
+    // Write transform before React — CSS transition leftover from Close View
+    // / Fit All is what makes rapid scroll zoom smear.
+    layer.style.transition = cameraTransitionCss(v);
+    layer.style.transform = cameraTransformCss(v);
+  }, []);
   const commitView = useCallback((next, opts = {}) => {
     const resolved = typeof next === "function" ? next(viewRef.current) : next;
     if (!resolved) return;
@@ -2511,9 +2499,11 @@ export function BtFlowLegsView({
     setRevealedUturn({ pinId, approach });
     const api = pinApisRef.current[pinId];
     const ids = arrowIdsForApproach(api?.getLayouts?.() || {}, approach);
-    for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
-      const id = `${String(approach).toLowerCase()}-${t}`;
-      if (!ids.includes(id)) ids.push(id);
+    for (const a of figureRevealApproaches(approach)) {
+      for (const t of BOUND_REVEAL_ARROW_TEMPLATES) {
+        const id = `${a}-${t}`;
+        if (!ids.includes(id)) ids.push(id);
+      }
     }
     setBoundAnimateIds(new Set(ids));
     setSelectedIds(new Set());
@@ -2716,13 +2706,8 @@ export function BtFlowLegsView({
       className="relative h-full w-full overflow-hidden bg-slate-100"
       style={{ cursor: panning ? "grabbing" : "grab", touchAction: "none" }}
       onPointerDown={onCanvasPointerDown}
-      title="Drag to pan · Ctrl+drag empty grid to rotate canvas · Ctrl+drag a node to tilt roads"
+      title="Drag to pan · Ctrl+drag empty canvas to rotate · Ctrl+drag a node to tilt roads"
     >
-      <canvas
-        ref={gridPaperRef}
-        className="pointer-events-none absolute inset-0"
-        aria-hidden
-      />
       <div
         ref={cameraLayerRef}
         className="absolute inset-0"
@@ -2842,6 +2827,11 @@ export function BtFlowLegsView({
               occupiedConnectionSides={occupiedByCode[pinLocCode(pin, labels)] || null}
               connectionPickActive={
                 Boolean(pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode)
+                || Boolean(
+                  pendingCreateCode
+                  && !pendingTargetCode
+                  && pinLocCode(pin, labels) === pendingCreateCode
+                )
               }
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId

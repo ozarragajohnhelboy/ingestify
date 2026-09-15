@@ -1,14 +1,12 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  Circle,
   GoogleMap,
   Marker,
   useJsApiLoader,
 } from "@react-google-maps/api";
 import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
 import {
-  centroidOfCoords,
   comparisonBadgeBoundLabel,
   sortComparisonBadgesByBound,
   comparisonBadgeTooltip,
@@ -17,14 +15,9 @@ import {
   groupPinComparisonsByPartner,
   buildLocationStreetLookup,
   buildGeocodeQuery,
-  defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
-  formatScopeRadiusLabel,
   intervalMinutes,
-  isPointInScopeRadius,
   locationRowKey,
-  LOCATION_SCOPE_MAX_RADIUS_M,
-  LOCATION_SCOPE_MIN_RADIUS_M,
   mergeProjectLocations,
   minutesToHHMM,
   normalizeLocIndex,
@@ -1813,30 +1806,6 @@ function ProjectLocationSelect({
   );
 }
 
-function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
-  const value = Number.isFinite(radiusMeters) ? radiusMeters : LOCATION_SCOPE_MIN_RADIUS_M;
-
-  return (
-    <label className="flex w-full flex-col gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-        Data radius{disabled ? "" : `: ${formatScopeRadiusLabel(value)}`}
-      </span>
-      <input
-        type="range"
-        min={LOCATION_SCOPE_MIN_RADIUS_M}
-        max={LOCATION_SCOPE_MAX_RADIUS_M}
-        step={100}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 w-full cursor-pointer accent-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
-        aria-label="Pin data radius"
-        title="How far a pin can be from a project location and still load data"
-      />
-    </label>
-  );
-}
-
 /** KMZ/KML upload — plots TMC placemarks to dim_loc, then applies pin coords. */
 function KmzExactPinsUpload({
   disabled,
@@ -2655,9 +2624,6 @@ function FlowCompareMapSidebar({
   selectedLocationKey,
   onLocationSelect,
   locationsError,
-  scopeRadiusMeters,
-  onScopeRadiusChange,
-  scopeAvailable,
   sidebarFilters = null,
   pins = [],
   labels = {},
@@ -2698,6 +2664,8 @@ function FlowCompareMapSidebar({
   connectionEditMode = false,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
+  pendingCreateCode = null,
+  pendingFromSide = "",
   occupiedByCode = {},
   activeByCode = {},
   onConnectionUnselectPin = null,
@@ -2843,6 +2811,8 @@ function FlowCompareMapSidebar({
               pinDisplayNames={pinDisplayNames}
               selectedCodes={selectedEndpointCodes}
               pendingTargetCode={pendingTargetCode}
+              pendingCreateCode={pendingCreateCode}
+              pendingFromSide={pendingFromSide}
               occupiedByCode={occupiedByCode}
               activeByCode={activeByCode}
               onPickPin={onConnectionListPick}
@@ -2900,25 +2870,15 @@ function FlowCompareMapSidebar({
                 d={d}
               />
             ) : (
-              <>
-                <ProjectLocationSelect
-                  projectId={projectId}
-                  locations={projectLocations}
-                  selectedKey={selectedLocationKey}
-                  onSelect={onLocationSelect}
-                  theme={theme}
-                  d={d}
-                  disabled={!projectLocations.length}
-                />
-
-                <ScopeRadiusAdjuster
-                  radiusMeters={scopeRadiusMeters}
-                  onChange={onScopeRadiusChange}
-                  disabled={!scopeAvailable}
-                  theme={theme}
-                  d={d}
-                />
-              </>
+              <ProjectLocationSelect
+                projectId={projectId}
+                locations={projectLocations}
+                selectedKey={selectedLocationKey}
+                onSelect={onLocationSelect}
+                theme={theme}
+                d={d}
+                disabled={!projectLocations.length}
+              />
             )}
           </section>
         ) : null}
@@ -2980,6 +2940,7 @@ export default function BtFlowCompareMap({
   pendingCreateCode = null,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
+  pendingFromSide = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
   onConnectionUnselectPin = null,
@@ -2987,7 +2948,6 @@ export default function BtFlowCompareMap({
   onConnectionLegClick = null,
   activeSidesByLocCode = {},
   onAddPin,
-  onScopeUpdated,
   onRemovePin,
   iteratePairs,
   iterateAdjByPairKey = {},
@@ -3099,10 +3059,6 @@ export default function BtFlowCompareMap({
   const projectLocationsRef = useRef([]);
   const pinsRef = useRef(pins);
   const skipAutoPinAllRef = useRef(skipAutoPinAll);
-  const scopeCenterRef = useRef(null);
-  const scopeRadiusRef = useRef(null);
-  const [scopeCenter, setScopeCenter] = useState(null);
-  const [scopeRadiusMeters, setScopeRadiusMeters] = useState(null);
   const selectedLocationKeyRef = useRef(PICK_LOCATION_KEY);
   const fitMapToCoordsRef = useRef(null);
   const fitMapToLatLngBoundsRef = useRef(null);
@@ -3139,13 +3095,6 @@ export default function BtFlowCompareMap({
     const scopeCoords = locations
       .map((loc) => coordsByKey[locationRowKey(loc)])
       .filter(Boolean);
-    const center = centroidOfCoords(scopeCoords);
-    const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
-    scopeCenterRef.current = center;
-    scopeRadiusRef.current = radiusMeters;
-    setScopeCenter(center);
-    setScopeRadiusMeters(radiusMeters);
-    onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
 
     if (updatePins) {
       setPins((prev) => prev.map((pin) => {
@@ -3155,20 +3104,14 @@ export default function BtFlowCompareMap({
             locations.find((row) => locationRowKey(row) === pin.locationKey)?.loc_index,
           )];
         if (!coord) return pin;
-        const inScope = isPointInScopeRadius(
-          coord.lat,
-          coord.lng,
-          center,
-          radiusMeters,
-        );
-        return { ...pin, lat: coord.lat, lng: coord.lng, inScope };
+        return { ...pin, lat: coord.lat, lng: coord.lng, inScope: true };
       }));
     }
 
     if (fit && scopeCoords.length) {
       fitMapToCoordsRef.current?.(scopeCoords);
     }
-  }, [onScopeUpdated, setPins]);
+  }, [setPins]);
 
   const rebuildCoordsFromGeocodeAndKmz = useCallback((opts = {}) => {
     const merged = mergeKmzOverridesIntoCoords(
@@ -3289,10 +3232,7 @@ export default function BtFlowCompareMap({
   }, []);
 
   const addPin = useCallback((lat, lng, options = {}) => {
-    const inScope = options.inScope != null
-      ? options.inScope !== false
-      : isPointInScopeRadius(lat, lng, scopeCenterRef.current, scopeRadiusRef.current);
-    onAddPin?.(lat, lng, { ...options, inScope });
+    onAddPin?.(lat, lng, { ...options, inScope: options.inScope !== false });
     window.requestAnimationFrame(() => refreshOverlays(map));
     window.setTimeout(() => refreshOverlays(map), 50);
   }, [onAddPin, map, refreshOverlays]);
@@ -3646,15 +3586,9 @@ export default function BtFlowCompareMap({
 
     const existing = findPinForLocationKey(key, pins, labels);
     if (existing) {
-      const inScope = isPointInScopeRadius(
-        coord.lat,
-        coord.lng,
-        scopeCenterRef.current,
-        scopeRadiusRef.current,
-      );
       setPins((prev) => prev.map((pin) => (
         pin.id === existing.id
-          ? { ...pin, lat: coord.lat, lng: coord.lng, inScope, locationKey: key }
+          ? { ...pin, lat: coord.lat, lng: coord.lng, inScope: true, locationKey: key }
           : pin
       )));
       pendingAutoPinKeyRef.current = null;
@@ -3728,15 +3662,6 @@ export default function BtFlowCompareMap({
     openLocationInfoBox(target.id, pins);
   }, [pins, labels, findPinForLocationKey, openLocationInfoBox]);
 
-  const handleScopeRadiusChange = useCallback((nextRadius) => {
-    if (!Number.isFinite(nextRadius)) return;
-    scopeRadiusRef.current = nextRadius;
-    setScopeRadiusMeters(nextRadius);
-    onScopeUpdated?.(
-      scopeCenterRef.current ? { center: scopeCenterRef.current, radiusMeters: nextRadius } : null,
-    );
-  }, [onScopeUpdated]);
-
   const handleKmzFile = useCallback(async (file) => {
     if (!file || !projectId) return;
     setKmzBusy(true);
@@ -3783,23 +3708,6 @@ export default function BtFlowCompareMap({
       kmzPinnedKeysRef.current = matchedKeys;
       setKmzSessionOverride(true);
 
-      const merged = mergeKmzOverridesIntoCoords(
-        coordsByKey,
-        locations,
-        kmzByCodeRef.current,
-      );
-      locationCoordsByKeyRef.current = merged;
-      const scopeCoords = locations
-        .map((loc) => merged[locationRowKey(loc)])
-        .filter(Boolean);
-      const center = centroidOfCoords(scopeCoords);
-      const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
-      scopeCenterRef.current = center;
-      scopeRadiusRef.current = radiusMeters;
-      setScopeCenter(center);
-      setScopeRadiusMeters(radiusMeters);
-      onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
-
       rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
       setKmzStatus(
         `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`,
@@ -3819,7 +3727,6 @@ export default function BtFlowCompareMap({
     fileLocIndexes,
     rebuildCoordsFromGeocodeAndKmz,
     autoPinLocationKeys,
-    onScopeUpdated,
   ]);
 
   const handleKmzClear = useCallback(() => {
@@ -3887,12 +3794,7 @@ export default function BtFlowCompareMap({
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           geocodeCoordsByKeyRef.current = {};
-          scopeCenterRef.current = null;
-          scopeRadiusRef.current = null;
-          setScopeCenter(null);
-          setScopeRadiusMeters(null);
           pendingFitCoordsRef.current = null;
-          onScopeUpdated?.(null);
           setSelectedLocationKey(PICK_LOCATION_KEY);
           setLocationsError("No project locations found. Upload a KMZ map or Locations List for this project first.");
           return;
@@ -3963,13 +3865,6 @@ export default function BtFlowCompareMap({
         const scopeCoords = locations
           .map((loc) => merged[locationRowKey(loc)])
           .filter(Boolean);
-        const center = centroidOfCoords(scopeCoords);
-        const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
-        scopeCenterRef.current = center;
-        scopeRadiusRef.current = radiusMeters;
-        setScopeCenter(center);
-        setScopeRadiusMeters(radiusMeters);
-        onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
         if (!scopeCoords.length) {
           setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
           setSelectedLocationKey(PICK_LOCATION_KEY);
@@ -4265,9 +4160,6 @@ export default function BtFlowCompareMap({
         selectedLocationKey={selectedLocationKey}
         onLocationSelect={handleLocationSelect}
         locationsError={locationsError}
-        scopeRadiusMeters={scopeRadiusMeters}
-        onScopeRadiusChange={handleScopeRadiusChange}
-        scopeAvailable={Boolean(scopeCenter)}
         sidebarFilters={sidebarFilters}
         pins={pins}
         labels={labels}
@@ -4324,6 +4216,8 @@ export default function BtFlowCompareMap({
         connectionEditMode={connectionEditMode}
         selectedEndpointCodes={selectedEndpointCodes}
         pendingTargetCode={pendingTargetCode}
+        pendingCreateCode={pendingCreateCode}
+        pendingFromSide={pendingFromSide}
         occupiedByCode={occupiedSidesByLocCode(corridorPairs, labels)}
         activeByCode={activeSidesByLocCode}
         onConnectionUnselectPin={onConnectionUnselectPin}
@@ -4366,22 +4260,6 @@ export default function BtFlowCompareMap({
             onLoad={handleMapLoad}
             onIdle={handleMapIdle}
           >
-            {scopeCenter && scopeRadiusMeters ? (
-              <Circle
-                center={scopeCenter}
-                radius={scopeRadiusMeters}
-                options={{
-                  strokeColor: "#3b82f6",
-                  strokeOpacity: 0.55,
-                  strokeWeight: 1.5,
-                  fillColor: "#3b82f6",
-                  fillOpacity: 0.07,
-                  clickable: false,
-                  zIndex: 1,
-                }}
-              />
-            ) : null}
-
             {streetPreviewExpanded
               && streetPreviewPose
               && Number.isFinite(streetPreviewPose.lat)

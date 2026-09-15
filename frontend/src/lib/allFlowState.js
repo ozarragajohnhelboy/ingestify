@@ -116,7 +116,7 @@ export function buildAllFlowStatePayload({
       lng: Number(pin.lng),
       code,
       display_name: displayName || code,
-      in_scope: pin.inScope !== false,
+      in_scope: true,
     });
 
     if (cells?.[pin.id] && typeof cells[pin.id] === "object") {
@@ -173,7 +173,7 @@ export function hydrateAllFlowState(state) {
       id,
       lat,
       lng,
-      inScope: row.in_scope !== false,
+      inScope: true,
       locationKey: row.location_key || pinKey,
       locId: row.loc_id || null,
     });
