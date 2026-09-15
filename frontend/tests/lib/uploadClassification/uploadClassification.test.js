@@ -439,6 +439,11 @@ describe("buildBtProjectCodeGroups", () => {
 });
 
 describe("btProjectFileSignature", () => {
+  it("returns empty signature for empty selections", () => {
+    expect(btProjectFileSignature([])).toBe("");
+    expect(btProjectFileSignature(null)).toBe("");
+  });
+
   it("changes when file membership or metadata changes", () => {
     const itemsA = [
       { relativePath: "26-010051/a.csv", file: { size: 100, lastModified: 1 } },
