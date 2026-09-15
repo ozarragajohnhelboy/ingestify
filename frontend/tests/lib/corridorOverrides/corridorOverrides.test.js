@@ -127,6 +127,29 @@ describe("applyCorridorOverrides", () => {
     expect(result[0].approachB).toBe("north");
   });
 
+  it("remove after reconnect does not restore the original auto legs", () => {
+    const loc005 = pin("p5", "005", 34.07, -118.018);
+    const loc006 = pin("p6", "006", 34.07, -118.02);
+    const autoEW = [{
+      a: loc006,
+      b: loc005,
+      key: "p6|p5",
+      approachA: "east",
+      approachB: "west",
+    }];
+    const afterRemove = withRemovedPair({ removed: [], added: [] }, "006", "005");
+    const afterReconnect = withAddedPair(afterRemove, {
+      a: "006",
+      b: "005",
+      fromSide: "east",
+      toSide: "north",
+    });
+    const afterRemoveAgain = withRemovedPair(afterReconnect, "006", "005");
+    expect(afterRemoveAgain.added).toEqual([]);
+    expect(afterRemoveAgain.removed).toEqual(["005|006"]);
+    expect(applyCorridorOverrides(autoEW, afterRemoveAgain, [loc005, loc006], {})).toEqual([]);
+  });
+
   it("moves one end of a live dash onto a vacant leg", () => {
     const loc005 = pin("p5", "005", 34.07, -118.018);
     const loc006 = pin("p6", "006", 34.07, -118.02);
@@ -165,6 +188,20 @@ describe("applyCorridorOverrides", () => {
     expect(result[0].b.id).toBe("c");
   });
 
+  it("does not steal an occupied approach from an existing dash", () => {
+    const result = applyCorridorOverrides(
+      auto,
+      {
+        removed: [],
+        added: [{ a: "001", b: "041", fromSide: "east", toSide: "west" }],
+      },
+      [loc001, loc040, loc041],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].b.id).toBe("b");
+  });
+
   it("skips added pins that are not on the map", () => {
     const result = applyCorridorOverrides(
       auto,
@@ -178,12 +215,12 @@ describe("applyCorridorOverrides", () => {
 });
 
 describe("draft mutators", () => {
-  it("remove of an auto pair records removed; remove of an added pair drops the add", () => {
+  it("remove of an auto pair records removed; remove of an added pair also stays removed", () => {
     const afterAdd = withAddedPair({ removed: [], added: [] }, { a: "001", b: "041" });
     expect(afterAdd.added).toHaveLength(1);
     const afterRemoveAdd = withRemovedPair(afterAdd, "041", "001");
     expect(afterRemoveAdd.added).toEqual([]);
-    expect(afterRemoveAdd.removed).toEqual([]);
+    expect(afterRemoveAdd.removed).toEqual(["001|041"]);
 
     const afterRemoveAuto = withRemovedPair({ removed: [], added: [] }, "001", "040");
     expect(afterRemoveAuto.removed).toEqual(["001|040"]);
@@ -223,7 +260,10 @@ describe("clone / equality", () => {
 describe("effectiveCorridorNeighborPairs", () => {
   it("applies overrides on top of auto pairing", () => {
     const pairs = effectiveCorridorNeighborPairs([loc001, loc040, loc041], {
-      corridorOverrides: { removed: ["001|040"], added: [{ a: "001", b: "041" }] },
+      corridorOverrides: {
+        removed: ["001|040"],
+        added: [{ a: "001", b: "041", fromSide: "east", toSide: "north" }],
+      },
     });
     const keys = pairs.map((p) => locPairKey(p.a.locIndex, p.b.locIndex)).sort();
     expect(keys).toContain("001|041");
@@ -285,6 +325,7 @@ describe("occupiedSidesByLocCode", () => {
     expect(freeConnectionSides(occ["001"], { north: true, east: true, west: true }))
       .toEqual(["north", "west"]);
     expect(isConnectionSideBlocked("south", occ["001"], { north: true, east: true, west: true })).toBe(true);
+    expect(isConnectionSideBlocked("east", undefined)).toBe(false);
     expect(mergeActiveConnectionSides(["north", "east", "west"], [])).toEqual({
       north: true,
       east: true,

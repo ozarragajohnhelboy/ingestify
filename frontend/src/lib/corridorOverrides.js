@@ -135,10 +135,9 @@ export function withRemovedPair(overrides, codeA, codeB) {
   const key = locPairKey(codeA, codeB);
   if (!key) return cloneCorridorOverrides(clean);
   const added = clean.added.filter((row) => locPairKey(row.a, row.b) !== key);
-  const wasUserAdd = added.length !== clean.added.length;
-  const removed = wasUserAdd
-    ? clean.removed.filter((item) => item !== key)
-    : [...new Set([...clean.removed, key])];
+  // Always record the loc-pair as removed. Dropping it when the last dash was a
+  // user add lets applyCorridorOverrides restore the original auto legs.
+  const removed = [...new Set([...clean.removed, key])];
   return { removed, added };
 }
 
@@ -196,7 +195,7 @@ function resolvedSides(pairA, pairB, fromSide, toSide) {
 /**
  * Overlay removals / additions on auto-generated corridor pairs.
  * An added loc-pair replaces the auto dash (so reconnect can change N/S/E/W).
- * Added links occupy a pin+side; a conflicting auto (or earlier added) link is dropped.
+ * Occupied N/S/E/W stay with their existing dash — a conflicting add is skipped.
  */
 export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels = {}) {
   const { removed, added } = sanitizeCorridorOverrides(overrides);
@@ -244,18 +243,9 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     if (!locKey || seenLoc.has(locKey)) continue;
     const sides = resolvedSides(pinA, pinB, row.fromSide, row.toSide);
     const occupied = occupy(out);
-    const conflict = new Set();
     const hitA = occupied.get(`${pinLocCode(pinA, labels)}:${sides.fromSide}`);
     const hitB = occupied.get(`${pinLocCode(pinB, labels)}:${sides.toSide}`);
-    if (hitA) conflict.add(hitA);
-    if (hitB) conflict.add(hitB);
-    if (conflict.size) {
-      out = out.filter((pair) => {
-        const key = locKeyOfPair(pair, labels);
-        return !key || !conflict.has(key);
-      });
-      for (const key of conflict) seenLoc.delete(key);
-    }
+    if (hitA || hitB) continue;
     seenLoc.add(locKey);
     out.push({
       a: pinA,
@@ -288,11 +278,12 @@ export function occupiedSidesByLocCode(pairs, labels = {}) {
 }
 
 export function freeConnectionSides(occupiedForCode = {}, activeForCode = null) {
+  const occupied = occupiedForCode && typeof occupiedForCode === "object" ? occupiedForCode : {};
   const active = asConnectionSideMap(activeForCode);
   const pool = active
     ? CONNECTION_SIDES.filter((side) => active[side])
     : CONNECTION_SIDES;
-  return pool.filter((side) => !occupiedForCode[side]);
+  return pool.filter((side) => !occupied[side]);
 }
 
 /**
@@ -316,7 +307,8 @@ export function mergeActiveConnectionSides(volumeSides, confirmedSides) {
 export function isConnectionSideBlocked(side, occupiedForCode = {}, activeForCode = null) {
   const want = String(side || "").trim().toLowerCase();
   if (!VALID_SIDES.has(want)) return true;
-  if (occupiedForCode[want]) return true;
+  const occupied = occupiedForCode && typeof occupiedForCode === "object" ? occupiedForCode : {};
+  if (occupied[want]) return true;
   const active = asConnectionSideMap(activeForCode);
   if (active && !active[want]) return true;
   return false;

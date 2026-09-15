@@ -1,17 +1,43 @@
 import { freeConnectionSides, locPairKey } from "./corridorOverrides.js";
 
 const LEGS = new Set(["north", "south", "east", "west"]);
+const LEG_LETTER = { north: "N", south: "S", east: "E", west: "W" };
+
+function sanitizeFromSide(raw) {
+  const side = String(raw || "").trim().toLowerCase();
+  return LEGS.has(side) ? side : null;
+}
 
 export function emptyConnectionEdit() {
-  return { selectedCorridorKey: null, selectedCodes: [], pendingTargetCode: null };
+  return {
+    selectedCorridorKey: null,
+    selectedCodes: [],
+    pendingTargetCode: null,
+    pendingFromSide: null,
+    needsFromSide: false,
+  };
 }
 
 function snap(key, codes, pendingTargetCode = null, extra = {}) {
+  const pendingFromSide = sanitizeFromSide(extra.pendingFromSide);
   return {
     selectedCorridorKey: key || null,
     selectedCodes: codes || [],
     pendingTargetCode: pendingTargetCode || null,
     ...extra,
+    pendingFromSide,
+    needsFromSide: Boolean(extra.needsFromSide) && !pendingFromSide,
+  };
+}
+
+/** Persist picker state without add/reassign action fields. */
+export function connectionEditState(raw) {
+  return {
+    selectedCorridorKey: raw?.selectedCorridorKey || null,
+    selectedCodes: Array.isArray(raw?.selectedCodes) ? raw.selectedCodes.filter(Boolean) : [],
+    pendingTargetCode: raw?.pendingTargetCode || null,
+    pendingFromSide: sanitizeFromSide(raw?.pendingFromSide),
+    needsFromSide: Boolean(raw?.needsFromSide) && !sanitizeFromSide(raw?.pendingFromSide),
   };
 }
 
@@ -77,6 +103,13 @@ export function clickConnectionCode(state, code, { existingKey = "" } = {}) {
       const pair = codesOfCorridorKey(existingKey);
       return snap(existingKey, pair.length === 2 ? pair : [keep, next], null, { action: "select_existing" });
     }
+    if (!state?.selectedCorridorKey && state?.needsFromSide && !sanitizeFromSide(state?.pendingFromSide)) {
+      return snap(null, selected, null, {
+        action: "need_from_side",
+        pendingFromSide: null,
+        needsFromSide: true,
+      });
+    }
     const nextKey = locPairKey(keep, next);
     if (state?.selectedCorridorKey) {
       const pair = codesOfCorridorKey(state.selectedCorridorKey);
@@ -88,9 +121,15 @@ export function clickConnectionCode(state, code, { existingKey = "" } = {}) {
         next,
         oldA: pair[0] || "",
         oldB: pair[1] || "",
+        fromSide: sanitizeFromSide(state?.pendingFromSide) || undefined,
       });
     }
-    return snap(nextKey, [keep, next], null, { action: "add", keep, next });
+    return snap(nextKey, [keep, next], null, {
+      action: "add",
+      keep,
+      next,
+      fromSide: sanitizeFromSide(state?.pendingFromSide) || undefined,
+    });
   }
   return snap(null, [next], null, { action: "pending" });
 }
@@ -107,7 +146,18 @@ export function selectPendingTarget(state, code) {
     return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
   }
   if (selected.length === 1) {
-    return snap(state.selectedCorridorKey, selected, next, { action: "pending_target" });
+    if (!state?.selectedCorridorKey && state?.needsFromSide && !sanitizeFromSide(state?.pendingFromSide)) {
+      return snap(state.selectedCorridorKey, selected, null, {
+        action: "need_from_side",
+        pendingFromSide: null,
+        needsFromSide: true,
+      });
+    }
+    return snap(state.selectedCorridorKey, selected, next, {
+      action: "pending_target",
+      pendingFromSide: sanitizeFromSide(state?.pendingFromSide),
+      needsFromSide: false,
+    });
   }
   return snap(null, [next], null, { action: "pending" });
 }
@@ -124,6 +174,14 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
     ...(codesOfCorridorKey(state?.selectedCorridorKey || pairKey)),
   ) || String(pairKey || "").trim();
   const pairCodes = codesOfCorridorKey(existingKey);
+  if (selected.length === 1 && selected[0] === target && !state?.selectedCorridorKey) {
+    return snap(null, selected, state?.pendingTargetCode, {
+      action: "pick_from_side",
+      pendingFromSide: toSide,
+      fromSide: toSide,
+      needsFromSide: false,
+    });
+  }
   const onExistingDash = pairCodes.includes(target);
   const canRelocate = onExistingDash && (
     selected.length === 0
@@ -142,6 +200,13 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
   if (selected.length !== 1 || selected[0] === target) {
     return snap(state?.selectedCorridorKey, selected, state?.pendingTargetCode, { action: "noop" });
   }
+  if (!state?.selectedCorridorKey && state?.needsFromSide && !sanitizeFromSide(state?.pendingFromSide)) {
+    return snap(null, selected, null, {
+      action: "need_from_side",
+      pendingFromSide: null,
+      needsFromSide: true,
+    });
+  }
   const keep = selected[0];
   const nextKey = locPairKey(keep, target);
   if (state?.selectedCorridorKey) {
@@ -153,6 +218,7 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
       drop,
       next: target,
       toSide,
+      fromSide: sanitizeFromSide(state?.pendingFromSide) || undefined,
       oldA: pair[0] || "",
       oldB: pair[1] || "",
     });
@@ -162,6 +228,7 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
     keep,
     next: target,
     toSide,
+    fromSide: sanitizeFromSide(state?.pendingFromSide) || undefined,
   });
 }
 
@@ -187,7 +254,7 @@ export function prepareConnectionDestination(
     return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
   }
   if (selected.length === 0) {
-    return snap(null, [next], null, { action: "pending" });
+    return prepareConnectionOrigin(next, occupiedForDest, { activeForSource: activeForDest });
   }
   if (existingKey) {
     const pair = codesOfCorridorKey(existingKey);
@@ -196,11 +263,28 @@ export function prepareConnectionDestination(
     });
   }
   const targeted = selectPendingTarget(state, next);
+  if (targeted.action === "need_from_side") return targeted;
   const free = freeConnectionSides(occupiedForDest, activeForDest);
   if (free.length === 1) {
     return clickConnectionLeg(targeted, next, free[0]);
   }
   return { ...targeted, freeSides: free };
+}
+
+/**
+ * First loc of a new dash. Auto-picks the source arm when only one is free.
+ */
+export function prepareConnectionOrigin(code, occupiedForSource = {}, { activeForSource = null } = {}) {
+  const next = String(code || "").trim();
+  if (!next) return { ...emptyConnectionEdit(), action: "noop" };
+  const free = freeConnectionSides(occupiedForSource, activeForSource);
+  const autoSide = free.length === 1 ? free[0] : "";
+  return snap(null, [next], null, {
+    action: "pending",
+    pendingFromSide: autoSide || null,
+    needsFromSide: free.length > 1,
+    freeSourceSides: free,
+  });
 }
 
 export function pendingCreateCodeOf(state) {
@@ -219,6 +303,13 @@ export function connectionEditHint(state) {
   }
   if (codes.length === 1 && state?.selectedCorridorKey) {
     return `Pick a vacant N / S / E / W to move this dash, or a new location to reconnect Loc ${codes[0]}`;
+  }
+  if (codes.length === 1 && state?.needsFromSide && !state?.pendingFromSide) {
+    return `Pick a free N, S, E, or W on Loc ${codes[0]} as the source leg`;
+  }
+  if (codes.length === 1 && state?.pendingFromSide) {
+    const letter = LEG_LETTER[state.pendingFromSide] || state.pendingFromSide.toUpperCase();
+    return `Source is Loc ${codes[0]} ${letter}. Pick a second location, then a free N / S / E / W`;
   }
   if (codes.length === 1) {
     return `Pick a second location from the list, then a free N / S / E / W to connect to Loc ${codes[0]}`;
