@@ -9,7 +9,8 @@ function locSortKey(code) {
 
 /**
  * Grid-view Edit Connections picker — same sidebar slot as Iterate Data Summary.
- * Click a card to choose the destination, then a free N/S/E/W to attach the dash.
+ * Click a card to choose the source, a free source N/S/E/W when several are open,
+ * then the destination card and a free destination N/S/E/W.
  */
 export function ConnectionLocationsPanel({
   pins = [],
@@ -17,6 +18,8 @@ export function ConnectionLocationsPanel({
   pinDisplayNames = {},
   selectedCodes = [],
   pendingTargetCode = "",
+  pendingCreateCode = "",
+  pendingFromSide = "",
   occupiedByCode = {},
   activeByCode = {},
   onPickPin = null,
@@ -31,6 +34,8 @@ export function ConnectionLocationsPanel({
     [selectedCodes],
   );
   const targetCode = String(pendingTargetCode || "").trim();
+  const sourceCode = String(pendingCreateCode || "").trim();
+  const sourceSide = String(pendingFromSide || "").trim().toLowerCase();
 
   const entries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -47,6 +52,7 @@ export function ConnectionLocationsPanel({
           chip: code ? `Loc ${code}` : (name || pin.id),
           selected: Boolean(code && selectedSet.has(code)),
           isTarget: Boolean(code && targetCode && code === targetCode),
+          isSource: Boolean(code && sourceCode && code === sourceCode),
         };
       })
       .filter((e) => e.code)
@@ -55,7 +61,7 @@ export function ConnectionLocationsPanel({
         return `${e.chip} ${e.name} ${e.locLabel}`.toLowerCase().includes(needle);
       })
       .sort((a, b) => locSortKey(a.code) - locSortKey(b.code) || String(a.code).localeCompare(String(b.code)));
-  }, [pins, labels, pinDisplayNames, selectedSet, targetCode, query]);
+  }, [pins, labels, pinDisplayNames, selectedSet, targetCode, sourceCode, query]);
 
   const waiting = selectedSet.size === 1;
   const bothSelected = selectedSet.size === 2;
@@ -87,14 +93,22 @@ export function ConnectionLocationsPanel({
           ? "Unselect one location, then click the destination card and a free N / S / E / W."
           : targetCode
             ? `Pick a free N / S / E / W on Loc ${targetCode}. Occupied legs are disabled.`
-            : waiting
-              ? "Click a location card, then a free N / S / E / W to attach the dash."
-              : "Click a dashed line, or pick two locations. Then choose a free N / S / E / W."}
+            : sourceCode && !sourceSide
+              ? `Pick a free N / S / E / W on Loc ${sourceCode} as the source leg. Occupied legs are disabled.`
+              : sourceCode && sourceSide
+                ? `Source is Loc ${sourceCode} ${
+                    CONNECTION_LEGS.find((leg) => leg.id === sourceSide)?.label || sourceSide.toUpperCase()
+                  }. Click the destination card, then a free N / S / E / W.`
+                : waiting
+                  ? "Click a location card, then a free N / S / E / W to attach the dash."
+                  : "Click a dashed line, or pick two locations. Then choose a free N / S / E / W."}
       </p>
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-0.5">
         {entries.length ? entries.map((e) => {
           const occupied = occupiedByCode[e.code] || {};
-          const legsEnabled = waiting && e.isTarget && !e.selected;
+          const canPickSourceLeg = e.isSource && !bothSelected;
+          const canPickDestLeg = waiting && e.isTarget && !e.selected;
+          const legsEnabled = canPickSourceLeg || canPickDestLeg;
           return (
             <div
               key={e.id}
@@ -121,12 +135,13 @@ export function ConnectionLocationsPanel({
                 tabIndex={0}
                 onClick={() => {
                   if (e.selected || bothSelected) return;
+                  if (sourceCode && !sourceSide) return;
                   onPickPin?.(e.id);
                 }}
                 onKeyDown={(ev) => {
                   if (ev.key === "Enter" || ev.key === " ") {
                     ev.preventDefault();
-                    if (!e.selected && !bothSelected) onPickPin?.(e.id);
+                    if (!e.selected && !bothSelected && !(sourceCode && !sourceSide)) onPickPin?.(e.id);
                   }
                 }}
                 className={`flex items-center justify-between gap-2 ${
@@ -142,20 +157,30 @@ export function ConnectionLocationsPanel({
                   ) : null}
                 </p>
                 {e.selected ? (
-                  <button
-                    type="button"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onUnselectPin?.(e.id);
-                    }}
-                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                      d
-                        ? "border-[#1e3052] text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
-                        : "border-slate-200 text-slate-500 hover:border-rose-300 hover:text-rose-700"
-                    }`}
-                  >
-                    Unselect
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {e.isSource ? (
+                      <span className={`text-[9px] font-semibold uppercase tracking-wide ${
+                        d ? "text-cyan-200" : "text-cyan-800"
+                      }`}
+                      >
+                        Source
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onUnselectPin?.(e.id);
+                      }}
+                      className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                        d
+                          ? "border-[#1e3052] text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
+                          : "border-slate-200 text-slate-500 hover:border-rose-300 hover:text-rose-700"
+                      }`}
+                    >
+                      Unselect
+                    </button>
+                  </div>
                 ) : e.isTarget ? (
                   <span className={`shrink-0 text-[9px] font-semibold uppercase tracking-wide ${
                     d ? "text-amber-200" : "text-amber-800"
@@ -170,6 +195,7 @@ export function ConnectionLocationsPanel({
                   const armOccupied = Boolean(occupied[leg.id]);
                   const inactive = Boolean(activeByCode[e.code]) && !activeByCode[e.code][leg.id];
                   const taken = armOccupied || inactive;
+                  const isPickedSource = e.isSource && sourceSide && sourceSide === leg.id;
                   const canClick = legsEnabled && !taken;
                   return (
                     <button
@@ -181,11 +207,13 @@ export function ConnectionLocationsPanel({
                           ? `${leg.label} is already connected`
                           : inactive
                             ? `${leg.label} is not an active road on this location`
-                            : canClick
-                              ? `Connect to ${leg.label}`
-                              : waiting
-                                ? "Click this location first, then pick a free leg"
-                                : "Unselect one end of a dash first"
+                            : canClick && canPickSourceLeg
+                              ? `Use ${leg.label} as the source leg`
+                              : canClick
+                                ? `Connect to ${leg.label}`
+                                : waiting
+                                  ? "Click this location first, then pick a free leg"
+                                  : "Unselect one end of a dash first"
                       }
                       onClick={(ev) => {
                         ev.stopPropagation();
@@ -197,6 +225,10 @@ export function ConnectionLocationsPanel({
                           ? d
                             ? "cursor-not-allowed border-[#1e3052] bg-[#07111f] text-slate-600"
                             : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
+                          : isPickedSource
+                            ? d
+                              ? "border-cyan-300 bg-cyan-500/25 text-cyan-50"
+                              : "border-cyan-500 bg-cyan-100 text-cyan-900"
                           : canClick
                             ? d
                               ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20"

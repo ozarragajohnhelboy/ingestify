@@ -2842,6 +2842,11 @@ export function BtFlowLegsView({
               occupiedConnectionSides={occupiedByCode[pinLocCode(pin, labels)] || null}
               connectionPickActive={
                 Boolean(pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode)
+                || Boolean(
+                  pendingCreateCode
+                  && !pendingTargetCode
+                  && pinLocCode(pin, labels) === pendingCreateCode
+                )
               }
               confirmedSides={confirmedLegsByPinId?.[pin.id] || EMPTY_SIDES}
               onToggleSide={setConfirmedLegsByPinId

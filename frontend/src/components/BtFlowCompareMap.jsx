@@ -2663,6 +2663,8 @@ function FlowCompareMapSidebar({
   connectionEditMode = false,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
+  pendingCreateCode = null,
+  pendingFromSide = "",
   occupiedByCode = {},
   activeByCode = {},
   onConnectionUnselectPin = null,
@@ -2808,6 +2810,8 @@ function FlowCompareMapSidebar({
               pinDisplayNames={pinDisplayNames}
               selectedCodes={selectedEndpointCodes}
               pendingTargetCode={pendingTargetCode}
+              pendingCreateCode={pendingCreateCode}
+              pendingFromSide={pendingFromSide}
               occupiedByCode={occupiedByCode}
               activeByCode={activeByCode}
               onPickPin={onConnectionListPick}
@@ -2945,6 +2949,7 @@ export default function BtFlowCompareMap({
   pendingCreateCode = null,
   selectedEndpointCodes = [],
   pendingTargetCode = "",
+  pendingFromSide = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
   onConnectionUnselectPin = null,
@@ -4288,6 +4293,8 @@ export default function BtFlowCompareMap({
         connectionEditMode={connectionEditMode}
         selectedEndpointCodes={selectedEndpointCodes}
         pendingTargetCode={pendingTargetCode}
+        pendingCreateCode={pendingCreateCode}
+        pendingFromSide={pendingFromSide}
         occupiedByCode={occupiedSidesByLocCode(corridorPairs, labels)}
         activeByCode={activeSidesByLocCode}
         onConnectionUnselectPin={onConnectionUnselectPin}
