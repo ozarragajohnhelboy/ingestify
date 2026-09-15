@@ -216,7 +216,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
 
       <div className="flex flex-col xl:flex-row xl:items-stretch gap-3">
         <div
-          className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full min-w-0 xl:w-[22rem] xl:max-w-[40%] xl:shrink-0 ${
+          className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full min-w-0 xl:w-2/5 xl:shrink-0 ${
             d ? "border-[#1e3052]" : "border-slate-200"
           }`}
         >
@@ -279,34 +279,31 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
                     }`}
                   >
                     <tr>
-                      <td className={`${sectionPad} pb-1 pr-2 align-top`}>
-                        <div className="flex flex-col gap-0.5 min-w-0">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: winColor[blk.key] }}
-                            />
-                            <span className={`font-bold uppercase tracking-wide leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>
-                              {blk.label}
-                            </span>
-                            {pinnedRange?.key === blk.key ? (
-                              <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
-                                d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
-                              }`}
-                              >
-                                pinned
-                              </span>
-                            ) : null}
+                      <td
+                        colSpan={model.cols.length + 1}
+                        className={`${sectionPad} pb-1 pr-2 align-top`}
+                      >
+                        <div className="flex items-baseline gap-x-1.5 flex-nowrap min-w-0">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0 self-center"
+                            style={{ backgroundColor: winColor[blk.key] }}
+                          />
+                          <span className={`font-bold uppercase tracking-wide leading-tight shrink-0 ${d ? "text-slate-300" : "text-slate-600"}`}>
+                            {blk.label}
                           </span>
-                          <span className={`pl-[0.875rem] leading-tight ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          {pinnedRange?.key === blk.key ? (
+                            <span className={`text-[9px] font-semibold px-1 py-0.5 rounded-full shrink-0 ${
+                              d ? "bg-sky-500/20 text-sky-300" : "bg-sky-100 text-sky-700"
+                            }`}
+                            >
+                              pinned
+                            </span>
+                          ) : null}
+                          <span className={`text-[10px] leading-none tracking-tighter tabular-nums font-medium truncate ${d ? "text-slate-500" : "text-slate-400"}`}>
                             {blk.covered ? blk.note : DAILY_PEAK_NO_DATA_NOTE}
                           </span>
                         </div>
                       </td>
-                      <td
-                        colSpan={Math.max(model.cols.length, 1)}
-                        className={`${sectionPad} pb-1`}
-                      />
                     </tr>
                     {rows.map(([rowLabel, get]) => (
                       <tr key={rowLabel}>
@@ -334,7 +331,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d, dateFilter = "all",
           </div>
         </div>
 
-        <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full flex-1 min-w-0 min-h-[280px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
+        <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col w-full xl:w-3/5 min-w-0 min-h-[280px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
           <div
             className="relative w-full flex-1 min-h-[280px] select-none"
             style={{ userSelect: "none", WebkitUserSelect: "none" }}
