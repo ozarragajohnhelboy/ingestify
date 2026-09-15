@@ -53,9 +53,17 @@ import {
 } from "./FlowArrowsCanvas.jsx";
 import {
   IntersectionSchematic,
+  LegRotateShadow,
   LEG_TIP,
   rotateAboutCentre,
 } from "./IntersectionSchematic.jsx";
+import {
+  headingFromRotatePointer,
+  rotatePreviewMoved,
+  rotatePreviewTransform,
+  ROTATE_SHADOW_OPACITY,
+  setRotatePreviewEls,
+} from "../lib/legRotatePreview.js";
 import {
   alignViewToScreen,
   cameraTransformCss,
@@ -987,6 +995,8 @@ function LegNode({
 }) {
   const [hovered, setHovered] = useState(false);
   const rotateDragRef = useRef(null);
+  const rotateShadowRef = useRef(null);
+  const angleReadoutRef = useRef(null);
   const structureFile = geometryFile || file;
 
   /** Physical legs from every Flow Type at this loc, not the selected type. */
@@ -1243,8 +1253,6 @@ function LegNode({
   const showActionButtons = !disabled && active && !focused;
   // Hide hover chrome in Iterate Mode so it does not cover multi-select clicks.
   const showHoverChrome = !disabled && hovered && !iterateMode && !connectionEditMode;
-  // Keep Iterate visible when checked so it can be unchecked without re-hover.
-  const showIterateCheck = !disabled && !connectionEditMode && (hovered || iterateChecked || focused || active);
 
   return (
     <div
@@ -1303,8 +1311,9 @@ function LegNode({
           cy,
           startPointerAngle,
           startHeading: angleDeg,
-          undoCaptured: false,
+          lastHeading: angleDeg,
         };
+        setRotatePreviewEls(rotateShadowRef.current, angleDeg);
         try {
           el.setPointerCapture?.(e.pointerId);
         } catch {
@@ -1316,32 +1325,48 @@ function LegNode({
         if (!drag || drag.pointerId !== e.pointerId || !onSetHeading) return;
         e.preventDefault();
         e.stopPropagation();
-        const ang = (Math.atan2(e.clientY - drag.cy, e.clientX - drag.cx) * 180) / Math.PI;
-        const next = drag.startHeading + (ang - drag.startPointerAngle);
-        if (!drag.undoCaptured) {
-          drag.undoCaptured = true;
-          // Snapshot pre-drag tilt even if this frame rounds to the same degree.
-          onSetHeading(next, { undoFromHeading: drag.startHeading });
-        } else {
-          onSetHeading(next, { skipUndo: true });
+        const next = headingFromRotatePointer(
+          drag.startHeading,
+          drag.startPointerAngle,
+          e.clientX,
+          e.clientY,
+          drag.cx,
+          drag.cy,
+        );
+        drag.lastHeading = next;
+        if (rotateShadowRef.current) {
+          rotateShadowRef.current.style.transform = rotatePreviewTransform(next);
+        }
+        if (angleReadoutRef.current) {
+          angleReadoutRef.current.textContent = `${Math.round(normalizeHeadingDeg(next))}°`;
         }
       }}
       onPointerUp={(e) => {
         const drag = rotateDragRef.current;
         if (!drag || drag.pointerId !== e.pointerId) return;
         rotateDragRef.current = null;
+        setRotatePreviewEls(rotateShadowRef.current, null);
         try {
           e.currentTarget.releasePointerCapture?.(e.pointerId);
         } catch {
           // ignore
+        }
+        if (rotatePreviewMoved(drag.startHeading, drag.lastHeading)) {
+          onSetHeading(drag.lastHeading, { undoFromHeading: drag.startHeading });
+        } else if (angleReadoutRef.current) {
+          angleReadoutRef.current.textContent = `${Math.round(angleDeg)}°`;
         }
       }}
       onPointerCancel={(e) => {
         const drag = rotateDragRef.current;
         if (!drag || drag.pointerId !== e.pointerId) return;
         rotateDragRef.current = null;
+        setRotatePreviewEls(rotateShadowRef.current, null);
+        if (angleReadoutRef.current) {
+          angleReadoutRef.current.textContent = `${Math.round(angleDeg)}°`;
+        }
       }}
-      title={onSetHeading ? "Ctrl+drag to rotate this intersection" : undefined}
+      title={onSetHeading ? "Ctrl+drag to preview rotate; release to apply" : undefined}
     >
       <div
         className={`relative h-full w-full overflow-visible rounded-2xl transition-shadow ${
@@ -1362,6 +1387,9 @@ function LegNode({
             width: NODE_PX,
             height: NODE_PX,
           }}
+        >
+        <div
+          className="absolute inset-0 z-[10] overflow-visible"
         >
         <IntersectionSchematic
           locCode={locCode}
@@ -1425,45 +1453,26 @@ function LegNode({
           />
         </div>
         </div>
-      </div>
-
-      {/* Iterate checkbox — top-right inside the legged node (main-map style) */}
-      {showIterateCheck ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onActivate?.();
-            onIterateChange?.(!iterateChecked);
-          }}
-          title="Include in Iterate"
-          aria-pressed={iterateChecked}
-          className={`absolute right-1.5 top-1.5 z-40 flex items-center gap-1 rounded px-1 py-0.5 text-[10px] font-semibold transition-colors ${
-            iterateChecked
-              ? "text-yellow-700"
-              : "text-slate-600 hover:text-slate-800"
-          }`}
-          style={{
-            transform: `scale(${uiScale})`,
-            transformOrigin: "top right",
-          }}
-          data-no-pan="1"
-        >
-          <span
-            role="checkbox"
-            aria-checked={iterateChecked}
-            aria-label="Include in Iterate"
-            className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
-              iterateChecked
-                ? "border-yellow-500 bg-yellow-500 text-white"
-                : "border-slate-400 bg-white text-transparent"
-            }`}
+        {onSetHeading ? (
+          <div
+            ref={rotateShadowRef}
+            className="pointer-events-none absolute inset-0 z-[20] overflow-visible"
+            style={{
+              display: "none",
+              opacity: ROTATE_SHADOW_OPACITY,
+              transformOrigin: "center center",
+            }}
+            aria-hidden
           >
-            {iterateChecked ? "✓" : ""}
-          </span>
-          Iterate
-        </button>
-      ) : null}
+            <LegRotateShadow
+              sides={sides}
+              extraLegs={extraLegs}
+              confirmedSides={confirmedSides}
+            />
+          </div>
+        ) : null}
+        </div>
+      </div>
 
       {/* File name on hover — never in close view */}
       {showHoverChrome && !focused ? (
@@ -1511,6 +1520,7 @@ function LegNode({
               ⟲
             </button>
             <span
+              ref={angleReadoutRef}
               className={`px-1 font-mono text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}
               title="Road angle for this pin only"
             >
@@ -2350,8 +2360,7 @@ export function BtFlowLegsView({
       : Number(headingSnapRef.current[pinId]);
     const cur = Number.isFinite(curRaw) ? Math.round(normalizeHeadingDeg(curRaw)) : 0;
     if (!opts.skipUndo) {
-      // Ctrl+drag passes undoFromHeading so the pre-gesture tilt is saved even
-      // when this pointer frame still rounds to the same degree.
+      // Close-view Ctrl+drag applies once on mouse-up with undoFromHeading.
       if (opts.undoFromHeading != null || cur !== next) {
         captureCloseUndo(
           pinId,

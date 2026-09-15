@@ -4,9 +4,9 @@ import {
   Circle,
   GoogleMap,
   Marker,
-  OverlayView,
   useJsApiLoader,
 } from "@react-google-maps/api";
+import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
 import {
   centroidOfCoords,
   comparisonBadgeBoundLabel,
@@ -40,6 +40,7 @@ import {
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
 import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
+import { refreshGoogleMapOverlays } from "../lib/mapOverlayRefresh.js";
 import {
   effectiveCorridorNeighborPairs,
   occupiedSidesByLocCode,
@@ -391,6 +392,7 @@ function clientToLocalSvg(svgEl, clientX, clientY) {
  * constant pixel size. Arrows can be dragged here; sizing stays in the panel.
  */
 function PinFlowArrows({
+  map,
   pin,
   arrows,
   zoom,
@@ -515,9 +517,9 @@ function PinFlowArrows({
   };
 
   return (
-    <OverlayView
+    <MapLatLngOverlay
+      map={map}
       position={{ lat: pin.lat, lng: pin.lng }}
-      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
       zIndex={40}
       getPixelPositionOffset={getOffset}
     >
@@ -602,11 +604,12 @@ function PinFlowArrows({
           })}
         </svg>
       </div>
-    </OverlayView>
+    </MapLatLngOverlay>
   );
 }
 
 function PinMarker({
+  map,
   pin,
   values,
   visibleSlots,
@@ -772,9 +775,9 @@ function PinMarker({
   }, [iterateMode, iterateHovered, onIterateHoverChange, onStackHoverLeave, pin]);
 
   return (
-    <OverlayView
+    <MapLatLngOverlay
+      map={map}
       position={{ lat: pin.lat, lng: pin.lng }}
-      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
       zIndex={
         showInfoBox || showHoverFx
           ? zIndex + (showHoverFx ? 800 : 500)
@@ -1111,7 +1114,7 @@ function PinMarker({
           </div>
         )}
       </div>
-    </OverlayView>
+    </MapLatLngOverlay>
   );
 }
 
@@ -3002,6 +3005,8 @@ export default function BtFlowCompareMap({
   viewModeRef.current = viewMode;
   /** True after the main map has idled at least once while visible. */
   const mapViewportReadyRef = useRef(false);
+  /** True while the user is panning or zooming the main map. */
+  const mapGestureRef = useRef(false);
 
   // Keep sidebar Data Summary focus on a currently selected iterate pin.
   useEffect(() => {
@@ -3244,10 +3249,7 @@ export default function BtFlowCompareMap({
   );
 
   const refreshOverlays = useCallback((mapInstance) => {
-    if (!mapInstance || !window.google?.maps?.event) return;
-    window.google.maps.event.trigger(mapInstance, "resize");
-    const c = mapInstance.getCenter();
-    if (c) mapInstance.panTo(c);
+    refreshGoogleMapOverlays(mapInstance, { gestureActive: mapGestureRef.current });
   }, []);
 
   const addPin = useCallback((lat, lng, options = {}) => {
@@ -3276,12 +3278,9 @@ export default function BtFlowCompareMap({
   }, []);
 
   const triggerMapResize = useCallback((mapInstance) => {
-    if (!mapInstance || !window.google?.maps?.event) return;
-    window.google.maps.event.trigger(mapInstance, "resize");
-    const c = mapInstance.getCenter();
-    // Recenter after resize so tiles refill. Do not setZoom here — that
-    // interrupts in-progress zoom and blanks the map + adjacent overlays.
-    if (c) mapInstance.panTo(c);
+    // Recenter after resize so tiles refill. Skip during pan/zoom — resize +
+    // panTo mid-gesture makes OverlayView pins and info boxes flicker.
+    refreshGoogleMapOverlays(mapInstance, { gestureActive: mapGestureRef.current });
   }, []);
 
   const handlePinInteractionStart = useCallback(() => {
@@ -3399,9 +3398,11 @@ export default function BtFlowCompareMap({
     });
 
     const dragStart = mapInstance.addListener("dragstart", () => {
+      mapGestureRef.current = true;
       suppressMapClickRef.current = true;
     });
     const dragEnd = mapInstance.addListener("dragend", () => {
+      mapGestureRef.current = false;
       window.setTimeout(() => {
         if (!pinInteractionRef.current) suppressMapClickRef.current = false;
       }, 200);
@@ -3446,16 +3447,14 @@ export default function BtFlowCompareMap({
         })
       : null;
 
-    const tilesLoaded = mapInstance.addListener("tilesloaded", () => {
-      refreshOverlays(mapInstance);
-    });
     // Zoom is synced on idle. Updating React `zoom` on every zoom_changed tick
     // re-applies the GoogleMap zoom prop mid-gesture and blanks the tiles.
+    // Do not refresh OverlayViews on tilesloaded — that fires during pan as
+    // new tiles arrive and makes pins / info boxes jump then snap back.
 
     mapListenersRef.current = [
       dragStart,
       dragEnd,
-      tilesLoaded,
       ...(streetViewVisible ? [streetViewVisible] : []),
       ...(streetViewMoved ? [streetViewMoved] : []),
     ];
@@ -3482,12 +3481,13 @@ export default function BtFlowCompareMap({
         window.setTimeout(() => fitMapToCoordsRef.current?.(pinCoords), 120);
       }
     }
-  }, [triggerMapResize, refreshOverlays]);
+  }, [triggerMapResize]);
 
   const handleMapIdle = useCallback(() => {
-    syncViewportState(mapRef.current);
     if (viewModeRef.current === "map") mapViewportReadyRef.current = true;
-  }, [syncViewportState]);
+    // Do not copy camera into React `center`/`zoom` here. GoogleMap would
+    // panTo/setZoom those props and OverlayViews flicker after every pan.
+  }, []);
 
   const navigateMapTo = useCallback((lat, lng, nextZoom = 16) => {
     const nextCenter = { lat, lng };
@@ -4369,6 +4369,7 @@ export default function BtFlowCompareMap({
               <Fragment key={pin.id}>
               <PinMarker
                 key={`${pin.id}:${pinCompareKey}`}
+                map={map}
                 pin={pin}
                 zIndex={100 + index}
                 values={cells[pin.id]}
