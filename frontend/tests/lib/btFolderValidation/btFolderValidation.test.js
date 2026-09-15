@@ -204,8 +204,8 @@ describe("duplicate content among plottable CSVs", () => {
     ]);
     expect(groups).toHaveLength(1);
     expect(groups[0].files).toHaveLength(2);
-    expect(groups[0].files).toContain("25-140415 Bikes-001.csv");
-    expect(groups[0].files).toContain("25-140415 Bikes-001_Copyy.csv");
+    expect(groups[0].files).toContain("Flowed/csv/Bikes/25-140415 Bikes-001.csv");
+    expect(groups[0].files).toContain("Flowed/csv/Bikes/25-140415 Bikes-001_Copyy.csv");
     expect(groups[0].content_hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
@@ -1021,6 +1021,35 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
   });
 
+  it("evaluates missing classes separately for each day folder", () => {
+    const dayFiles = (folder, loc, types, project = "26-020098") => types.map((type) => ({
+      relativePath: `${folder}/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const items = [
+      ...dayFiles("Day 1 CSV", "001", ["Bikes", "Cars"]),
+      ...dayFiles("Day 1 CSV", "002", ["Bikes"]),
+      ...dayFiles("Day 2 CSV", "001", ["Bikes"]),
+      ...dayFiles("Day 2 CSV", "002", ["Bikes", "Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        loc: "002",
+        type: "Cars",
+        sourceFolder: "Day 1 CSV",
+        exampleFileName: "26-020098 Cars-002.csv",
+      }),
+      expect.objectContaining({
+        loc: "001",
+        type: "Cars",
+        sourceFolder: "Day 2 CSV",
+        exampleFileName: "26-020098 Cars-001.csv",
+      }),
+    ]));
+    expect(gaps).toHaveLength(2);
+  });
+
   it("still flags missing classes when the same locations also have misspelled files", () => {
     const items = [
       ...locFiles("001", ["Biks", "cas", "HT", "Peds_Pids"], "26-450017"),
@@ -1141,6 +1170,48 @@ describe("findMisspelledClassificationsInUpload", () => {
       },
     ];
     expect(findMisspelledClassificationsInUpload(items)).toEqual([]);
+  });
+
+  it("flags misspellings in each day folder when uploading Day 1–3 together", () => {
+    const items = ["Day 1 CSV", "Day 2 CSV", "Day 3 CSV"].flatMap((folder) => ([
+      {
+        relativePath: `${folder}/26-020098 S Bik-001.csv`,
+        ...csvFile("26-020098 S Bik-001.csv"),
+      },
+      {
+        relativePath: `${folder}/26-020098 Cars-002.csv`,
+        ...csvFile("26-020098 Cars-002.csv"),
+      },
+    ]));
+    const rows = findMisspelledClassificationsInUpload(items);
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.displayLabel)).toEqual([
+      "Day 1 CSV/26-020098 S Bik-001.csv",
+      "Day 2 CSV/26-020098 S Bik-001.csv",
+      "Day 3 CSV/26-020098 S Bik-001.csv",
+    ]);
+    expect(rows.every((row) => row.token === "S Bik" && row.expected === "S Bike")).toBe(true);
+  });
+
+  it("checks day-folder CSVs even when Flowed/csv files are also selected", () => {
+    const items = [
+      {
+        relativePath: "Flowed/csv/26-020098 Cars-001.csv",
+        ...csvFile("26-020098 Cars-001.csv"),
+      },
+      {
+        relativePath: "Day 1 CSV/26-020098 S Bik-001.csv",
+        ...csvFile("26-020098 S Bik-001.csv"),
+      },
+    ];
+    const rows = findMisspelledClassificationsInUpload(items);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      loc: "001",
+      token: "S Bik",
+      expected: "S Bike",
+      displayLabel: "Day 1 CSV/26-020098 S Bik-001.csv",
+    });
   });
 });
 

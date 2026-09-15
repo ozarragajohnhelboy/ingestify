@@ -12,7 +12,7 @@ import {
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { extractLocIndexForTree } from "./btFileTree.js";
-import { resolveBtClassificationToken } from "./btClassificationKeywords.js";
+import { buildUploadTokenGuardKey, resolveBtClassificationToken } from "./btClassificationKeywords.js";
 import {
   isFlowCompareFile,
   normalizeClassificationTypeKey,
@@ -22,6 +22,7 @@ import {
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 import { buildBtDataQualityModel, displayBtValidationFileLabel, sourceFolderFromUploadPath } from "./btDbValidationModel.js";
+import { fileUploadDayFolder, sortUploadDayFolders } from "./uploadDayScope.js";
 
 export { normalizeClassificationTypeKey };
 
@@ -396,11 +397,11 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
     const hash = String(hashes[index] || "").trim().toLowerCase();
     if (!hash) continue;
     const row = rows[index];
-    const label =
-      getBaseName(row.generatedPath || "") ||
-      getBaseName(row.relativePath || "") ||
-      row.generatedPath ||
-      "CSV file";
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const label = displayBtValidationFileLabel(
+      generatedPath,
+      getBaseName(generatedPath) || "CSV file",
+    );
     const bucket = byHash.get(hash) || [];
     if (!bucket.some((entry) => entry.toLowerCase() === label.toLowerCase())) {
       bucket.push(label);
@@ -472,16 +473,46 @@ export function formatDuplicateContentAlert(groups) {
   });
 }
 
-/** @param {(meta: { loc: string; fileName: string; type: string }) => void} fn */
-function forEachPlottableCsvType(fileItems, options, fn) {
-  for (const row of plottableCsvUploadRows(fileItems, options)) {
+function classificationDayScopeFromPath(path) {
+  return fileUploadDayFolder({ object_name: path }) || "";
+}
+
+function matchesClassificationDayScope(dayScope, filter) {
+  if (filter === undefined) return true;
+  return (dayScope || "") === (filter || "");
+}
+
+/** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
+function forEachClassificationCsvType(fileItems, options, fn) {
+  // Filename classification applies to every manual-count CSV in the selection,
+  // not only Flowed/csv plot scope (Day 1–3 folders must still be checked).
+  const dayScopeFilter = options.sourceFolder;
+  for (const row of allCsvUploadRows(fileItems)) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
     const loc = extractLocIndexForTree({ object_name: generatedPath, file_name: fileName });
     const type = parseVehicleTypeTokenFromFileName(fileName);
     if (!loc || loc === "unknown" || !type) continue;
-    fn({ loc, fileName, type });
+    const sourceFolder = classificationDayScopeFromPath(generatedPath);
+    if (!matchesClassificationDayScope(sourceFolder, dayScopeFilter)) continue;
+    fn({
+      loc,
+      fileName,
+      type,
+      generatedPath,
+      sourceFolder,
+    });
   }
+}
+
+/** Distinct day folders among classification CSVs; one "" scope when no day folders exist. */
+export function collectClassificationSourceFolders(fileItems, options = {}) {
+  const folders = new Set();
+  forEachClassificationCsvType(fileItems, options, ({ sourceFolder }) => {
+    if (sourceFolder) folders.add(sourceFolder);
+  });
+  if (!folders.size) return [""];
+  return sortUploadDayFolders([...folders]);
 }
 
 /** @returns {{ byLoc: Map, misspellings: object[], locs: Set<string> }} */
@@ -492,17 +523,25 @@ function collectClassificationUploadMeta(fileItems, options = {}) {
   /** @type {Map<string, number>} */
   const uploadTokenCounts = new Map();
 
-  forEachPlottableCsvType(fileItems, options, ({ type }) => {
-    uploadTokenCounts.set(type, (uploadTokenCounts.get(type) || 0) + 1);
+  forEachClassificationCsvType(fileItems, options, ({ loc, type, sourceFolder }) => {
+    const guardKey = buildUploadTokenGuardKey({ sourceFolder, loc, token: type });
+    uploadTokenCounts.set(guardKey, (uploadTokenCounts.get(guardKey) || 0) + 1);
   });
 
-  forEachPlottableCsvType(fileItems, options, ({ loc, fileName, type }) => {
+  forEachClassificationCsvType(fileItems, options, ({
+    loc, fileName, type, generatedPath, sourceFolder,
+  }) => {
     locs.add(loc);
-    const resolution = resolveBtClassificationToken(type, { uploadTokenCounts });
+    const guardKey = buildUploadTokenGuardKey({ sourceFolder, loc, token: type });
+    const resolution = resolveBtClassificationToken(type, { uploadTokenCounts, uploadTokenGuardKey: guardKey });
+    const displayLabel = displayBtValidationFileLabel(generatedPath, fileName);
     if (resolution.status === "misspelled") {
       misspellings.push({
         loc,
         fileName,
+        generatedPath,
+        sourceFolder,
+        displayLabel,
         token: resolution.token,
         expected: resolution.suggestedDisplay,
         canonicalKey: resolution.canonicalKey,
@@ -530,15 +569,20 @@ export function buildLocationClassificationMatrix(fileItems, options = {}) {
   return collectClassificationUploadMeta(fileItems, options).byLoc;
 }
 
-/** @returns {{ loc: string; fileName: string; token: string; expected: string; canonicalKey: string }[]} */
+/** @returns {{ loc: string; fileName: string; token: string; expected: string; canonicalKey: string; generatedPath?: string; sourceFolder?: string; displayLabel?: string }[]} */
 export function findMisspelledClassificationsInUpload(fileItems, options = {}) {
   return collectClassificationUploadMeta(fileItems, options).misspellings.map(
-    ({ loc, fileName, token, expected, canonicalKey }) => ({
+    ({
+      loc, fileName, token, expected, canonicalKey, generatedPath, sourceFolder, displayLabel,
+    }) => ({
       loc,
       fileName,
       token,
       expected,
       canonicalKey,
+      generatedPath,
+      sourceFolder,
+      displayLabel,
     }),
   );
 }
@@ -617,14 +661,14 @@ export function dropSupersededMisspelledAllFlowFiles(btFiles) {
 }
 
 /**
- * Find classification types that appear in the upload but are missing at one or more locations.
- * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
- * @returns {{ loc: string; type: string; exampleFileName: string }[]}
+ * Missing classes within one day/source folder — locations are not compared across days.
+ * @returns {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }[]}
  */
-export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
+function findMissingClassificationsInSourceFolder(fileItems, options = {}) {
   const { byLoc, misspellings, locs: locSet } = collectClassificationUploadMeta(fileItems, options);
   const locs = [...locSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (locs.length < 2) return [];
+  const sourceFolder = options.sourceFolder || "";
 
   /** @type {Map<string, Set<string>>} canonical class present as a misspelling at this loc */
   const misspelledCanonicalByLoc = new Map();
@@ -691,11 +735,29 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
-      gaps.push({ loc, type, exampleFileName });
+      gaps.push({
+        loc,
+        type,
+        exampleFileName,
+        sourceFolder: sourceFolder || null,
+      });
     }
   }
 
   return gaps;
+}
+
+/**
+ * Find classification types missing at one or more locations, evaluated separately per day folder.
+ * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
+ * @returns {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }[]}
+ */
+export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
+  const folders = collectClassificationSourceFolders(fileItems, options);
+  if (!folders.length) return [];
+  return folders.flatMap((sourceFolder) =>
+    findMissingClassificationsInSourceFolder(fileItems, { ...options, sourceFolder }),
+  );
 }
 
 /**
@@ -705,12 +767,13 @@ export function findMissingClassificationsAcrossLocations(fileItems, options = {
 export function formatMisspelledClassificationAlert(rows, options = {}) {
   if (!rows?.length) return null;
   const { context = "upload" } = options;
+  const fileLabel = (row) => row.displayLabel || row.fileName;
   const items = rows
     .slice(0, 10)
-    .map((row) => formatLocFileItem(row.loc, row.fileName, `expected ${row.expected}`));
+    .map((row) => formatLocFileItem(row.loc, fileLabel(row), `expected ${row.expected}`));
   const lines = rows.slice(0, 10).map(
     (row) =>
-      `Location ${row.loc}: Misspelled Classification: ${row.token} in ${row.fileName} (Expected ${row.expected})`,
+      `Location ${row.loc}: Misspelled Classification: ${row.token} in ${fileLabel(row)} (Expected ${row.expected})`,
   );
   const more = rows.length > 10 ? `\n(+${rows.length - 10} more)` : "";
   const locCount = new Set(rows.map((row) => row.loc)).size;
