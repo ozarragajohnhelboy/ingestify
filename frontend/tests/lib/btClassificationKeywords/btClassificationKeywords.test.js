@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildUploadTokenGuardKey,
   isSingleKeywordClassificationToken,
   resolveBtClassificationToken,
 } from "../../../src/lib/btClassificationKeywords.js";
@@ -32,11 +33,38 @@ describe("resolveBtClassificationToken", () => {
     });
   });
 
-  it("respects upload token counts for repeated typo tokens", () => {
-    const counts = new Map([["S Bikesdfgs", 2]]);
-    expect(resolveBtClassificationToken("S Bikesdfgs", { uploadTokenCounts: counts })).toMatchObject({
+  it("respects scoped upload token counts for repeated typo tokens at one location", () => {
+    const guardKey = buildUploadTokenGuardKey({
+      sourceFolder: "Day 1 CSV",
+      loc: "001",
+      token: "S Bikesdfgs",
+    });
+    const counts = new Map([[guardKey, 2]]);
+    expect(resolveBtClassificationToken("S Bikesdfgs", { uploadTokenCounts: counts, uploadTokenGuardKey: guardKey })).toMatchObject({
       status: "custom",
       displayName: "S Bikesdfgs",
+    });
+  });
+
+  it("still flags repeated typo tokens when they appear across day folders", () => {
+    const day1Key = buildUploadTokenGuardKey({
+      sourceFolder: "Day 1 CSV",
+      loc: "001",
+      token: "S Bikesdfgs",
+    });
+    const day2Key = buildUploadTokenGuardKey({
+      sourceFolder: "Day 2 CSV",
+      loc: "001",
+      token: "S Bikesdfgs",
+    });
+    const counts = new Map([[day1Key, 1], [day2Key, 1]]);
+    expect(resolveBtClassificationToken("S Bikesdfgs", { uploadTokenCounts: counts, uploadTokenGuardKey: day1Key })).toMatchObject({
+      status: "misspelled",
+      suggestedDisplay: "S Bikes",
+    });
+    expect(resolveBtClassificationToken("S Bikesdfgs", { uploadTokenCounts: counts, uploadTokenGuardKey: day2Key })).toMatchObject({
+      status: "misspelled",
+      suggestedDisplay: "S Bikes",
     });
   });
 

@@ -97,12 +97,18 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
-import { buildBtPreUploadLocationReport } from "../lib/btPreUploadValidationModel.js";
+import {
+  buildBtPreUploadLocationReport,
+  uploadDayFoldersFromFileItems,
+} from "../lib/btPreUploadValidationModel.js";
 import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
 
-function withBtLocationReport(alert, reportInput) {
+function withBtLocationReport(alert, reportInput, fileItems = []) {
   if (!alert) return null;
-  const locationReport = buildBtPreUploadLocationReport(reportInput);
+  const locationReport = buildBtPreUploadLocationReport({
+    ...reportInput,
+    dayFoldersInUpload: uploadDayFoldersFromFileItems(fileItems),
+  });
   if (!locationReport) return alert;
   const { technical: _technical, ...rest } = alert;
   return { ...rest, locationReport };
@@ -1221,13 +1227,31 @@ export function useBtUpload(shell = {}) {
     setCsvValidationOk(false);
 
     const requestId = newRequestId();
+    const classificationIssues = () => {
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, { filePickMode });
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
+      return { misspelledClassifications, classificationGaps };
+    };
+    const withClassificationReport = (alert, extra = {}) => {
+      const { misspelledClassifications, classificationGaps } = classificationIssues();
+      const merged = mergeUploadAlerts([
+        alert,
+        formatMisspelledClassificationAlert(misspelledClassifications),
+        formatMissingClassificationAlert(classificationGaps),
+      ]);
+      return withBtLocationReport(merged, {
+        misspellings: misspelledClassifications,
+        gaps: classificationGaps,
+        ...extra,
+      }, items);
+    };
     try {
       const localFailures = await validatePlottableCsvsLocally(items, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       if (localFailures.length) {
         const localAlert = formatLocalCsvValidationAlert(localFailures);
         setBannerAlert(
-          withBtLocationReport(localAlert, {
+          withClassificationReport(localAlert, {
             blockingCategories: localAlert?.categories,
           }),
         );
@@ -1241,7 +1265,7 @@ export function useBtUpload(shell = {}) {
       if (alert) {
         setCsvValidationOk(false);
         setBannerAlert(
-          withBtLocationReport(alert, {
+          withClassificationReport(alert, {
             blockingCategories: alert.categories,
           }),
         );
@@ -1252,8 +1276,7 @@ export function useBtUpload(shell = {}) {
         filePickMode,
       });
       if (gen !== csvValidationGen.current) return;
-      const classificationGaps = findMissingClassificationsAcrossLocations(items, { filePickMode });
-      const misspelledClassifications = findMisspelledClassificationsInUpload(items, { filePickMode });
+      const { misspelledClassifications, classificationGaps } = classificationIssues();
       const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
       const merged = mergeUploadAlerts([
         formatMisspelledClassificationAlert(misspelledClassifications),
@@ -1268,7 +1291,7 @@ export function useBtUpload(shell = {}) {
           gaps: classificationGaps,
           duplicateGroups,
           dataQualityCategories: dataQualityAlert?.categories,
-        }),
+        }, items),
       );
     } catch (err) {
       if (gen !== csvValidationGen.current) return;
