@@ -155,7 +155,30 @@ export const BOUND_REVEAL_ARROW_TEMPLATES = ["through", "left", "right", "uturn"
 /**
  * Second click on the same bound (or an explicit null) clears the figure reveal.
  * `incoming` is the physical approach from Data Summary (`"north"`), not NB/SB.
+ * `"all"` reveals every bound at once.
  */
+export const FIGURE_BOUND_ALL = "all";
+export const FIGURE_BOUND_ALL_LABEL = "ALL";
+
+export function isFigureBoundAll(approachOrBound) {
+  const v = String(approachOrBound || "").trim().toLowerCase();
+  return v === FIGURE_BOUND_ALL;
+}
+
+/** Physical approaches to seed/show for a Data Summary bound (or All). */
+export function figureRevealApproaches(approach) {
+  if (isFigureBoundAll(approach)) return [...ARROW_APPROACHES];
+  const next = String(approach || "").toLowerCase();
+  return ARROW_APPROACHES.includes(next) ? [next] : [];
+}
+
+export function boundRevealShowsApproach(reveal, approach) {
+  if (isFigureBoundAll(reveal)) return true;
+  const r = String(reveal || "").toLowerCase();
+  const a = String(approach || "").toLowerCase();
+  return Boolean(r) && r === a;
+}
+
 export function nextFigureBoundApproach(current, incoming) {
   if (incoming == null || incoming === "") return null;
   const next = String(incoming).toLowerCase();
@@ -361,9 +384,10 @@ export function arrowIdsForApproach(items, approach) {
   if (!want) return [];
   const list = Array.isArray(items) ? items : Object.values(items || {});
   const ids = [];
+  const matchAll = isFigureBoundAll(want);
   for (const item of list) {
     if (!item?.id) continue;
-    if (String(item.approach || "").toLowerCase() === want) ids.push(item.id);
+    if (matchAll || String(item.approach || "").toLowerCase() === want) ids.push(item.id);
   }
   return ids;
 }

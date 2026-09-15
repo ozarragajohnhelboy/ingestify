@@ -1,6 +1,11 @@
 /** On-canvas schematic draw size (px) — must match BtFlowLegsView. */
 export const NODE_PX = 400;
-export const NODE_FRAME_PAD = 36;
+/**
+ * Inset around the 400px schematic. Covers compass badges (~34px past the
+ * box) plus the N/E/S/W picker (~39px) so direction choices stay inside the
+ * blue ring instead of sitting on the loc name.
+ */
+export const NODE_FRAME_PAD = 88;
 export const NODE_FRAME_PX = NODE_PX + NODE_FRAME_PAD * 2;
 /** Extra world-px around the cluster so zoomed-in pan can clear street pills / N-E-S-W. */
 export const VIEW_CLAMP_PAD = 168;
@@ -143,7 +148,6 @@ export function viewAngleRad(v) {
   return ((Number(v?.r) || 0) * Math.PI) / 180;
 }
 
-export const GRID_PAPER_STEP = 24;
 export const CAMERA_TRANSITION_CSS = "transform 520ms cubic-bezier(0.22, 0.61, 0.36, 1)";
 
 export function cameraTransformCss(v) {
@@ -177,50 +181,6 @@ export function consumeWheelZoomDelta(deltaY, { maxStep = 180, pixelScale = 0.00
     factor: Math.exp(-step * pixelScale),
     leftover: dy - step,
   };
-}
-
-/** Viewport-sized world grid — infinite, no giant transformed DOM layer. */
-export function paintWorldGrid(ctx, view, canvasW, canvasH, {
-  step = GRID_PAPER_STEP,
-  color = "#cbd5e1",
-} = {}) {
-  if (!ctx || !(canvasW > 0) || !(canvasH > 0)) return;
-  ctx.clearRect(0, 0, canvasW, canvasH);
-  const k = Number(view?.k) > 0 ? Number(view.k) : 1;
-  const bounds = visibleWorldBounds(view, canvasW, canvasH);
-  const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, step);
-  let worldStep = step;
-  const screenStep = worldStep * k;
-  if (screenStep < 10) {
-    worldStep = step * Math.max(1, Math.ceil(10 / Math.max(screenStep, 1e-6)));
-  }
-  const maxLines = 72;
-  if (span / worldStep > maxLines) {
-    worldStep = span / maxLines;
-  }
-  if (!(worldStep > 0) || !Number.isFinite(worldStep)) return;
-  const pad = worldStep;
-  const x0 = Math.floor((bounds.minX - pad) / worldStep) * worldStep;
-  const y0 = Math.floor((bounds.minY - pad) / worldStep) * worldStep;
-  ctx.save();
-  ctx.globalAlpha = 0.5;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = x0; x <= bounds.maxX + pad; x += worldStep) {
-    const a = worldToScreen(x, bounds.minY - pad, view);
-    const b = worldToScreen(x, bounds.maxY + pad, view);
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-  }
-  for (let y = y0; y <= bounds.maxY + pad; y += worldStep) {
-    const a = worldToScreen(bounds.minX - pad, y, view);
-    const b = worldToScreen(bounds.maxX + pad, y, view);
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-  }
-  ctx.stroke();
-  ctx.restore();
 }
 
 export function screenToWorld(sx, sy, v) {

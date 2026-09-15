@@ -265,6 +265,7 @@ describe("flowArrowDraw", () => {
     expect(isDecorativeThroughArrow(idle, null)).toBe(true);
     expect(isDecorativeThroughArrow(idle, "north")).toBe(false);
     expect(isDecorativeThroughArrow(idle, "south")).toBe(true);
+    expect(isDecorativeThroughArrow(idle, "all")).toBe(false);
     // Approach field drifted — id still wins for the selected bound.
     expect(isDecorativeThroughArrow(
       { id: "north-through", template: "through", approach: "south" },

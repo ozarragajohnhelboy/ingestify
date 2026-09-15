@@ -9,6 +9,8 @@ import {
   liveTravelApproaches,
   locationTravelApproaches,
   nextFigureBoundApproach,
+  figureRevealApproaches,
+  boundRevealShowsApproach,
   physicalSidesFromTravel,
 } from "../../../src/lib/pinDirectionList.js";
 
@@ -98,6 +100,20 @@ describe("bike flow arrows", () => {
     expect(nextFigureBoundApproach("north", null)).toBeNull();
     expect(nextFigureBoundApproach("north", "south")).toBe("south");
     expect(nextFigureBoundApproach("NORTH", "North")).toBeNull();
+    expect(nextFigureBoundApproach(null, "all")).toBe("all");
+    expect(nextFigureBoundApproach("all", "all")).toBeNull();
+    expect(nextFigureBoundApproach("north", "all")).toBe("all");
+    expect(nextFigureBoundApproach("all", "south")).toBe("south");
+  });
+
+  it("reveals every approach for All and one approach otherwise", () => {
+    expect(figureRevealApproaches("all")).toEqual(["north", "south", "east", "west"]);
+    expect(figureRevealApproaches("north")).toEqual(["north"]);
+    expect(figureRevealApproaches(null)).toEqual([]);
+    expect(boundRevealShowsApproach("all", "west")).toBe(true);
+    expect(boundRevealShowsApproach("north", "west")).toBe(false);
+    expect(boundRevealShowsApproach("north", "north")).toBe(true);
+    expect(boundRevealShowsApproach(null, "north")).toBe(false);
   });
 
   it("treats auto L/R/U as ephemeral and keeps manual placements", () => {
