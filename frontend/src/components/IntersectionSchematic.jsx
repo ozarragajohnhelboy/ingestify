@@ -386,20 +386,26 @@ function AllFlowSlotCell({ slotKey, value, angleDeg, d }) {
   );
 }
 
-function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick }) {
+function ConnectionSideHit({ side, taken, occupied = false, selected = false, highlighted, onPick }) {
   const tip = LEG_TIP[side];
   if (!tip || !onPick) return null;
   const isNS = side === "north" || side === "south";
   const hubR = 42;
   const hitW = 52;
-  const fill = taken
-    ? "transparent"
-    : highlighted
-      ? "rgba(34, 211, 238, 0.22)"
-      : "rgba(34, 211, 238, 0.06)";
-  const stroke = taken ? "none" : highlighted ? "#22d3ee" : "rgba(34, 211, 238, 0.35)";
+  const yellow = occupied || selected;
+  const fill = yellow
+    ? selected
+      ? "rgba(245, 158, 11, 0.38)"
+      : "rgba(245, 158, 11, 0.22)"
+    : taken
+      ? "transparent"
+      : highlighted
+        ? "rgba(34, 211, 238, 0.22)"
+        : "rgba(34, 211, 238, 0.14)";
+  const stroke = yellow ? "#f59e0b" : taken ? "none" : highlighted ? "#22d3ee" : "rgba(34, 211, 238, 0.7)";
   return (
     <g
+      data-connection-leg-hit="1"
       style={{ pointerEvents: "auto", cursor: taken ? "not-allowed" : "pointer" }}
       data-no-pan="1"
       onPointerDown={(e) => {
@@ -413,7 +419,9 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
           ? occupied
             ? `${LEG_LABEL[side]} is already connected`
             : `${LEG_LABEL[side]} is not an active road`
-          : `Connect to ${LEG_LABEL[side]}`}
+          : selected
+            ? `Unselect ${LEG_LABEL[side]}`
+            : `Connect to ${LEG_LABEL[side]}`}
       </title>
       {isNS ? (
         <rect
@@ -423,7 +431,7 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
           height={side === "north" ? 200 - hubR - tip.y : tip.y - 200 - hubR}
           fill={fill}
           stroke={stroke}
-          strokeWidth={highlighted && !taken ? 2 : 1}
+          strokeWidth={(highlighted || yellow) && !taken ? 2 : 1}
           rx="6"
         />
       ) : (
@@ -434,7 +442,7 @@ function ConnectionSideHit({ side, taken, occupied = false, highlighted, onPick 
           height={hitW}
           fill={fill}
           stroke={stroke}
-          strokeWidth={highlighted && !taken ? 2 : 1}
+          strokeWidth={(highlighted || yellow) && !taken ? 2 : 1}
           rx="6"
         />
       )}
@@ -542,6 +550,7 @@ export function IntersectionSchematic({
   onToggleSide = null,
   onPickConnectionSide = null,
   occupiedSides = null,
+  selectedConnectionSide = "",
   connectionPickActive = false,
   slotValues = null,
   layer = "full",
@@ -619,6 +628,7 @@ export function IntersectionSchematic({
                   side={side}
                   taken={Boolean(occupiedSides?.[side]) || !armActive(side)}
                   occupied={Boolean(occupiedSides?.[side])}
+                  selected={selectedConnectionSide === side}
                   highlighted={connectionPickActive}
                   onPick={onPickConnectionSide}
                 />

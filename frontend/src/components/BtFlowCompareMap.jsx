@@ -22,6 +22,7 @@ import {
   minutesToHHMM,
   normalizeLocIndex,
   resolvePinLocDisplay,
+  isAutoFlowPinLabel,
   OUT_OF_SCOPE_PIN_MESSAGE,
   locationDropdownLabel,
   hasKmzPinCoords,
@@ -692,8 +693,10 @@ function PinMarker({
     onInteractionEnd?.();
   };
 
-  const shortLabel = String(displayName || pinCode || "").slice(0, 28);
   const locLabel = resolvePinLocDisplay(editName || displayName, pinCode);
+  const shortLabel = isAutoFlowPinLabel(editName || displayName)
+    ? (pinCode || locLabel || "")
+    : String(editName || displayName || pinCode || locLabel || "").slice(0, 28);
   const hasComparisons = comparisonGroups.length > 0;
   const compareSummary = hasComparisons
     ? comparisonGroups.length === 1
@@ -2942,6 +2945,7 @@ export default function BtFlowCompareMap({
   pendingTargetCode = "",
   pendingFromSide = "",
   onSelectCorridor = null,
+  onRememberCorridorStreet = null,
   onConnectionPinClick = null,
   onConnectionUnselectPin = null,
   onConnectionListPick = null,
@@ -4358,9 +4362,11 @@ export default function BtFlowCompareMap({
             connectionEditMode={connectionEditMode}
             selectedCorridorKey={selectedCorridorKey}
             pendingCreateCode={pendingCreateCode}
+            pendingFromSide={pendingFromSide}
             selectedEndpointCodes={selectedEndpointCodes}
             pendingTargetCode={pendingTargetCode}
             onSelectCorridor={onSelectCorridor}
+            onRememberCorridorStreet={onRememberCorridorStreet}
             onConnectionPinClick={onConnectionPinClick}
             onConnectionLegClick={onConnectionLegClick}
             corridorPairs={corridorPairs}

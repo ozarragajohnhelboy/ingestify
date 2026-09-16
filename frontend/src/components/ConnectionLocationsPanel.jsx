@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CONNECTION_LEGS, pinLocCode } from "../lib/corridorOverrides.js";
 import { resolvePinLocDisplay } from "../lib/flowCompareCore.js";
 
@@ -36,6 +36,18 @@ export function ConnectionLocationsPanel({
   const targetCode = String(pendingTargetCode || "").trim();
   const sourceCode = String(pendingCreateCode || "").trim();
   const sourceSide = String(pendingFromSide || "").trim().toLowerCase();
+  const waiting = selectedSet.size === 1;
+  const bothSelected = selectedSet.size === 2;
+  const effectiveSourceCode = sourceCode || (
+    waiting && !bothSelected && !targetCode && selectedCodes?.length === 1
+      ? String(selectedCodes[0] || "").trim()
+      : ""
+  );
+  const waitingForSourceLeg = Boolean(sourceCode && !sourceSide && !bothSelected);
+
+  useEffect(() => {
+    if (sourceSide) setQuery("");
+  }, [sourceSide]);
 
   const entries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -52,7 +64,7 @@ export function ConnectionLocationsPanel({
           chip: code ? `Loc ${code}` : (name || pin.id),
           selected: Boolean(code && selectedSet.has(code)),
           isTarget: Boolean(code && targetCode && code === targetCode),
-          isSource: Boolean(code && sourceCode && code === sourceCode),
+          isSource: Boolean(code && effectiveSourceCode && code === effectiveSourceCode),
         };
       })
       .filter((e) => e.code)
@@ -61,10 +73,7 @@ export function ConnectionLocationsPanel({
         return `${e.chip} ${e.name} ${e.locLabel}`.toLowerCase().includes(needle);
       })
       .sort((a, b) => locSortKey(a.code) - locSortKey(b.code) || String(a.code).localeCompare(String(b.code)));
-  }, [pins, labels, pinDisplayNames, selectedSet, targetCode, sourceCode, query]);
-
-  const waiting = selectedSet.size === 1;
-  const bothSelected = selectedSet.size === 2;
+  }, [pins, labels, pinDisplayNames, selectedSet, targetCode, effectiveSourceCode, query]);
 
   if (!(pins || []).length) {
     return (
@@ -94,9 +103,9 @@ export function ConnectionLocationsPanel({
           : targetCode
             ? `Pick a free N / S / E / W on Loc ${targetCode}. Occupied legs are disabled.`
             : sourceCode && !sourceSide
-              ? `Pick a free N / S / E / W on Loc ${sourceCode} as the source leg. Occupied legs are disabled.`
+              ? `Pick a free N / S / E / W on Loc ${effectiveSourceCode || sourceCode} as the source leg. Occupied legs are disabled.`
               : sourceCode && sourceSide
-                ? `Source is Loc ${sourceCode} ${
+                ? `Source is Loc ${effectiveSourceCode || sourceCode} ${
                     CONNECTION_LEGS.find((leg) => leg.id === sourceSide)?.label || sourceSide.toUpperCase()
                   }. Click the destination card, then a free N / S / E / W.`
                 : waiting
@@ -106,8 +115,12 @@ export function ConnectionLocationsPanel({
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-0.5">
         {entries.length ? entries.map((e) => {
           const occupied = occupiedByCode[e.code] || {};
-          const canPickSourceLeg = e.isSource && !bothSelected;
-          const canPickDestLeg = waiting && e.isTarget && !e.selected;
+          const isPendingSource = Boolean(effectiveSourceCode && e.code === effectiveSourceCode);
+          const awaitingSourceLeg = isPendingSource && !sourceSide && !bothSelected;
+          const canChangeSourceLeg = isPendingSource && Boolean(sourceSide) && !bothSelected;
+          const canPickSourceLeg = awaitingSourceLeg || canChangeSourceLeg;
+          const sourceReady = Boolean(waiting && sourceSide && !bothSelected);
+          const canPickDestLeg = !e.selected && !isPendingSource && (e.isTarget || sourceReady);
           const legsEnabled = canPickSourceLeg || canPickDestLeg;
           return (
             <div
@@ -134,18 +147,26 @@ export function ConnectionLocationsPanel({
                 role="button"
                 tabIndex={0}
                 onClick={() => {
-                  if (e.selected || bothSelected) return;
-                  if (sourceCode && !sourceSide) return;
+                  if (e.selected) {
+                    onUnselectPin?.(e.id);
+                    return;
+                  }
+                  if (bothSelected || waitingForSourceLeg) return;
                   onPickPin?.(e.id);
                 }}
                 onKeyDown={(ev) => {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    if (!e.selected && !bothSelected && !(sourceCode && !sourceSide)) onPickPin?.(e.id);
+                  if (ev.key !== "Enter" && ev.key !== " ") return;
+                  ev.preventDefault();
+                  if (e.selected) {
+                    onUnselectPin?.(e.id);
+                    return;
+                  }
+                  if (!bothSelected && !waitingForSourceLeg) {
+                    onPickPin?.(e.id);
                   }
                 }}
                 className={`flex items-center justify-between gap-2 ${
-                  e.selected || bothSelected ? "" : "cursor-pointer"
+                  (bothSelected || waitingForSourceLeg) && !e.selected ? "" : "cursor-pointer"
                 }`}
               >
                 <p className={`min-w-0 truncate text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
@@ -197,6 +218,7 @@ export function ConnectionLocationsPanel({
                   const taken = armOccupied || inactive;
                   const isPickedSource = e.isSource && sourceSide && sourceSide === leg.id;
                   const canClick = legsEnabled && !taken;
+                  const yellow = armOccupied || isPickedSource;
                   return (
                     <button
                       key={leg.id}
@@ -207,6 +229,8 @@ export function ConnectionLocationsPanel({
                           ? `${leg.label} is already connected`
                           : inactive
                             ? `${leg.label} is not an active road on this location`
+                            : canClick && isPickedSource
+                              ? `Unselect ${leg.label}`
                             : canClick && canPickSourceLeg
                               ? `Use ${leg.label} as the source leg`
                               : canClick
@@ -221,21 +245,21 @@ export function ConnectionLocationsPanel({
                         onPickLeg?.(e.id, leg.id);
                       }}
                       className={`rounded border px-0 py-1 text-[10px] font-bold leading-none ${
-                        taken
+                        yellow
                           ? d
-                            ? "cursor-not-allowed border-[#1e3052] bg-[#07111f] text-slate-600"
-                            : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
-                          : isPickedSource
+                            ? `${canClick ? "" : "cursor-not-allowed "}border-amber-400/70 bg-amber-500/30 text-amber-100`
+                            : `${canClick ? "" : "cursor-not-allowed "}border-amber-400 bg-amber-100 text-amber-900`
+                          : inactive
                             ? d
-                              ? "border-cyan-300 bg-cyan-500/25 text-cyan-50"
-                              : "border-cyan-500 bg-cyan-100 text-cyan-900"
+                              ? "cursor-not-allowed border-[#1e3052] bg-[#07111f] text-slate-600"
+                              : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
                           : canClick
                             ? d
                               ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20"
                               : "border-cyan-300 bg-cyan-50 text-cyan-800 hover:bg-cyan-100"
                             : d
-                              ? "cursor-not-allowed border-[#1e3052] text-slate-500"
-                              : "cursor-not-allowed border-slate-200 text-slate-400"
+                              ? "cursor-not-allowed border-cyan-500/20 bg-cyan-500/5 text-slate-500"
+                              : "cursor-not-allowed border-cyan-200 bg-cyan-50/60 text-slate-400"
                       }`}
                     >
                       {leg.label}

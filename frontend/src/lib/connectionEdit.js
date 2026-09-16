@@ -142,6 +142,13 @@ export function selectPendingTarget(state, code) {
   if (selected.includes(next)) {
     return { ...unselectConnectionCode(state, next), action: "unselect" };
   }
+  if (String(state?.pendingTargetCode || "").trim() === next) {
+    return snap(state?.selectedCorridorKey, selected, null, {
+      action: "unselect_target",
+      pendingFromSide: sanitizeFromSide(state?.pendingFromSide),
+      needsFromSide: Boolean(state?.needsFromSide) && !sanitizeFromSide(state?.pendingFromSide),
+    });
+  }
   if (selected.length >= 2) {
     return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });
   }
@@ -175,6 +182,13 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
   ) || String(pairKey || "").trim();
   const pairCodes = codesOfCorridorKey(existingKey);
   if (selected.length === 1 && selected[0] === target && !state?.selectedCorridorKey) {
+    if (sanitizeFromSide(state?.pendingFromSide) === toSide) {
+      return snap(null, selected, state?.pendingTargetCode, {
+        action: "clear_from_side",
+        pendingFromSide: null,
+        needsFromSide: true,
+      });
+    }
     return snap(null, selected, state?.pendingTargetCode, {
       action: "pick_from_side",
       pendingFromSide: toSide,
@@ -249,6 +263,13 @@ export function prepareConnectionDestination(
   }
   if (selected.includes(next)) {
     return { ...unselectConnectionCode(state, next), action: "unselect" };
+  }
+  if (String(state?.pendingTargetCode || "").trim() === next) {
+    return snap(state?.selectedCorridorKey, selected, null, {
+      action: "unselect_target",
+      pendingFromSide: sanitizeFromSide(state?.pendingFromSide),
+      needsFromSide: Boolean(state?.needsFromSide) && !sanitizeFromSide(state?.pendingFromSide),
+    });
   }
   if (selected.length >= 2) {
     return snap(state?.selectedCorridorKey, selected, null, { action: "need_unselect" });

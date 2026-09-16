@@ -21,6 +21,7 @@ import {
   inferApproachSides,
   locPairKey,
   locApproachOnPair,
+  rememberedStreetForPair,
   pairsForLocCode,
   mergeActiveConnectionSides,
   occupiedSidesByLocCode,
@@ -49,7 +50,7 @@ import {
 } from "../lib/connectionEdit.js";
 import { locationTravelApproaches, volumeSchematicSides } from "../lib/pinDirectionList.js";
 import {
-  defaultIterateBound,
+  defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
   iterateSectionForBounds,
   sanitizeIterateBound,
@@ -70,7 +71,6 @@ import {
   intervalMinutes,
   iterateLocHeader,
   iterateSlotDif,
-  locationLabel,
   mergeFlowFiles,
   minutesToHHMM,
   newMapPinId,
@@ -731,6 +731,12 @@ export function BtFlowCompareModal({
   const pendingTargetCode = connectionSel.pendingTargetCode;
   const pendingCreateCode = pendingCreateCodeOf(connectionSel);
   const pendingFromSide = connectionSel.pendingFromSide;
+  const corridorStreetMemoryRef = useRef({});
+  const handleRememberCorridorStreet = useCallback((locKey, name) => {
+    const key = String(locKey || "").trim();
+    const street = String(name || "").replace(/\s+/g, " ").trim();
+    if (key && street) corridorStreetMemoryRef.current[key] = street;
+  }, []);
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
   const [hydratedFromDb, setHydratedFromDb] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
@@ -847,9 +853,11 @@ export function BtFlowCompareModal({
   const handleRemoveSelectedConnection = useCallback(() => {
     if (!selectedCorridorKey) return;
     const [codeA, codeB] = selectedCorridorKey.split("|");
-    setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB));
+    const street = corridorStreetMemoryRef.current[selectedCorridorKey]
+      || rememberedStreetForPair(draftCorridorOverrides, codeA, codeB);
+    setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB, street));
     setConnectionSel(emptyConnectionEdit());
-  }, [selectedCorridorKey]);
+  }, [selectedCorridorKey, draftCorridorOverrides]);
 
   const handleConnectionUnselectPin = useCallback((pinId) => {
     const pin = mapPins.find((p) => p.id === pinId);
@@ -1530,18 +1538,23 @@ export function BtFlowCompareModal({
     if (!fromSide) return;
     if (result.action === "add" && isConnectionSideBlocked(fromSide, srcOcc, srcActive)) return;
     const sides = { fromSide, toSide };
+    const street = rememberedStreetForPair(
+      draftCorridorOverrides,
+      result.keep,
+      result.next,
+    ) || corridorStreetMemoryRef.current[locPairKey(result.keep, result.next)] || "";
     if (result.action === "reassign") {
       if (!result.oldA || !result.oldB) return;
       setDraftCorridorOverrides((prev) => (
-        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, sides)
+        withReassignedPair(prev, result.oldA, result.oldB, result.keep, result.next, { ...sides, street })
       ));
     } else {
       setDraftCorridorOverrides((prev) => (
-        withAddedPair(prev, { a: result.keep, b: result.next, ...sides })
+        withAddedPair(prev, { a: result.keep, b: result.next, ...sides, street })
       ));
     }
     setConnectionSel(connectionEditState(result));
-  }, [pinByLocCode, labels, activeSidesByLocCode]);
+  }, [pinByLocCode, labels, activeSidesByLocCode, draftCorridorOverrides]);
 
   const handleConnectionPinClick = useCallback((pinId) => {
     const pin = mapPins.find((p) => p.id === pinId);
@@ -1625,7 +1638,7 @@ export function BtFlowCompareModal({
     }
     const result = clickConnectionLeg(connectionSel, code, side, { pairKey });
     if (result.action === "need_from_side" || result.action === "noop") return;
-    if (result.action === "pick_from_side") {
+    if (result.action === "pick_from_side" || result.action === "clear_from_side") {
       setConnectionSel(connectionEditState(result));
       return;
     }
@@ -1634,8 +1647,11 @@ export function BtFlowCompareModal({
         locPairKey(pinLocCode(row.a, labels), pinLocCode(row.b, labels)) === result.selectedCorridorKey
       )) || hits[0];
       if (!pair) return;
+      const remembered = corridorStreetMemoryRef.current[result.selectedCorridorKey]
+        || rememberedStreetForPair(draftCorridorOverrides, pinLocCode(pair.a, labels), pinLocCode(pair.b, labels));
+      const pairWithStreet = remembered && !pair.street ? { ...pair, street: remembered } : pair;
       setDraftCorridorOverrides((prev) => (
-        withMovedConnectionSide(prev, pair, labels, code, side)
+        withMovedConnectionSide(prev, pairWithStreet, labels, code, side)
       ));
       setConnectionSel(connectionEditState(result));
       return;
@@ -1646,21 +1662,19 @@ export function BtFlowCompareModal({
   const pinDisplayNames = useMemo(() => {
     const map = {};
     mapPins.forEach((pin) => {
-      const file = pinFileMap[pin.id];
-      const autoName = file && !String(file.file_name || "").includes(" + ")
-        ? locationLabel(file.file_name)
-        : (labels[pin.id] || "");
+      const locName = String(labels[pin.id] || "").trim();
       const edited = pinNameEdits[pin.id];
       const editedTrim = edited != null ? String(edited).trim() : "";
-      // Keep custom titles; refresh auto BT stems from the currently checked Type.
+      // Keep custom titles. Auto / file-stem titles stay as the location code
+      // even when only one Flow Type is checked.
       if (editedTrim && !isAutoFlowPinLabel(editedTrim)) {
         map[pin.id] = editedTrim;
       } else {
-        map[pin.id] = autoName;
+        map[pin.id] = locName;
       }
     });
     return map;
-  }, [mapPins, pinFileMap, labels, pinNameEdits]);
+  }, [mapPins, labels, pinNameEdits]);
 
   const buildChainSections = useCallback((orderedPins, boundByPinId) => {
     const files = orderedPins.map((p) => pinFileMap[p.id]);
@@ -1758,13 +1772,23 @@ export function BtFlowCompareModal({
     });
     const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
     const boundByPinId = {};
-    const pinDirs = ordered.map((p) => {
+    const pinDirs = ordered.map((p, idx) => {
       const travel = locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]);
       const bounds = iterateBoundsForApproaches(travel);
+      const neighbor = ordered[idx + 1] || ordered[idx - 1];
+      const connectedSide = neighbor
+        ? locApproachOnPair(
+          corridorPairs,
+          pinLocCode(p, labels),
+          pinLocCode(neighbor, labels),
+          pinLocCode(p, labels),
+          labels,
+        )
+        : "";
       const bound = sanitizeIterateBound(
         iterateBoundByPinId[p.id],
         bounds,
-        defaultIterateBound(horizontal, bounds),
+        defaultIterateBoundFromConnection(connectedSide, bounds, horizontal),
       );
       boundByPinId[p.id] = bound;
       return {
@@ -1786,35 +1810,29 @@ export function BtFlowCompareModal({
     }];
   }, [iterateMode, mapPins, pinFileMap, pinGeometryFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId]);
 
-  // When Flow Type checkboxes change, rewrite auto pin titles to the new file stem.
+  // Drop saved file-stem pin titles so the map chip shows the location code.
   useEffect(() => {
     if (!mapPins.length) return;
     setPinNameEdits((prev) => {
       let changed = false;
       const next = { ...prev };
       for (const pin of mapPins) {
-        const code = String(labels[pin.id] || "").trim();
-        const file = code ? fileForPinName(code) : null;
-        const autoName = file && !String(file.file_name || "").includes(" + ")
-          ? locationLabel(file.file_name)
-          : "";
+        const locName = String(labels[pin.id] || "").trim();
         const cur = next[pin.id];
         const curTrim = cur != null ? String(cur).trim() : "";
         if (curTrim && !isAutoFlowPinLabel(curTrim)) continue;
-        if (autoName) {
-          if (curTrim !== autoName) {
-            next[pin.id] = autoName;
-            changed = true;
+        if (curTrim && isAutoFlowPinLabel(curTrim)) {
+          if (locName) {
+            next[pin.id] = locName;
+          } else {
+            delete next[pin.id];
           }
-        } else if (curTrim && isAutoFlowPinLabel(curTrim)) {
-          delete next[pin.id];
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTypes.join("|"), mapPins, labels, fileForPinName]);
+  }, [mapPins, labels]);
 
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
@@ -1922,13 +1940,15 @@ export function BtFlowCompareModal({
         if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
         e.preventDefault();
         const [codeA, codeB] = selectedCorridorKey.split("|");
-        setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB));
+        const street = corridorStreetMemoryRef.current[selectedCorridorKey]
+          || rememberedStreetForPair(draftCorridorOverrides, codeA, codeB);
+        setDraftCorridorOverrides((prev) => withRemovedPair(prev, codeA, codeB, street));
         setConnectionSel(emptyConnectionEdit());
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [connectionEditMode, selectedCorridorKey, selectedEndpointCodes.length, exitConnectionEdit]);
+  }, [connectionEditMode, selectedCorridorKey, selectedEndpointCodes.length, exitConnectionEdit, draftCorridorOverrides]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
     const digits = sanitizeSignedDigitsInput(raw);
@@ -2199,6 +2219,7 @@ export function BtFlowCompareModal({
             pendingTargetCode={pendingTargetCode}
             pendingFromSide={pendingFromSide}
             onSelectCorridor={handleSelectCorridor}
+            onRememberCorridorStreet={handleRememberCorridorStreet}
             onConnectionPinClick={handleConnectionPinClick}
             onConnectionUnselectPin={handleConnectionUnselectPin}
             onConnectionListPick={handleConnectionListPick}
