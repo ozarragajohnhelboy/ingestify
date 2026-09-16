@@ -461,6 +461,7 @@ function NeighborLegConnectors({
   connectionEditMode = false,
   selectedCorridorKey = null,
   onSelectCorridor = null,
+  onRememberCorridorStreet = null,
   width,
   height,
   viewScale = 1,
@@ -485,7 +486,7 @@ function NeighborLegConnectors({
     };
 
     const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
-    return pairs.map(({ a, b, key, approachA, approachB, street }) => {
+    return pairs.map(({ a, b, key, approachA, approachB, street, manual }) => {
       const layout = layoutCorridorLink(
         a.id,
         b.id,
@@ -501,9 +502,10 @@ function NeighborLegConnectors({
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
       const sample = corridorStreetSamplePoint(a, b);
-      // Road-network name first (the road you actually drive), then locations list.
+      // Keep a remembered street when reconnecting the same locs. Manual new
+      // links (never originally connected) stay unlabeled.
       const streetHint = String(street || "").trim()
-        || streetNameForCorridorPair(a, b, locByIndex, approachA);
+        || (manual ? "" : streetNameForCorridorPair(a, b, locByIndex, approachA));
       return {
         key,
         aId: a.id,
@@ -520,6 +522,7 @@ function NeighborLegConnectors({
         midLat: sample?.lat ?? (Number(a.lat) + Number(b.lat)) / 2,
         midLng: sample?.lng ?? (Number(a.lng) + Number(b.lng)) / 2,
         streetHint,
+        manual: Boolean(manual),
       };
     }).filter(Boolean);
   }, [pins, corridorPairs, locByIndex, positionsById, headingByPinId, labels]);
@@ -549,7 +552,7 @@ function NeighborLegConnectors({
   const [streetByKey, setStreetByKey] = useState(() => ({}));
 
   useEffect(() => {
-    const needsGeocode = segments.filter((s) => !s.streetHint);
+    const needsGeocode = segments.filter((s) => !s.streetHint && !s.manual);
     if (!needsGeocode.length) {
       setStreetByKey({});
       return undefined;
@@ -597,6 +600,14 @@ function NeighborLegConnectors({
       cancelled = true;
     };
   }, [segments, pinLocById, mapsReady]);
+
+  useEffect(() => {
+    if (!onRememberCorridorStreet) return;
+    for (const s of segments) {
+      const name = String(s.streetHint || streetByKey[s.key] || "").trim();
+      if (s.locKey && name) onRememberCorridorStreet(s.locKey, name);
+    }
+  }, [segments, streetByKey, onRememberCorridorStreet]);
 
   if (!segments.length || !width || !height) return null;
 
@@ -983,6 +994,7 @@ function LegNode({
   onConnectionPinClick = null,
   onConnectionLegClick = null,
   occupiedConnectionSides = null,
+  selectedConnectionSide = "",
   connectionPickActive = false,
   confirmedSides = [],
   onToggleSide,
@@ -1281,6 +1293,7 @@ function LegNode({
       onPointerDown={(e) => {
         if (disabled) return;
         if (connectionEditMode) {
+          if (e.target?.closest?.("[data-connection-leg-hit]")) return;
           onConnectionPinClick?.(pin.id);
           return;
         }
@@ -1405,6 +1418,7 @@ function LegNode({
               : null
           }
           occupiedSides={occupiedConnectionSides}
+          selectedConnectionSide={selectedConnectionSide}
           connectionPickActive={connectionPickActive}
           northApproach={northApproach}
           onSetNorthApproach={disabled || connectionEditMode ? null : onSetNorthApproach}
@@ -1631,11 +1645,13 @@ export function BtFlowLegsView({
   connectionEditMode = false,
   selectedCorridorKey = null,
   pendingCreateCode = null,
+  pendingFromSide = "",
   selectedEndpointCodes = [],
   pendingTargetCode = "",
   onSelectCorridor = null,
   onConnectionPinClick = null,
   onConnectionLegClick = null,
+  onRememberCorridorStreet = null,
   corridorPairs: corridorPairsProp = null,
   toolsApiRef = null,
   onOpenTrafficFlow,
@@ -2736,6 +2752,7 @@ export function BtFlowLegsView({
               connectionEditMode={connectionEditMode}
               selectedCorridorKey={selectedCorridorKey}
               onSelectCorridor={onSelectCorridor}
+              onRememberCorridorStreet={onRememberCorridorStreet}
               width={canvasSize.w}
               height={canvasSize.h}
               viewScale={view.k}
@@ -2825,6 +2842,12 @@ export function BtFlowLegsView({
               onConnectionPinClick={onConnectionPinClick}
               onConnectionLegClick={onConnectionLegClick}
               occupiedConnectionSides={occupiedByCode[pinLocCode(pin, labels)] || null}
+              selectedConnectionSide={
+                pendingCreateCode
+                && pinLocCode(pin, labels) === pendingCreateCode
+                  ? String(pendingFromSide || "").trim().toLowerCase()
+                  : ""
+              }
               connectionPickActive={
                 Boolean(pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode)
                 || Boolean(

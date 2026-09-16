@@ -16,6 +16,7 @@ import {
   mergeActiveConnectionSides,
   orderPinsByCorridorPairs,
   pinLocCode,
+  rememberedStreetForPair,
   sanitizeCorridorOverrides,
   withAddedPair,
   withMovedConnectionSide,
@@ -61,6 +62,17 @@ describe("sanitizeCorridorOverrides", () => {
     expect(clean.added).toEqual([
       { a: "041", b: "001", fromSide: "east", toSide: "west" },
     ]);
+    expect(clean.streets).toEqual({});
+  });
+
+  it("keeps remembered streets keyed by loc pair", () => {
+    const clean = sanitizeCorridorOverrides({
+      removed: [],
+      added: [{ a: "035", b: "036", street: " Durfee Ave " }],
+      streets: { "036|035": "  Durfee Ave  ", "nope": "x" },
+    });
+    expect(clean.added[0].street).toBe("Durfee Ave");
+    expect(clean.streets).toEqual({ "035|036": "Durfee Ave" });
   });
 });
 
@@ -170,6 +182,30 @@ describe("applyCorridorOverrides", () => {
     const result = applyCorridorOverrides([pair], moved, [loc005, loc006], {});
     expect(result).toHaveLength(1);
     expect(result[0].approachA).toBe("east");
+    expect(result[0].approachB).toBe("north");
+  });
+
+  it("keeps the street when a live dash moves to another leg", () => {
+    const loc005 = pin("p5", "005", 34.07, -118.018);
+    const loc006 = pin("p6", "006", 34.07, -118.02);
+    const pair = {
+      a: loc006,
+      b: loc005,
+      key: "p6|p5",
+      approachA: "east",
+      approachB: "west",
+      street: "Durfee Ave",
+    };
+    const moved = withMovedConnectionSide(
+      { removed: [], added: [] },
+      pair,
+      {},
+      "005",
+      "north",
+    );
+    const result = applyCorridorOverrides([pair], moved, [loc005, loc006], {});
+    expect(result).toHaveLength(1);
+    expect(result[0].street).toBe("Durfee Ave");
     expect(result[0].approachB).toBe("north");
   });
 
@@ -331,5 +367,84 @@ describe("occupiedSidesByLocCode", () => {
       east: true,
       west: true,
     });
+  });
+});
+
+describe("remembered corridor streets", () => {
+  it("restores the removed street when the same locs reconnect on other legs", () => {
+    const afterRemove = withRemovedPair(
+      { removed: [], added: [] },
+      "035",
+      "036",
+      "Durfee Ave",
+    );
+    expect(rememberedStreetForPair(afterRemove, "036", "035")).toBe("Durfee Ave");
+    const afterReconnect = withAddedPair(afterRemove, {
+      a: "035",
+      b: "036",
+      fromSide: "south",
+      toSide: "west",
+    });
+    const loc035 = pin("p35", "035", 34.07, -118.02);
+    const loc036 = pin("p36", "036", 34.069, -118.018);
+    const result = applyCorridorOverrides(
+      [],
+      afterReconnect,
+      [loc035, loc036],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].street).toBe("Durfee Ave");
+    expect(result[0].manual).toBe(true);
+    expect(result[0].approachA).toBe("south");
+    expect(result[0].approachB).toBe("west");
+  });
+
+  it("does not invent a street for a new loc pair that was never connected", () => {
+    const afterAdd = withAddedPair({ removed: [], added: [] }, {
+      a: "001",
+      b: "041",
+      fromSide: "east",
+      toSide: "west",
+    });
+    expect(rememberedStreetForPair(afterAdd, "001", "041")).toBe("");
+    const result = applyCorridorOverrides(
+      [],
+      afterAdd,
+      [loc001, loc040, loc041],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].street).toBeUndefined();
+    expect(result[0].manual).toBe(true);
+  });
+
+  it("does not copy the old street onto a different loc pair", () => {
+    const afterRemove = withRemovedPair(
+      { removed: [], added: [] },
+      "001",
+      "040",
+      "Valley Blvd",
+    );
+    const next = withReassignedPair(
+      afterRemove,
+      "001",
+      "040",
+      "001",
+      "041",
+      { fromSide: "east", toSide: "west" },
+    );
+    expect(rememberedStreetForPair(next, "001", "040")).toBe("Valley Blvd");
+    expect(rememberedStreetForPair(next, "001", "041")).toBe("");
+    const result = applyCorridorOverrides(
+      [],
+      next,
+      [loc001, loc040, loc041],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(locPairKey(result[0].a.locIndex, result[0].b.locIndex)).toBe("001|041");
+    expect(result[0].street).toBeUndefined();
+    expect(result[0].manual).toBe(true);
   });
 });

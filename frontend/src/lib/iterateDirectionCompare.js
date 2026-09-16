@@ -29,6 +29,10 @@ export function normalizeIterateBound(value) {
   return isIterateBound(b) ? b : "";
 }
 
+export function iterateBoundForConnectionSide(side) {
+  return APPROACH_TO_BOUND[String(side || "").trim().toLowerCase()] || "";
+}
+
 /** Bounds that have volume at this loc. */
 export function iterateBoundsForApproaches(travelApproaches) {
   const set = new Set();
@@ -47,6 +51,16 @@ export function defaultIterateBound(horizontal, availableBounds) {
   const prefer = horizontal ? "EB" : "NB";
   if (available.includes(prefer)) return prefer;
   return available[0] || prefer;
+}
+
+/** Prefer the bound of the connected N/S/E/W; fall back to corridor default. */
+export function defaultIterateBoundFromConnection(side, availableBounds, horizontal) {
+  const fromSide = iterateBoundForConnectionSide(side);
+  return sanitizeIterateBound(
+    fromSide,
+    availableBounds,
+    defaultIterateBound(horizontal, availableBounds),
+  );
 }
 
 export function sanitizeIterateBound(value, availableBounds, fallback) {

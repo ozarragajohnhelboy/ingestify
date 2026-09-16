@@ -195,4 +195,37 @@ describe("connection edit selection", () => {
     expect(sourced.pendingFromSide).toBe("north");
     expect(sourced.selectedCorridorKey).toBeNull();
   });
+
+  it("unselects a sourced loc when the grid clicks that loc again", () => {
+    const pending = prepareConnectionOrigin("001", { east: true });
+    const sourced = clickConnectionLeg(pending, "001", "north");
+    expect(sourced.pendingFromSide).toBe("north");
+    const again = prepareConnectionDestination(sourced, "001", { east: true });
+    expect(again.action).toBe("unselect");
+    expect(again.selectedCodes).toEqual([]);
+    expect(again.pendingFromSide).toBeNull();
+  });
+
+  it("unselects a chosen source leg when that vacant leg is clicked again", () => {
+    const pending = prepareConnectionOrigin("001", { east: true });
+    const sourced = clickConnectionLeg(pending, "001", "north");
+    expect(sourced.pendingFromSide).toBe("north");
+    const cleared = clickConnectionLeg(sourced, "001", "north");
+    expect(cleared.action).toBe("clear_from_side");
+    expect(cleared.pendingFromSide).toBeNull();
+    expect(cleared.selectedCodes).toEqual(["001"]);
+    expect(cleared.needsFromSide).toBe(true);
+  });
+
+  it("unselects a pending destination loc when it is clicked again", () => {
+    const pending = prepareConnectionOrigin("001", { east: true });
+    const sourced = clickConnectionLeg(pending, "001", "north");
+    const targeted = selectPendingTarget(sourced, "055");
+    expect(targeted.pendingTargetCode).toBe("055");
+    const cleared = selectPendingTarget(targeted, "055");
+    expect(cleared.action).toBe("unselect_target");
+    expect(cleared.pendingTargetCode).toBeNull();
+    expect(cleared.selectedCodes).toEqual(["001"]);
+    expect(cleared.pendingFromSide).toBe("north");
+  });
 });

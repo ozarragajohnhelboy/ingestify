@@ -11,7 +11,7 @@ import {
   normalizeLocIndex,
 } from "./flowCompareCore.js";
 
-export const EMPTY_CORRIDOR_OVERRIDES = { removed: [], added: [] };
+export const EMPTY_CORRIDOR_OVERRIDES = { removed: [], added: [], streets: {} };
 
 export const CONNECTION_SIDES = ["north", "south", "east", "west"];
 
@@ -69,9 +69,25 @@ function sanitizeSide(raw) {
   return VALID_SIDES.has(side) ? side : undefined;
 }
 
+function sanitizeStreetName(raw) {
+  return String(raw || "").replace(/\s+/g, " ").trim();
+}
+
+function sanitizeStreetsMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [item, value] of Object.entries(raw)) {
+    const parts = String(item || "").split("|");
+    const key = locPairKey(parts[0], parts[1]);
+    const name = sanitizeStreetName(value);
+    if (key && name) out[key] = name;
+  }
+  return out;
+}
+
 export function sanitizeCorridorOverrides(raw) {
   if (!raw || typeof raw !== "object") {
-    return { removed: [], added: [] };
+    return { removed: [], added: [], streets: {} };
   }
   const removed = [];
   const seenRemoved = new Set();
@@ -93,14 +109,16 @@ export function sanitizeCorridorOverrides(raw) {
     seenAdded.add(key);
     const fromSide = sanitizeSide(row.fromSide);
     const toSide = sanitizeSide(row.toSide);
+    const street = sanitizeStreetName(row.street);
     added.push({
       a,
       b,
       ...(fromSide ? { fromSide } : {}),
       ...(toSide ? { toSide } : {}),
+      ...(street ? { street } : {}),
     });
   }
-  return { removed, added };
+  return { removed, added, streets: sanitizeStreetsMap(raw.streets) };
 }
 
 export function cloneCorridorOverrides(raw) {
@@ -108,6 +126,7 @@ export function cloneCorridorOverrides(raw) {
   return {
     removed: [...clean.removed],
     added: clean.added.map((row) => ({ ...row })),
+    streets: { ...clean.streets },
   };
 }
 
@@ -119,10 +138,15 @@ export function corridorOverridesEqual(a, b) {
   const removedL = [...left.removed].sort();
   const removedR = [...right.removed].sort();
   if (removedL.some((k, i) => k !== removedR[i])) return false;
-  const addedKey = (row) => `${locPairKey(row.a, row.b)}:${row.fromSide || ""}:${row.toSide || ""}`;
+  const addedKey = (row) => `${locPairKey(row.a, row.b)}:${row.fromSide || ""}:${row.toSide || ""}:${row.street || ""}`;
   const addedL = left.added.map(addedKey).sort();
   const addedR = right.added.map(addedKey).sort();
-  return addedL.every((k, i) => k === addedR[i]);
+  if (addedL.some((k, i) => k !== addedR[i])) return false;
+  const streetKeys = new Set([...Object.keys(left.streets), ...Object.keys(right.streets)]);
+  for (const key of streetKeys) {
+    if (left.streets[key] !== right.streets[key]) return false;
+  }
+  return true;
 }
 
 export function hasCorridorOverrides(raw) {
@@ -130,7 +154,13 @@ export function hasCorridorOverrides(raw) {
   return clean.removed.length > 0 || clean.added.length > 0;
 }
 
-export function withRemovedPair(overrides, codeA, codeB) {
+export function rememberedStreetForPair(overrides, codeA, codeB) {
+  const clean = sanitizeCorridorOverrides(overrides);
+  const key = locPairKey(codeA, codeB);
+  return key ? sanitizeStreetName(clean.streets[key]) : "";
+}
+
+export function withRemovedPair(overrides, codeA, codeB, street = "") {
   const clean = sanitizeCorridorOverrides(overrides);
   const key = locPairKey(codeA, codeB);
   if (!key) return cloneCorridorOverrides(clean);
@@ -138,7 +168,10 @@ export function withRemovedPair(overrides, codeA, codeB) {
   // Always record the loc-pair as removed. Dropping it when the last dash was a
   // user add lets applyCorridorOverrides restore the original auto legs.
   const removed = [...new Set([...clean.removed, key])];
-  return { removed, added };
+  const name = sanitizeStreetName(street) || sanitizeStreetName(clean.streets[key]);
+  const streets = { ...clean.streets };
+  if (name) streets[key] = name;
+  return { removed, added, streets };
 }
 
 export function withAddedPair(overrides, spec = {}) {
@@ -149,6 +182,9 @@ export function withAddedPair(overrides, spec = {}) {
   if (!key) return cloneCorridorOverrides(clean);
   const fromSide = sanitizeSide(spec.fromSide);
   const toSide = sanitizeSide(spec.toSide);
+  const street = sanitizeStreetName(spec.street) || sanitizeStreetName(clean.streets[key]);
+  const streets = { ...clean.streets };
+  if (street) streets[key] = street;
   return {
     removed: clean.removed.filter((item) => item !== key),
     added: [
@@ -158,17 +194,26 @@ export function withAddedPair(overrides, spec = {}) {
         b,
         ...(fromSide ? { fromSide } : {}),
         ...(toSide ? { toSide } : {}),
+        ...(street ? { street } : {}),
       },
     ],
+    streets,
   };
 }
 
 export function withReassignedPair(overrides, oldA, oldB, keepCode, newCode, sides = {}) {
-  return withAddedPair(withRemovedPair(overrides, oldA, oldB), {
+  const removed = withRemovedPair(
+    overrides,
+    oldA,
+    oldB,
+    sides.oldStreet || rememberedStreetForPair(overrides, oldA, oldB),
+  );
+  return withAddedPair(removed, {
     a: keepCode,
     b: newCode,
     fromSide: sides.fromSide,
     toSide: sides.toSide,
+    street: sides.street,
   });
 }
 
@@ -198,7 +243,7 @@ function resolvedSides(pairA, pairB, fromSide, toSide) {
  * Occupied N/S/E/W stay with their existing dash — a conflicting add is skipped.
  */
 export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels = {}) {
-  const { removed, added } = sanitizeCorridorOverrides(overrides);
+  const { removed, added, streets } = sanitizeCorridorOverrides(overrides);
   const removedSet = new Set(removed);
   const addedKeys = new Set(
     added.map((row) => locPairKey(row.a, row.b)).filter(Boolean),
@@ -246,6 +291,7 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     const hitA = occupied.get(`${pinLocCode(pinA, labels)}:${sides.fromSide}`);
     const hitB = occupied.get(`${pinLocCode(pinB, labels)}:${sides.toSide}`);
     if (hitA || hitB) continue;
+    const street = sanitizeStreetName(row.street) || sanitizeStreetName(streets[locKey]);
     seenLoc.add(locKey);
     out.push({
       a: pinA,
@@ -254,6 +300,8 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
       dist: haversineMeters(pinA, pinB),
       approachA: sides.fromSide,
       approachB: sides.toSide,
+      ...(street ? { street } : {}),
+      manual: true,
     });
   }
 
@@ -384,6 +432,7 @@ export function withMovedConnectionSide(overrides, pair, labels, moveCode, newSi
     b: codeB,
     fromSide: want === codeA ? nextSide : sides.fromSide,
     toSide: want === codeB ? nextSide : sides.toSide,
+    street: pair?.street,
   });
 }
 

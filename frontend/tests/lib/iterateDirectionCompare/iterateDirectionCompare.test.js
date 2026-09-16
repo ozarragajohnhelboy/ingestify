@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { iterateSlotDif } from "../../../src/lib/flowCompareCore.js";
 import {
   defaultIterateBound,
+  defaultIterateBoundFromConnection,
+  iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
   iterateSectionForBounds,
   iterateSectionTitle,
@@ -21,6 +23,16 @@ describe("iterateDirectionCompare", () => {
     expect(defaultIterateBound(false, ["NB", "SB", "EB", "WB"])).toBe("NB");
     expect(defaultIterateBound(true, ["NB", "SB"])).toBe("NB");
     expect(defaultIterateBound(false, ["EB", "WB"])).toBe("EB");
+  });
+
+  it("defaults each loc to the bound of its connected leg", () => {
+    expect(iterateBoundForConnectionSide("east")).toBe("EB");
+    expect(iterateBoundForConnectionSide("west")).toBe("WB");
+    expect(defaultIterateBoundFromConnection("east", ["NB", "SB", "EB", "WB"], true)).toBe("EB");
+    expect(defaultIterateBoundFromConnection("west", ["NB", "SB", "EB", "WB"], true)).toBe("WB");
+    expect(defaultIterateBoundFromConnection("north", ["NB", "SB", "EB", "WB"], false)).toBe("NB");
+    expect(defaultIterateBoundFromConnection("south", ["NB", "SB", "EB", "WB"], false)).toBe("SB");
+    expect(defaultIterateBoundFromConnection("", ["NB", "SB", "EB", "WB"], true)).toBe("EB");
   });
 
   it("rejects a bound the loc does not support", () => {
