@@ -95,6 +95,7 @@ import {
   findMisspelledClassificationsInUpload,
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
+  btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
@@ -634,15 +635,23 @@ export function useBtUpload(shell = {}) {
   const locationIdValid = isSafePathSegment(locationId);
   // BT upload only needs a valid project ID; TRJ and others need both.
   const destinationReady = isBtUpload ? projectIdValid : projectIdValid && locationIdValid;
+  const btRequirePlottableCsv = useMemo(
+    () =>
+      btFolderRequiresPlottableCsv({
+        mixedProjectCodes,
+        projectIdValid,
+      }),
+    [mixedProjectCodes, projectIdValid]
+  );
   const btFolderValidation = useMemo(
     () =>
       isBtUpload && btUploadFileItems.length > 0
         ? validateBtFolderStructure(btUploadFileItems, {
             filePickMode,
-            requirePlottableCsv: !mixedProjectCodes,
+            requirePlottableCsv: btRequirePlottableCsv,
           })
         : { ok: true, summary: null },
-    [isBtUpload, btUploadFileItems, filePickMode, mixedProjectCodes]
+    [isBtUpload, btUploadFileItems, filePickMode, btRequirePlottableCsv]
   );
   const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
@@ -680,6 +689,25 @@ export function useBtUpload(shell = {}) {
     filesMissingProjectCode.length === 0 &&
     filesProjectCodeMismatch.length === 0 &&
     (!mixedProjectCodes || Boolean(btSelectedProjectCode));
+
+  // Excel/supporting-only BT picks skip CSV pre-check once a project is known (typed or mixed pick).
+  useEffect(() => {
+    if (!isBtUpload || !btUploadFileItems.length || !btFolderValid) return;
+    if (btFolderValidation.plottableCsv > 0) return;
+    setCsvValidating(false);
+    setCsvValidationOk(true);
+    setBannerAlert((prev) => {
+      const summary = String(prev?.summary || "");
+      if (!summary.includes("manual-count CSV")) return prev;
+      return null;
+    });
+  }, [
+    isBtUpload,
+    btUploadFileItems.length,
+    btFolderValid,
+    btFolderValidation.plottableCsv,
+    btRequirePlottableCsv,
+  ]);
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -1304,7 +1332,10 @@ export function useBtUpload(shell = {}) {
     }
     const structural = validateBtFolderStructure(items, {
       filePickMode,
-      requirePlottableCsv: !projectCode,
+      requirePlottableCsv: btFolderRequiresPlottableCsv({
+        projectIdValid: Boolean(parseProjectInput(projectId)),
+        projectCode,
+      }),
     });
     if (!structural.ok) {
       skipCsvCheck(false, { summary: structural.summary, technical: structural.technical });
@@ -1523,7 +1554,15 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const structural = validateBtFolderStructure(items, { filePickMode: pickMode });
+    const mixedOnPick = btMode ? getMixedProjectCodesSummary(items) : null;
+    const requirePlottableOnPick = btFolderRequiresPlottableCsv({
+      mixedProjectCodes: mixedOnPick,
+      projectIdValid: Boolean(parseProjectInput(projectId)),
+    });
+    const structural = validateBtFolderStructure(items, {
+      filePickMode: pickMode,
+      requirePlottableCsv: requirePlottableOnPick,
+    });
 
     if (btMode && pickMode === "files") {
       const malformedProjectIds = findCsvFilesWithMalformedProjectId(items);
@@ -1561,6 +1600,21 @@ export function useBtUpload(shell = {}) {
     setFileItems(items);
     setClientHint("");
     if (!structural.ok) {
+      const relaxed = validateBtFolderStructure(items, {
+        filePickMode: pickMode,
+        requirePlottableCsv: false,
+      });
+      if (
+        btMode &&
+        relaxed.ok &&
+        relaxed.plottableCsv === 0 &&
+        relaxed.csvFiles === 0
+      ) {
+        setBannerAlert(null);
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        return;
+      }
       setBannerAlert({
         summary: structural.summary,
         technical: structural.technical || undefined,
@@ -1574,9 +1628,8 @@ export function useBtUpload(shell = {}) {
     setCsvValidationOk(false);
     setCsvValidating(true);
 
-    const mixed = btMode ? getMixedProjectCodesSummary(items) : null;
-    if (mixed?.codes?.length) {
-      const defaultCode = mixed.codes[0].code;
+    if (mixedOnPick?.codes?.length) {
+      const defaultCode = mixedOnPick.codes[0].code;
       const defaultItems = filterFileItemsByProjectCode(items, defaultCode);
       const defaultSignature = btProjectFileSignature(defaultItems);
       setBtSelectedProjectCode(defaultCode);

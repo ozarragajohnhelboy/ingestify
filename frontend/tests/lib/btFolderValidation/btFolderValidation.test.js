@@ -27,6 +27,7 @@ import {
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
+  btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
@@ -130,6 +131,13 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("btFolderRequiresPlottableCsv is false when project is known", () => {
+    expect(btFolderRequiresPlottableCsv({})).toBe(true);
+    expect(btFolderRequiresPlottableCsv({ mixedProjectCodes: { codes: [] } })).toBe(false);
+    expect(btFolderRequiresPlottableCsv({ projectIdValid: true })).toBe(false);
+    expect(btFolderRequiresPlottableCsv({ projectCode: "26-430064" })).toBe(false);
+  });
+
   it("accepts flowed csv selection", () => {
     const result = validateBtFolderStructure([
       {
@@ -141,10 +149,21 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(1);
   });
 
-  it("rejects folder with no plottable manual-count csv", () => {
+  it("accepts excel-only with supporting files when plottable CSV is not required", () => {
+    const result = validateBtFolderStructure(
+      [
+        { relativePath: "26-430064/readme.txt", file: { name: "readme.txt" } },
+        { relativePath: "26-430064/notes.xlsx", file: { name: "notes.xlsx" } },
+      ],
+      { requirePlottableCsv: false },
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects folder with no plottable manual-count csv when CSV is required", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/readme.txt", file: { name: "readme.txt" } },
-      { relativePath: "26-430064/Locations List.xlsx", file: { name: "Locations List.xlsx" } },
+      { relativePath: "26-430064/notes.xlsx", file: { name: "notes.xlsx" } },
     ]);
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/No manual-count CSV/i);
