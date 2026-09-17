@@ -136,6 +136,49 @@ describe("validateBtFolderStructure", () => {
     expect(btFolderRequiresPlottableCsv({ mixedProjectCodes: { codes: [] } })).toBe(false);
     expect(btFolderRequiresPlottableCsv({ projectIdValid: true })).toBe(false);
     expect(btFolderRequiresPlottableCsv({ projectCode: "26-430064" })).toBe(false);
+    expect(
+      btFolderRequiresPlottableCsv({
+        mixedProjectCodes: { codes: [{ code: "26-430064" }] },
+        projectIdValid: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("mirrors BT pick flow: strict fails excel-only until project context relaxes CSV requirement", () => {
+    const items = [
+      {
+        relativePath: "26-430064/26-430064 Loc.xlsx",
+        file: { name: "26-430064 Loc.xlsx" },
+      },
+    ];
+    const strict = validateBtFolderStructure(items, { requirePlottableCsv: true });
+    const relaxed = validateBtFolderStructure(items, { requirePlottableCsv: false });
+    expect(strict.ok).toBe(false);
+    expect(relaxed.ok).toBe(true);
+    expect(relaxed.plottableCsv).toBe(0);
+    expect(relaxed.csvFiles).toBe(0);
+  });
+
+  it("still rejects out-of-scope CSVs when plottable CSV is not required", async () => {
+    const uploadClassification = await import("@/lib/uploadClassification.js");
+    const scopeSpy = vi
+      .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
+      .mockReturnValue("flowed");
+    try {
+      const result = validateBtFolderStructure(
+        [
+          {
+            relativePath: "26-430064/other/export.csv",
+            file: { name: "export.csv" },
+          },
+        ],
+        { requirePlottableCsv: false },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+    } finally {
+      scopeSpy.mockRestore();
+    }
   });
 
   it("accepts flowed csv selection", () => {
