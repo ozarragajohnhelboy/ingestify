@@ -84,11 +84,20 @@ describe("connection edit selection", () => {
     expect(moved.selectedCorridorKey).toBe("005|006");
   });
 
-  it("moves a dash when the vacant leg is on the loc that already owns it", () => {
-    const moved = clickConnectionLeg(emptyConnectionEdit(), "005", "north", { pairKey: "005|006" });
-    expect(moved.action).toBe("relocate");
-    expect(moved.moveCode).toBe("005");
-    expect(moved.toSide).toBe("north");
+  it("starts a new source loc/leg on a vacant arm instead of sliding a neighbor dash", () => {
+    const moved = clickConnectionLeg(emptyConnectionEdit(), "005", "east", { pairKey: "005|006" });
+    expect(moved.action).toBe("pick_from_side");
+    expect(moved.selectedCodes).toEqual(["005"]);
+    expect(moved.pendingFromSide).toBe("east");
+    expect(moved.selectedCorridorKey).toBeNull();
+  });
+
+  it("starts a source loc and leg when a vacant arm is clicked with nothing selected", () => {
+    const next = clickConnectionLeg(emptyConnectionEdit(), "040", "south");
+    expect(next.action).toBe("pick_from_side");
+    expect(next.selectedCodes).toEqual(["040"]);
+    expect(next.pendingFromSide).toBe("south");
+    expect(next.needsFromSide).toBe(false);
   });
 
   it("list card only marks the destination until a free leg is chosen", () => {
@@ -194,6 +203,17 @@ describe("connection edit selection", () => {
     expect(sourced.action).toBe("pick_from_side");
     expect(sourced.pendingFromSide).toBe("north");
     expect(sourced.selectedCorridorKey).toBeNull();
+  });
+
+  it("adds onto a vacant dest arm even when those locs already share a dash", () => {
+    const pending = prepareConnectionOrigin("017", { west: true });
+    const sourced = clickConnectionLeg(pending, "017", "east");
+    const added = clickConnectionLeg(sourced, "018", "west", { pairKey: "017|018" });
+    expect(added.action).toBe("add");
+    expect(added.keep).toBe("017");
+    expect(added.next).toBe("018");
+    expect(added.fromSide).toBe("east");
+    expect(added.toSide).toBe("west");
   });
 
   it("unselects a sourced loc when the grid clicks that loc again", () => {

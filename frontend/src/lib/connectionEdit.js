@@ -196,13 +196,25 @@ export function clickConnectionLeg(state, targetCode, side, { pairKey = "" } = {
       needsFromSide: false,
     });
   }
+  // Vacant arm with nothing selected starts a new dash from that loc/leg.
+  // Do not steal that click to slide an existing neighbor dash over.
+  if (selected.length === 0) {
+    return snap(null, [target], null, {
+      action: "pick_from_side",
+      pendingFromSide: toSide,
+      fromSide: toSide,
+      needsFromSide: false,
+    });
+  }
   const onExistingDash = pairCodes.includes(target);
-  const canRelocate = onExistingDash && (
-    selected.length === 0
-    || (selected.length === 1 && (selected[0] === target || pairCodes.includes(selected[0])))
-    || (selected.length === 2 && selected.includes(target))
-  );
-  if (canRelocate) {
+  const relocatingSelectedDash = onExistingDash
+    && Boolean(state?.selectedCorridorKey)
+    && !sanitizeFromSide(state?.pendingFromSide)
+    && (
+      selected.length === 2
+      || (selected.length === 1 && pairCodes.includes(selected[0]))
+    );
+  if (relocatingSelectedDash) {
     return snap(existingKey, pairCodes, null, {
       action: "relocate",
       moveCode: target,
