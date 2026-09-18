@@ -121,8 +121,22 @@ export function formatMalformedProjectIdAlert(rows) {
 }
 
 /**
+ * Whether BT folder validation must find at least one plottable manual-count CSV.
+ * Matches mixed-project picker behavior: when the user has chosen/entered a project,
+ * supporting-only selections (e.g. a single Excel) may upload to GCS without CSVs.
+ *
+ * @param {{ mixedProjectCodes?: object | null; projectIdValid?: boolean; projectCode?: string | null }} ctx
+ */
+export function btFolderRequiresPlottableCsv(ctx = {}) {
+  if (ctx.mixedProjectCodes) return false;
+  if (ctx.projectCode) return false;
+  if (ctx.projectIdValid) return false;
+  return true;
+}
+
+/**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
- * @param {{ filePickMode?: "folder" | "files" }} [options]
+ * @param {{ filePickMode?: "folder" | "files"; requirePlottableCsv?: boolean }} [options]
  */
 export function validateBtFolderStructure(fileItems, options = {}) {
   if (!fileItems?.length) {
