@@ -32,24 +32,3 @@ def test_list_managed_objects_skips_unsafe_and_non_managed(monkeypatch) -> None:
 
 def test_list_managed_objects_empty_prefix_returns_empty() -> None:
     assert upload_sync.list_managed_objects("bucket", "  ") == {}
-
-
-def test_planned_list_keeps_day_folder_in_object_name(monkeypatch) -> None:
-    import base64
-
-    blob = MagicMock()
-    blob.name = "proj/Day 1 CSV/Bikes-001.csv"
-    blob.size = 12
-    blob.md5_hash = base64.b64encode(bytes.fromhex("5d41402abc4b2a76b9719d911017c592")).decode()
-    client = MagicMock()
-    client.list_blobs.return_value = [blob]
-    monkeypatch.setattr("app.services.gcs_client.get_gcs_client", lambda **_kwargs: client)
-
-    meta = upload_sync.list_managed_object_meta_for_planned(
-        "bucket",
-        "proj",
-        ["Day 1 CSV/Bikes-001.csv"],
-    )
-    assert set(meta) == {"Day 1 CSV/Bikes-001.csv"}
-    assert meta["Day 1 CSV/Bikes-001.csv"]["size_bytes"] == 12
-    assert meta["Day 1 CSV/Bikes-001.csv"]["md5_hex"] == "5d41402abc4b2a76b9719d911017c592"

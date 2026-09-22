@@ -156,21 +156,11 @@ def upload_blob(
 
 
 def download_blob_bytes(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> bytes:
-    """Download a GCS object and return its raw bytes (streamed read, single buffer)."""
+    """Download a GCS object and return its raw bytes."""
     client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
-    try:
-        chunks: list[bytes] = []
-        with blob.open("rb") as stream:
-            while True:
-                block = stream.read(1024 * 1024)
-                if not block:
-                    break
-                chunks.append(block)
-        return b"".join(chunks)
-    except Exception:
-        return blob.download_as_bytes()
+    return blob.download_as_bytes()
 
 
 def delete_blob(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> None:

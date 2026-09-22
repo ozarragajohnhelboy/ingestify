@@ -15,8 +15,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services.vehicle_type_lookup import VehicleTypeResolver
-
 from app.config import get_settings
 from app.db import get_engine, json_dumps_db
 from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
@@ -881,7 +879,6 @@ def _build_csv_tbl_batch(
     data_rows: list[dict[str, Any]],
     object_name: str,
     created_by: str | None = None,
-    vehicle_resolver: VehicleTypeResolver | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
     return job_trans_store.build_bt_csv_mappings(
@@ -891,7 +888,6 @@ def _build_csv_tbl_batch(
         rows=data_rows,
         object_name=object_name,
         created_by=created_by,
-        resolver=vehicle_resolver,
     )
 
 
@@ -900,12 +896,6 @@ class BtPlotBatchContext:
     """Shared caches for one /plot/bulk chunk (one project batch)."""
 
     trans_id_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
-    _vehicle_resolver: VehicleTypeResolver | None = field(default=None, repr=False)
-
-    def vehicle_resolver(self, conn: Any) -> VehicleTypeResolver:
-        if self._vehicle_resolver is None:
-            self._vehicle_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
-        return self._vehicle_resolver
 
 
 def _trans_id_cache_key(proj_id: str, object_name: str) -> tuple[str, str]:
@@ -1325,7 +1315,6 @@ def persist_csv_plot(
             location_index,
             file_name,
         )
-    vehicle_resolver = batch_ctx.vehicle_resolver(conn) if batch_ctx else None
     batch = _build_csv_tbl_batch(
         conn,
         trans_id=trans_id,
@@ -1333,7 +1322,6 @@ def persist_csv_plot(
         data_rows=[upload_to_bt_row(txn) for txn in data_rows],
         object_name=object_name,
         created_by=created_by,
-        vehicle_resolver=vehicle_resolver,
     )
     if trans_cache is not None:
         trans_cache[_trans_id_cache_key(proj_id, object_name)] = trans_id

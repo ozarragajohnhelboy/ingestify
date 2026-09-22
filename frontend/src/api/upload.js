@@ -169,7 +169,7 @@ export async function fetchUploadDiff(payload, requestId) {
 }
 
 /**
- * @typedef {{ object_name: string; blob_name: string; size_bytes: number; md5_hex?: string }} UploadDiffEntry
+ * @typedef {{ object_name: string; blob_name: string; size_bytes: number }} UploadDiffEntry
  * @typedef {{
  *   bucket: string;
  *   prefix: string;
@@ -177,7 +177,6 @@ export async function fetchUploadDiff(payload, requestId) {
  *   overwrites: UploadDiffEntry[];
  *   removed: UploadDiffEntry[];
  *   existing_paths?: string[];
- *   existing_objects?: UploadDiffEntry[];
  *   upload_path_map?: Record<string, string>;
  *   append_renames?: { planned_path: string; upload_path: string; blob_name: string }[];
  * }} UploadDiffResponse

@@ -1298,11 +1298,9 @@ def build_bt_csv_mappings(
     rows: list[dict[str, Any]],
     object_name: str,
     created_by: str | None = None,
-    resolver: VehicleTypeResolver | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans-ready rows for one parsed BT CSV file."""
-    if resolver is None:
-        resolver = VehicleTypeResolver(target, auto_register_bt_csv=True)
+    resolver = VehicleTypeResolver(target, auto_register_bt_csv=True)
     resolver.set_default_from_object_name(object_name)
     return [
         _bt_row_mapping(
