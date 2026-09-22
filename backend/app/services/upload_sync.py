@@ -32,26 +32,67 @@ def normalize_prefix(prefix: str) -> str:
     return prefix.strip().replace("\\", "/").strip("/")
 
 
+def _blob_md5_hex(blob: Any) -> str:
+    """GCS object MD5 as lowercase hex. Accepts base64 (real GCS) or raw hex."""
+    import base64
+
+    raw = getattr(blob, "md5_hash", None)
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if len(text) == 32 and all(ch in "0123456789abcdef" for ch in text):
+            return text
+        try:
+            return base64.b64decode(raw).hex()
+        except Exception:
+            return ""
+    if isinstance(raw, (bytes, bytearray)):
+        if len(raw) == 16:
+            return bytes(raw).hex()
+        try:
+            return base64.b64decode(raw).hex()
+        except Exception:
+            return ""
+    return ""
+
+
 def _list_blobs_under_prefix(
     client: Any,
     bucket_name: str,
     blob_prefix: str,
-) -> dict[str, int]:
-    out: dict[str, int] = {}
-    root_len = len(blob_prefix)
+    *,
+    relative_root: str,
+) -> dict[str, dict[str, Any]]:
+    """List blobs under blob_prefix. Names are relative to destination prefix, not the subfolder."""
+    out: dict[str, dict[str, Any]] = {}
+    root = relative_root if relative_root.endswith("/") else f"{relative_root}/"
+    root_len = len(root)
     for blob in client.list_blobs(bucket_name, prefix=blob_prefix):
         name = str(blob.name)
         if name.endswith("/"):
             continue
-        rel = name[root_len:] if name.startswith(blob_prefix) else name
+        if name.startswith(root):
+            rel = name[root_len:]
+        elif name.startswith(blob_prefix):
+            rel = name[len(blob_prefix) :]
+        else:
+            rel = name
         if not is_managed_upload_path(rel):
             continue
-        out[normalize_object_name(rel)] = int(blob.size or 0)
+        out[normalize_object_name(rel)] = {
+            "size_bytes": int(blob.size or 0),
+            "md5_hex": _blob_md5_hex(blob),
+        }
     return out
 
 
-def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str, int]:
-    """Return relative object_name -> size_bytes for all managed blobs under prefix."""
+def _sizes_from_meta(meta: dict[str, dict[str, Any]]) -> dict[str, int]:
+    return {name: int(item.get("size_bytes") or 0) for name, item in meta.items()}
+
+
+def list_managed_object_meta(bucket_name: str, destination_prefix: str) -> dict[str, dict[str, Any]]:
+    """Return relative object_name -> {size_bytes, md5_hex} under prefix."""
     from app.services.gcs_client import get_gcs_client
 
     prefix = normalize_prefix(destination_prefix)
@@ -60,15 +101,20 @@ def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str,
 
     blob_prefix = f"{prefix}/"
     client = get_gcs_client(for_bt_upload=True)
-    return _list_blobs_under_prefix(client, bucket_name, blob_prefix)
+    return _list_blobs_under_prefix(client, bucket_name, blob_prefix, relative_root=blob_prefix)
 
 
-def list_managed_objects_for_planned(
+def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str, int]:
+    """Return relative object_name -> size_bytes for all managed blobs under prefix."""
+    return _sizes_from_meta(list_managed_object_meta(bucket_name, destination_prefix))
+
+
+def list_managed_object_meta_for_planned(
     bucket_name: str,
     destination_prefix: str,
     planned_paths: list[str],
-) -> dict[str, int]:
-    """List GCS only under directories touched by planned_paths (faster than full prefix)."""
+) -> dict[str, dict[str, Any]]:
+    """List GCS only under directories touched by planned_paths."""
     from app.services.gcs_client import get_gcs_client
 
     prefix = normalize_prefix(destination_prefix)
@@ -86,11 +132,30 @@ def list_managed_objects_for_planned(
             dirs.add("")
 
     client = get_gcs_client(for_bt_upload=True)
-    merged: dict[str, int] = {}
+    merged: dict[str, dict[str, Any]] = {}
+    relative_root = f"{prefix}/"
     for dir_part in sorted(dirs, key=len):
-        blob_prefix = f"{prefix}/{dir_part}/" if dir_part else f"{prefix}/"
-        merged.update(_list_blobs_under_prefix(client, bucket_name, blob_prefix))
+        blob_prefix = f"{prefix}/{dir_part}/" if dir_part else relative_root
+        merged.update(
+            _list_blobs_under_prefix(
+                client,
+                bucket_name,
+                blob_prefix,
+                relative_root=relative_root,
+            )
+        )
     return merged
+
+
+def list_managed_objects_for_planned(
+    bucket_name: str,
+    destination_prefix: str,
+    planned_paths: list[str],
+) -> dict[str, int]:
+    """List GCS only under directories touched by planned_paths (faster than full prefix)."""
+    return _sizes_from_meta(
+        list_managed_object_meta_for_planned(bucket_name, destination_prefix, planned_paths)
+    )
 
 
 _APPEND_SUFFIX_RE = re.compile(r"^(.+)\((\d+)\)$")
@@ -181,12 +246,13 @@ def compute_upload_diff(
         }
     )
     if not prefix:
-        existing: dict[str, int] = {}
+        existing_meta: dict[str, dict[str, Any]] = {}
     elif planned:
-        existing = list_managed_objects_for_planned(bucket, prefix, planned_paths)
+        existing_meta = list_managed_object_meta_for_planned(bucket, prefix, planned_paths)
     else:
-        existing = list_managed_objects(bucket, prefix)
+        existing_meta = list_managed_object_meta(bucket, prefix)
 
+    existing = _sizes_from_meta(existing_meta)
     planned_set = set(planned)
     existing_set = set(existing)
 
@@ -194,11 +260,13 @@ def compute_upload_diff(
     overwrite_names = sorted(planned_set & existing_set)
     removed_names = sorted(existing_set - planned_set)
 
-    def _entry(name: str, size: int = 0) -> dict[str, Any]:
+    def _entry(name: str) -> dict[str, Any]:
+        meta = existing_meta.get(name) or {}
         return {
             "object_name": name,
             "blob_name": blob_name_for_upload(prefix, name),
-            "size_bytes": size,
+            "size_bytes": int(meta.get("size_bytes") or 0),
+            "md5_hex": str(meta.get("md5_hex") or ""),
         }
 
     path_map, append_renames = build_upload_path_plan(planned_paths, existing)
@@ -209,9 +277,10 @@ def compute_upload_diff(
         "bucket": bucket,
         "prefix": prefix,
         "new_files": new_files,
-        "overwrites": [_entry(n, existing.get(n, 0)) for n in overwrite_names],
-        "removed": [_entry(n, existing.get(n, 0)) for n in removed_names],
+        "overwrites": [_entry(n) for n in overwrite_names],
+        "removed": [_entry(n) for n in removed_names],
         "existing_paths": sorted(existing_set),
+        "existing_objects": [_entry(n) for n in sorted(existing_set)],
         "upload_path_map": path_map,
         "append_renames": append_renames,
     }

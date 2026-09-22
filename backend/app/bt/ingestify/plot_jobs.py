@@ -17,7 +17,7 @@ from app.bt.bt_persist import (
     run_bt_loc_id_backfill_silent,
 )
 from app.bt.bt_upload_validate import decode_validation_b64
-from app.bt.ingestify.csv_publish import publish_bt_csv_batch
+from app.bt.ingestify.csv_publish import publish_bt_csv_batch_async
 from app.config import get_settings
 from app.db import get_engine, get_session_factory
 from app.services.gcs_client import download_blob_bytes
@@ -50,18 +50,18 @@ def _resolve_file_bytes(
         return None, f"GCS download failed: {exc}"
 
 
-def _persist_csv_files_batch(
+def _iter_persisted_csv_files(
     csv_tasks: list[tuple[bytes, str]],
     *,
     destination_prefix: str,
     created_by: str | None,
     batch_ctx: BtPlotBatchContext,
-) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """One DB session + commit for all CSV mappings in a plot chunk."""
+):
+    """Commit each file's dim rows, then yield its fact rows so COPY can start."""
     session_factory = get_session_factory()
     if session_factory is None:
-        missing = [
-            (
+        for _, object_name in csv_tasks:
+            yield (
                 {
                     "object_name": object_name,
                     "plot_type": "csv",
@@ -71,11 +71,8 @@ def _persist_csv_files_batch(
                 },
                 [],
             )
-            for _, object_name in csv_tasks
-        ]
-        return missing
+        return
 
-    results: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     with session_factory() as session:
         for file_bytes, object_name in csv_tasks:
             filename = Path(object_name).name
@@ -89,25 +86,39 @@ def _persist_csv_files_batch(
                     created_by=created_by,
                     batch_ctx=batch_ctx,
                 )
-                results.append(
-                    ({"object_name": object_name, "plot_type": "csv", **outcome}, batch)
-                )
+                session.commit()
+                yield ({"object_name": object_name, "plot_type": "csv", **outcome}, batch)
             except Exception as exc:
                 logger.exception("bt_plot csv failed for %s", object_name)
-                results.append(
-                    (
-                        {
-                            "object_name": object_name,
-                            "plot_type": "csv",
-                            "plotted": False,
-                            "rows_inserted": 0,
-                            "skipped_reason": str(exc),
-                        },
-                        [],
-                    )
+                session.rollback()
+                yield (
+                    {
+                        "object_name": object_name,
+                        "plot_type": "csv",
+                        "plotted": False,
+                        "rows_inserted": 0,
+                        "skipped_reason": str(exc),
+                    },
+                    [],
                 )
-        session.commit()
-    return results
+
+
+def _persist_csv_files_batch(
+    csv_tasks: list[tuple[bytes, str]],
+    *,
+    destination_prefix: str,
+    created_by: str | None,
+    batch_ctx: BtPlotBatchContext,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Commit CSV mappings. Prefer the streaming iterator when COPY should overlap parse."""
+    return list(
+        _iter_persisted_csv_files(
+            csv_tasks,
+            destination_prefix=destination_prefix,
+            created_by=created_by,
+            batch_ctx=batch_ctx,
+        )
+    )
 
 
 async def execute_bt_plot_bulk_async(
@@ -161,7 +172,8 @@ async def execute_bt_plot_bulk_async(
     for item in items:
         object_name = str(item.get("object_name") or "")
         gcs_uri = str(item.get("gcs_uri") or "")
-        if not object_name or not gcs_uri:
+        has_inline = bool(item.get("content_b64"))
+        if not object_name or (not gcs_uri and not has_inline):
             file_results.append(
                 {
                     "object_name": object_name or "unknown",
@@ -275,34 +287,57 @@ async def execute_bt_plot_bulk_async(
 
         csv_tasks.append((file_bytes, object_name))
 
-    copy_batch: list[dict[str, Any]] = []
-    csv_indexes: list[int] = []
+    copy_tasks: list[asyncio.Task] = []
 
     if csv_tasks:
-        persisted = await asyncio.to_thread(
-            _persist_csv_files_batch,
-            csv_tasks,
-            destination_prefix=destination_prefix,
-            created_by=created_by,
-            batch_ctx=batch_ctx,
-        )
-        for result, batch in persisted:
-            csv_indexes.append(len(file_results))
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Queue = asyncio.Queue()
+        copy_sem = asyncio.Semaphore(max(1, int(ingest_config.RUST_INGEST_WORKERS)))
+
+        def _produce() -> None:
+            try:
+                for item in _iter_persisted_csv_files(
+                    csv_tasks,
+                    destination_prefix=destination_prefix,
+                    created_by=created_by,
+                    batch_ctx=batch_ctx,
+                ):
+                    loop.call_soon_threadsafe(ready.put_nowait, item)
+            finally:
+                loop.call_soon_threadsafe(ready.put_nowait, None)
+
+        producer = asyncio.create_task(asyncio.to_thread(_produce))
+
+        async def _copy_file(index: int, batch: list[dict[str, Any]]) -> None:
+            async with copy_sem:
+                try:
+                    await publish_bt_csv_batch_async(pubsub, batch)
+                except Exception as exc:
+                    logger.exception("bt_plot csv batch copy failed")
+                    row = file_results[index]
+                    if row.get("plotted"):
+                        row["plotted"] = False
+                        row["rows_inserted"] = 0
+                        row["skipped_reason"] = str(exc)
+
+        while True:
+            item = await ready.get()
+            if item is None:
+                break
+            result, batch = item
             file_results.append(result)
             if result.get("plotted") and batch:
-                copy_batch.extend(batch)
+                copy_tasks.append(asyncio.create_task(_copy_file(len(file_results) - 1, batch)))
 
-    if copy_batch:
+        producer_error: Exception | None = None
         try:
-            await asyncio.to_thread(publish_bt_csv_batch, pubsub, copy_batch)
+            await producer
         except Exception as exc:
-            logger.exception("bt_plot csv batch copy failed")
-            for index in csv_indexes:
-                row = file_results[index]
-                if row.get("plotted"):
-                    row["plotted"] = False
-                    row["rows_inserted"] = 0
-                    row["skipped_reason"] = str(exc)
+            producer_error = exc
+        if copy_tasks:
+            await asyncio.gather(*copy_tasks)
+        if producer_error is not None:
+            raise producer_error
 
     plotted = sum(1 for r in file_results if r.get("plotted"))
     failed = len(file_results) - plotted

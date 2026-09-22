@@ -86,6 +86,38 @@ def _group_children(
     return grouped
 
 
+def _job_payload(
+    parents: list[TblJobTransCopy],
+    children: list[TblTransObject],
+) -> dict[str, Any]:
+    settings = get_settings()
+    grouped = _group_children(parents, children)
+    return {
+        "format": "row_copy",
+        "database_url": sqlalchemy_url_to_asyncpg_dsn(settings.database_url or ""),
+        "db_schema": settings.db_schema or "public",
+        "trans_id": str(parents[0].trans_id),
+        "rows": [_parent_payload(parent, objs) for parent, objs in grouped],
+    }
+
+
+def _rows_from_result(result: dict[str, Any] | None) -> int:
+    if result is None:
+        raise RuntimeError("Rust ingest-worker pool unavailable for row_copy")
+    status = result.get("status")
+    if status == "ok":
+        return int(result.get("job_rows") or 0)
+    raise RuntimeError(f"Rust row_copy failed: {result.get('reason') or status}")
+
+
+def _require_rust_binary() -> None:
+    if not rust_ingest_bridge.resolve_binary_path():
+        raise RuntimeError(
+            "Rust ingest-worker binary not available (set RUST_INGEST_BIN). "
+            "Raw-file fact rows are written only by Rust — rebuild the backend image."
+        )
+
+
 def rust_row_copy(
     *,
     parents: list[TblJobTransCopy],
@@ -94,26 +126,17 @@ def rust_row_copy(
     """COPY fact rows via Rust. Raises if the sidecar is unavailable or fails."""
     if not parents:
         return 0
-    if not rust_ingest_bridge.resolve_binary_path():
-        raise RuntimeError(
-            "Rust ingest-worker binary not available (set RUST_INGEST_BIN). "
-            "Raw-file fact rows are written only by Rust — rebuild the backend image."
-        )
+    _require_rust_binary()
+    return _rows_from_result(rust_ingest_bridge.submit_job_sync(_job_payload(parents, children)))
 
-    settings = get_settings()
-    grouped = _group_children(parents, children)
-    job_payload = {
-        "format": "row_copy",
-        "database_url": sqlalchemy_url_to_asyncpg_dsn(settings.database_url or ""),
-        "db_schema": settings.db_schema or "public",
-        "trans_id": str(parents[0].trans_id),
-        "rows": [_parent_payload(parent, objs) for parent, objs in grouped],
-    }
-    result = rust_ingest_bridge.submit_job_sync(job_payload)
-    if result is None:
-        raise RuntimeError("Rust ingest-worker pool unavailable for row_copy")
 
-    status = result.get("status")
-    if status == "ok":
-        return int(result.get("job_rows") or 0)
-    raise RuntimeError(f"Rust row_copy failed: {result.get('reason') or status}")
+async def rust_row_copy_async(
+    *,
+    parents: list[TblJobTransCopy],
+    children: list[TblTransObject],
+) -> int:
+    """Same COPY as rust_row_copy, awaited on the app loop so several workers run at once."""
+    if not parents:
+        return 0
+    _require_rust_binary()
+    return _rows_from_result(await rust_ingest_bridge.submit_job(_job_payload(parents, children)))

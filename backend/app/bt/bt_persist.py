@@ -1289,8 +1289,9 @@ def persist_csv_plot(
     appended_new_source = False
     prior_trans_id_out: str | None = None
 
-    if prior_trans_id and is_gcs_append:
-        # GCS append re-upload: new dim_job_trans (new trans_id), insert all rows from this file.
+    if prior_trans_id:
+        # Re-upload always appends a new source and its fact rows.
+        # Existing GCS objects and existing DB rows are left in place.
         trans_id = str(uuid.uuid4())
         appended_new_source = True
         prior_trans_id_out = prior_trans_id
@@ -1298,19 +1299,6 @@ def persist_csv_plot(
         dim_payload["prior_trans_id"] = prior_trans_id
         dim_payload["appended"] = True
         _insert_dim_job_trans_source(
-            conn,
-            trans_id=trans_id,
-            proj_id=proj_id,
-            file_name=file_name,
-            dim_payload=dim_payload,
-            created_by=created_by,
-        )
-    elif prior_trans_id and not is_gcs_append:
-        # Same GCS path overwrite: replace rows on the existing transaction.
-        trans_id = prior_trans_id
-        replaced_existing = True
-        _delete_tbl_job_trans_for_trans(conn, trans_id)
-        _update_dim_job_trans_source(
             conn,
             trans_id=trans_id,
             proj_id=proj_id,

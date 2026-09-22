@@ -169,7 +169,7 @@ export async function fetchUploadDiff(payload, requestId) {
 }
 
 /**
- * @typedef {{ object_name: string; blob_name: string; size_bytes: number }} UploadDiffEntry
+ * @typedef {{ object_name: string; blob_name: string; size_bytes: number; md5_hex?: string }} UploadDiffEntry
  * @typedef {{
  *   bucket: string;
  *   prefix: string;
@@ -177,6 +177,7 @@ export async function fetchUploadDiff(payload, requestId) {
  *   overwrites: UploadDiffEntry[];
  *   removed: UploadDiffEntry[];
  *   existing_paths?: string[];
+ *   existing_objects?: UploadDiffEntry[];
  *   upload_path_map?: Record<string, string>;
  *   append_renames?: { planned_path: string; upload_path: string; blob_name: string }[];
  * }} UploadDiffResponse
@@ -400,7 +401,7 @@ export async function settleBulkPlotItems(
           destination_prefix: destinationPrefix,
           plot_project_code: plotProjectCode || null,
           items: batch,
-          run_loc_backfill: i === chunks.length - 1,
+          run_loc_backfill: options.runLocBackfill !== false && i === chunks.length - 1,
         },
         requestId,
         { onNetworkWait, signal }

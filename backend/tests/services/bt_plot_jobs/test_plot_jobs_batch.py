@@ -8,7 +8,7 @@ from app.services.rust_row_copy import _parent_payload
 from app.trj.ingestify.copy_models import TblJobTransCopy, TblTransObject
 
 
-def test_plot_bulk_copies_all_csv_rows_in_one_rust_job(monkeypatch) -> None:
+def test_plot_bulk_copies_each_csv_as_soon_as_it_is_parsed(monkeypatch) -> None:
     monkeypatch.setattr(plot_jobs, "get_engine", lambda: object())
     monkeypatch.setattr(plot_jobs, "get_ingestify_runtime", lambda: type("R", (), {"pubsub": None})())
     monkeypatch.setattr(plot_jobs, "classify_bt_plot_path", lambda *_args, **_kwargs: "csv")
@@ -20,19 +20,19 @@ def test_plot_bulk_copies_all_csv_rows_in_one_rust_job(monkeypatch) -> None:
 
     published: list[list[dict]] = []
 
-    def _persist_batch(csv_tasks, **_kwargs):
-        out = []
+    def _iter(csv_tasks, **_kwargs):
         for _bytes, name in csv_tasks:
-            out.append(
-                (
-                    {"object_name": name, "plot_type": "csv", "plotted": True, "rows_inserted": 1},
-                    [{"id": str(uuid.uuid4()), "trans_id": str(uuid.uuid4()), "object_name": name}],
-                )
+            yield (
+                {"object_name": name, "plot_type": "csv", "plotted": True, "rows_inserted": 1},
+                [{"id": str(uuid.uuid4()), "trans_id": str(uuid.uuid4()), "object_name": name}],
             )
-        return out
 
-    monkeypatch.setattr(plot_jobs, "_persist_csv_files_batch", _persist_batch)
-    monkeypatch.setattr(plot_jobs, "publish_bt_csv_batch", lambda _pubsub, batch: published.append(list(batch)) or len(batch))
+    async def _publish(_pubsub, batch):
+        published.append(list(batch))
+        return len(batch)
+
+    monkeypatch.setattr(plot_jobs, "_iter_persisted_csv_files", _iter)
+    monkeypatch.setattr(plot_jobs, "publish_bt_csv_batch_async", _publish)
     monkeypatch.setattr(plot_jobs, "run_bt_loc_id_backfill_silent", lambda **_kwargs: None)
 
     outcome = asyncio.run(
@@ -46,8 +46,8 @@ def test_plot_bulk_copies_all_csv_rows_in_one_rust_job(monkeypatch) -> None:
     )
 
     assert outcome["plotted"] == 2
-    assert len(published) == 1
-    assert len(published[0]) == 2
+    assert len(published) == 2
+    assert {row["object_name"] for batch in published for row in batch} == {"Cars/a.csv", "Cars/b.csv"}
 
 
 def test_parent_payload_includes_row_trans_id() -> None:

@@ -20,17 +20,17 @@ def test_is_managed_upload_path():
 
 
 def test_compute_upload_diff_classifies_new_overwrite_removed(monkeypatch):
-    def fake_list(_bucket, prefix):
+    def fake_meta(_bucket, prefix, _planned):
         assert prefix == "moved-from-storage/26-430064/001"
         return {
-            "Manual-counts/Cars/old.csv": 100,
-            "Manual-counts/Cars/keep-skip.csv": 50,
-            "Manual-counts/Bikes/stale.csv": 20,
+            "Manual-counts/Cars/old.csv": {"size_bytes": 100, "md5_hex": "abc"},
+            "Manual-counts/Cars/keep-skip.csv": {"size_bytes": 50, "md5_hex": "def"},
+            "Manual-counts/Bikes/stale.csv": {"size_bytes": 20, "md5_hex": "eee"},
         }
 
     monkeypatch.setattr(
-        "app.services.upload_sync.list_managed_objects",
-        lambda bucket, prefix: fake_list(bucket, prefix),
+        "app.services.upload_sync.list_managed_object_meta_for_planned",
+        fake_meta,
     )
     monkeypatch.setattr(
         "app.services.upload_sync.get_settings",
@@ -52,6 +52,7 @@ def test_compute_upload_diff_classifies_new_overwrite_removed(monkeypatch):
         "Manual-counts/Cars/old.csv",
     ]
     assert [e["object_name"] for e in result["removed"]] == ["Manual-counts/Bikes/stale.csv"]
+    assert result["overwrites"][0]["md5_hex"] in {"abc", "def"}
     assert "Manual-counts/Cars/old.csv" in result["existing_paths"]
     assert result["upload_path_map"]["Manual-counts/Cars/old.csv"] == "Manual-counts/Cars/old(1).csv"
     assert result["append_renames"][0]["upload_path"] == "Manual-counts/Cars/old(1).csv"

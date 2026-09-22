@@ -64,6 +64,25 @@ describe("uploadFileResumable", () => {
     expect(onProgress).toHaveBeenCalledWith(0, 0);
   });
 
+  it("sends a file in one PUT when it fits in a single chunk", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File([new Uint8Array(100)], "one.bin");
+
+    await uploadFileResumable("https://example.test/upload", file);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://example.test/upload",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "Content-Length": "100",
+          "Content-Range": "bytes 0-99/100",
+        }),
+      }),
+    );
+  });
+
   it("resumes after a 308 partial upload response", async () => {
     const file = new File([new Uint8Array(16)], "chunked.bin");
     const fetchMock = vi

@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { sha256HexOfFile, sha256HexOfFiles } from "@/lib/fileHash.js";
+import { sha256HexOfFile, sha256HexOfFiles, md5HexOfBuffer } from "@/lib/fileHash.js";
 
 const HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
 function helloFile() {
   return new File([new TextEncoder().encode("hello")], "hello.txt", { type: "text/plain" });
 }
+
+describe("md5HexOfBuffer", () => {
+  it("matches the GCS object MD5 for hello", () => {
+    expect(md5HexOfBuffer(new TextEncoder().encode("hello"))).toBe("5d41402abc4b2a76b9719d911017c592");
+  });
+});
 
 describe("sha256HexOfFile", () => {
   it("hashes file bytes", async () => {
