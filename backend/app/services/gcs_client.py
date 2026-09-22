@@ -15,6 +15,7 @@ from app import ingest_config
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+_ensured_buckets: set[tuple[str, bool]] = set()
 
 
 def _configure_connection_pool(client: storage.Client) -> storage.Client:
@@ -60,10 +61,12 @@ def get_gcs_client(*, for_bt_upload: bool = False) -> storage.Client:
     if for_bt_upload and bt_upload_uses_emulator():
         endpoint = _bt_upload_emulator_host()
         logger.debug("BT upload GCS client -> emulator at %s", endpoint)
-        return storage.Client(
-            project="local-project",
-            credentials=AnonymousCredentials(),
-            client_options=ClientOptions(api_endpoint=endpoint),
+        return _configure_connection_pool(
+            storage.Client(
+                project="local-project",
+                credentials=AnonymousCredentials(),
+                client_options=ClientOptions(api_endpoint=endpoint),
+            )
         )
 
     if settings.gcs_env.strip().lower() == "production":
@@ -89,21 +92,30 @@ def get_gcs_client(*, for_bt_upload: bool = False) -> storage.Client:
 
 
 def ensure_bucket_exists(bucket_name: str, *, for_bt_upload: bool = False) -> None:
-    """Create the bucket if it doesn't exist (emulator only)."""
+    """Create the bucket if it doesn't exist (emulator only). Cached per process."""
+    key = (bucket_name, bool(for_bt_upload))
+    if key in _ensured_buckets:
+        return
     if not for_bt_upload and settings.gcs_env.strip().lower() == "production":
+        _ensured_buckets.add(key)
         return
     if for_bt_upload and not bt_upload_uses_emulator() and settings.gcs_env.strip().lower() == "production":
+        _ensured_buckets.add(key)
         return
 
     client = get_gcs_client(for_bt_upload=for_bt_upload)
     try:
         client.get_bucket(bucket_name)
+        _ensured_buckets.add(key)
+        return
     except Exception:
-        try:
-            client.create_bucket(bucket_name)
-            logger.info("Created bucket: %s", bucket_name)
-        except Exception as exc:
-            logger.warning("Could not create bucket '%s': %s", bucket_name, exc)
+        pass
+    try:
+        client.create_bucket(bucket_name)
+        logger.info("Created bucket: %s", bucket_name)
+        _ensured_buckets.add(key)
+    except Exception as exc:
+        logger.warning("Could not create bucket '%s': %s", bucket_name, exc)
 
 
 def upload_blob(
@@ -123,11 +135,21 @@ def upload_blob(
 
 
 def download_blob_bytes(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> bytes:
-    """Download a GCS object and return its raw bytes."""
+    """Download a GCS object and return its raw bytes (streamed read, single buffer)."""
     client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
-    return blob.download_as_bytes()
+    try:
+        chunks: list[bytes] = []
+        with blob.open("rb") as stream:
+            while True:
+                block = stream.read(1024 * 1024)
+                if not block:
+                    break
+                chunks.append(block)
+        return b"".join(chunks)
+    except Exception:
+        return blob.download_as_bytes()
 
 
 def delete_blob(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> None:

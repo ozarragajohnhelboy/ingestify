@@ -7,6 +7,9 @@ import { friendlyUploadFailure } from "./uploadErrors.js";
 import { gcsUploadObjectName } from "./gcsAppendPaths.js";
 import { isNetworkInterruptionError } from "./networkRetry.js";
 
+/** Fallback when upload limits are unavailable (see inline cap from max_file_mb). */
+export const PLOT_INLINE_MAX_BYTES = 256 * 1024 * 1024;
+
 /**
  * @typedef {Object} UploadConfig
  * @property {(generatedPath: string) => "csv" | "excel" | null} [plotTypeFn]
@@ -53,6 +56,10 @@ export async function executeResumableUpload(
   const onNetworkWait = uploadConfig.onNetworkWait;
   const parentSignal = uploadConfig.signal;
   const refreshedConcurrent = limits.max_concurrent_resumable;
+  const plotInlineMaxBytes = Math.max(
+    1,
+    Math.floor(Number(limits.max_file_mb || 256) * 1024 * 1024) || PLOT_INLINE_MAX_BYTES,
+  );
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
     return { uploaded: [], errorItems: [], failedRows: [], plotItems: [] };
@@ -133,18 +140,20 @@ export async function executeResumableUpload(
           const body = {
             gcs_uri: gcsUri,
             object_name: objectName,
-            destination_prefix: destinationPrefix,
           };
           if (manualCountProject && resolvedIsLocListFn(objectName)) {
             body.plot_project_code = manualCountProject;
           }
-          // Encode off the upload slot so the next file can start immediately.
-          plotItemPromises.push(
-            readFileBase64Limited(row.file, row.file.size).then((content_b64) => {
-              body.content_b64 = content_b64;
-              return body;
-            }),
-          );
+          if (row.file.size <= plotInlineMaxBytes) {
+            plotItemPromises.push(
+              readFileBase64Limited(row.file, plotInlineMaxBytes).then((content_b64) => ({
+                ...body,
+                content_b64,
+              })),
+            );
+          } else {
+            plotItemPromises.push(Promise.resolve(body));
+          }
         }
 
         return {

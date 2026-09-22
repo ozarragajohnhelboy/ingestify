@@ -2610,7 +2610,7 @@ export function useBtUpload(shell = {}) {
 
       if (plotItems?.length) {
         if (reportProgress) {
-          reportProgress({ reading: 100, parsing: 8, writing: 0 });
+          reportProgress({ reading: 100, parsing: 100, writing: 0 });
         }
         const preparingAnalytics = beginDataVisualDuringPlot();
         const plotStats = await runBtPlotSettlement({
@@ -2627,11 +2627,11 @@ export function useBtUpload(shell = {}) {
             ingestDataVisualFromPlotChunk(files);
           },
         });
-        if (preparingAnalytics) {
-          await finalizeDataVisualDuringPlot();
-        }
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
+        }
+        if (preparingAnalytics) {
+          void finalizeDataVisualDuringPlot();
         }
         setResult((prev) =>
           prev
@@ -2686,8 +2686,6 @@ export function useBtUpload(shell = {}) {
           setDbValidationResult(null);
           setDbValidationError(null);
           resetDataVisual();
-        } else {
-          void runDbValidation(uploaded, plotStats.failures || []);
         }
       } else {
         if (reportProgress) {
@@ -2700,7 +2698,6 @@ export function useBtUpload(shell = {}) {
               : dbPlotType(item.filename) === "csv"
           )
         ) {
-          void runDbValidation(uploaded);
           void runDataVisual(uploaded);
         }
       }
@@ -2896,7 +2893,7 @@ export function useBtUpload(shell = {}) {
 
       if (plotItems?.length) {
         if (reportProgress) {
-          reportProgress({ reading: 100, parsing: 8, writing: 0 });
+          reportProgress({ reading: 100, parsing: 100, writing: 0 });
         }
         const preparingAnalytics = beginDataVisualDuringPlot();
         await runBtPlotSettlement({
@@ -2913,11 +2910,11 @@ export function useBtUpload(shell = {}) {
             ingestDataVisualFromPlotChunk(files);
           },
         });
-        if (preparingAnalytics) {
-          await finalizeDataVisualDuringPlot();
-        }
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
+        }
+        if (preparingAnalytics) {
+          void finalizeDataVisualDuringPlot();
         }
       } else if (reportProgress) {
         await animateProgressToFull(reportProgress);

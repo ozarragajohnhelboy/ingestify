@@ -1,6 +1,7 @@
 import { api } from "./client.js";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
 import { isNetworkInterruptionError, withTransientStatusRetry } from "../lib/networkRetry.js";
+import { startServerWaitProgress } from "../lib/uploadProgress.js";
 
 /** @param {string | undefined} requestId */
 function correlationHeaders(requestId) {
@@ -383,24 +384,35 @@ export async function settleBulkPlotItems(
       throw interrupted;
     }
     const batch = chunks[i];
-    const parseStart = 40 + Math.round((i / chunks.length) * 55);
-    const parseEnd = 40 + Math.round(((i + 1) / chunks.length) * 55);
-    onProgress?.({ reading: 100, parsing: parseStart, writing: 0 });
+    const writingTarget = Math.round(((i + 1) / chunks.length) * 100);
+    const writingStart = Math.round((i / chunks.length) * 100);
+    onProgress?.({ reading: 100, parsing: 100, writing: writingStart });
 
-    const data = await plotUploadedFilesBulk(
-      {
-        destination_prefix: destinationPrefix,
-        plot_project_code: plotProjectCode || null,
-        items: batch,
-      },
-      requestId,
-      { onNetworkWait, signal }
-    );
+    const stopServerWait =
+      onProgress && typeof onProgress === "function"
+        ? startServerWaitProgress(onProgress, { tickMs: 400, maxWriting: Math.min(95, writingTarget + 8) })
+        : () => {};
+
+    let data;
+    try {
+      data = await plotUploadedFilesBulk(
+        {
+          destination_prefix: destinationPrefix,
+          plot_project_code: plotProjectCode || null,
+          items: batch,
+          run_loc_backfill: i === chunks.length - 1,
+        },
+        requestId,
+        { onNetworkWait, signal }
+      );
+    } finally {
+      stopServerWait();
+    }
 
     onProgress?.({
       reading: 100,
-      parsing: Math.min(99, parseEnd),
-      writing: Math.round(((i + 1) / chunks.length) * 40),
+      parsing: 100,
+      writing: writingTarget,
     });
 
     const files = Array.isArray(data?.files) ? data.files : [];

@@ -32,6 +32,24 @@ def normalize_prefix(prefix: str) -> str:
     return prefix.strip().replace("\\", "/").strip("/")
 
 
+def _list_blobs_under_prefix(
+    client: Any,
+    bucket_name: str,
+    blob_prefix: str,
+) -> dict[str, int]:
+    out: dict[str, int] = {}
+    root_len = len(blob_prefix)
+    for blob in client.list_blobs(bucket_name, prefix=blob_prefix):
+        name = str(blob.name)
+        if name.endswith("/"):
+            continue
+        rel = name[root_len:] if name.startswith(blob_prefix) else name
+        if not is_managed_upload_path(rel):
+            continue
+        out[normalize_object_name(rel)] = int(blob.size or 0)
+    return out
+
+
 def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str, int]:
     """Return relative object_name -> size_bytes for all managed blobs under prefix."""
     from app.services.gcs_client import get_gcs_client
@@ -42,17 +60,37 @@ def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str,
 
     blob_prefix = f"{prefix}/"
     client = get_gcs_client(for_bt_upload=True)
-    out: dict[str, int] = {}
-    for blob in client.list_blobs(bucket_name, prefix=blob_prefix):
-        name = str(blob.name)
-        if name.endswith("/"):
+    return _list_blobs_under_prefix(client, bucket_name, blob_prefix)
+
+
+def list_managed_objects_for_planned(
+    bucket_name: str,
+    destination_prefix: str,
+    planned_paths: list[str],
+) -> dict[str, int]:
+    """List GCS only under directories touched by planned_paths (faster than full prefix)."""
+    from app.services.gcs_client import get_gcs_client
+
+    prefix = normalize_prefix(destination_prefix)
+    if not prefix:
+        return {}
+
+    dirs: set[str] = set()
+    for raw in planned_paths:
+        norm = normalize_object_name(raw)
+        if not norm or unsafe_relative_path(norm):
             continue
-        rel = name[len(blob_prefix) :] if name.startswith(blob_prefix) else name
-        if not rel or unsafe_relative_path(rel):
-            continue
-        if is_managed_upload_path(rel):
-            out[normalize_object_name(rel)] = int(blob.size or 0)
-    return out
+        if "/" in norm:
+            dirs.add(norm.rsplit("/", 1)[0])
+        else:
+            dirs.add("")
+
+    client = get_gcs_client(for_bt_upload=True)
+    merged: dict[str, int] = {}
+    for dir_part in sorted(dirs, key=len):
+        blob_prefix = f"{prefix}/{dir_part}/" if dir_part else f"{prefix}/"
+        merged.update(_list_blobs_under_prefix(client, bucket_name, blob_prefix))
+    return merged
 
 
 _APPEND_SUFFIX_RE = re.compile(r"^(.+)\((\d+)\)$")
@@ -142,7 +180,12 @@ def compute_upload_diff(
             if p and not unsafe_relative_path(p) and is_managed_upload_path(p)
         }
     )
-    existing = list_managed_objects(bucket, prefix) if prefix else {}
+    if not prefix:
+        existing: dict[str, int] = {}
+    elif planned:
+        existing = list_managed_objects_for_planned(bucket, prefix, planned_paths)
+    else:
+        existing = list_managed_objects(bucket, prefix)
 
     planned_set = set(planned)
     existing_set = set(existing)

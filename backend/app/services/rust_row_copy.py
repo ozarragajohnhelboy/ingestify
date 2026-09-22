@@ -45,6 +45,7 @@ def _object_payload(child: TblTransObject) -> dict[str, Any]:
 def _parent_payload(parent: TblJobTransCopy, children: list[TblTransObject]) -> dict[str, Any]:
     return {
         "id": str(parent.job_txn_id),
+        "trans_id": str(parent.trans_id) if parent.trans_id else None,
         "loc_id": str(parent.loc_id) if parent.loc_id else None,
         "zone_index": parent.zone_index,
         "trajectory_index": parent.trajectory_index,

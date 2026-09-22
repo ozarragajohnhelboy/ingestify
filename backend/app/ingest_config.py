@@ -4,6 +4,9 @@ import os
 
 INGEST_CONCURRENCY = 64
 TRJ_PARSE_PROCESSES = 64
+# BT post-upload plot: keep GCS + DB work bounded (full INGEST_CONCURRENCY is for TRJ).
+BT_PLOT_GCS_CONCURRENCY = int(os.getenv("BT_PLOT_GCS_CONCURRENCY", "") or 8)
+BT_PLOT_PERSIST_CONCURRENCY = int(os.getenv("BT_PLOT_PERSIST_CONCURRENCY", "") or 6)
 
 # Default path of the Rust ingest binary inside the Docker image
 # (see backend/Dockerfile). No .env entry needed on any deployed server.

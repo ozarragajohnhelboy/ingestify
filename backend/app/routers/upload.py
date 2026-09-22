@@ -148,6 +148,10 @@ class PlotBulkRequest(BaseModel):
         description="Default project for Locations List rows in this batch",
     )
     items: list[PlotBulkItem] = Field(..., min_length=1, max_length=100)
+    run_loc_backfill: bool = Field(
+        True,
+        description="When false, skip project loc_id backfill (client runs once after final chunk).",
+    )
 
 
 class PlotBulkFileResult(BaseModel):
@@ -899,6 +903,7 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
         plot_project_code=body.plot_project_code,
         created_by=resolve_request_created_by(request),
         runtime=runtime,
+        run_loc_backfill=body.run_loc_backfill,
     )
     _log_event(
         request,

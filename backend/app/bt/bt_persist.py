@@ -10,9 +10,12 @@ import uuid
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import text
+
+from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 from app.config import get_settings
 from app.db import get_engine, json_dumps_db
@@ -878,6 +881,7 @@ def _build_csv_tbl_batch(
     data_rows: list[dict[str, Any]],
     object_name: str,
     created_by: str | None = None,
+    vehicle_resolver: VehicleTypeResolver | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
     return job_trans_store.build_bt_csv_mappings(
@@ -887,7 +891,40 @@ def _build_csv_tbl_batch(
         rows=data_rows,
         object_name=object_name,
         created_by=created_by,
+        resolver=vehicle_resolver,
     )
+
+
+@dataclass
+class BtPlotBatchContext:
+    """Shared caches for one /plot/bulk chunk (one project batch)."""
+
+    trans_id_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
+    _vehicle_resolver: VehicleTypeResolver | None = field(default=None, repr=False)
+
+    def vehicle_resolver(self, conn: Any) -> VehicleTypeResolver:
+        if self._vehicle_resolver is None:
+            self._vehicle_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
+        return self._vehicle_resolver
+
+
+def _trans_id_cache_key(proj_id: str, object_name: str) -> tuple[str, str]:
+    return (proj_id, logical_plot_object_name(object_name))
+
+
+def _find_existing_trans_id_cached(
+    conn: Any,
+    proj_id: str,
+    object_name: str,
+    cache: dict[tuple[str, str], str | None] | None,
+) -> str | None:
+    key = _trans_id_cache_key(proj_id, object_name)
+    if cache is not None and key in cache:
+        return cache[key]
+    found = _find_existing_trans_id_by_object(conn, proj_id, object_name)
+    if cache is not None:
+        cache[key] = found
+    return found
 
 
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
@@ -1223,6 +1260,7 @@ def persist_csv_plot(
     file_name: str,
     object_name: str,
     created_by: str | None = None,
+    batch_ctx: BtPlotBatchContext | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Persist a parsed manual-count CSV: ensure project/loc, insert dim_job_trans,
     build tbl_job_trans row mappings (no tbl insert). DB-only; no file parsing."""
@@ -1244,7 +1282,8 @@ def persist_csv_plot(
     norm_object = normalize_plot_object_name(object_name)
     logical_object = logical_plot_object_name(object_name)
     is_gcs_append = norm_object != logical_object
-    prior_trans_id = _find_existing_trans_id_by_object(conn, proj_id, object_name)
+    trans_cache = batch_ctx.trans_id_cache if batch_ctx else None
+    prior_trans_id = _find_existing_trans_id_cached(conn, proj_id, object_name, trans_cache)
 
     replaced_existing = False
     appended_new_source = False
@@ -1298,6 +1337,7 @@ def persist_csv_plot(
             location_index,
             file_name,
         )
+    vehicle_resolver = batch_ctx.vehicle_resolver(conn) if batch_ctx else None
     batch = _build_csv_tbl_batch(
         conn,
         trans_id=trans_id,
@@ -1305,7 +1345,10 @@ def persist_csv_plot(
         data_rows=[upload_to_bt_row(txn) for txn in data_rows],
         object_name=object_name,
         created_by=created_by,
+        vehicle_resolver=vehicle_resolver,
     )
+    if trans_cache is not None:
+        trans_cache[_trans_id_cache_key(proj_id, object_name)] = trans_id
     return (
         {
             "plotted": True,
@@ -1378,6 +1421,7 @@ def plot_csv_file_mappings(
     destination_prefix: str,
     *,
     created_by: str | None = None,
+    batch_ctx: BtPlotBatchContext | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """
     Parse CSV and insert dim_job_trans; return outcome + tbl_job_trans row mappings (no tbl insert).
@@ -1443,6 +1487,7 @@ def plot_csv_file_mappings(
         file_name=file_name,
         object_name=object_name,
         created_by=created_by,
+        batch_ctx=batch_ctx,
     )
     if duplicate_time_rows:
         outcome["duplicate_rows_skipped"] = sorted(duplicate_lines)

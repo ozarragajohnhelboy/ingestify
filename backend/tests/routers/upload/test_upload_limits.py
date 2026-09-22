@@ -21,7 +21,7 @@ def test_plot_bulk_too_large_message_uses_batch_cap() -> None:
     assert plot_bulk_too_large_message(101, 100) == (
         "At most 100 files per plot batch (received 101)."
     )
-    assert plot_bulk_too_large_message(0, 100) is None
+    assert plot_bulk_too_large_message(0, 16) is None
     assert plot_bulk_too_large_message(2, 0) == "At most 1 files per plot batch (received 2)."
 
 

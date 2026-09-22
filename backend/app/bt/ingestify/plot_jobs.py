@@ -9,7 +9,13 @@ from typing import Any
 
 from app import ingest_config
 from app.bt.bt_paths import classify_bt_plot_path
-from app.bt.bt_persist import plot_csv_file_mappings, plot_kmz_locations, plot_locations_list, run_bt_loc_id_backfill_silent
+from app.bt.bt_persist import (
+    BtPlotBatchContext,
+    plot_csv_file_mappings,
+    plot_kmz_locations,
+    plot_locations_list,
+    run_bt_loc_id_backfill_silent,
+)
 from app.bt.bt_upload_validate import decode_validation_b64
 from app.bt.ingestify.csv_publish import publish_bt_csv_batch
 from app.config import get_settings
@@ -44,44 +50,64 @@ def _resolve_file_bytes(
         return None, f"GCS download failed: {exc}"
 
 
-def _plot_csv_file_ingestify(
+def _persist_csv_files_batch(
+    csv_tasks: list[tuple[bytes, str]],
     *,
-    file_bytes: bytes,
-    filename: str,
-    object_name: str,
     destination_prefix: str,
     created_by: str | None,
-    pubsub: Any,
-) -> dict[str, Any]:
+    batch_ctx: BtPlotBatchContext,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """One DB session + commit for all CSV mappings in a plot chunk."""
     session_factory = get_session_factory()
     if session_factory is None:
-        return {
-            "object_name": object_name,
-            "plot_type": "csv",
-            "plotted": False,
-            "rows_inserted": 0,
-            "skipped_reason": "DB not configured",
-        }
+        missing = [
+            (
+                {
+                    "object_name": object_name,
+                    "plot_type": "csv",
+                    "plotted": False,
+                    "rows_inserted": 0,
+                    "skipped_reason": "DB not configured",
+                },
+                [],
+            )
+            for _, object_name in csv_tasks
+        ]
+        return missing
 
+    results: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     with session_factory() as session:
-        outcome, batch = plot_csv_file_mappings(
-            session,
-            file_bytes,
-            filename,
-            object_name,
-            destination_prefix,
-            created_by=created_by,
-        )
+        for file_bytes, object_name in csv_tasks:
+            filename = Path(object_name).name
+            try:
+                outcome, batch = plot_csv_file_mappings(
+                    session,
+                    file_bytes,
+                    filename,
+                    object_name,
+                    destination_prefix,
+                    created_by=created_by,
+                    batch_ctx=batch_ctx,
+                )
+                results.append(
+                    ({"object_name": object_name, "plot_type": "csv", **outcome}, batch)
+                )
+            except Exception as exc:
+                logger.exception("bt_plot csv failed for %s", object_name)
+                results.append(
+                    (
+                        {
+                            "object_name": object_name,
+                            "plot_type": "csv",
+                            "plotted": False,
+                            "rows_inserted": 0,
+                            "skipped_reason": str(exc),
+                        },
+                        [],
+                    )
+                )
         session.commit()
-
-    if batch:
-        publish_bt_csv_batch(pubsub, batch)
-
-    return {
-        "object_name": object_name,
-        "plot_type": "csv",
-        **outcome,
-    }
+    return results
 
 
 async def execute_bt_plot_bulk_async(
@@ -91,6 +117,7 @@ async def execute_bt_plot_bulk_async(
     plot_project_code: str | None = None,
     created_by: str | None = None,
     runtime: IngestifyRuntime | None = None,
+    run_loc_backfill: bool = True,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     if not items:
@@ -127,11 +154,10 @@ async def execute_bt_plot_bulk_async(
     pubsub = runtime.pubsub
     selection_names = [str(item.get("object_name") or "") for item in items if item.get("object_name")]
     file_results: list[dict[str, Any]] = []
-    csv_tasks: list[tuple[dict[str, Any], bytes, str]] = []
-    ingest_concurrency = max(1, int(ingest_config.INGEST_CONCURRENCY))
-    sem = asyncio.Semaphore(ingest_concurrency)
-    result_lock = asyncio.Lock()
+    gcs_sem = asyncio.Semaphore(max(1, int(ingest_config.BT_PLOT_GCS_CONCURRENCY)))
+    batch_ctx = BtPlotBatchContext()
 
+    pending: list[tuple[dict[str, Any], str, str, str]] = []
     for item in items:
         object_name = str(item.get("object_name") or "")
         gcs_uri = str(item.get("gcs_uri") or "")
@@ -160,12 +186,32 @@ async def execute_bt_plot_bulk_async(
                 }
             )
             continue
+        pending.append((item, object_name, gcs_uri, plot_type))
 
-        file_bytes, byte_err = _resolve_file_bytes(
-            gcs_uri=gcs_uri,
-            object_name=object_name,
-            content_b64=item.get("content_b64"),
-        )
+    async def _load(
+        item: dict[str, Any], object_name: str, gcs_uri: str, plot_type: str
+    ) -> tuple[dict[str, Any], str, str, bytes | None, str | None]:
+        if item.get("content_b64"):
+            file_bytes, byte_err = await asyncio.to_thread(
+                _resolve_file_bytes,
+                gcs_uri=gcs_uri,
+                object_name=object_name,
+                content_b64=item.get("content_b64"),
+            )
+        else:
+            async with gcs_sem:
+                file_bytes, byte_err = await asyncio.to_thread(
+                    _resolve_file_bytes,
+                    gcs_uri=gcs_uri,
+                    object_name=object_name,
+                    content_b64=None,
+                )
+        return item, object_name, plot_type, file_bytes, byte_err
+
+    loaded = await asyncio.gather(*(_load(*row) for row in pending)) if pending else []
+
+    csv_tasks: list[tuple[bytes, str]] = []
+    for item, object_name, plot_type, file_bytes, byte_err in loaded:
         if file_bytes is None:
             file_results.append(
                 {
@@ -227,35 +273,36 @@ async def execute_bt_plot_bulk_async(
                 )
             continue
 
-        csv_tasks.append((item, file_bytes, object_name))
+        csv_tasks.append((file_bytes, object_name))
 
-    async def _plot_csv(item: dict[str, Any], file_bytes: bytes, object_name: str) -> None:
-        filename = Path(object_name).name
-        async with sem:
-            try:
-                result = await asyncio.to_thread(
-                    _plot_csv_file_ingestify,
-                    file_bytes=file_bytes,
-                    filename=filename,
-                    object_name=object_name,
-                    destination_prefix=destination_prefix,
-                    created_by=created_by,
-                    pubsub=pubsub,
-                )
-            except Exception as exc:
-                logger.exception("bt_plot csv failed for %s", object_name)
-                result = {
-                    "object_name": object_name,
-                    "plot_type": "csv",
-                    "plotted": False,
-                    "rows_inserted": 0,
-                    "skipped_reason": str(exc),
-                }
-            async with result_lock:
-                file_results.append(result)
+    copy_batch: list[dict[str, Any]] = []
+    csv_indexes: list[int] = []
 
     if csv_tasks:
-        await asyncio.gather(*(_plot_csv(item, file_bytes, object_name) for item, file_bytes, object_name in csv_tasks))
+        persisted = await asyncio.to_thread(
+            _persist_csv_files_batch,
+            csv_tasks,
+            destination_prefix=destination_prefix,
+            created_by=created_by,
+            batch_ctx=batch_ctx,
+        )
+        for result, batch in persisted:
+            csv_indexes.append(len(file_results))
+            file_results.append(result)
+            if result.get("plotted") and batch:
+                copy_batch.extend(batch)
+
+    if copy_batch:
+        try:
+            await asyncio.to_thread(publish_bt_csv_batch, pubsub, copy_batch)
+        except Exception as exc:
+            logger.exception("bt_plot csv batch copy failed")
+            for index in csv_indexes:
+                row = file_results[index]
+                if row.get("plotted"):
+                    row["plotted"] = False
+                    row["rows_inserted"] = 0
+                    row["skipped_reason"] = str(exc)
 
     plotted = sum(1 for r in file_results if r.get("plotted"))
     failed = len(file_results) - plotted
@@ -270,11 +317,12 @@ async def execute_bt_plot_bulk_async(
         total_inserted,
         duration_ms,
     )
-    await asyncio.to_thread(
-        run_bt_loc_id_backfill_silent,
-        plot_project_code=plot_project_code,
-        destination_prefix=destination_prefix,
-    )
+    if run_loc_backfill:
+        await asyncio.to_thread(
+            run_bt_loc_id_backfill_silent,
+            plot_project_code=plot_project_code,
+            destination_prefix=destination_prefix,
+        )
     return {
         "total_files": len(file_results),
         "plotted": plotted,
@@ -292,6 +340,7 @@ def execute_bt_plot_bulk(
     destination_prefix: str = "",
     plot_project_code: str | None = None,
     created_by: str | None = None,
+    run_loc_backfill: bool = True,
 ) -> dict[str, Any]:
     return asyncio.run(
         execute_bt_plot_bulk_async(
@@ -299,5 +348,6 @@ def execute_bt_plot_bulk(
             destination_prefix=destination_prefix,
             plot_project_code=plot_project_code,
             created_by=created_by,
+            run_loc_backfill=run_loc_backfill,
         )
     )

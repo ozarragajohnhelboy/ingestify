@@ -46,12 +46,12 @@ describe("executeResumableUpload", () => {
     initResumableUpload.mockReset();
     uploadFileResumable.mockReset();
     readFileBase64Limited.mockReset();
+    readFileBase64Limited.mockResolvedValue("Y3N2");
     initResumableUpload.mockImplementation(async ({ object_name }) => ({
       upload_url: `https://example.test/${object_name}`,
       gcs_uri: `gs://bucket/${object_name}`,
     }));
     uploadFileResumable.mockResolvedValue(undefined);
-    readFileBase64Limited.mockResolvedValue("Y3N2");
   });
 
   it("uploads files and still builds plot payloads after GCS transfer", async () => {
@@ -74,8 +74,8 @@ describe("executeResumableUpload", () => {
     expect(plotItems).toHaveLength(1);
     expect(plotItems[0]).toMatchObject({
       object_name: "Cars/a.csv",
-      content_b64: "Y3N2",
       gcs_uri: "gs://bucket/Cars/a.csv",
+      content_b64: "Y3N2",
     });
     expect(initResumableUpload).toHaveBeenCalledTimes(2);
     expect(uploadFileResumable).toHaveBeenCalledTimes(2);
