@@ -58,10 +58,11 @@ export function overallUploadPct(phases) {
   return (phases.reading + phases.parsing + phases.writing) / 3;
 }
 
-export function activeUploadPhase(phases) {
-  if (phases.reading < 100) return "reading";
-  if (phases.parsing < 100) return "parsing";
-  return "writing";
+export function activeUploadPhase(phases, order = ["reading", "parsing", "writing"]) {
+  for (const key of order) {
+    if ((Number(phases?.[key]) || 0) < 100) return key;
+  }
+  return order[order.length - 1];
 }
 
 export function uploadPhaseLabel(phase) {

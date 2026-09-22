@@ -65,9 +65,17 @@ export default function McUploadProgressPanel({
               aria-label={uploadProgressLabel}
             >
               {[
-                { key: "reading", label: u.isBtUpload ? "Upload" : "Read", pct: uploadPhaseProgress.reading },
-                { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
-                { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
+                ...(u.isBtUpload
+                  ? [
+                      { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
+                      { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
+                      { key: "reading", label: "Upload", pct: uploadPhaseProgress.reading },
+                    ]
+                  : [
+                      { key: "reading", label: "Read", pct: uploadPhaseProgress.reading },
+                      { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
+                      { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
+                    ]),
               ].map((segment) => (
                 <div
                   key={segment.key}

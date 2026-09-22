@@ -141,8 +141,12 @@ async function fetchDataVisualInBatches({
   transIdsByObjectName = null,
   requestId,
   onBatch,
+  onProgress,
 }) {
   let lastPayload = null;
+  const totalNames = objectNames.length;
+  const totalBatches = Math.max(1, Math.ceil(totalNames / DATA_VISUAL_BATCH_SIZE));
+  onProgress?.({ percent: 0, loaded: 0, total: totalNames });
   for (let offset = 0; offset < objectNames.length; offset += DATA_VISUAL_BATCH_SIZE) {
     if (gen !== dataVisualGenRef.current) return null;
     const batch = objectNames.slice(offset, offset + DATA_VISUAL_BATCH_SIZE);
@@ -163,7 +167,15 @@ async function fetchDataVisualInBatches({
     const data = await fetchDataVisual(payload, requestId);
     lastPayload = data;
     onBatch?.(data, batch);
+    const batchIndex = Math.floor(offset / DATA_VISUAL_BATCH_SIZE) + 1;
+    const loaded = Math.min(totalNames, batchIndex * DATA_VISUAL_BATCH_SIZE);
+    onProgress?.({
+      percent: Math.min(99, Math.round((batchIndex / totalBatches) * 100)),
+      loaded,
+      total: totalNames,
+    });
   }
+  onProgress?.({ percent: 100, loaded: totalNames, total: totalNames });
   return lastPayload;
 }
 
@@ -242,6 +254,7 @@ export function useBtUpload(shell = {}) {
   // Data Visual tab state
   const [dataVisualOpen, setDataVisualOpen] = useState(false);
   const [dataVisualLoading, setDataVisualLoading] = useState(false);
+  const [dataVisualLoadingPercent, setDataVisualLoadingPercent] = useState(0);
   const [dataVisualResult, setDataVisualResult] = useState(null);
   const [dataVisualError, setDataVisualError] = useState(null);
   const dataVisualGen = useRef(0);
@@ -927,6 +940,7 @@ export function useBtUpload(shell = {}) {
     dataVisualDuringPlotMergedRef.current = [];
     setDataVisualOpen(false);
     setDataVisualLoading(false);
+    setDataVisualLoadingPercent(0);
     setDataVisualResult(null);
     setDataVisualError(null);
   };
@@ -947,6 +961,7 @@ export function useBtUpload(shell = {}) {
     dataVisualDuringPlotTasksRef.current = [];
     dataVisualDuringPlotMergedRef.current = [];
     setDataVisualLoading(true);
+    setDataVisualLoadingPercent(0);
     setDataVisualError(null);
     setDataVisualResult(null);
     return true;
@@ -980,6 +995,10 @@ export function useBtUpload(shell = {}) {
           objectNames,
           transIdsByObjectName,
           requestId,
+          onProgress: (progress) => {
+            if (gen !== dataVisualGen.current) return;
+            setDataVisualLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
+          },
           onBatch: (data) => {
             if (gen !== dataVisualGen.current) return;
             const merged = mergeDataVisualFiles(
@@ -1035,6 +1054,7 @@ export function useBtUpload(shell = {}) {
     const requestId = newRequestId();
 
     setDataVisualLoading(true);
+    setDataVisualLoadingPercent(0);
     setDataVisualError(null);
     if (!keepExisting) {
       setDataVisualResult(null);
@@ -1051,6 +1071,10 @@ export function useBtUpload(shell = {}) {
         destinationPrefix,
         objectNames,
         requestId,
+        onProgress: (progress) => {
+          if (gen !== dataVisualGen.current) return;
+          setDataVisualLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
+        },
         onBatch: (data) => {
           if (gen !== dataVisualGen.current) return;
           const merged = mergeDataVisualFiles(
@@ -1067,7 +1091,10 @@ export function useBtUpload(shell = {}) {
         setDataVisualError(friendlyTopLevelApiError(err, requestId));
       }
     } finally {
-      if (gen === dataVisualGen.current) setDataVisualLoading(false);
+      if (gen === dataVisualGen.current) {
+        setDataVisualLoading(false);
+        setDataVisualLoadingPercent(0);
+      }
     }
   };
 
@@ -2560,7 +2587,9 @@ export function useBtUpload(shell = {}) {
       }
 
       const reportProgress = isBtUpload
-        ? createPhasedProgressReporter(setUploadProgress, totalBytes)
+        ? createPhasedProgressReporter(setUploadProgress, totalBytes, {
+            phaseOrder: ["parsing", "writing", "reading"],
+          })
         : null;
       const onUploadByteProgress = reportProgress
         ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
@@ -2846,7 +2875,9 @@ export function useBtUpload(shell = {}) {
       };
       const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
       const reportProgress = isBtUpload
-        ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes)
+        ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes, {
+            phaseOrder: ["parsing", "writing", "reading"],
+          })
         : null;
       const onUploadByteProgress = reportProgress
         ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
@@ -3118,6 +3149,7 @@ export function useBtUpload(shell = {}) {
     // Data Visual tab
     dataVisualOpen,
     dataVisualLoading,
+    dataVisualLoadingPercent,
     dataVisualResult,
     dataVisualError,
     onToggleDataVisual,
