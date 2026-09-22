@@ -111,6 +111,24 @@ describe("connectivityProbe", () => {
     stop();
   });
 
+  it("startUploadConnectivityWatch can probe public internet endpoints", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 10_000,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 1,
+      probe: "internet",
+    });
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^https:\/\/www\.gstatic\.com\/generate_204/),
+      expect.objectContaining({ mode: "no-cors" }),
+    );
+    stop();
+  });
+
   it("startUploadConnectivityWatch can probe /api/health instead of the public internet", async () => {
     fetch.mockRejectedValue(new Error("offline"));
     const onLost = vi.fn();
@@ -198,26 +216,38 @@ describe("connectivityProbe", () => {
   });
 
   it("startUploadConnectivityWatch reschedules while a probe is still running", async () => {
-    vi.useFakeTimers();
-    let resolveProbe;
-    fetch.mockImplementation(
-      () => new Promise((resolve) => {
-        resolveProbe = resolve;
-      }),
-    );
+    vi.useRealTimers();
+    let resolveSlowProbe;
+    fetch
+      .mockResolvedValueOnce({ status: 204 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlowProbe = resolve;
+          }),
+      )
+      .mockResolvedValue({ status: 204 });
     const onLost = vi.fn();
-    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 50, probeTimeoutMs: 5000, probe: "app" });
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 30,
+      probeTimeoutMs: 5000,
+      probe: "app",
+      failuresBeforeLost: 99,
+    });
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    await vi.advanceTimersByTimeAsync(50);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 45);
+    });
+    expect(fetch.mock.calls.length).toBe(2);
 
-    resolveProbe?.({ status: 204 });
-    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    resolveSlowProbe?.({ status: 204 });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(3));
     expect(onLost).not.toHaveBeenCalled();
 
     stop();
-    vi.useRealTimers();
   });
 
   it("exports debounced upload watch timing constants", async () => {
