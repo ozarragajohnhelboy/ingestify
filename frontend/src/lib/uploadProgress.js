@@ -72,11 +72,11 @@ export function uploadPhaseLabel(phase) {
   return "Processing";
 }
 
-export function buildPhasedUploadProgress(totalUnits, phases, { holdPct = HOLD_PCT, finalize = false } = {}) {
+export function buildPhasedUploadProgress(totalUnits, phases, { holdPct = HOLD_PCT, finalize = false, phaseOrder } = {}) {
   const safe = phases || createUploadPhaseState();
   let pct = overallUploadPct(safe);
   if (!finalize && holdPct != null) pct = Math.min(holdPct, pct);
-  const activePhase = activeUploadPhase(safe);
+  const activePhase = activeUploadPhase(safe, phaseOrder);
   return {
     total: totalUnits,
     done: (pct / 100) * totalUnits,
@@ -86,12 +86,12 @@ export function buildPhasedUploadProgress(totalUnits, phases, { holdPct = HOLD_P
   };
 }
 
-export function createPhasedProgressReporter(setUploadProgress, totalUnits, { monotonic = true } = {}) {
+export function createPhasedProgressReporter(setUploadProgress, totalUnits, { monotonic = true, phaseOrder } = {}) {
   let lastPhases = createUploadPhaseState();
   return (phases, options = {}) => {
     const nextPhases = monotonic ? mergePhaseStates(lastPhases, phases) : phases || createUploadPhaseState();
     lastPhases = nextPhases;
-    setUploadProgress(buildPhasedUploadProgress(totalUnits, nextPhases, options));
+    setUploadProgress(buildPhasedUploadProgress(totalUnits, nextPhases, { ...options, phaseOrder }));
   };
 }
 
