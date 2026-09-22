@@ -130,19 +130,24 @@ describe("connectivityProbe", () => {
   });
 
   it("startUploadConnectivityWatch resets failure count after a successful probe", async () => {
+    vi.useFakeTimers();
     fetch
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValue({ status: 204 });
     const onLost = vi.fn();
     const stop = startUploadConnectivityWatch({
       onLost,
-      intervalMs: 10_000,
+      intervalMs: 100,
       probeTimeoutMs: 50,
       failuresBeforeLost: 2,
+      probe: "app",
     });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(100);
     await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(onLost).not.toHaveBeenCalled();
     stop();
+    vi.useRealTimers();
   });
 
   it("startUploadConnectivityWatch chains probes and clears the timer on stop", async () => {
@@ -215,9 +220,29 @@ describe("connectivityProbe", () => {
     vi.useRealTimers();
   });
 
-  it("exports fast upload watch timing constants", async () => {
+  it("exports debounced upload watch timing constants", async () => {
     const mod = await import("@/lib/connectivityProbe.js");
-    expect(mod.UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS).toBeLessThanOrEqual(500);
-    expect(mod.UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS).toBeLessThanOrEqual(500);
+    expect(mod.UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS).toBeGreaterThanOrEqual(1000);
+    expect(mod.UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(1000);
+    expect(mod.UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST).toBeGreaterThanOrEqual(2);
+  });
+
+  it("startUploadConnectivityWatch defaults to app probe with debounced failures", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 50,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 3,
+    });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(onLost).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.any(Object),
+    );
+    stop();
   });
 });

@@ -146,7 +146,7 @@ describe("networkRetry", () => {
     expect(isTransientHttpStatus(500)).toBe(true);
     expect(isTransientHttpStatus(400)).toBe(false);
     expect(isNetworkInterruptionError({ code: "NETWORK_INTERRUPTED" })).toBe(true);
-    expect(isNetworkInterruptionError({ response: { status: 503 } })).toBe(true);
+    expect(isNetworkInterruptionError({ response: { status: 503 } })).toBe(false);
     expect(isNetworkInterruptionError(new TypeError("Failed to fetch"))).toBe(true);
     expect(isNetworkInterruptionError({ message: "connection reset by peer" })).toBe(true);
     expect(isNetworkInterruptionError(null)).toBe(false);
@@ -237,6 +237,7 @@ describe("networkRetry", () => {
     expect(isRawUploadNetworkFailure({ code: "NETWORK_INTERRUPTED" })).toBe(true);
     expect(isRawUploadNetworkFailure({ code: "NETWORK_RETRY_TIMEOUT" })).toBe(true);
     expect(isRawUploadNetworkFailure({ code: "ERR_NETWORK" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ response: { status: 503 } })).toBe(false);
     expect(isRawUploadNetworkFailure({ response: { status: 400 } })).toBe(false);
 
     expect(isRawUploadNetworkBanner({ summary: "Network interruption detected" })).toBe(true);

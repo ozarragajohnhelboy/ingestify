@@ -1113,8 +1113,8 @@ export function useBtUpload(shell = {}) {
   };
 
   const handleMetrocountNetworkIssueChange = useCallback(
-    (active) => {
-      if (!active) return;
+    (active, _remainingMs, { force = false } = {}) => {
+      if (!active || !force) return;
       markNetworkInterruption();
     },
     [markNetworkInterruption],
@@ -2570,11 +2570,7 @@ export function useBtUpload(shell = {}) {
         reportProgress(createUploadPhaseState());
       }
 
-      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
-      const onNetworkWait = (state) => {
-        if (state?.waiting) markNetworkInterruption();
-        baseNetworkWait(state);
-      };
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const plotTypeFn =
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
@@ -2825,11 +2821,7 @@ export function useBtUpload(shell = {}) {
         retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
       }
 
-      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
-      const onNetworkWait = (state) => {
-        if (state?.waiting) markNetworkInterruption();
-        baseNetworkWait(state);
-      };
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const retryPlotTypeFn =
         isBtUpload && retryRows.length > 0
           ? createBtDbPlotTypeFn(retryRows)

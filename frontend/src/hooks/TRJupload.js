@@ -9,7 +9,7 @@ import {
   validateTrjJobTransData,
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
-import { startUploadConnectivityWatch, probeInternetConnectivity } from "../lib/connectivityProbe.js";
+import { startUploadConnectivityWatch, probeUploadConnectivity } from "../lib/connectivityProbe.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   buildDestinationPrefix,
@@ -1292,7 +1292,7 @@ export function useTrjUpload({
       return;
     }
 
-    const connectionOk = await probeInternetConnectivity(1200);
+    const connectionOk = await probeUploadConnectivity(1500);
     setTrjConnectionOk(true);
     setTrjStatusLabel(connectionOk ? "Connection restored. Resuming..." : "Retrying...");
 
