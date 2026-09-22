@@ -52,7 +52,7 @@ import { locationTravelApproaches, volumeSchematicSides } from "../lib/pinDirect
 import {
   defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
-  iterateSectionForBounds,
+  iterateDirectionSections,
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
 import {
@@ -66,11 +66,11 @@ import {
   detectFlowType,
   expandFlowMovementAllowlist,
   FLOW_COMPARE_PERIOD_OPTIONS,
+  flowCompare,
   isAutoFlowPinLabel,
   isFlowCompareSkipType,
   intervalMinutes,
   iterateLocHeader,
-  iterateSlotDif,
   mergeFlowFiles,
   minutesToHHMM,
   newMapPinId,
@@ -85,6 +85,7 @@ import {
   extractLocIndexesFromFiles,
   movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
+import { globalViewStatusForCmp } from "../lib/globalView.js";
 import {
   filterFilesByUploadDays,
   inspectUploadDayScope,
@@ -209,31 +210,6 @@ function isFlowCompareFile(file) {
   if (isPedsMovementFile(file)) return false;
   if (isPedsFileName(file?.file_name)) return false;
   return true;
-}
-
-function parseCount(raw) {
-  if (raw === "null" || raw === "" || raw == null) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-
-/** Macro % leg: 100*delta/base, with 0 base → ±100% when delta≠0 (Excel-style). */
-function pctLeg(delta, base) {
-  if (base === 0) return delta === 0 ? 0 : delta > 0 ? 100 : -100;
-  return Math.round((100 * delta) / base);
-}
-
-/** Macro formula: pct(a→b) | |a−b| | pct(b→a) */
-function flowCompare(aRaw, bRaw) {
-  const a = parseCount(aRaw);
-  const b = parseCount(bRaw);
-  if (a === null || b === null) return { text: "", tone: "none" };
-
-  const absDiff = Math.abs(a - b);
-  const pct1 = pctLeg(b - a, a);
-  const pct2 = pctLeg(a - b, b);
-  const tone = absDiff === 0 ? "match" : Math.abs(pct1) <= 5 ? "near" : "off";
-  return { text: `${pct1}% | ${absDiff} | ${pct2}%`, tone };
 }
 
 /** Visual position of each slot (fraction of node size). */
@@ -437,7 +413,6 @@ function IterateChainSection({ title, segments, rows, theme, d, compact = false 
     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"
   }`;
   const thLeft = `${thCls} text-left whitespace-nowrap`;
-  const thLoc = `${thCls} min-w-[4.5rem] whitespace-nowrap max-w-[6rem] truncate`;
   const tdCls = `border ${pad} text-right font-mono ${textSz} tabular-nums ${
     d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-800"
   }`;
@@ -477,8 +452,18 @@ function IterateChainSection({ title, segments, rows, theme, d, compact = false 
               {segments.map((seg, i) => (
                 <Fragment key={`h-${i}`}>
                   <th className={`${thCls} whitespace-nowrap`}>Dif</th>
-                  <th className={thLoc} title={seg.headA}>{seg.headA}</th>
-                  <th className={thLoc} title={seg.headB}>{seg.headB}</th>
+                  <th className={`${thCls} whitespace-normal text-center`} title={`${seg.headA} ${seg.boundA || ""}`.trim()}>
+                    <span className="block">{seg.headA}</span>
+                    {seg.boundA ? (
+                      <span className="block font-bold">{seg.boundA}</span>
+                    ) : null}
+                  </th>
+                  <th className={`${thCls} whitespace-normal text-center`} title={`${seg.headB} ${seg.boundB || ""}`.trim()}>
+                    <span className="block">{seg.headB}</span>
+                    {seg.boundB ? (
+                      <span className="block font-bold">{seg.boundB}</span>
+                    ) : null}
+                  </th>
                 </Fragment>
               ))}
             </tr>
@@ -710,6 +695,8 @@ export function BtFlowCompareModal({
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
   const [viewMode, setViewMode] = useState("map");
+  /** Global View overlay: every location plus its connection comparisons. */
+  const [globalViewOpen, setGlobalViewOpen] = useState(false);
   /** When on, pin/leg clicks toggle Iterate selection instead of opening details. */
   const [iterateMode, setIterateMode] = useState(false);
   /** Selection restored when Iterate Mode is turned back on. */
@@ -1676,7 +1663,7 @@ export function BtFlowCompareModal({
     return map;
   }, [mapPins, labels, pinNameEdits]);
 
-  const buildChainSections = useCallback((orderedPins, boundByPinId) => {
+  const buildChainSections = useCallback((orderedPins, boundByPinId, horizontal) => {
     const files = orderedPins.map((p) => pinFileMap[p.id]);
     const maps = files.map(buildIntervalMap);
     const minutes = Object.keys(maps[0] || {})
@@ -1684,62 +1671,47 @@ export function BtFlowCompareModal({
       .filter((m) => m >= fromMin && m <= toMin && maps.every((map) => m in map))
       .sort((a, b) => a - b);
 
-    const pairSections = [];
+    const sections = [];
     for (let i = 0; i < orderedPins.length - 1; i++) {
-      pairSections.push([iterateSectionForBounds(
-        boundByPinId[orderedPins[i].id],
-        boundByPinId[orderedPins[i + 1].id],
-      )]);
-    }
-    const sectionCount = pairSections[0]?.length || 0;
-
-    return Array.from({ length: sectionCount }, (_, secIdx) => {
-      const segments = [];
-      for (let i = 0; i < orderedPins.length - 1; i++) {
-        const pinA = orderedPins[i];
-        const pinB = orderedPins[i + 1];
-        const sec = pairSections[i][secIdx];
-        const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
-        const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
-        segments.push({
-          title: sec.title,
-          boundA: sec.boundA,
-          boundB: sec.boundB,
-          headA: iterateLocHeader(locCodeA, pinDisplayNames[pinA.id] || pinMatchName(pinA.id)),
-          headB: iterateLocHeader(locCodeB, pinDisplayNames[pinB.id] || pinMatchName(pinB.id)),
-          slotA: sec.slotA,
-          slotB: sec.slotB,
-          fileIdxA: i,
-          fileIdxB: i + 1,
+      const pinA = orderedPins[i];
+      const pinB = orderedPins[i + 1];
+      const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
+      const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
+      const headA = iterateLocHeader(locCodeA, pinDisplayNames[pinA.id] || pinMatchName(pinA.id));
+      const headB = iterateLocHeader(locCodeB, pinDisplayNames[pinB.id] || pinMatchName(pinB.id));
+      const streams = iterateDirectionSections(
+        boundByPinId[pinA.id],
+        boundByPinId[pinB.id],
+        horizontal,
+      );
+      for (const stream of streams) {
+        const rows = minutes.map((m) => {
+          const valsA = intervalSlotValues(files[i], maps[i][m].idx);
+          const valsB = intervalSlotValues(files[i + 1], maps[i + 1][m].idx);
+          const cmp = flowCompare(valsA[stream.slotA], valsB[stream.slotB]);
+          return {
+            label: maps[0][m].label,
+            segments: [{
+              valA: valsA[stream.slotA],
+              valB: valsB[stream.slotB],
+              dif: cmp.diff,
+              status: globalViewStatusForCmp(cmp),
+            }],
+          };
+        });
+        sections.push({
+          title: stream.title,
+          segments: [{
+            headA,
+            headB,
+            boundA: stream.boundA,
+            boundB: stream.boundB,
+          }],
+          rows,
         });
       }
-      const rows = minutes.map((m) => {
-        const slotVals = files.map((f, fi) => intervalSlotValues(f, maps[fi][m].idx));
-        return {
-          label: maps[0][m].label,
-          segments: segments.map((seg) => {
-            const valA = slotVals[seg.fileIdxA][seg.slotA];
-            const valB = slotVals[seg.fileIdxB][seg.slotB];
-            return {
-              valA,
-              valB,
-              dif: iterateSlotDif(seg.boundA, valA, valB),
-            };
-          }),
-        };
-      });
-      const titles = [...new Set(segments.map((seg) => seg.title))];
-      return {
-        title: titles.length === 1 ? titles[0] : titles.join(" · "),
-        segments: segments.map(({ headA, headB, boundA, boundB }) => ({
-          headA,
-          headB,
-          boundA,
-          boundB,
-        })),
-        rows,
-      };
-    });
+    }
+    return sections;
   }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames]);
 
   const iterateChains = useMemo(() => {
@@ -1798,7 +1770,7 @@ export function BtFlowCompareModal({
         bounds: bounds.length ? bounds : [bound],
       };
     });
-    const sections = buildChainSections(ordered, boundByPinId);
+    const sections = buildChainSections(ordered, boundByPinId, horizontal);
     if (!sections.some((s) => s.rows.length)) return [];
 
     return [{
@@ -2132,6 +2104,8 @@ export function BtFlowCompareModal({
               onCancelConnections={handleCancelConnections}
               onResetConnections={handleResetConnections}
               connectionHint={connectionEditHint(connectionSel)}
+              globalViewOpen={globalViewOpen}
+              onGlobalViewOpenChange={setGlobalViewOpen}
             />
           </div>
         </div>
@@ -2256,6 +2230,8 @@ export function BtFlowCompareModal({
             setNorthApproachByPinId={setNorthApproachByPinId}
             gridMapToolsRef={gridMapToolsRef}
             viewMode={viewMode}
+            globalViewOpen={globalViewOpen}
+            onCloseGlobalView={() => setGlobalViewOpen(false)}
             skipAutoPinAll={hydratedFromDb}
             theme={theme}
             d={d}

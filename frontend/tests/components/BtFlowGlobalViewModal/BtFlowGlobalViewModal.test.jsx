@@ -1,0 +1,228 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { BtFlowGlobalViewModal } from "@/components/BtFlowGlobalViewModal.jsx";
+import { getUploadTheme } from "@/lib/uploadTheme.js";
+
+const theme = getUploadTheme(false);
+
+const pinA = { id: "pin-a", lat: 34.07, lng: -118.02 };
+const pinB = { id: "pin-b", lat: 34.07, lng: -118.018 };
+const pinC = { id: "pin-c", lat: 34.07, lng: -118.016 };
+const pins = [pinA, pinB, pinC];
+
+const labels = { "pin-a": "001", "pin-b": "002", "pin-c": "003" };
+
+const corridorPairs = [
+  { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+  { a: pinB, b: pinC, key: "pin-b|pin-c", approachA: "east", approachB: "west" },
+];
+
+const ALL_SLOTS = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
+
+function slots(overrides) {
+  const out = {};
+  for (const key of ALL_SLOTS) out[key] = "0";
+  return { ...out, ...overrides };
+}
+
+const cells = {
+  "pin-a": slots({ ET: "100", EL: "200" }),
+  "pin-b": slots({ WT: "100", WL: "200", ET: "100", EL: "120" }),
+  "pin-c": slots({ WT: "120", WL: "120" }),
+};
+
+const nodeSlots = {
+  "pin-a": ALL_SLOTS,
+  "pin-b": ALL_SLOTS,
+  "pin-c": ALL_SLOTS,
+};
+
+function renderModal(props = {}) {
+  return render(
+    <BtFlowGlobalViewModal
+      open
+      onClose={() => {}}
+      pins={pins}
+      labels={labels}
+      cells={cells}
+      nodeSlots={nodeSlots}
+      corridorPairs={corridorPairs}
+      projectId="P-1"
+      theme={theme}
+      d={false}
+      {...props}
+    />,
+  );
+}
+
+function blockInput(code) {
+  return screen.getByRole("textbox", { name: `Location on this block, Loc ${code}` });
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("BtFlowGlobalViewModal", () => {
+  it("renders nothing while closed", () => {
+    renderModal({ open: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows every location block with its connection percentages", () => {
+    renderModal();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("Global View")).toBeTruthy();
+    expect(screen.queryByText("Good — counts match")).toBeNull();
+    expect(screen.queryByText("Needs review")).toBeNull();
+    expect(blockInput("001").value).toBe("001");
+    expect(blockInput("002").value).toBe("002");
+    expect(blockInput("003").value).toBe("003");
+    // 100 vs 100 on the shared EB legs of Loc 001 and Loc 002.
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    // 100 vs 120 on the shared EB legs of Loc 002 and Loc 003.
+    expect(screen.getAllByText("20% | +20 | -17%").length).toBeGreaterThan(0);
+  });
+
+  it("opens on the schematic tab and keeps the data tables out of it", () => {
+    renderModal();
+    expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
+  });
+
+  it("flags the connection whose counts do not match on the data tab", () => {
+    renderModal();
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    expect(screen.getByText("Needs review (1)")).toBeTruthy();
+    // Iterate-panel shape with a Status flag instead of the percentages.
+    expect(screen.getAllByRole("columnheader", { name: "Dif" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Time" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Loc 001 EB" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("EB → WB").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("WB → EB").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
+    expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
+  });
+
+  it("filters the data tab by status and by location", () => {
+    renderModal();
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "review" } });
+    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "all" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "001" } });
+    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(screen.queryByText("Loc 002 ↔ Loc 003")).toBeNull();
+  });
+
+  it("swaps the location on a block and recomputes the percentages", () => {
+    renderModal();
+    const input = blockInput("001");
+    fireEvent.change(input, { target: { value: "003" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.blur(input);
+    // Loc 003 now sits on the first block and Loc 001 moved to where 003 was.
+    expect(blockInput("003")).toBeTruthy();
+    // The corridor now compares Loc 003 (no eastbound volume) against Loc 002.
+    expect(screen.getAllByText("100% | +100 | -100%").length).toBeGreaterThan(0);
+    expect(screen.queryByText("0% | 0 | 0%")).toBeNull();
+  });
+
+  it("carries the correction into the data tab", () => {
+    renderModal();
+    const input = blockInput("001");
+    fireEvent.change(input, { target: { value: "003" } });
+    fireEvent.blur(input);
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    expect(screen.getByText("Loc 002 ↔ Loc 001")).toBeTruthy();
+    expect(screen.getByText("Loc 003 ↔ Loc 002")).toBeTruthy();
+  });
+
+  it("ignores an unknown loc code", () => {
+    renderModal();
+    const input = blockInput("001");
+    fireEvent.change(input, { target: { value: "999" } });
+    fireEvent.blur(input);
+    expect(blockInput("001").value).toBe("001");
+  });
+
+  it("drops the typed code on Escape", () => {
+    renderModal();
+    const input = blockInput("001");
+    fireEvent.change(input, { target: { value: "003" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(blockInput("001").value).toBe("001");
+  });
+
+  it("expands to a bigger visualization and back", () => {
+    renderModal();
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
+    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  });
+
+  it("zooms the schematic in and out and fits it back", () => {
+    renderModal();
+    const level = () => screen.getByLabelText("Zoom level").textContent;
+    const fitButton = screen.getByRole("button", { name: "Fit" });
+    expect(fitButton.disabled).toBe(true);
+    const start = parseInt(level(), 10);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(parseInt(level(), 10)).toBeGreaterThan(start);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    expect(parseInt(level(), 10)).toBeLessThan(start);
+    expect(fitButton.disabled).toBe(false);
+    fireEvent.click(fitButton);
+    expect(parseInt(level(), 10)).toBe(start);
+    expect(screen.getByTestId("global-view-sheet").style.width).not.toBe("");
+  });
+
+  it("closes from the header button and from Escape", () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
+    fireEvent.click(screen.getByRole("button", { name: "Close Global View" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("collapses instead of closing when Escape is pressed while expanded", () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  });
+
+  it("shows the collection date and switches the counts by period", () => {
+    const file = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 15:00"],
+      movements: ["ET", "WT"],
+      series: {
+        ET: { values: [100, 40] },
+        WT: { values: [100, 40] },
+      },
+    };
+    renderModal({
+      pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
+    });
+    expect(screen.getByText(/Date of collection: 9\/12\/2024/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "PM" }));
+    expect(screen.getByRole("button", { name: "PM" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("explains an empty project instead of drawing an empty grid", () => {
+    renderModal({ pins: [], corridorPairs: [] });
+    expect(screen.getByText(/No locations yet/)).toBeTruthy();
+  });
+});
