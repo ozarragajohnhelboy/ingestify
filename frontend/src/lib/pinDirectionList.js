@@ -21,7 +21,7 @@ import {
   movementInFlowAllowlist,
   startSlotValues,
 } from "./flowCompareCore.js";
-import { applyOrientationToLegend } from "./locationOrientation.js";
+import { applyOrientationToLegend, remapSlotValuesForOrientation } from "./locationOrientation.js";
 
 /** Compact through pairs — fallback when CSV movements are unavailable. */
 export const PIN_DIRECTION_LIST_ROWS = [
@@ -530,6 +530,27 @@ export function volumeSchematicSides(file, geometryFile = null, fromMin = null, 
     : null;
   const fromSlots = new Set(physicalSidesFromSlotValues(slots));
   return APPROACH_ORDER.filter((side) => fromTravel.has(side) || fromSlots.has(side));
+}
+
+/**
+ * Same arms the schematic treats as real: travel, raw slot chips, and
+ * orientation-remapped chips. A cyan In/Out tip is never left inactive.
+ */
+export function connectionVolumeSides(
+  file,
+  geometryFile = null,
+  fromMin = null,
+  toMin = null,
+  northApproach = null,
+) {
+  const volume = volumeSchematicSides(file, geometryFile, fromMin, toMin);
+  const slots = file && fromMin != null && toMin != null
+    ? startSlotValues(file, fromMin, toMin)
+    : null;
+  const shown = physicalSidesFromSlotValues(
+    remapSlotValuesForOrientation(slots, northApproach),
+  );
+  return APPROACH_ORDER.filter((side) => volume.includes(side) || shown.includes(side));
 }
 
 /** Numbered extra legs (E2, S2…) that carry traffic — same zero test. */

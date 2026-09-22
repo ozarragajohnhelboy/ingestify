@@ -43,7 +43,7 @@ import {
   streetNameForCorridorPair,
   streetNameForPinApproach,
 } from "../lib/flowCompareCore.js";
-import { remapBoundLabel } from "../lib/locationOrientation.js";
+import { remapBoundLabel, remapSlotValuesForOrientation } from "../lib/locationOrientation.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
 import { locPairKey, occupiedSidesByLocCode, pinLocCode } from "../lib/corridorOverrides.js";
 import {
@@ -620,7 +620,7 @@ function NeighborLegConnectors({
 
   return (
     <svg
-      className={`absolute ${connectionEditMode ? "z-[8]" : "z-[5]"} overflow-visible`}
+      className="absolute z-[5] overflow-visible"
       style={{
         left: overlay.left,
         top: overlay.top,
@@ -1028,10 +1028,13 @@ function LegNode({
   const sides = useMemo(() => {
     const fromTravel = new Set(physicalSidesFromTravel(travelDirections));
     const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
+    const fromShown = new Set(physicalSidesFromSlotValues(
+      remapSlotValuesForOrientation(slotValues, northApproach),
+    ));
     return ["north", "south", "east", "west"].filter(
-      (s) => fromTravel.has(s) || fromSlots.has(s),
+      (s) => fromTravel.has(s) || fromSlots.has(s) || fromShown.has(s),
     );
-  }, [travelDirections, slotValues]);
+  }, [travelDirections, slotValues, northApproach]);
 
   const extraLegs = useMemo(
     () => activeExtraLegs(structureFile, null, null),
@@ -1269,7 +1272,7 @@ function LegNode({
 
   return (
     <div
-      className={`absolute ${active ? "z-20" : "z-10"} ${disabled ? "opacity-55" : ""}`}
+      className={`absolute ${active ? "z-20" : connectionEditMode ? "z-[12]" : "z-10"} ${disabled ? "opacity-55" : ""}`}
       style={{
         left: left - NODE_FRAME_PX / 2,
         top: top - NODE_FRAME_PX / 2,
@@ -1280,9 +1283,7 @@ function LegNode({
         overflow: "visible",
         boxShadow: connectionMark === "pending"
           ? "0 0 0 3px #22d3ee"
-          : connectionMark === "connected"
-            ? "0 0 0 3px #f59e0b"
-            : undefined,
+          : undefined,
         borderRadius: connectionMark ? 12 : undefined,
       }}
       data-leg-node="1"
@@ -1294,6 +1295,7 @@ function LegNode({
         if (disabled) return;
         if (connectionEditMode) {
           if (e.target?.closest?.("[data-connection-leg-hit]")) return;
+          if (!e.target?.closest?.("[data-connection-hub]")) return;
           onConnectionPinClick?.(pin.id);
           return;
         }
@@ -1423,6 +1425,7 @@ function LegNode({
           northApproach={northApproach}
           onSetNorthApproach={disabled || connectionEditMode ? null : onSetNorthApproach}
           layer="roads"
+          slotValues={slotValues}
           d={false}
         />
         {rows.length ? (
@@ -2835,9 +2838,7 @@ export function BtFlowLegsView({
                   ? "pending"
                   : pendingTargetCode && pinLocCode(pin, labels) === pendingTargetCode
                     ? "pending"
-                    : selectedEndpointCodes.includes(pinLocCode(pin, labels))
-                      ? "connected"
-                      : null
+                    : null
               }
               onConnectionPinClick={onConnectionPinClick}
               onConnectionLegClick={onConnectionLegClick}

@@ -3005,6 +3005,7 @@ export default function BtFlowCompareMap({
   onConnectionUnselectPin = null,
   onConnectionListPick = null,
   onConnectionLegClick = null,
+  onCorridorPairsChange = null,
   activeSidesByLocCode = {},
   onAddPin,
   onRemovePin,
@@ -3266,6 +3267,12 @@ export default function BtFlowCompareMap({
       pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
     });
   }, [pins, labels, locByIndex, corridorOverrides, roadCorridors]);
+
+  // Edit Connections runs in the parent, so it needs the same pairs drawn here
+  // (road network + overrides) — geometric guesses mark different legs occupied.
+  useEffect(() => {
+    onCorridorPairsChange?.(corridorPairs);
+  }, [corridorPairs, onCorridorPairsChange]);
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];

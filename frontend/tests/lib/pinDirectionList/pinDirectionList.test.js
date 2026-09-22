@@ -12,6 +12,8 @@ import {
   figureRevealApproaches,
   boundRevealShowsApproach,
   physicalSidesFromTravel,
+  physicalSidesFromSlotValues,
+  connectionVolumeSides,
 } from "../../../src/lib/pinDirectionList.js";
 
 const FROM = 7 * 60;
@@ -220,6 +222,31 @@ describe("bike flow arrows", () => {
     const file = mockFile({ NT: 4, ST: 0, ET: 3, WT: 2 });
     expect(physicalSidesFromTravel(liveTravelApproaches(file, FROM, TO)))
       .toEqual(["south", "east", "west"]);
+  });
+
+  it("lights the east/west tips from In/Out chips sitting on those arms", () => {
+    expect(physicalSidesFromSlotValues({
+      EL: "1258",
+      ET: "339",
+      WL: "1558",
+      WT: "366",
+      NL: "0",
+      NT: "0",
+      SL: "0",
+      ST: "0",
+    })).toEqual(["east", "west"]);
+  });
+
+  it("keeps a counted east/west arm active for Edit Connections", () => {
+    const file017 = mockFile({
+      NL: 10, NT: 10, NR: 0, NU: 0,
+      SL: 10, ST: 10, SR: 0, SU: 0,
+      EL: 0, ET: 0, ER: 0, EU: 0,
+      WL: 20, WT: 20, WR: 0, WU: 0,
+    });
+    const sides = connectionVolumeSides(file017, file017, FROM, TO, "north");
+    expect(sides).toContain("east");
+    expect(sides).toContain("west");
   });
 
   it("maps a Data Summary bound to the arrows shown on the figure", () => {

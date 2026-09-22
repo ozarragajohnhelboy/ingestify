@@ -110,7 +110,7 @@ export function ConnectionLocationsPanel({
                   }. Click the destination card, then a free N / S / E / W.`
                 : waiting
                   ? "Click a location card, then a free N / S / E / W to attach the dash."
-                  : "Click a dashed line, or pick two locations. Then choose a free N / S / E / W."}
+                  : "Click a free N / S / E / W (or a location, then a free leg) to start a dash."}
       </p>
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-0.5">
         {entries.length ? entries.map((e) => {
@@ -118,7 +118,8 @@ export function ConnectionLocationsPanel({
           const isPendingSource = Boolean(effectiveSourceCode && e.code === effectiveSourceCode);
           const awaitingSourceLeg = isPendingSource && !sourceSide && !bothSelected;
           const canChangeSourceLeg = isPendingSource && Boolean(sourceSide) && !bothSelected;
-          const canPickSourceLeg = awaitingSourceLeg || canChangeSourceLeg;
+          const idle = selectedSet.size === 0 && !sourceCode && !targetCode && !bothSelected;
+          const canPickSourceLeg = idle || awaitingSourceLeg || canChangeSourceLeg;
           const sourceReady = Boolean(waiting && sourceSide && !bothSelected);
           const canPickDestLeg = !e.selected && !isPendingSource && (e.isTarget || sourceReady);
           const legsEnabled = canPickSourceLeg || canPickDestLeg;
@@ -228,7 +229,7 @@ export function ConnectionLocationsPanel({
                         armOccupied
                           ? `${leg.label} is already connected`
                           : inactive
-                            ? `${leg.label} is not an active road on this location`
+                            ? `${leg.label} has no count on this location`
                             : canClick && isPickedSource
                               ? `Unselect ${leg.label}`
                             : canClick && canPickSourceLeg

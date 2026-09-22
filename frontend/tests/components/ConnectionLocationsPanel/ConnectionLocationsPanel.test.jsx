@@ -246,4 +246,72 @@ describe("ConnectionLocationsPanel", () => {
     expect(screen.getByText("Loc 040")).toBeTruthy();
     expect(screen.queryByText("Loc 099")).toBeNull();
   });
+
+  it("does not let a zero-count dest leg be clicked when that arm is disabled", () => {
+    const onPickLeg = vi.fn();
+    render(
+      <ConnectionLocationsPanel
+        pins={pins}
+        labels={labels}
+        selectedCodes={["001"]}
+        pendingCreateCode="001"
+        pendingFromSide="north"
+        occupiedByCode={{ "001": { east: true }, "040": { west: true } }}
+        activeByCode={{ "040": { north: true, east: true, west: true } }}
+        onPickLeg={onPickLeg}
+        theme={theme}
+        d={false}
+      />,
+    );
+    const loc040 = screen.getByText("Loc 040").closest("div")?.parentElement;
+    const nBtn = [...loc040.querySelectorAll("button")].find((el) => el.textContent === "N");
+    const sBtn = [...loc040.querySelectorAll("button")].find((el) => el.textContent === "S");
+    const wBtn = [...loc040.querySelectorAll("button")].find((el) => el.textContent === "W");
+    expect(wBtn.disabled).toBe(true);
+    expect(nBtn.disabled).toBe(false);
+    expect(sBtn.disabled).toBe(true);
+    fireEvent.click(sBtn);
+    expect(onPickLeg).not.toHaveBeenCalled();
+    fireEvent.click(nBtn);
+    expect(onPickLeg).toHaveBeenCalledWith("b", "north");
+  });
+
+  it("lets a vacant counted leg be clicked before the location card is selected", () => {
+    const onPickLeg = vi.fn();
+    const locPins = [
+      { id: "p17", locIndex: "017" },
+      { id: "p18", locIndex: "018" },
+    ];
+    const locLabels = { p17: "017", p18: "018" };
+    render(
+      <ConnectionLocationsPanel
+        pins={locPins}
+        labels={locLabels}
+        selectedCodes={[]}
+        occupiedByCode={{ "017": { west: true }, "018": { north: true, east: true } }}
+        activeByCode={{
+          "017": { north: true, south: true, east: true, west: true },
+          "018": { north: true, east: true, west: true },
+        }}
+        onPickLeg={onPickLeg}
+        theme={theme}
+        d={false}
+      />,
+    );
+    const loc017 = screen.getByText("Loc 017").closest("div")?.parentElement;
+    const eBtn = [...loc017.querySelectorAll("button")].find((el) => el.textContent === "E");
+    const wBtn017 = [...loc017.querySelectorAll("button")].find((el) => el.textContent === "W");
+    expect(wBtn017.disabled).toBe(true);
+    expect(eBtn.disabled).toBe(false);
+    fireEvent.click(eBtn);
+    expect(onPickLeg).toHaveBeenCalledWith("p17", "east");
+
+    const loc018 = screen.getByText("Loc 018").closest("div")?.parentElement;
+    const wBtn018 = [...loc018.querySelectorAll("button")].find((el) => el.textContent === "W");
+    const sBtn018 = [...loc018.querySelectorAll("button")].find((el) => el.textContent === "S");
+    expect(wBtn018.disabled).toBe(false);
+    expect(sBtn018.disabled).toBe(true);
+    fireEvent.click(wBtn018);
+    expect(onPickLeg).toHaveBeenCalledWith("p18", "west");
+  });
 });

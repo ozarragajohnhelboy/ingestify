@@ -3,7 +3,7 @@
  * View Traffic Flow panel, so both draw the same roads under the same arrows.
  */
 import { useEffect, useState } from "react";
-import { APPROACH_OPPOSITE, formatPinSlotValue } from "../lib/pinDirectionList.js";
+import { APPROACH_OPPOSITE, formatPinSlotValue, physicalSidesFromSlotValues } from "../lib/pinDirectionList.js";
 import {
   FLOW_SLOT_ORDER,
   SLOT_COORDS,
@@ -390,8 +390,12 @@ function ConnectionSideHit({ side, taken, occupied = false, selected = false, hi
   const tip = LEG_TIP[side];
   if (!tip || !onPick) return null;
   const isNS = side === "north" || side === "south";
-  const hubR = 42;
-  const hitW = 52;
+  const hubR = 56;
+  const roadW = 52;
+  // In/Out chips sit beside E/W (and N/S) outside the asphalt. Cover those
+  // plus the N/S/E/W letter so a click on the counts still picks the arm.
+  const hitPad = 88;
+  const tipExtra = LEG_TIP_LABEL_EXTRA_PX;
   const yellow = occupied || selected;
   const fill = yellow
     ? selected
@@ -403,6 +407,36 @@ function ConnectionSideHit({ side, taken, occupied = false, selected = false, hi
         ? "rgba(34, 211, 238, 0.22)"
         : "rgba(34, 211, 238, 0.14)";
   const stroke = yellow ? "#f59e0b" : taken ? "none" : highlighted ? "#22d3ee" : "rgba(34, 211, 238, 0.7)";
+  const roadRect = isNS
+    ? {
+      x: 200 - roadW / 2,
+      y: side === "north" ? tip.y : 200 + hubR,
+      width: roadW,
+      height: side === "north" ? 200 - hubR - tip.y : tip.y - 200 - hubR,
+    }
+    : {
+      x: side === "west" ? tip.x : 200 + hubR,
+      y: 200 - roadW / 2,
+      width: side === "west" ? 200 - hubR - tip.x : tip.x - 200 - hubR,
+      height: roadW,
+    };
+  const hitRect = isNS
+    ? {
+      x: 200 - hitPad,
+      y: side === "north" ? tip.y - tipExtra : 200 + hubR,
+      width: hitPad * 2,
+      height: side === "north"
+        ? 200 - hubR - tip.y + tipExtra
+        : tip.y + tipExtra - 200 - hubR,
+    }
+    : {
+      x: side === "west" ? tip.x - tipExtra : 200 + hubR,
+      y: 200 - hitPad,
+      width: side === "west"
+        ? 200 - hubR - tip.x + tipExtra
+        : tip.x + tipExtra - 200 - hubR,
+      height: hitPad * 2,
+    };
   return (
     <g
       data-connection-leg-hit="1"
@@ -423,29 +457,25 @@ function ConnectionSideHit({ side, taken, occupied = false, selected = false, hi
             ? `Unselect ${LEG_LABEL[side]}`
             : `Connect to ${LEG_LABEL[side]}`}
       </title>
-      {isNS ? (
-        <rect
-          x={200 - hitW / 2}
-          y={side === "north" ? tip.y : 200 + hubR}
-          width={hitW}
-          height={side === "north" ? 200 - hubR - tip.y : tip.y - 200 - hubR}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={(highlighted || yellow) && !taken ? 2 : 1}
-          rx="6"
-        />
-      ) : (
-        <rect
-          x={side === "west" ? tip.x : 200 + hubR}
-          y={200 - hitW / 2}
-          width={side === "west" ? 200 - hubR - tip.x : tip.x - 200 - hubR}
-          height={hitW}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={(highlighted || yellow) && !taken ? 2 : 1}
-          rx="6"
-        />
-      )}
+      <rect
+        x={hitRect.x}
+        y={hitRect.y}
+        width={hitRect.width}
+        height={hitRect.height}
+        fill="transparent"
+        stroke="none"
+      />
+      <rect
+        x={roadRect.x}
+        y={roadRect.y}
+        width={roadRect.width}
+        height={roadRect.height}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={(highlighted || yellow) && !taken ? 2 : 1}
+        rx="6"
+        style={{ pointerEvents: "none" }}
+      />
     </g>
   );
 }
@@ -566,16 +596,21 @@ export function IntersectionSchematic({
 
   // Draw all four legs. A leg with no volume in the CSV is shaded until the
   // user confirms it exists, so a 3-leg reading is a choice and not a guess.
-  const withVolume = new Set(sides || []);
-  const confirmed = new Set(confirmedSides || []);
-  const knownLegs = withVolume.size > 0 || confirmed.size > 0;
-  const armActive = (side) => !knownLegs || withVolume.has(side) || confirmed.has(side);
-  const zeroSides = ALL_LEG_SIDES.filter((s) => !withVolume.has(s));
-  const legCount = withVolume.size + zeroSides.filter((s) => confirmed.has(s)).length;
-  const legOpacity = (side) => (
-    withVolume.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
-  );
   const displaySlots = remapSlotValuesForOrientation(slotValues, northApproach);
+  const withVolume = new Set(sides || []);
+  const withCounts = new Set(physicalSidesFromSlotValues(displaySlots || slotValues));
+  const confirmed = new Set(confirmedSides || []);
+  const knownLegs = withVolume.size > 0 || withCounts.size > 0 || confirmed.size > 0;
+  const armActive = (side) => (
+    !knownLegs || withVolume.has(side) || withCounts.has(side) || confirmed.has(side)
+  );
+  const zeroSides = ALL_LEG_SIDES.filter((s) => !withVolume.has(s) && !withCounts.has(s));
+  const legCount = ALL_LEG_SIDES.filter((s) => (
+    withVolume.has(s) || withCounts.has(s) || confirmed.has(s)
+  )).length;
+  const legOpacity = (side) => (
+    withVolume.has(side) || withCounts.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
+  );
   const showSlots = drawSlots && displaySlots && typeof displaySlots === "object";
   const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads;
 
@@ -666,6 +701,17 @@ export function IntersectionSchematic({
 
       {drawRoads ? (
         <>
+          {onPickConnectionSide ? (
+            <circle
+              cx="200"
+              cy="200"
+              r="48"
+              fill="transparent"
+              style={{ pointerEvents: "auto", cursor: "pointer" }}
+              data-connection-hub="1"
+              data-no-pan="1"
+            />
+          ) : null}
           {/* Loc id stays screen-upright at the hub. */}
           <text
             x="200"

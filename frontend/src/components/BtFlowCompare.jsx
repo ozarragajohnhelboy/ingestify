@@ -48,7 +48,7 @@ import {
   toggleConnectionDash,
   unselectConnectionCode,
 } from "../lib/connectionEdit.js";
-import { locationTravelApproaches, volumeSchematicSides } from "../lib/pinDirectionList.js";
+import { locationTravelApproaches, connectionVolumeSides } from "../lib/pinDirectionList.js";
 import {
   defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
@@ -1486,8 +1486,16 @@ export function BtFlowCompareModal({
       if (!code) continue;
       const file = pinFileMap[pin.id];
       const geometryFile = pinGeometryFileMap[pin.id] || file;
-      const volume = volumeSchematicSides(file, geometryFile, fromMin, toMin);
-      out[code] = mergeActiveConnectionSides(volume, confirmedLegsByPinId[pin.id]);
+      out[code] = mergeActiveConnectionSides(
+        connectionVolumeSides(
+          file,
+          geometryFile,
+          fromMin,
+          toMin,
+          northApproachByPinId[pin.id],
+        ),
+        confirmedLegsByPinId[pin.id],
+      );
     }
     return out;
   }, [
@@ -1498,7 +1506,26 @@ export function BtFlowCompareModal({
     fromMin,
     toMin,
     confirmedLegsByPinId,
+    northApproachByPinId,
   ]);
+
+  /**
+   * Pairs exactly as the grid draws them (OSM corridors + overrides). The
+   * geometric fallback attaches dashes to other legs, so clicking a vacant arm
+   * looked occupied to these handlers while the schematic showed it free.
+   */
+  const livePairsRef = useRef(null);
+  const handleCorridorPairsChange = useCallback((pairs) => {
+    livePairsRef.current = Array.isArray(pairs) ? pairs : null;
+  }, []);
+  const connectionPairs = useCallback(() => {
+    const live = livePairsRef.current;
+    if (Array.isArray(live)) return live;
+    return effectiveCorridorNeighborPairs(mapPins, {
+      corridorOverrides: draftCorridorOverrides,
+      labels,
+    });
+  }, [mapPins, draftCorridorOverrides, labels]);
 
   const applyConnectionResult = useCallback((result, pairs, occupied) => {
     if (result.action !== "reassign" && result.action !== "add") return;
@@ -1506,11 +1533,10 @@ export function BtFlowCompareModal({
     const nextPin = pinByLocCode.get(result.next);
     if (!keepPin || !nextPin) return;
     const destOcc = occupied?.[result.next] || {};
-    const destActive = activeSidesByLocCode[result.next] || null;
-    if (isConnectionSideBlocked(result.toSide, destOcc, destActive)) return;
+    if (isConnectionSideBlocked(result.toSide, destOcc)) return;
     const inferred = inferApproachSides(keepPin, nextPin);
     const toSide = result.toSide || inferred.toSide;
-    if (isConnectionSideBlocked(toSide, destOcc, destActive)) return;
+    if (isConnectionSideBlocked(toSide, destOcc)) return;
     const srcOcc = occupied?.[result.keep] || {};
     const srcActive = activeSidesByLocCode[result.keep] || null;
     let fromSide = result.fromSide || "";
@@ -1523,7 +1549,7 @@ export function BtFlowCompareModal({
       }
     }
     if (!fromSide) return;
-    if (result.action === "add" && isConnectionSideBlocked(fromSide, srcOcc, srcActive)) return;
+    if (result.action === "add" && isConnectionSideBlocked(fromSide, srcOcc)) return;
     const sides = { fromSide, toSide };
     const street = rememberedStreetForPair(
       draftCorridorOverrides,
@@ -1551,10 +1577,7 @@ export function BtFlowCompareModal({
     const selected = connectionSel.selectedCodes || [];
     const keep = selected.length === 1 ? selected[0] : "";
     const nextKey = keep ? locPairKey(keep, code) : "";
-    const pairs = effectiveCorridorNeighborPairs(mapPins, {
-      corridorOverrides: draftCorridorOverrides,
-      labels,
-    });
+    const pairs = connectionPairs();
     const alreadyLinked = Boolean(nextKey) && pairs.some((pair) => (
       locPairKey(pinLocCode(pair.a, labels), pinLocCode(pair.b, labels)) === nextKey
     ));
@@ -1571,7 +1594,7 @@ export function BtFlowCompareModal({
     }
 
     setConnectionSel(connectionEditState(result));
-  }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
+  }, [mapPins, labels, connectionSel, connectionPairs, applyConnectionResult, activeSidesByLocCode]);
 
   const handleConnectionListPick = useCallback((pinId) => {
     const pin = mapPins.find((p) => p.id === pinId);
@@ -1579,10 +1602,7 @@ export function BtFlowCompareModal({
     if (!code) return;
     const selected = connectionSel.selectedCodes || [];
     if (selected.length === 0) {
-      const pairs = effectiveCorridorNeighborPairs(mapPins, {
-        corridorOverrides: draftCorridorOverrides,
-        labels,
-      });
+      const pairs = connectionPairs();
       const occupied = occupiedSidesByLocCode(pairs, labels);
       const result = prepareConnectionOrigin(code, occupied[code] || {}, {
         activeForSource: activeSidesByLocCode[code] || null,
@@ -1593,36 +1613,19 @@ export function BtFlowCompareModal({
     const result = selectPendingTarget(connectionSel, code);
     if (result.action === "need_unselect" || result.action === "noop" || result.action === "need_from_side") return;
     setConnectionSel(connectionEditState(result));
-  }, [mapPins, labels, connectionSel, draftCorridorOverrides, activeSidesByLocCode]);
+  }, [mapPins, labels, connectionSel, connectionPairs, activeSidesByLocCode]);
 
   const handleConnectionLegClick = useCallback((pinId, side) => {
     const pin = mapPins.find((p) => p.id === pinId);
     const code = pinLocCode(pin, labels);
     if (!code) return;
-    const pairs = effectiveCorridorNeighborPairs(mapPins, {
-      corridorOverrides: draftCorridorOverrides,
-      labels,
-    });
+    const pairs = connectionPairs();
     const occupied = occupiedSidesByLocCode(pairs, labels);
-    if (isConnectionSideBlocked(side, occupied[code] || {}, activeSidesByLocCode[code])) return;
-    const selected = connectionSel.selectedCodes || [];
+    if (isConnectionSideBlocked(side, occupied[code] || {})) return;
     const selectedKey = connectionSel.selectedCorridorKey || "";
-    const hits = pairsForLocCode(pairs, code, labels);
-    let pairKey = "";
-    if (selectedKey && codesOfCorridorKey(selectedKey).includes(code)) {
-      pairKey = selectedKey;
-    } else if (selected.length === 0 && hits.length === 1) {
-      pairKey = locPairKey(pinLocCode(hits[0].a, labels), pinLocCode(hits[0].b, labels));
-    } else if (selected.length === 1) {
-      const withKeep = hits.find((pair) => {
-        const a = pinLocCode(pair.a, labels);
-        const b = pinLocCode(pair.b, labels);
-        return a === selected[0] || b === selected[0];
-      });
-      if (withKeep) {
-        pairKey = locPairKey(pinLocCode(withKeep.a, labels), pinLocCode(withKeep.b, labels));
-      }
-    }
+    const pairKey = selectedKey && codesOfCorridorKey(selectedKey).includes(code)
+      ? selectedKey
+      : "";
     const result = clickConnectionLeg(connectionSel, code, side, { pairKey });
     if (result.action === "need_from_side" || result.action === "noop") return;
     if (result.action === "pick_from_side" || result.action === "clear_from_side") {
@@ -1630,6 +1633,7 @@ export function BtFlowCompareModal({
       return;
     }
     if (result.action === "relocate") {
+      const hits = pairsForLocCode(pairs, code, labels);
       const pair = hits.find((row) => (
         locPairKey(pinLocCode(row.a, labels), pinLocCode(row.b, labels)) === result.selectedCorridorKey
       )) || hits[0];
@@ -1644,7 +1648,7 @@ export function BtFlowCompareModal({
       return;
     }
     applyConnectionResult(result, pairs, occupied);
-  }, [mapPins, labels, connectionSel, draftCorridorOverrides, applyConnectionResult, activeSidesByLocCode]);
+  }, [mapPins, labels, connectionSel, connectionPairs, draftCorridorOverrides, applyConnectionResult]);
 
   const pinDisplayNames = useMemo(() => {
     const map = {};
@@ -2198,6 +2202,7 @@ export function BtFlowCompareModal({
             onConnectionUnselectPin={handleConnectionUnselectPin}
             onConnectionListPick={handleConnectionListPick}
             onConnectionLegClick={handleConnectionLegClick}
+            onCorridorPairsChange={handleCorridorPairsChange}
             activeSidesByLocCode={activeSidesByLocCode}
             onAddPin={handleAddPin}
             onRemovePin={handleRemovePin}
