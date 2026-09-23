@@ -10,9 +10,9 @@
 const DEFAULT_PROBE_TIMEOUT_MS = 1500;
 
 /** Active-upload watch: app reachability with debouncing (avoid false positives). */
-export const UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS = 2000;
-export const UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS = 1500;
-export const UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST = 4;
+export const UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS = 3500;
+export const UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS = 2800;
+export const UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST = 6;
 
 /** Public endpoints that return quickly and work with mode: "no-cors". */
 const INTERNET_PROBE_URLS = [
@@ -104,6 +104,7 @@ export async function probeInternetConnectivity(timeoutMs = DEFAULT_PROBE_TIMEOU
  *   probeTimeoutMs?: number;
  *   failuresBeforeLost?: number;
  *   probe?: "app" | "internet";
+ *   periodicProbe?: boolean; when false, only browser offline triggers onLost
  * }} [options]
  * @returns {() => void} stop
  */
@@ -115,6 +116,7 @@ export function startUploadConnectivityWatch(options = {}) {
     failuresBeforeLost = UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST,
     /** "app" = /api/health; "internet" = public endpoints (strict, often false-negative). */
     probe = "app",
+    periodicProbe = true,
   } = options;
 
   const runProbe = probe === "app"
@@ -175,7 +177,9 @@ export function startUploadConnectivityWatch(options = {}) {
 
   const onOffline = () => fireLost();
   window.addEventListener("offline", onOffline);
-  void check();
+  if (periodicProbe) {
+    void check();
+  }
 
   return () => {
     stopped = true;

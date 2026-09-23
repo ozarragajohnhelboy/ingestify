@@ -1159,6 +1159,7 @@ export function useTrjUpload({
         setCanceling(false);
       },
       probe: "app",
+      periodicProbe: false,
     });
   }, [isTrjUpload, loading, trjRetryContext]);
 

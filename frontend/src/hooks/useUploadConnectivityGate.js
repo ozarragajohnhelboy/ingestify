@@ -69,6 +69,19 @@ export function useRawUploadNetworkGate(enabled = true) {
   }, []);
 
   useEffect(() => {
+    if (!enabled || !state.interruptionActive) return;
+    if (state.connectivityOk && browserOnline) {
+      clearNetworkInterruption();
+    }
+  }, [
+    enabled,
+    state.interruptionActive,
+    state.connectivityOk,
+    browserOnline,
+    clearNetworkInterruption,
+  ]);
+
+  useEffect(() => {
     if (!enabled || !state.interruptionActive) return undefined;
 
     let cancelled = false;

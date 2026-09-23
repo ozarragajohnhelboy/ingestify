@@ -124,6 +124,7 @@ export async function uploadAndPlotKmz(file, projectId) {
           /* ignore */
         }
       },
+      periodicProbe: false,
     });
     try {
       const { errorItems, plotItems } = await executeResumableUpload(

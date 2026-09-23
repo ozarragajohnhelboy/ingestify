@@ -265,7 +265,17 @@ async function processMetrocountBulkResilient(
     abortErr.code = "MC_RETRY_ABORT";
     throw abortErr;
   }
-  if (!(await probeUploadConnectivity(1500))) {
+  let connectivityOk = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await probeUploadConnectivity(2800)) {
+      connectivityOk = true;
+      break;
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+    }
+  }
+  if (!connectivityOk) {
     onNetworkWaiting?.({ waiting: true, remainingMs: 0 });
     throw networkLostError("No network connection.");
   }
@@ -286,6 +296,7 @@ async function processMetrocountBulkResilient(
 
   const stopConnectivityWatch = startUploadConnectivityWatch({
     onLost: markLostAndAbort,
+    periodicProbe: false,
   });
 
   try {

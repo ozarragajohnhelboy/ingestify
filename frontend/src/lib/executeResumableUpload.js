@@ -91,6 +91,7 @@ export async function executeResumableUpload(
 
   const stopConnectivityWatch = startUploadConnectivityWatch({
     onLost: markNetworkLost,
+    periodicProbe: false,
   });
   const unlinkParentSignal = linkAbortSignal(parentSignal, markNetworkLost);
 

@@ -911,6 +911,19 @@ export function useBtUpload(shell = {}) {
     }
   };
 
+  /** Kick off validate-job-trans as soon as BT upload finishes (do not wait for Analytics → Data Quality). */
+  const startBtPostUploadDbValidation = (uploadedList, plotFailuresArg = null, plotStatsArg = null) => {
+    if (!BT_DB_CHECK_ENABLED || !destinationPrefix || !projectPathSegments) return;
+    if (!filterBtPlottableCsvUploads(uploadedList).length) return;
+    const hideDbCheck =
+      filePickMode === "files" &&
+      plotStatsArg &&
+      plotStatsArg.plotted === 0 &&
+      (plotStatsArg.failed > 0 || (plotStatsArg.failures || []).length > 0);
+    if (hideDbCheck) return;
+    void runDbValidation(uploadedList, plotFailuresArg);
+  };
+
   const ensureDbValidation = () => {
     if (!BT_DB_CHECK_ENABLED || dbValidationLoading) return;
     if (!dbValidationResult || dbValidationError) {
@@ -1188,6 +1201,7 @@ export function useBtUpload(shell = {}) {
     if (!isBtUpload || !loading) return undefined;
     return startUploadConnectivityWatch({
       onLost: handleBtNetworkLost,
+      periodicProbe: false,
     });
   }, [isBtUpload, loading, handleBtNetworkLost]);
 
@@ -2755,6 +2769,8 @@ export function useBtUpload(shell = {}) {
           setDbValidationResult(null);
           setDbValidationError(null);
           resetDataVisual();
+        } else {
+          startBtPostUploadDbValidation(uploaded, plotStats.failures || null, plotStats);
         }
       } else {
         if (reportProgress) {
