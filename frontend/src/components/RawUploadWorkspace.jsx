@@ -2265,16 +2265,6 @@ export default function RawUploadWorkspace({
                         />
                       </div>
                     ) : null}
-                    {u.result?.skipped?.length > 0 ? (
-                      <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
-                        <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
-                        <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
-                          {u.result.skipped.map((s, i) => (
-                            <li key={i}>{s}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
                     {(u.result?.errorItems?.length ?? 0) > 0 ? (
                       <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                         <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
