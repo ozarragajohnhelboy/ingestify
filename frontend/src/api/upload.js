@@ -36,15 +36,17 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
- * Validate manual-count CSV contents (same parser as DB plot).
- * @param {{ object_name: string; content_b64: string; truncated?: boolean }[]} items
+ * Validate manual-count CSV paths (project ID + folder scope only; no file bytes).
+ * @param {{ object_name: string; content_b64?: string | null; truncated?: boolean }[]} items
  * @param {string | undefined} requestId
+ * @param {AbortSignal | undefined} signal
+ * @param {{ project_code?: string | null }} [options]
  */
-export async function validateUploadCsvs(items, requestId, signal) {
+export async function validateUploadCsvs(items, requestId, signal, options = {}) {
   const { data } = await api.post(
     "/upload/validate-csvs",
-    { items },
-    { headers: correlationHeaders(requestId), timeout: 120000, signal }
+    { items, project_code: options.project_code || null },
+    { headers: correlationHeaders(requestId), timeout: 30000, signal }
   );
   return data;
 }

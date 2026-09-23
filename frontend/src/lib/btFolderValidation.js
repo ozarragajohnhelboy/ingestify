@@ -4,11 +4,14 @@
 
 import {
   buildBtGeneratedUploadPlan,
+  collectMalformedProjectIdHints,
+  extractProjectCodeFromPath,
   findCsvFilesWithMalformedProjectId,
   getBaseName,
   getExtension,
   isBtLocationsListPath,
   isBtManualCountCsvInScope,
+  normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { extractLocIndexForTree } from "./btFileTree.js";
@@ -19,7 +22,6 @@ import {
   parseVehicleTypeTokenFromFileName,
   preferredClassificationDisplayName,
 } from "./flowCompareCore.js";
-import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 import {
   buildBtDataQualityModel,
@@ -321,20 +323,6 @@ export function interleaveRowsBySourceFolder(rows) {
   return out;
 }
 
-function incompleteValidationResult(objectName, message) {
-  const detail = String(message || "Could not pre-check this file.").trim();
-  return {
-    object_name: objectName,
-    ok: true,
-    errors: [],
-    issues: {
-      validation_incomplete: [{ detail }],
-    },
-    issue_counts: { validation_incomplete: 1 },
-  };
-}
-const LOCAL_READ_MAX_BYTES = LOCAL_PREFLIGHT_READ_MAX_BYTES;
-
 /** Every .csv in the selection (including files outside Flowed/csv plot scope). */
 export function allCsvUploadRows(fileItems) {
   const plan = buildBtGeneratedUploadPlan(fileItems);
@@ -406,7 +394,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         return { label, error: "File is empty." };
       }
 
-      const readLen = Math.min(file.size, LOCAL_READ_MAX_BYTES);
+      const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
       const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
 
       if (looksLikeBinaryCsvBytes(bytes)) {
@@ -921,45 +909,74 @@ export async function buildCsvValidationPayload(fileItems) {
 }
 
 /**
- * Validate every plottable manual-count CSV (batched API calls).
+ * Pre-upload plottable CSV check: project ID + folder path only (no file contents).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
- * @param {string | undefined} requestId
- * @param {{ filePickMode?: "folder" | "files" }} [options]
+ * @param {{ filePickMode?: "folder" | "files"; projectCode?: string | null; typedProjectId?: string | null; signal?: AbortSignal }} [options]
+ * @returns {{ results: { object_name: string; ok: boolean; errors: string[]; issues?: object; issue_counts?: object }[] }}
  */
-export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
-  const { signal } = options;
-  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, options));
-  if (!rows.length) return { results: [] };
+export function validatePlottableCsvPathNames(fileItems, options = {}) {
+  const { filePickMode, projectCode, typedProjectId, signal } = options;
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const batchSlices = [];
-  for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
-    batchSlices.push(rows.slice(offset, offset + MAX_VALIDATE_FILES));
+  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode }));
+  const expected = normalizeTypedProjectBase(projectCode || typedProjectId || "");
+
+  const results = [];
+  for (const row of rows) {
+    const object_name = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const relativePath = row.relativePath || object_name;
+
+    const malformed = collectMalformedProjectIdHints(relativePath);
+    if (malformed.length) {
+      results.push({
+        object_name,
+        ok: false,
+        errors: [`Invalid Project ID in filename (${malformed.join(", ")}).`],
+      });
+      continue;
+    }
+
+    const code = extractProjectCodeFromPath(relativePath);
+    if (!code) {
+      results.push({
+        object_name,
+        ok: false,
+        errors: ["No project ID (YY-NNNNNN) in filename or folder path."],
+      });
+      continue;
+    }
+
+    if (expected && code.toUpperCase() !== expected) {
+      results.push({
+        object_name,
+        ok: false,
+        errors: [`Project ID in path (${code}) does not match ${expected}.`],
+      });
+      continue;
+    }
+
+    results.push({
+      object_name,
+      ok: true,
+      errors: [],
+      issues: {},
+      issue_counts: {},
+    });
   }
 
-  const batchResultLists = await mapWithConcurrency(
-    batchSlices,
-    CSV_VALIDATE_BATCH_CONCURRENCY,
-    async (batch) => {
-      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      try {
-        const items = await buildCsvValidationPayloadFromRows(batch, { signal });
-        if (!items.length) return [];
-        const data = await validateUploadCsvs(items, requestId, signal);
-        return data?.results || [];
-      } catch (err) {
-        if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        const message =
-          err?.message ||
-          "Validation request failed for this batch; other folders were still checked.";
-        return batch.map((row) => incompleteValidationResult(row.generatedPath, message));
-      }
-    },
-    signal,
-  );
+  return { results };
+}
 
-  return { results: batchResultLists.flat() };
+/**
+ * Validate every plottable manual-count CSV (path/filename + project ID only).
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {string | undefined} _requestId
+ * @param {{ filePickMode?: "folder" | "files"; projectCode?: string | null; typedProjectId?: string | null; signal?: AbortSignal }} [options]
+ */
+export async function validateAllPlottableCsvs(fileItems, _requestId, options = {}) {
+  const { signal } = options;
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  return validatePlottableCsvPathNames(fileItems, options);
 }
 
 /**
@@ -1162,7 +1179,7 @@ export function formatCsvValidationAlert(data) {
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
-    summary: `${bad.length} manual-count CSV file(s) are empty or corrupted.${more}`,
+    summary: `${bad.length} manual-count CSV file(s) have a project ID or folder path problem.${more}`,
     technical: lines.join("\n"),
   };
 }

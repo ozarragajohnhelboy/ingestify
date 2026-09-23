@@ -6,6 +6,7 @@ import base64
 import binascii
 import csv
 import io
+import re
 from pathlib import Path
 
 from app.bt.bt_parse import (
@@ -283,3 +284,59 @@ def decode_validation_b64(content_b64: str) -> bytes:
         return base64.b64decode(content_b64, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError(f"Invalid base64 payload: {exc}") from exc
+
+
+def validate_plottable_csv_path_name(
+    object_name: str,
+    *,
+    expected_project_code: str | None = None,
+) -> tuple[bool, list[str]]:
+    """Pre-upload check: plottable path + project ID in filename/folders only (no file bytes)."""
+    from app.text_chars import _UNICODE_ALNUM
+
+    path = str(object_name or "").replace("\\", "/").strip()
+    if not path.lower().endswith(".csv"):
+        return False, ["Not a CSV file."]
+
+    file_name = path.rsplit("/", 1)[-1]
+
+    def _code_from_name(name: str) -> str | None:
+        digit = re.search(r"\d{2}-\d{6}(?!\d)", name, re.IGNORECASE)
+        if digit:
+            return digit.group(0).upper()
+        alpha = re.search(rf"\d{{2}}-{_UNICODE_ALNUM}{{6}}(?=[^\w_]|$)", name, re.IGNORECASE)
+        return alpha.group(0).upper() if alpha else None
+
+    def _code_from_upload_path() -> str | None:
+        code = _code_from_name(file_name)
+        if code:
+            return code
+        for segment in path.split("/"):
+            if not segment or segment == file_name:
+                continue
+            digit = re.match(r"^(\d{2}-\d{6})(?!\d)", segment, re.IGNORECASE)
+            if digit:
+                return digit.group(1).upper()
+            exact = re.match(
+                rf"^(\d{{2}}-{_UNICODE_ALNUM}{{6}})(?:-{_UNICODE_ALNUM}+)?$",
+                segment,
+                re.IGNORECASE,
+            )
+            if exact:
+                return exact.group(1).upper()
+        return None
+
+    code = _code_from_upload_path()
+    if not code:
+        return False, ["No project ID (YY-NNNNNN) in filename or folder path."]
+
+    if expected_project_code:
+        expected_raw = expected_project_code.strip()
+        expected = _code_from_name(expected_raw)
+        if not expected:
+            digit = re.search(r"\d{2}-\d{6}(?!\d)", expected_raw, re.IGNORECASE)
+            expected = digit.group(0).upper() if digit else expected_raw.upper()
+        if expected and code.upper() != expected.upper():
+            return False, [f"Project ID in path ({code}) does not match {expected}."]
+
+    return True, []

@@ -99,20 +99,15 @@ import {
 } from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
-  formatBtPreUploadDataQualityAlert,
-  formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   formatMisspelledClassificationAlert,
   mergeUploadAlerts,
   formatMalformedProjectIdAlert,
-  findDuplicateContentGroupsAmongPlottableCsvs,
   findMissingClassificationsAcrossLocations,
   findMisspelledClassificationsInUpload,
-  formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
-  validatePlottableCsvsLocally,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
@@ -211,7 +206,7 @@ export function useBtUpload(shell = {}) {
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
   const dbValidationGen = useRef(0);
-  /** Latest POST /validate-csvs payload — seeds Data Quality before validate-job-trans finishes. */
+  /** Latest pre-upload path validation snapshot (Data Quality fills in after upload). */
   const btCsvValidationSnapshotRef = useRef(null);
 
   // Data Visual tab state
@@ -1604,40 +1599,12 @@ export function useBtUpload(shell = {}) {
     };
     const runValidationBody = async () => {
       try {
-        const localFailures = await validatePlottableCsvsLocally(items, { filePickMode, signal });
-        if (isStale()) return;
-        if (localFailures.length) {
-          const localAlert = formatLocalCsvValidationAlert(localFailures);
-          applyValidationResult(
-            withClassificationReport(localAlert, {
-              blockingCategories: localAlert?.categories,
-            }),
-            false,
-          );
-          return;
-        }
-
-        // Local preflight passed — enable upload immediately; server parse continues in background.
-        if (!background && !isStale()) {
-          const { misspelledClassifications, classificationGaps } = classificationIssues();
-          const classAlerts = mergeUploadAlerts([
-            formatMisspelledClassificationAlert(misspelledClassifications),
-            formatMissingClassificationAlert(classificationGaps),
-          ]);
-          setCsvValidationOk(true);
-          setCsvValidating(false);
-          if (classAlerts) {
-            applyValidationResult(
-              withBtLocationReport(classAlerts, {
-                misspellings: misspelledClassifications,
-                gaps: classificationGaps,
-              }, items),
-              true,
-            );
-          }
-        }
-
-        const data = await validateAllPlottableCsvs(items, requestId, { filePickMode, signal });
+        const data = await validateAllPlottableCsvs(items, requestId, {
+          filePickMode,
+          signal,
+          projectCode,
+          typedProjectId: projectId,
+        });
         if (isStale()) return;
         btCsvValidationSnapshotRef.current = data;
         const alert = formatCsvValidationAlert(data);
@@ -1651,25 +1618,15 @@ export function useBtUpload(shell = {}) {
           return;
         }
 
-        const duplicateGroups = await findDuplicateContentGroupsAmongPlottableCsvs(items, {
-          filePickMode,
-          signal,
-        });
-        if (isStale()) return;
         const { misspelledClassifications, classificationGaps } = classificationIssues();
-        const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
         const merged = mergeUploadAlerts([
           formatMisspelledClassificationAlert(misspelledClassifications),
           formatMissingClassificationAlert(classificationGaps),
-          dataQualityAlert,
-          formatDuplicateContentAlert(duplicateGroups),
         ]);
         applyValidationResult(
           withBtLocationReport(merged, {
             misspellings: misspelledClassifications,
             gaps: classificationGaps,
-            duplicateGroups,
-            dataQualityCategories: dataQualityAlert?.categories,
           }, items),
           true,
         );
@@ -1687,7 +1644,7 @@ export function useBtUpload(shell = {}) {
         if (!background) setCsvValidationOk(false);
         const { summary, technical } = friendlyTopLevelApiError(err, requestId);
         applyValidationResult({
-          summary: `Could not validate CSV contents. ${summary}`,
+          summary: `Could not validate CSV paths. ${summary}`,
           technical,
         }, false);
       }

@@ -33,12 +33,6 @@ import {
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
 
-import { validateUploadCsvs } from "@/api/upload.js";
-
-vi.mock("@/api/upload.js", () => ({
-  validateUploadCsvs: vi.fn(async () => ({ results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }] })),
-}));
-
 describe("blockedMediaKind", () => {
   it("flags video extension", () => {
     expect(blockedMediaKind({ relativePath: "clip.mp4" })).toBe("video");
@@ -797,13 +791,17 @@ describe("validatePlottableCsvsLocally", () => {
 });
 
 describe("validateAllPlottableCsvs", () => {
-  it("batches API validation calls", async () => {
-    const { results } = await validateAllPlottableCsvs([
-      {
-        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
-        file: new File(["a,b\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
-      },
-    ], "req-1");
+  it("accepts plottable paths whose project ID matches the typed project", async () => {
+    const { results } = await validateAllPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["ignored"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        },
+      ],
+      "req-1",
+      { typedProjectId: "26-430064" },
+    );
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(true);
   });
@@ -815,77 +813,59 @@ describe("validateAllPlottableCsvs", () => {
     expect(results).toEqual([]);
   });
 
+  it("flags project ID mismatch against typed project", async () => {
+    const { results } = await validateAllPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-999999 Cars-001.csv",
+          file: new File(["x"], "26-999999 Cars-001.csv", { type: "text/csv" }),
+        },
+      ],
+      "req-mismatch",
+      { typedProjectId: "26-430064" },
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/does not match/i);
+  });
+
   it("aborts when the signal is already cancelled", async () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
       validateAllPlottableCsvs(
-        [{
-          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
-          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
-        }],
+        [
+          {
+            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+            file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+          },
+        ],
         "req-abort",
         { signal: controller.signal },
       ),
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("rethrows cancelled API requests as AbortError", async () => {
-    validateUploadCsvs.mockRejectedValueOnce(Object.assign(new Error("cancelled"), { code: "ERR_CANCELED" }));
-    try {
-      await expect(
-        validateAllPlottableCsvs(
-          [{
-            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
-            file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
-          }],
-          "req-cancel",
-        ),
-      ).rejects.toMatchObject({ name: "AbortError" });
-    } finally {
-      validateUploadCsvs.mockImplementation(async () => ({
-        results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }],
-      }));
-    }
+  it("flags malformed project IDs in plottable paths", async () => {
+    const { results } = await validateAllPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-30014 Cars-001.csv",
+        file: new File(["x"], "26-30014 Cars-001.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/Invalid Project ID/i);
   });
 
-  it("keeps other folder batches when one validation request fails", async () => {
-    let calls = 0;
-    validateUploadCsvs.mockImplementation(async (items) => {
-      calls += 1;
-      if (calls === 1) throw new Error("timeout");
-      return {
-        results: items.map((item) => ({
-          object_name: item.object_name,
-          ok: true,
-          errors: [],
-          issues: {},
-          issue_counts: {},
-        })),
-      };
-    });
-    const items = [];
-    for (let i = 0; i < 20; i += 1) {
-      items.push({
-        relativePath: `26-020098 Test/Day 1 CSV/26-430064 Cars-${String(i).padStart(3, "0")}.csv`,
-        file: new File(["TIME,NL\n01/01/2024 08:00,1"], `d1-${i}.csv`, { type: "text/csv" }),
-      });
-      items.push({
-        relativePath: `26-020098 Test/Day 3 CSV/26-430064 Cars-${String(i).padStart(3, "0")}.csv`,
-        file: new File(["TIME,NL\n01/01/2024 08:00,1"], `d3-${i}.csv`, { type: "text/csv" }),
-      });
-    }
-    try {
-      const { results } = await validateAllPlottableCsvs(items, "req-2");
-      expect(results).toHaveLength(40);
-      expect(results.some((row) => row.issues?.validation_incomplete?.length)).toBe(true);
-      expect(results.some((row) => !row.issues?.validation_incomplete?.length)).toBe(true);
-      expect(results.some((row) => String(row.object_name).includes("Day 3 CSV"))).toBe(true);
-    } finally {
-      validateUploadCsvs.mockImplementation(async () => ({
-        results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }],
-      }));
-    }
+  it("flags plottable CSVs with no project ID in path", async () => {
+    const { results } = await validateAllPlottableCsvs([
+      {
+        relativePath: "Manual-counts/Cars/counts.csv",
+        file: new File(["x"], "counts.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/No project ID/i);
   });
 });
 
