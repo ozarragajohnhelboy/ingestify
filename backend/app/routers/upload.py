@@ -558,7 +558,8 @@ async def validate_job_trans_data(request: Request, body: ValidateJobTransReques
     if not object_names:
         raise _err(400, "NO_CSV_FILES", "No plottable manual-count CSV paths to validate.", request)
 
-    payload = validate_job_trans_batch(
+    payload = await asyncio.to_thread(
+        validate_job_trans_batch,
         project_code=project_code,
         destination_prefix=prefix,
         object_names=object_names,
@@ -839,15 +840,19 @@ async def init_resumable_upload_bulk(request: Request, body: ResumableInitBulkBo
             request_id=_cid(request),
         )
 
-    sessions: list[ResumableInitResponse] = []
-    for item in body.items:
-        try:
-            sessions.append(await asyncio.to_thread(_open_one, item))
-        except ValueError as exc:
-            raise _err(400, "INVALID_BULK_ITEM", str(exc), request) from exc
-        except Exception as exc:
-            logger.exception("resumable_init_bulk_failed")
-            raise _err(502, "GCS_SESSION_FAILED", "Could not start resumable upload with GCS.", request) from exc
+    bulk_sem = asyncio.Semaphore(max(1, min(16, int(settings.upload_max_concurrent_resumable))))
+
+    async def _open_one_async(item: ResumableInitBulkItem) -> ResumableInitResponse:
+        async with bulk_sem:
+            return await asyncio.to_thread(_open_one, item)
+
+    try:
+        sessions = list(await asyncio.gather(*(_open_one_async(item) for item in body.items)))
+    except ValueError as exc:
+        raise _err(400, "INVALID_BULK_ITEM", str(exc), request) from exc
+    except Exception as exc:
+        logger.exception("resumable_init_bulk_failed")
+        raise _err(502, "GCS_SESSION_FAILED", "Could not start resumable upload with GCS.", request) from exc
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     _log_event(

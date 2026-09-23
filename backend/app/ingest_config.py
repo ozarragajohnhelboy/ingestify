@@ -30,7 +30,7 @@ TRJ_RUST_INGEST_ENABLED = _env_bool("TRJ_RUST_INGEST_ENABLED", default=True)
 # Each worker keeps one Postgres connection. A pool of 64 overflowed max_connections
 # ("sorry, too many clients already"). 16 is the highest default that still leaves
 # room for the API pool and other clients. Override with RUST_INGEST_WORKERS.
-_RUST_INGEST_AUTO_WORKERS = 32
+_RUST_INGEST_AUTO_WORKERS = 16
 RUST_INGEST_WORKERS = int(os.getenv("RUST_INGEST_WORKERS", "") or _RUST_INGEST_AUTO_WORKERS)
 
 # InsertPubSub — still used for dim_job_trans headers + json_export (not fact rows).

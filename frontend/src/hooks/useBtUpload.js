@@ -113,6 +113,8 @@ import {
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  csvValidationFileResultsForObjectNames,
+  mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
 import {
   buildBtPreUploadLocationReport,
@@ -209,6 +211,8 @@ export function useBtUpload(shell = {}) {
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
   const dbValidationGen = useRef(0);
+  /** Latest POST /validate-csvs payload — seeds Data Quality before validate-job-trans finishes. */
+  const btCsvValidationSnapshotRef = useRef(null);
 
   // Data Visual tab state
   const [dataVisualOpen, setDataVisualOpen] = useState(false);
@@ -816,16 +820,28 @@ export function useBtUpload(shell = {}) {
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
-    const BATCH_SIZE = 24;
+    const BATCH_SIZE = 60;
+    const BATCH_CONCURRENCY = 4;
     const plotFailures = Array.isArray(plotFailuresArg)
       ? plotFailuresArg
       : Array.isArray(result?.plot_failures)
         ? result.plot_failures
         : [];
 
-    setDbValidationLoading(true);
+    const seedRows = csvValidationFileResultsForObjectNames(
+      btCsvValidationSnapshotRef.current,
+      objectNames,
+    );
+    const hasSeed = seedRows.length > 0;
+
     setDbValidationError(null);
-    setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+    if (hasSeed) {
+      const enrichedSeed = enrichBtValidationWithPlotFailures(seedRows, plotFailures);
+      setDbValidationResult(buildDbValidationSummary(enrichedSeed, objectNames.length));
+    } else {
+      setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+    }
+    setDbValidationLoading(true);
 
     const publish = (fileResults) => {
       if (gen !== dbValidationGen.current) return;
@@ -834,22 +850,32 @@ export function useBtUpload(shell = {}) {
     };
 
     try {
-      const allResults = [];
+      const batches = [];
       for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
-        if (gen !== dbValidationGen.current) return;
-        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        batches.push(objectNames.slice(offset, offset + BATCH_SIZE));
+      }
+      const byObjectName = new Map();
+      for (const row of seedRows) {
+        if (row?.object_name) byObjectName.set(row.object_name, row);
+      }
+      await mapWithConcurrency(batches, BATCH_CONCURRENCY, async (batch) => {
+        if (gen !== dbValidationGen.current) return [];
         const data = await validateJobTransData(
           {
             project_code: projectCode,
             destination_prefix: destinationPrefix,
             object_names: batch,
           },
-          requestId
+          requestId,
         );
-        const batchResults = data?.results || [];
-        allResults.push(...batchResults);
-        publish(allResults);
-      }
+        for (const row of data?.results || []) {
+          if (row?.object_name) byObjectName.set(row.object_name, row);
+        }
+        publish([...byObjectName.values()]);
+      });
+      if (gen !== dbValidationGen.current) return;
+      const allResults = [...byObjectName.values()];
+      publish(allResults);
       // Even if validate returns nothing useful, still surface plot failures.
       if (!allResults.length && plotFailures.length) {
         publish([]);
@@ -1613,6 +1639,7 @@ export function useBtUpload(shell = {}) {
 
         const data = await validateAllPlottableCsvs(items, requestId, { filePickMode, signal });
         if (isStale()) return;
+        btCsvValidationSnapshotRef.current = data;
         const alert = formatCsvValidationAlert(data);
         if (alert) {
           applyValidationResult(
@@ -2785,7 +2812,7 @@ export function useBtUpload(shell = {}) {
 
       const phasedProgress = isBtUpload
         ? createPhasedProgressReporter(setUploadProgress, totalBytes, {
-            phaseOrder: ["parsing", "reading", "writing"],
+            phaseOrder: ["reading", "parsing", "writing"],
           })
         : null;
       const reportProgress = phasedProgress
@@ -3124,7 +3151,7 @@ export function useBtUpload(shell = {}) {
       const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
       const phasedProgress = isBtUpload
         ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes, {
-            phaseOrder: ["parsing", "reading", "writing"],
+            phaseOrder: ["reading", "parsing", "writing"],
           })
         : null;
       const reportProgress = phasedProgress

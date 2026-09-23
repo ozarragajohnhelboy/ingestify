@@ -220,32 +220,35 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
   const dataQuality = useMemo(() => buildBtDataQualityModel(result), [result]);
   const [expandedKey, setExpandedKey] = useState(null);
 
+  const filesChecked = result?.files_checked ?? result?.results?.length ?? 0;
+  const totalFiles = result?.total_files || filesChecked;
   const breakdown = dataQuality.issueBreakdown.filter((item) => item.count > 0);
   const allBreakdown = dataQuality.issueBreakdown;
   const totalIssues = dataQuality.totalIssues;
   const categoriesWithIssues = dataQuality.categoriesAffected;
-  const validationStatus = loading ? "WARNING" : dataQuality.validationStatus;
-  const qualityScore = loading ? "—" : dataQuality.qualityScore;
-
-  const filesChecked = result?.files_checked ?? result?.results?.length ?? 0;
-  const totalFiles = result?.total_files || filesChecked;
   const filesWithIssues = dataQuality.filesWithIssues;
+  const validationStatus =
+    loading && filesChecked === 0 ? "WARNING" : dataQuality.validationStatus;
+  const qualityScore = loading && filesChecked === 0 ? "—" : dataQuality.qualityScore;
 
-  if (loading) {
+  const showBlockingSpinner = loading && filesChecked === 0 && !(result?.results?.length);
+
+  if (showBlockingSpinner) {
     return (
       <div className={`flex items-center gap-2 text-sm ${theme.textMuted}`}>
         <span className="inline-block h-3 w-3 rounded-full border-2 border-current border-t-transparent animate-spin" />
-        <span>
-          {filesChecked > 0
-            ? `Validating database records… ${filesChecked} of ${totalFiles} ready`
-            : "Validating database records…"}
-        </span>
+        <span>Validating database records…</span>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {loading && filesChecked > 0 ? (
+        <p className={`text-xs ${theme.textMuted}`}>
+          Refreshing from database… {filesChecked} of {totalFiles} files checked
+        </p>
+      ) : null}
       <ValidationBanner
         d={d}
         status={validationStatus}

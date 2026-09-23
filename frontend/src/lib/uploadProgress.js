@@ -58,7 +58,9 @@ export function overallUploadPct(phases) {
   return (phases.reading + phases.parsing + phases.writing) / 3;
 }
 
-export function activeUploadPhase(phases, order = ["reading", "parsing", "writing"]) {
+export const DEFAULT_UPLOAD_PHASE_ORDER = ["reading", "parsing", "writing"];
+
+export function activeUploadPhase(phases, order = DEFAULT_UPLOAD_PHASE_ORDER) {
   for (const key of order) {
     if ((Number(phases?.[key]) || 0) < 100) return key;
   }
@@ -66,9 +68,9 @@ export function activeUploadPhase(phases, order = ["reading", "parsing", "writin
 }
 
 export function uploadPhaseLabel(phase) {
-  if (phase === "reading") return "Uploading files";
-  if (phase === "parsing") return "Parsing data";
-  if (phase === "writing") return "Writing to DB";
+  if (phase === "reading") return "Upload";
+  if (phase === "parsing") return "Parse";
+  if (phase === "writing") return "DB";
   return "Processing";
 }
 

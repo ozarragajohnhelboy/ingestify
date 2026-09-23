@@ -21,7 +21,12 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
-import { buildBtDataQualityModel, displayBtValidationFileLabel, sourceFolderFromUploadPath } from "./btDbValidationModel.js";
+import {
+  buildBtDataQualityModel,
+  displayBtValidationFileLabel,
+  normalizeValidationObjectName,
+  sourceFolderFromUploadPath,
+} from "./btDbValidationModel.js";
 import { fileUploadDayFolder, sortUploadDayFolders } from "./uploadDayScope.js";
 
 export { normalizeClassificationTypeKey };
@@ -265,7 +270,7 @@ const LOCAL_PREFLIGHT_READ_MAX_BYTES = 512 * 1024;
  * @param {AbortSignal | undefined} signal
  * @returns {Promise<R[]>}
  */
-async function mapWithConcurrency(items, concurrency, fn, signal) {
+export async function mapWithConcurrency(items, concurrency, fn, signal) {
   const list = items || [];
   if (!list.length) return [];
   const limit = Math.max(1, Math.floor(concurrency));
@@ -975,6 +980,17 @@ export function preUploadDataQualityResultFromCsvValidation(data) {
     files_checked: results.length,
     results,
   };
+}
+
+/** Pre-upload validate-csvs rows scoped to uploaded object paths (instant Data Quality seed). */
+export function csvValidationFileResultsForObjectNames(data, objectNames) {
+  const allow = new Set(
+    (objectNames || []).map((name) => normalizeValidationObjectName(name)).filter(Boolean),
+  );
+  if (!allow.size) return [];
+  return preUploadDataQualityResultFromCsvValidation(data).results.filter((row) =>
+    allow.has(normalizeValidationObjectName(row.object_name)),
+  );
 }
 
 /**
