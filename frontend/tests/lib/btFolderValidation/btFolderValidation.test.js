@@ -16,6 +16,7 @@ import {
   findMisspelledClassificationsInAllFlowFiles,
   preUploadHasDataQualityIssues,
   preUploadDataQualityResultFromCsvValidation,
+  csvValidationFileResultsForObjectNames,
   findMissingClassificationsAcrossLocations,
   normalizeClassificationTypeKey,
   mergeUploadAlerts,
@@ -1029,6 +1030,30 @@ describe("pre-upload data quality parity", () => {
     };
     expect(preUploadDataQualityResultFromCsvValidation(payload).results).toHaveLength(1);
     expect(preUploadDataQualityResultFromCsvValidation(payload).files_checked).toBe(1);
+  });
+
+  it("scopes pre-upload validation rows to uploaded object names", () => {
+    const payload = {
+      results: [
+        {
+          object_name: "Cars/26-430064 Cars-001.csv",
+          ok: true,
+          issues: {},
+          issue_counts: {},
+        },
+        {
+          object_name: "Bikes/26-430064 Bikes-001.csv",
+          ok: true,
+          issues: { empty_cells: [{ time: "01/01/2024 08:00", column: "NL", line: 4 }] },
+          issue_counts: { empty_cells: 1 },
+        },
+      ],
+    };
+    expect(csvValidationFileResultsForObjectNames(payload, ["Cars/26-430064 Cars-001.csv"])).toEqual([
+      expect.objectContaining({ object_name: "Cars/26-430064 Cars-001.csv", ok: true }),
+    ]);
+    expect(csvValidationFileResultsForObjectNames(payload, [])).toEqual([]);
+    expect(csvValidationFileResultsForObjectNames(payload, null)).toEqual([]);
   });
 
   it("formats plural issue counts and truncates long category lists", () => {

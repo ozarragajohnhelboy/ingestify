@@ -75,6 +75,16 @@ describe("uploadProgress", () => {
       parsing: 100,
       writing: 70,
     });
+    expect(phasesFromJobProgress({ phase: "db_processing", percent: 55 })).toEqual({
+      reading: 100,
+      parsing: 100,
+      writing: 55,
+    });
+    expect(phasesFromJobProgress({ phase: "parse", percent: 33 })).toEqual({
+      reading: 100,
+      parsing: 33,
+      writing: 0,
+    });
     expect(phasesFromJobProgress({ phase: "reading", percent: 25 })).toEqual({
       reading: 25,
       parsing: 0,

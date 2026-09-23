@@ -140,4 +140,35 @@ describe("uploadFileResumable", () => {
       uploadFileResumable("https://example.test/upload", new File([], "empty.bin")),
     ).rejects.toThrow(/HTTP 400/i);
   });
+
+  it("throws NETWORK_INTERRUPTED when fetch fails with a network-shaped error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+
+    await expect(
+      uploadFileResumable("https://example.test/upload", new File([new Uint8Array(4)], "a.bin"), {
+        chunkSize: 4,
+      }),
+    ).rejects.toMatchObject({
+      code: "NETWORK_INTERRUPTED",
+      message: expect.stringMatching(/Network interruption detected/i),
+    });
+  });
+
+  it("advances offset when GCS returns 308 without a Range header", async () => {
+    const file = new File([new Uint8Array(16)], "chunked.bin");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 308 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(fetchMock.mock.calls[1][1].headers["Content-Range"]).toBe("bytes 8-15/16");
+  });
 });

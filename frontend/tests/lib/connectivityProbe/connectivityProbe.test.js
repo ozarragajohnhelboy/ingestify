@@ -313,6 +313,34 @@ describe("connectivityProbe", () => {
     stop();
   });
 
+  it("startUploadConnectivityWatch reschedules when a periodic check overlaps an in-flight probe", async () => {
+    vi.useFakeTimers();
+    let resolveProbe;
+    fetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 50,
+      probeTimeoutMs: 5000,
+      probe: "app",
+    });
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    resolveProbe?.({ status: 204 });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(onLost).not.toHaveBeenCalled();
+    stop();
+    vi.useRealTimers();
+  });
+
   it("startUploadConnectivityWatch does not fire onLost when only /api/health fails but internet works", async () => {
     fetch.mockImplementation((url) => {
       if (String(url).includes("/api/health")) {
