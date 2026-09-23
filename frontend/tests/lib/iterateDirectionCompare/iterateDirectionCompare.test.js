@@ -5,6 +5,7 @@ import {
   defaultIterateBoundFromConnection,
   iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
+  iterateDirectionSections,
   iterateSectionForBounds,
   iterateSectionTitle,
   sanitizeIterateBound,
@@ -55,6 +56,37 @@ describe("iterateDirectionCompare", () => {
       boundB: "NB",
       slotA: "ST",
       slotB: "NT",
+    });
+  });
+
+  it("keeps both directions when a bound is picked", () => {
+    expect(iterateDirectionSections("EB", "EB", true).map((section) => section.stream)).toEqual(["EB", "WB"]);
+    expect(iterateDirectionSections("WB", "EB", true).map((section) => section.stream)).toEqual(["EB", "WB"]);
+    expect(iterateDirectionSections("NB", "NB", false).map((section) => section.stream)).toEqual(["NB", "SB"]);
+    expect(iterateDirectionSections("SB", "NB", false).map((section) => section.stream)).toEqual(["NB", "SB"]);
+    expect(iterateDirectionSections("NB", "EB", true)).toEqual([{
+      stream: "NB\u2192EB",
+      boundA: "NB",
+      boundB: "EB",
+      title: "NB \u2192 EB",
+      slotA: "ST",
+      slotB: "WT",
+    }]);
+    expect(iterateDirectionSections("EB", "NB", true)[0]).toMatchObject({
+      boundA: "EB",
+      boundB: "NB",
+      slotA: "ET",
+      slotB: "NT",
+    });
+    expect(iterateDirectionSections("WB", "SB", false)[0]).toMatchObject({
+      boundA: "WB",
+      boundB: "SB",
+      slotA: "EL",
+      slotB: "NL",
+    });
+    expect(iterateDirectionSections("SB", "WB", true)[0]).toMatchObject({
+      boundA: "SB",
+      boundB: "WB",
     });
   });
 

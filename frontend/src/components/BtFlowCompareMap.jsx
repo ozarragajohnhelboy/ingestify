@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   GoogleMap,
@@ -6,6 +6,7 @@ import {
   useJsApiLoader,
 } from "@react-google-maps/api";
 import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
+import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import {
   comparisonBadgeBoundLabel,
   sortComparisonBadgesByBound,
@@ -20,6 +21,7 @@ import {
   locationRowKey,
   mergeProjectLocations,
   minutesToHHMM,
+  flowCompare,
   normalizeLocIndex,
   resolvePinLocDisplay,
   isAutoFlowPinLabel,
@@ -27,6 +29,13 @@ import {
   locationDropdownLabel,
   hasKmzPinCoords,
 } from "../lib/flowCompareCore.js";
+import {
+  GLOBAL_VIEW_GOOD,
+  globalViewStatusChipClass,
+  globalViewStatusForCmp,
+  globalViewStatusRowClass,
+  globalViewStatusText,
+} from "../lib/globalView.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import {
   mergeKmzOverridesIntoCoords,
@@ -51,6 +60,7 @@ import {
   PIN_MAP_ZOOM,
   SVG_SIZE as GRID_SVG_SIZE,
 } from "./BtFlowGridMapModal.jsx";
+import { BtFlowGlobalViewModal } from "./BtFlowGlobalViewModal.jsx";
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
 import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
@@ -1202,79 +1212,176 @@ function MapCompass() {
   );
 }
 
-function MapIterateSectionTable({ title, segments, rows, theme, d }) {
+function iterateRowStatus(row) {
+  const list = row?.segments || [];
+  if (!list.length || list.some((seg) => seg.status !== GLOBAL_VIEW_GOOD)) return "review";
+  return GLOBAL_VIEW_GOOD;
+}
+
+function iterateSigned(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const n = Number(value);
+  return n > 0 ? `+${n}` : String(n);
+}
+
+function iterateCount(value) {
+  if (value == null || value === "") return "—";
+  const n = Number(value);
+  return Number.isFinite(n) ? String(n) : "—";
+}
+
+function resolveIterateSegment(seg, adjRow) {
+  const overrideA = adjRow?.a;
+  const overrideB = adjRow?.b;
+  const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(seg?.valA);
+  const numB = overrideB != null && overrideB !== "" ? Number(overrideB) : Number(seg?.valB);
+  const valA = Number.isFinite(numA) ? numA : null;
+  const valB = Number.isFinite(numB) ? numB : null;
+  const cmp = flowCompare(valA, valB);
+  return {
+    valA,
+    valB,
+    dif: cmp.diff,
+    status: globalViewStatusForCmp(cmp),
+  };
+}
+
+function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey) {
+  return (rows || []).map((row) => {
+    const minutesKey = String(intervalMinutes(row.label));
+    const adjRow = iterateAdjByPairKey?.[pairKey]?.[sectionKey]?.[minutesKey];
+    const segments = (row.segments || []).map((seg) => resolveIterateSegment(seg, adjRow));
+    return { ...row, minutesKey, segments };
+  });
+}
+
+function iterateTotals(segments, rows) {
+  return segments.map((_, index) => {
+    let sumA = 0;
+    let sumB = 0;
+    let any = false;
+    for (const row of rows) {
+      const seg = row.segments?.[index];
+      const a = Number(seg?.valA);
+      const b = Number(seg?.valB);
+      if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+      sumA += a;
+      sumB += b;
+      any = true;
+    }
+    const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
+    return { dif: cmp.diff, status: globalViewStatusForCmp(cmp) };
+  });
+}
+
+const MapIterateSectionTable = memo(function MapIterateSectionTable({
+  title,
+  segments,
+  rows,
+  pairKey,
+  sectionKey,
+  iterateAdjByPairKey = {},
+  onIterateLocChange = null,
+  theme,
+  d,
+}) {
   if (!rows?.length || !segments?.length) return null;
 
-  const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
+  const thCls = `border px-[0.65em] py-[0.4em] text-right text-[0.92em] font-semibold uppercase ${
     d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
   }`;
-  const tdCls = `border px-2 py-0.5 text-right font-mono text-[10px] tabular-nums ${
-    d ? "border-[#1e3052]/80 text-slate-200" : "border-slate-200/80 text-slate-800"
+  const tdCls = `border px-[0.65em] py-[0.28em] text-right font-mono text-[1em] tabular-nums ${
+    d ? "border-[#1e3052]/80" : "border-slate-200/80"
   }`;
-
-  const totals = segments.map(() => 0);
-  for (const r of rows) {
-    r.segments.forEach((seg, i) => {
-      if (seg.dif != null) totals[i] += seg.dif;
-    });
-  }
-
-  const tone = (v) => (v == null
-    ? (d ? "text-slate-500" : "text-slate-400")
-    : v === 0
-      ? (d ? "text-slate-500" : "text-slate-400")
-      : v > 0 ? "text-emerald-500" : "text-red-400");
-  const fmt = (v) => (v == null ? "—" : v);
+  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey);
+  const totals = iterateTotals(segments, resolvedRows);
 
   return (
-    <div>
-      <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+    <div className="flex shrink-0 flex-col">
+      <p className={`mb-[0.35em] shrink-0 text-[0.85em] font-bold uppercase tracking-wide ${theme.textSub}`}>
         {title}
       </p>
-      <div className="overflow-x-auto">
-        <table className={`w-full min-w-[18rem] border-collapse ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+      <div className="overflow-auto">
+        <table className={`w-full border-collapse text-[1em] leading-tight ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
           <thead>
             <tr>
               <th className={`${thCls} text-left`}>Time</th>
               {segments.map((seg, i) => (
                 <Fragment key={`h-${i}`}>
                   <th className={thCls}>Dif</th>
-                  <th className={`${thCls} max-w-[5.5rem] truncate`} title={`${seg.headA}${seg.boundA ? ` ${seg.boundA}` : ""}`}>
-                    {seg.headA}
-                    {seg.boundA ? <span className="ml-0.5 font-bold">{seg.boundA}</span> : null}
+                  <th className={`${thCls} truncate`} title={`${seg.headA}${seg.boundA ? ` ${seg.boundA}` : ""}`}>
+                    <span className="block">{seg.headA}</span>
+                    {seg.boundA ? <span className="block font-bold">{seg.boundA}</span> : null}
                   </th>
-                  <th className={`${thCls} max-w-[5.5rem] truncate`} title={`${seg.headB}${seg.boundB ? ` ${seg.boundB}` : ""}`}>
-                    {seg.headB}
-                    {seg.boundB ? <span className="ml-0.5 font-bold">{seg.boundB}</span> : null}
+                  <th className={`${thCls} truncate`} title={`${seg.headB}${seg.boundB ? ` ${seg.boundB}` : ""}`}>
+                    <span className="block">{seg.headB}</span>
+                    {seg.boundB ? <span className="block font-bold">{seg.boundB}</span> : null}
                   </th>
+                  <th className={thCls}>Status</th>
                 </Fragment>
               ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.label}>
+            {resolvedRows.map((r) => (
+              <tr key={r.label} className={globalViewStatusRowClass(iterateRowStatus(r), d)}>
                 <td className={`${tdCls} text-left whitespace-nowrap`}>
                   {minutesToHHMM(intervalMinutes(r.label))}
                 </td>
                 {r.segments.map((seg, i) => (
                   <Fragment key={`c-${i}`}>
-                    <td className={`${tdCls} ${tone(seg.dif)}`}>{fmt(seg.dif)}</td>
-                    <td className={tdCls}>{fmt(seg.valA)}</td>
-                    <td className={tdCls}>{fmt(seg.valB)}</td>
+                    <td className={`${tdCls} font-bold`}>{iterateSigned(seg.dif)}</td>
+                    <td className={tdCls}>
+                      <InlineEditableCount
+                        text={iterateCount(seg.valA)}
+                        editable={Boolean(onIterateLocChange)}
+                        onCommit={(raw) => onIterateLocChange?.(
+                          pairKey,
+                          sectionKey,
+                          r.minutesKey,
+                          "a",
+                          raw,
+                        )}
+                        ariaLabel={`${segments[i]?.headA || "Loc A"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
+                      />
+                    </td>
+                    <td className={tdCls}>
+                      <InlineEditableCount
+                        text={iterateCount(seg.valB)}
+                        editable={Boolean(onIterateLocChange)}
+                        onCommit={(raw) => onIterateLocChange?.(
+                          pairKey,
+                          sectionKey,
+                          r.minutesKey,
+                          "b",
+                          raw,
+                        )}
+                        ariaLabel={`${segments[i]?.headB || "Loc B"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
+                      />
+                    </td>
+                    <td className={tdCls}>
+                      <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(seg.status, d)}`}>
+                        {globalViewStatusText(seg.status)}
+                      </span>
+                    </td>
                   </Fragment>
                 ))}
               </tr>
             ))}
           </tbody>
           <tfoot>
-            <tr>
+            <tr className={globalViewStatusRowClass(iterateRowStatus({ segments: totals }), d)}>
               <td className={`${tdCls} text-left font-bold`}>Total</td>
-              {totals.map((t, i) => (
+              {totals.map((total, i) => (
                 <Fragment key={`t-${i}`}>
-                  <td className={`${tdCls} font-bold ${tone(t)}`}>{t}</td>
+                  <td className={`${tdCls} font-bold`}>{iterateSigned(total.dif)}</td>
                   <td className={tdCls} />
                   <td className={tdCls} />
+                  <td className={tdCls}>
+                    <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(total.status, d)}`}>
+                      {globalViewStatusText(total.status)}
+                    </span>
+                  </td>
                 </Fragment>
               ))}
             </tr>
@@ -1283,7 +1390,7 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
       </div>
     </div>
   );
-}
+});
 
 const ITERATE_PANEL_SESSION_KEY = "bt-flow-iterate-panel";
 const ITERATE_PANEL_DEFAULT_W = 560;
@@ -1296,6 +1403,13 @@ const ITERATE_PANEL_ANCHOR = { right: 64, bottom: 12 };
 
 function iteratePanelMaxHeight() {
   return Math.max(ITERATE_PANEL_MIN_H, Math.round(window.innerHeight * 0.88));
+}
+
+/** Type size follows the panel. Height drives it; width caps it so columns still fit. */
+function iteratePanelContentScale(size) {
+  const w = size.w / ITERATE_PANEL_DEFAULT_W;
+  const h = size.h / ITERATE_PANEL_DEFAULT_H;
+  return Math.min(2, Math.max(0.8, Math.min(h, w * 1.35)));
 }
 
 function clampIteratePanelSize(w, h) {
@@ -1343,6 +1457,8 @@ function writeIteratePanelSession(size, pos) {
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
+  iterateAdjByPairKey = {},
+  onIterateLocChange = null,
   onIterateBoundChange = null,
   theme,
   d,
@@ -1358,6 +1474,7 @@ function MapIteratePanel({
   const dragRef = useRef(null);
   const resizeRef = useRef(null);
   const [resizing, setResizing] = useState(false);
+  const contentFontPx = Math.round(10 * iteratePanelContentScale(panelSize) * 10) / 10;
 
   const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
   const shellCls = `relative flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
@@ -1693,13 +1810,13 @@ function MapIteratePanel({
           ▼
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2 space-y-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-2">
         {iteratePairs.map((chain, i) => (
           <div
             key={chain.key || i}
-            className={`rounded-lg border ${d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"}`}
+            className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border ${d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"}`}
           >
-            <div className={`flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px] font-semibold ${d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-700"}`}>
+            <div className={`flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px] font-semibold ${d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-700"}`}>
               {(chain.pinDirs?.length ? chain.pinDirs : (chain.pinLabels || []).map((label) => ({ id: label, label, bound: "", bounds: [] }))).map((pin, li) => (
                 <Fragment key={`${chain.key || i}-lab-${pin.id || li}`}>
                   {li > 0 ? <span className={d ? "text-slate-500" : "text-slate-400"}>↔</span> : null}
@@ -1735,13 +1852,20 @@ function MapIteratePanel({
                 </Fragment>
               ))}
             </div>
-            <div className="space-y-2 p-2">
+            <div
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2"
+              style={{ fontSize: `${contentFontPx}px` }}
+            >
               {(chain.sections || []).map((sec, si) => (
                 <MapIterateSectionTable
                   key={`${chain.key || i}-${sec.title}-${si}`}
                   title={sec.title}
                   segments={sec.segments}
                   rows={sec.rows}
+                  pairKey={sec.pairKey}
+                  sectionKey={sec.sectionKey}
+                  iterateAdjByPairKey={iterateAdjByPairKey}
+                  onIterateLocChange={onIterateLocChange}
                   theme={theme}
                   d={d}
                 />
@@ -2977,6 +3101,8 @@ export default function BtFlowCompareMap({
   setNorthApproachByPinId,
   gridMapToolsRef = null,
   viewMode = "legs",
+  globalViewOpen = false,
+  onCloseGlobalView = null,
   skipAutoPinAll = false,
   theme,
   d,
@@ -4425,6 +4551,8 @@ export default function BtFlowCompareMap({
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
+            iterateAdjByPairKey={iterateAdjByPairKey}
+            onIterateLocChange={onIterateLocChange}
             onIterateBoundChange={onIterateBoundChange}
             theme={theme}
             d={d}
@@ -4527,6 +4655,23 @@ export default function BtFlowCompareMap({
           onCancel={dismissKmzClearConfirm}
           d={d}
           theme={theme}
+        />
+      ) : null}
+
+      {globalViewOpen ? (
+        <BtFlowGlobalViewModal
+          open
+          onClose={onCloseGlobalView}
+          pins={pins}
+          labels={labels}
+          pinDisplayNames={pinDisplayNames}
+          cells={cells}
+          nodeSlots={nodeSlots}
+          pinFileMap={pinFileMap}
+          corridorPairs={corridorPairs}
+          projectId={projectId}
+          theme={theme}
+          d={d}
         />
       ) : null}
 

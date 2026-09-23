@@ -82,6 +82,54 @@ export function iterateSectionTitle(boundA, boundB) {
   return `${a} \u2194 ${b}`;
 }
 
+function iterateFamily(bound) {
+  const value = normalizeIterateBound(bound);
+  if (value === "EB" || value === "WB") return "h";
+  if (value === "NB" || value === "SB") return "v";
+  return "";
+}
+
+const OPPOSITE_BOUND = { EB: "WB", WB: "EB", NB: "SB", SB: "NB" };
+
+function sameAxisSection(stream) {
+  const slots = ITER_BOUND_SLOTS[stream];
+  const boundB = OPPOSITE_BOUND[stream];
+  return {
+    stream,
+    boundA: stream,
+    boundB,
+    title: `${stream} \u2192 ${boundB}`,
+    slotA: slots.slotA,
+    slotB: slots.slotB,
+  };
+}
+
+/**
+ * Same axis keeps both directions separate (EB → WB and WB → EB, or NB → SB
+ * and SB → NB). A curve partners the two chosen bounds directly, so NB can
+ * sit against EB or WB and the reverse.
+ */
+export function iterateDirectionSections(boundA, boundB, horizontal = true) {
+  const a = normalizeIterateBound(boundA);
+  const b = normalizeIterateBound(boundB);
+  const familyA = iterateFamily(a);
+  const familyB = iterateFamily(b);
+  if (familyA && familyB && familyA !== familyB) {
+    const section = iterateSectionForBounds(a, b);
+    return [{
+      stream: `${section.boundA}\u2192${section.boundB}`,
+      boundA: section.boundA,
+      boundB: section.boundB,
+      title: `${section.boundA} \u2192 ${section.boundB}`,
+      slotA: section.slotA,
+      slotB: section.slotB,
+    }];
+  }
+  const family = familyA || familyB || (horizontal ? "h" : "v");
+  const streams = family === "h" ? ["EB", "WB"] : ["NB", "SB"];
+  return streams.map(sameAxisSection);
+}
+
 /**
  * One comparison section for the two chosen bounds.
  * Same bound keeps Excel facing slots. Mixed bounds keep loc A's slot for
