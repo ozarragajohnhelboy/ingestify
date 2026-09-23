@@ -343,7 +343,7 @@ export default function App() {
   const showUploadProgressPanel =
     rawUploadNetworkPanelActive(u)
     || (
-      (u.loading || (useSegmentedUploadProgress && Boolean(u.uploadProgress?.total > 0)))
+      u.loading
       && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
     );
   const uploadProgressPanel = showUploadProgressPanel ? (

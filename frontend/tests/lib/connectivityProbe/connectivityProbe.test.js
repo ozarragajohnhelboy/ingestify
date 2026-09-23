@@ -111,6 +111,24 @@ describe("connectivityProbe", () => {
     stop();
   });
 
+  it("startUploadConnectivityWatch can probe public internet endpoints", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 10_000,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 1,
+      probe: "internet",
+    });
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^https:\/\/www\.gstatic\.com\/generate_204/),
+      expect.objectContaining({ mode: "no-cors" }),
+    );
+    stop();
+  });
+
   it("startUploadConnectivityWatch can probe /api/health instead of the public internet", async () => {
     fetch.mockRejectedValue(new Error("offline"));
     const onLost = vi.fn();
@@ -130,19 +148,24 @@ describe("connectivityProbe", () => {
   });
 
   it("startUploadConnectivityWatch resets failure count after a successful probe", async () => {
+    vi.useFakeTimers();
     fetch
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValue({ status: 204 });
     const onLost = vi.fn();
     const stop = startUploadConnectivityWatch({
       onLost,
-      intervalMs: 10_000,
+      intervalMs: 100,
       probeTimeoutMs: 50,
       failuresBeforeLost: 2,
+      probe: "app",
     });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(100);
     await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(onLost).not.toHaveBeenCalled();
     stop();
+    vi.useRealTimers();
   });
 
   it("startUploadConnectivityWatch chains probes and clears the timer on stop", async () => {
@@ -193,31 +216,63 @@ describe("connectivityProbe", () => {
   });
 
   it("startUploadConnectivityWatch reschedules while a probe is still running", async () => {
-    vi.useFakeTimers();
-    let resolveProbe;
-    fetch.mockImplementation(
-      () => new Promise((resolve) => {
-        resolveProbe = resolve;
-      }),
-    );
+    vi.useRealTimers();
+    let resolveSlowProbe;
+    fetch
+      .mockResolvedValueOnce({ status: 204 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlowProbe = resolve;
+          }),
+      )
+      .mockResolvedValue({ status: 204 });
     const onLost = vi.fn();
-    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 50, probeTimeoutMs: 5000, probe: "app" });
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 30,
+      probeTimeoutMs: 5000,
+      probe: "app",
+      failuresBeforeLost: 99,
+    });
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    await vi.advanceTimersByTimeAsync(50);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 45);
+    });
+    expect(fetch.mock.calls.length).toBe(2);
 
-    resolveProbe?.({ status: 204 });
-    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    resolveSlowProbe?.({ status: 204 });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(3));
     expect(onLost).not.toHaveBeenCalled();
 
     stop();
-    vi.useRealTimers();
   });
 
-  it("exports fast upload watch timing constants", async () => {
+  it("exports debounced upload watch timing constants", async () => {
     const mod = await import("@/lib/connectivityProbe.js");
-    expect(mod.UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS).toBeLessThanOrEqual(500);
-    expect(mod.UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS).toBeLessThanOrEqual(500);
+    expect(mod.UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS).toBeGreaterThanOrEqual(1000);
+    expect(mod.UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(1000);
+    expect(mod.UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST).toBeGreaterThanOrEqual(2);
+  });
+
+  it("startUploadConnectivityWatch defaults to app probe with debounced failures", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 50,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 3,
+    });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(onLost).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/health\?probe=/),
+      expect.any(Object),
+    );
+    stop();
   });
 });

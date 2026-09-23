@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import { browserReportsOnline, probeInternetConnectivity } from "../lib/connectivityProbe.js";
+import { browserReportsOnline, probeUploadConnectivity } from "../lib/connectivityProbe.js";
 
 const CONNECTIVITY_POLL_MS = 2000;
 const RECONNECT_SUCCESSES_REQUIRED = 2;
@@ -41,9 +41,9 @@ export function networkGateReducer(state, action) {
 export { INITIAL_STATE };
 
 /**
- * Blocks raw uploads after a network interruption until public internet is
- * confirmed again (not just local /api/health). `markNetworkInterruption`
- * atomically disables upload in the same render.
+ * Blocks raw uploads after a network interruption until the app backend is
+ * reachable again. `markNetworkInterruption` atomically disables upload in
+ * the same render.
  */
 export function useRawUploadNetworkGate(enabled = true) {
   const [state, dispatch] = useReducer(networkGateReducer, INITIAL_STATE);
@@ -86,7 +86,7 @@ export function useRawUploadNetworkGate(enabled = true) {
       }
       probing = true;
       try {
-        const ok = await probeInternetConnectivity(1500);
+        const ok = await probeUploadConnectivity(1500);
         report(ok);
       } finally {
         probing = false;

@@ -54,6 +54,10 @@ pub struct RowCopyJob {
 #[derive(Debug, Deserialize)]
 pub struct RawCopyParent {
     pub id: String,
+    /// Per-row source trans_id. When set, overrides the job-level `trans_id`
+    /// so one COPY can cover many BT files in a plot chunk.
+    #[serde(default)]
+    pub trans_id: Option<String>,
     pub loc_id: Option<String>,
     #[serde(default)]
     pub zone_index: Option<i32>,
@@ -159,6 +163,7 @@ mod tests {
             "trans_id": "11111111-1111-1111-1111-111111111111",
             "rows": [{
                 "id": "33333333-3333-3333-3333-333333333333",
+                "trans_id": "11111111-1111-1111-1111-111111111111",
                 "sequence_index": 0,
                 "objects": [{"movement": "NT", "types": "car", "count_value": 1}]
             }]
@@ -167,6 +172,10 @@ mod tests {
         match job {
             IngestJob::RowCopy(j) => {
                 assert_eq!(j.rows.len(), 1);
+                assert_eq!(
+                    j.rows[0].trans_id.as_deref(),
+                    Some("11111111-1111-1111-1111-111111111111")
+                );
                 assert_eq!(j.rows[0].objects.len(), 1);
                 assert_eq!(j.rows[0].objects[0].movement.as_deref(), Some("NT"));
             }

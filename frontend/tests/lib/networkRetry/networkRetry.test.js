@@ -146,7 +146,7 @@ describe("networkRetry", () => {
     expect(isTransientHttpStatus(500)).toBe(true);
     expect(isTransientHttpStatus(400)).toBe(false);
     expect(isNetworkInterruptionError({ code: "NETWORK_INTERRUPTED" })).toBe(true);
-    expect(isNetworkInterruptionError({ response: { status: 503 } })).toBe(true);
+    expect(isNetworkInterruptionError({ response: { status: 503 } })).toBe(false);
     expect(isNetworkInterruptionError(new TypeError("Failed to fetch"))).toBe(true);
     expect(isNetworkInterruptionError({ message: "connection reset by peer" })).toBe(true);
     expect(isNetworkInterruptionError(null)).toBe(false);
@@ -157,6 +157,21 @@ describe("networkRetry", () => {
     expect(isRetryableNetworkError({ response: { status: 400 } })).toBe(false);
     expect(isRetryableNetworkError({ retryable: true })).toBe(true);
     expect(isRetryableNetworkError({ response: { status: 200 } })).toBe(false);
+  });
+
+  it("skips progress updates when the wait state is not active", () => {
+    const setUploadProgress = vi.fn();
+    const onWaiting = createNetworkWaitProgressHandler(setUploadProgress);
+    onWaiting({ waiting: false, remainingMs: 0 });
+    expect(setUploadProgress).not.toHaveBeenCalled();
+  });
+
+  it("aborts the network retry window when the signal is already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      withNetworkRetryWindow(async () => "ok", { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("updates upload progress while waiting for network recovery", () => {
@@ -233,10 +248,27 @@ describe("networkRetry", () => {
     ).toBe(3000);
   });
 
+  it("falls back to exponential backoff when Retry-After is not a number", () => {
+    expect(
+      retryDelayMsFromError({ response: { headers: { "retry-after": "soon" } } }, 2, {
+        baseMs: 400,
+        maxMs: 8000,
+      }),
+    ).toBe(1600);
+    expect(retryDelayMsFromError({ response: { headers: {} } }, 1, { baseMs: 400, maxMs: 8000 })).toBe(
+      800,
+    );
+  });
+
+  it("throws last error when maxAttempts is zero", async () => {
+    await expect(withTransientStatusRetry(async () => "unused", { maxAttempts: 0 })).rejects.toBeUndefined();
+  });
+
   it("classifies raw upload network failures and banner copy", () => {
     expect(isRawUploadNetworkFailure({ code: "NETWORK_INTERRUPTED" })).toBe(true);
     expect(isRawUploadNetworkFailure({ code: "NETWORK_RETRY_TIMEOUT" })).toBe(true);
     expect(isRawUploadNetworkFailure({ code: "ERR_NETWORK" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ response: { status: 503 } })).toBe(false);
     expect(isRawUploadNetworkFailure({ response: { status: 400 } })).toBe(false);
 
     expect(isRawUploadNetworkBanner({ summary: "Network interruption detected" })).toBe(true);

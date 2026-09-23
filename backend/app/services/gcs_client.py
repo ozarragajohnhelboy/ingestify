@@ -15,6 +15,8 @@ from app import ingest_config
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+_ensured_buckets: set[tuple[str, bool]] = set()
+_clients: dict[tuple, storage.Client] = {}
 
 
 def _configure_connection_pool(client: storage.Client) -> storage.Client:
@@ -57,53 +59,84 @@ def _bt_upload_emulator_host() -> str:
 
 
 def get_gcs_client(*, for_bt_upload: bool = False) -> storage.Client:
+    """Return a process-wide client so upload sessions reuse one HTTP pool."""
     if for_bt_upload and bt_upload_uses_emulator():
         endpoint = _bt_upload_emulator_host()
+        key = ("bt-emulator", endpoint)
+        cached = _clients.get(key)
+        if cached is not None:
+            return cached
         logger.debug("BT upload GCS client -> emulator at %s", endpoint)
-        return storage.Client(
-            project="local-project",
-            credentials=AnonymousCredentials(),
-            client_options=ClientOptions(api_endpoint=endpoint),
+        client = _configure_connection_pool(
+            storage.Client(
+                project="local-project",
+                credentials=AnonymousCredentials(),
+                client_options=ClientOptions(api_endpoint=endpoint),
+            )
         )
+        _clients[key] = client
+        return client
 
     if settings.gcs_env.strip().lower() == "production":
+        key_file = settings.gcs_key_file.strip()
+        key = ("production", key_file, settings.gcs_project_id or "")
+        cached = _clients.get(key)
+        if cached is not None:
+            return cached
         try:
-            key_file = settings.gcs_key_file.strip()
             if key_file and os.path.isfile(key_file):
                 creds = service_account.Credentials.from_service_account_file(
                     key_file,
                     scopes=["https://www.googleapis.com/auth/cloud-platform"],
                 )
                 project = settings.gcs_project_id or creds.project_id
-                return _configure_connection_pool(storage.Client(project=project, credentials=creds))
+                client = _configure_connection_pool(storage.Client(project=project, credentials=creds))
             else:
-                return _configure_connection_pool(storage.Client(project=settings.gcs_project_id or None))
+                client = _configure_connection_pool(storage.Client(project=settings.gcs_project_id or None))
         except Exception as exc:
             raise RuntimeError(f"GCS authentication failed: {exc}") from exc
+        _clients[key] = client
+        return client
 
-    return storage.Client(
+    endpoint = _emulator_host()
+    key = ("emulator", endpoint)
+    cached = _clients.get(key)
+    if cached is not None:
+        return cached
+    client = storage.Client(
         project="local-project",
         credentials=AnonymousCredentials(),
-        client_options=ClientOptions(api_endpoint=_emulator_host()),
+        client_options=ClientOptions(api_endpoint=endpoint),
     )
+    _clients[key] = client
+    return client
 
 
 def ensure_bucket_exists(bucket_name: str, *, for_bt_upload: bool = False) -> None:
-    """Create the bucket if it doesn't exist (emulator only)."""
+    """Create the bucket if it doesn't exist (emulator only). Cached per process."""
+    key = (bucket_name, bool(for_bt_upload))
+    if key in _ensured_buckets:
+        return
     if not for_bt_upload and settings.gcs_env.strip().lower() == "production":
+        _ensured_buckets.add(key)
         return
     if for_bt_upload and not bt_upload_uses_emulator() and settings.gcs_env.strip().lower() == "production":
+        _ensured_buckets.add(key)
         return
 
     client = get_gcs_client(for_bt_upload=for_bt_upload)
     try:
         client.get_bucket(bucket_name)
+        _ensured_buckets.add(key)
+        return
     except Exception:
-        try:
-            client.create_bucket(bucket_name)
-            logger.info("Created bucket: %s", bucket_name)
-        except Exception as exc:
-            logger.warning("Could not create bucket '%s': %s", bucket_name, exc)
+        pass
+    try:
+        client.create_bucket(bucket_name)
+        logger.info("Created bucket: %s", bucket_name)
+        _ensured_buckets.add(key)
+    except Exception as exc:
+        logger.warning("Could not create bucket '%s': %s", bucket_name, exc)
 
 
 def upload_blob(
