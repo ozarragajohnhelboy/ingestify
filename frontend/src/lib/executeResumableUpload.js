@@ -20,6 +20,8 @@ export const PLOT_INLINE_MAX_BYTES = 256 * 1024 * 1024;
  *   Called while waiting for network recovery during GCS upload.
  * @property {AbortSignal} [signal]
  *   Parent abort signal (e.g. BT upload session). Aborts in-flight GCS/init work when fired.
+ * @property {(entry: { filename: string; relativePath: string; gcs_path: string; size_bytes: number; appended?: boolean }) => void} [onFileUploaded]
+ *   Called after each file lands in GCS (for optimistic File Results UI).
  */
 
 function linkAbortSignal(parent, onAbort) {
@@ -103,14 +105,19 @@ export async function executeResumableUpload(
   );
 
   const plotItemPromises = [];
+  const onFileUploaded = uploadConfig.onFileUploaded;
+
+  const throwIfInterrupted = () => {
+    if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+  };
 
   try {
-    const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
-      if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
-        const interrupted = new Error("Network interruption detected. Upload incomplete.");
-        interrupted.code = "NETWORK_INTERRUPTED";
-        throw interrupted;
-      }
+    const inits = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
+      throwIfInterrupted();
       const objectName = gcsUploadObjectName(row);
       try {
         const init = await initResumableUpload(
@@ -124,11 +131,37 @@ export async function executeResumableUpload(
           requestId,
           { onNetworkWait, signal: stopController?.signal },
         );
-        if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
+        return { ok: true, row, objectName, init };
+      } catch (e) {
+        if (networkLost || isNetworkInterruptionError(e)) {
+          markNetworkLost();
           const interrupted = new Error("Network interruption detected. Upload incomplete.");
           interrupted.code = "NETWORK_INTERRUPTED";
           throw interrupted;
         }
+        if (stopController?.signal?.aborted && (e?.name === "AbortError" || e?.code === "ERR_CANCELED")) {
+          markNetworkLost();
+          const interrupted = new Error("Network interruption detected. Upload incomplete.");
+          interrupted.code = "NETWORK_INTERRUPTED";
+          throw interrupted;
+        }
+        const raw = e?.message || String(e);
+        const { summary, technical } = friendlyUploadFailure(raw, e);
+        return { ok: false, row, filename: row.generatedPath, summary, technical };
+      }
+    });
+
+    if (networkLost) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+
+    const outcomes = await mapPool(inits, refreshedConcurrent, async (initOutcome) => {
+      throwIfInterrupted();
+      if (!initOutcome.ok) return initOutcome;
+      const { row, objectName, init } = initOutcome;
+      try {
         await uploadFileResumable(init.upload_url, row.file, {
           onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
           onNetworkWait,
@@ -156,7 +189,7 @@ export async function executeResumableUpload(
           }
         }
 
-        return {
+        const entry = {
           ok: true,
           row,
           filename: objectName,
@@ -164,6 +197,14 @@ export async function executeResumableUpload(
           size_bytes: row.file.size,
           appended: objectName !== row.generatedPath,
         };
+        onFileUploaded?.({
+          filename: entry.filename,
+          relativePath: row.relativePath || "",
+          gcs_path: gcsUri,
+          size_bytes: row.file.size,
+          appended: entry.appended,
+        });
+        return entry;
       } catch (e) {
         if (networkLost || isNetworkInterruptionError(e)) {
           markNetworkLost();
@@ -244,6 +285,7 @@ export async function streamLocalBtPlot(rows, options = {}) {
     onNetworkWait,
     onWriting,
     onParsed,
+    onPlotChunkComplete,
   } = options;
   const plotInlineMaxBytes = Math.max(
     1,
@@ -291,6 +333,7 @@ export async function streamLocalBtPlot(rows, options = {}) {
           signal,
           plotBulkMaxItems: Math.max(batch.length, 1),
           runLocBackfill: backfill,
+          onPlotChunkComplete,
         },
       );
       completed += batch.length;

@@ -250,6 +250,42 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
 
 const MAX_VALIDATE_FILES = 30;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
+/** Parallel POST /validate-csvs batches during pre-upload (interleaved rows preserved per batch). */
+export const CSV_VALIDATE_BATCH_CONCURRENCY = 3;
+/** Parallel file reads for local preflight and payload build. */
+export const CSV_PREFLIGHT_READ_CONCURRENCY = 6;
+/** First N bytes for client-side UTF-8 / TIME header checks (full parse stays on server). */
+const LOCAL_PREFLIGHT_READ_MAX_BYTES = 512 * 1024;
+
+/**
+ * @template T, R
+ * @param {T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<R>} fn
+ * @param {AbortSignal | undefined} signal
+ * @returns {Promise<R[]>}
+ */
+async function mapWithConcurrency(items, concurrency, fn, signal) {
+  const list = items || [];
+  if (!list.length) return [];
+  const limit = Math.max(1, Math.floor(concurrency));
+  const results = new Array(list.length);
+  let next = 0;
+
+  async function worker() {
+    while (true) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const i = next++;
+      if (i >= list.length) return;
+      results[i] = await fn(list[i], i);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, list.length) }, () => worker()),
+  );
+  return results;
+}
 
 /**
  * Spread nested folders through the validation queue so Day 3 is not left
@@ -292,7 +328,7 @@ function incompleteValidationResult(objectName, message) {
     issue_counts: { validation_incomplete: 1 },
   };
 }
-const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
+const LOCAL_READ_MAX_BYTES = LOCAL_PREFLIGHT_READ_MAX_BYTES;
 
 /** Every .csv in the selection (including files outside Flowed/csv plot scope). */
 export function allCsvUploadRows(fileItems) {
@@ -349,50 +385,49 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
     ),
   );
-  const failures = [];
 
-  for (const row of allRows) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const label =
-      getBaseName(row.relativePath || "") ||
-      getBaseName(row.generatedPath || "") ||
-      row.generatedPath ||
-      "CSV file";
-    const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
-    const file = row.file;
-    if (!file || file.size === 0) {
-      failures.push({ label, error: "File is empty." });
-      continue;
-    }
+  const rowFailures = await mapWithConcurrency(
+    allRows,
+    CSV_PREFLIGHT_READ_CONCURRENCY,
+    async (row) => {
+      const label =
+        getBaseName(row.relativePath || "") ||
+        getBaseName(row.generatedPath || "") ||
+        row.generatedPath ||
+        "CSV file";
+      const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+      const file = row.file;
+      if (!file || file.size === 0) {
+        return { label, error: "File is empty." };
+      }
 
-    const readLen = Math.min(file.size, LOCAL_READ_MAX_BYTES);
-    const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
+      const readLen = Math.min(file.size, LOCAL_READ_MAX_BYTES);
+      const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
 
-    if (looksLikeBinaryCsvBytes(bytes)) {
-      failures.push({ label, error: "Corrupted or invalid CSV (binary content detected)." });
-      continue;
-    }
+      if (looksLikeBinaryCsvBytes(bytes)) {
+        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
+      }
 
-    let text;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      failures.push({ label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." });
-      continue;
-    }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        return { label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." };
+      }
 
-    if (!text.trim()) {
-      failures.push({ label, error: "File is empty." });
-      continue;
-    }
+      if (!text.trim()) {
+        return { label, error: "File is empty." };
+      }
 
-    // Required TIME header — only for plot-scope CSVs (other CSVs may be notes/exports).
-    if (plottablePaths.has(pathKey) && !csvTextHasTimeHeader(text)) {
-      failures.push({ label, error: "Missing required TIME header row." });
-    }
-  }
+      if (plottablePaths.has(pathKey) && !csvTextHasTimeHeader(text)) {
+        return { label, error: "Missing required TIME header row." };
+      }
+      return null;
+    },
+    signal,
+  );
 
-  return failures;
+  return rowFailures.filter(Boolean);
 }
 
 /**
@@ -859,16 +894,18 @@ export async function readFileBase64Limited(file, maxBytes = MAX_BYTES_PER_FILE)
 /**
  * @param {ReturnType<typeof plottableCsvUploadRows>} rows
  */
-export async function buildCsvValidationPayloadFromRows(rows) {
-  const items = [];
-  for (const row of rows) {
-    items.push({
+export async function buildCsvValidationPayloadFromRows(rows, options = {}) {
+  const { signal } = options;
+  return mapWithConcurrency(
+    rows || [],
+    CSV_PREFLIGHT_READ_CONCURRENCY,
+    async (row) => ({
       object_name: row.generatedPath,
       content_b64: await readFileBase64Limited(row.file),
       truncated: row.file.size > MAX_BYTES_PER_FILE,
-    });
-  }
-  return items;
+    }),
+    signal,
+  );
 }
 
 /** @param {import("./uploadClassification.js").FileItem[]} fileItems */
@@ -887,30 +924,37 @@ export async function buildCsvValidationPayload(fileItems) {
 export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
   const { signal } = options;
   const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, options));
-  const allResults = [];
+  if (!rows.length) return { results: [] };
 
+  const batchSlices = [];
   for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const batch = rows.slice(offset, offset + MAX_VALIDATE_FILES);
-    try {
-      const items = await buildCsvValidationPayloadFromRows(batch);
-      if (!items.length) continue;
-      const data = await validateUploadCsvs(items, requestId, signal);
-      allResults.push(...(data?.results || []));
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      const message =
-        err?.message ||
-        "Validation request failed for this batch; other folders were still checked.";
-      for (const row of batch) {
-        allResults.push(incompleteValidationResult(row.generatedPath, message));
-      }
-    }
+    batchSlices.push(rows.slice(offset, offset + MAX_VALIDATE_FILES));
   }
 
-  return { results: allResults };
+  const batchResultLists = await mapWithConcurrency(
+    batchSlices,
+    CSV_VALIDATE_BATCH_CONCURRENCY,
+    async (batch) => {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      try {
+        const items = await buildCsvValidationPayloadFromRows(batch, { signal });
+        if (!items.length) return [];
+        const data = await validateUploadCsvs(items, requestId, signal);
+        return data?.results || [];
+      } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const message =
+          err?.message ||
+          "Validation request failed for this batch; other folders were still checked.";
+        return batch.map((row) => incompleteValidationResult(row.generatedPath, message));
+      }
+    },
+    signal,
+  );
+
+  return { results: batchResultLists.flat() };
 }
 
 /**

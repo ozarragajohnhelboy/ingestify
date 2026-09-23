@@ -1120,37 +1120,30 @@ export function BtDataVisualPanel({
     setSidebarOpen((v) => !v);
   }, []);
 
-  // Clear the app gutter when this panel unmounts (e.g. leave Analytics).
-  useEffect(() => () => clearFileSidebar(), [clearFileSidebar]);
+  // Clear the app gutter only when the upload analytics session ends (panel unmount).
+  useEffect(
+    () => () => {
+      clearFileSidebar();
+    },
+    [clearFileSidebar],
+  );
 
   const isQualityView = visualType === BT_ANALYTICS_VISUAL.QUALITY;
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const showSidebar = active && !error && !isQualityView && dataVisualEnabled;
-    if (!showSidebar) {
+    const sidebarEligible = active && !error && !isQualityView && dataVisualEnabled;
+    if (!sidebarEligible) {
       clearFileSidebar();
       return;
     }
-    if (loading) {
-      publishFileSidebar({
-        loading: true,
-        loadingPercent: Math.max(0, Math.min(100, Number(loadingPercent) || 0)),
-        files: [],
-        selectedIndex: 0,
-        onSelect: selectFile,
-        open: sidebarOpen,
-        onToggle: toggleSidebar,
-        projectId: treeProjectId,
-      });
-      return;
-    }
-    if (!files.length) {
+    if (!files.length && !loading) {
       clearFileSidebar();
       return;
     }
     publishFileSidebar({
-      loading: false,
+      loading: Boolean(loading),
+      loadingPercent: Math.max(0, Math.min(100, Number(loadingPercent) || 0)),
       files,
       selectedIndex: selectedFile,
       onSelect: selectFile,
@@ -1334,6 +1327,7 @@ export function BtDataVisualPanel({
 
   const hasFiles = !error && files.length > 0;
   const initialLoad = loading && !hasFiles;
+  const fileSeriesPending = Boolean(file?._stub || (loading && file && !orderedMovements.length));
   const showChartWorkspace = !isQualityView && dataVisualEnabled;
   const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
@@ -1503,7 +1497,17 @@ export function BtDataVisualPanel({
             </div>
           ) : null}
 
-          {showChartWorkspace && hasFiles ? (
+          {showChartWorkspace && hasFiles && fileSeriesPending ? (
+            <div className={`flex items-center gap-3 text-sm ${theme.textSub}`}>
+              <svg className="w-4 h-4 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24" aria-hidden>
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              Loading chart data for {displayUploadFileName(file?.file_name || "selected file")}…
+            </div>
+          ) : null}
+
+          {showChartWorkspace && hasFiles && !fileSeriesPending ? (
         <>
           <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}

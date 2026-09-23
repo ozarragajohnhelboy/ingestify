@@ -1865,20 +1865,28 @@ export default function RawUploadWorkspace({
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    disabled={!u.canUpload || u.uploadWaitingForReconnect}
+                    disabled={
+                      !u.canUpload
+                      || u.uploadWaitingForReconnect
+                      || u.uploadReviewChecking
+                    }
                     onClick={
                       u.isTrjUpload
                         ? onRequestTrjProcess
                         : () => void u.onUpload()
                     }
                     className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                      u.canUpload ? u.theme.btn : u.theme.btnDisabled
+                      u.canUpload && !u.uploadReviewChecking ? u.theme.btn : u.theme.btnDisabled
                     }`}
                   >
-                    {u.loading || u.checkingDuplicates ? (
+                    {u.loading || u.checkingDuplicates || u.uploadReviewChecking ? (
                       <>
                         <Spinner size={15} />
-                        {u.checkingDuplicates ? "Checking…" : u.isTrjUpload ? "Processing…" : "Uploading…"}
+                        {u.checkingDuplicates || u.uploadReviewChecking
+                          ? "Checking…"
+                          : u.isTrjUpload
+                            ? "Processing…"
+                            : "Uploading…"}
                       </>
                     ) : (
                       u.isTrjUpload ? "Process" : "Upload"
@@ -2233,25 +2241,29 @@ export default function RawUploadWorkspace({
                   onChange={onBtResultTabChange}
                   d={u.d}
                 />
-                {btResultTab === "analytics" && u.showBtAnalyticsTab ? (
-                  <BtDataVisualPanel
-                    projectId={u.projectId}
-                    destinationPrefix={u.destinationPrefix}
-                    result={u.dataVisualResult}
-                    loading={u.dataVisualLoading}
-                    loadingPercent={u.dataVisualLoadingPercent}
-                    error={u.dataVisualError}
-                    onRecheck={u.onRefreshDataVisual}
-                    dbValidationLoading={u.dbValidationLoading}
-                    dbValidationResult={u.dbValidationResult}
-                    dbValidationError={u.dbValidationError}
-                    dbValidationIssueCount={u.dbValidationIssueCount}
-                    onRecheckDbValidation={u.onRecheckDbValidation}
-                    onEnsureDbValidation={u.ensureDbValidation}
-                    theme={u.theme}
-                    d={u.d}
-                  />
-                ) : (
+                {u.showBtAnalyticsTab ? (
+                  <div className={btResultTab === "analytics" ? "" : "hidden"} aria-hidden={btResultTab !== "analytics"}>
+                    <BtDataVisualPanel
+                      projectId={u.projectId}
+                      destinationPrefix={u.destinationPrefix}
+                      result={u.dataVisualResult}
+                      loading={u.dataVisualLoading}
+                      loadingPercent={u.dataVisualLoadingPercent}
+                      error={u.dataVisualError}
+                      onRecheck={u.onRefreshDataVisual}
+                      dbValidationLoading={u.dbValidationLoading}
+                      dbValidationResult={u.dbValidationResult}
+                      dbValidationError={u.dbValidationError}
+                      dbValidationIssueCount={u.dbValidationIssueCount}
+                      onRecheckDbValidation={u.onRecheckDbValidation}
+                      onEnsureDbValidation={u.ensureDbValidation}
+                      theme={u.theme}
+                      d={u.d}
+                      active={btResultTab === "analytics"}
+                    />
+                  </div>
+                ) : null}
+                {btResultTab === "results" || !u.showBtAnalyticsTab ? (
                   <div className="space-y-4">
                     {u.result?.uploaded?.length > 0 ? (
                       <div className={`rounded-xl border p-4 ${u.theme.success}`}>
@@ -2321,7 +2333,7 @@ export default function RawUploadWorkspace({
                       </div>
                     ) : null}
                   </div>
-                )}
+                ) : null}
               </div>
             ) : null}
 

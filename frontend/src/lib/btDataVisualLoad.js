@@ -1,0 +1,220 @@
+import { fetchDataVisual } from "../api/upload.js";
+
+/** Backend accepts up to 60 object_names per /upload/data-visual request. */
+export const DATA_VISUAL_BATCH_SIZE = 60;
+
+/** Parallel in-flight batch requests (DB/API load vs latency tradeoff). */
+export const DATA_VISUAL_BATCH_CONCURRENCY = 3;
+
+const ALL_FLOW_CACHE_PREFIX = "bt-all-flow-files:";
+const ALL_FLOW_STATE_CACHE_PREFIX = "bt-all-flow-state:";
+const ALL_FLOW_CACHE_TTL_MS = 30 * 60 * 1000;
+
+export function normalizeDataVisualObjectName(name) {
+  return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "").trim().toLowerCase();
+}
+
+export function buildDataVisualStubFiles(uploadedList) {
+  const list = Array.isArray(uploadedList) ? uploadedList : [];
+  return list
+    .map((item) => {
+      const object_name = String(item?.filename || item?.object_name || "").trim();
+      if (!object_name) return null;
+      const file_name = object_name.replace(/\\/g, "/").split("/").pop() || object_name;
+      return {
+        object_name,
+        file_name,
+        movements: [],
+        intervals: [],
+        series: {},
+        _stub: true,
+      };
+    })
+    .filter(Boolean);
+}
+
+function dataVisualFileRank(file) {
+  if (dataVisualFileHasSeries(file)) return 3;
+  if (file?.trans_id) return 2;
+  if (file?._stub) return 1;
+  return 2;
+}
+
+/** One row per object_name — stubs are replaced when series/trans_id arrive. */
+export function mergeDataVisualFileRows(existing, incoming) {
+  const byObject = new Map();
+  const upsert = (file) => {
+    const key = normalizeDataVisualObjectName(file?.object_name);
+    if (!key) return;
+    const prev = byObject.get(key);
+    if (!prev || dataVisualFileRank(file) >= dataVisualFileRank(prev)) {
+      const merged = { ...prev, ...file, object_name: file.object_name || prev?.object_name };
+      delete merged._stub;
+      merged._stub = !dataVisualFileHasSeries(merged);
+      byObject.set(key, merged);
+    }
+  };
+  for (const file of existing || []) upsert(file);
+  for (const file of incoming || []) upsert(file);
+  return [...byObject.values()];
+}
+
+export function filterDataVisualFilesToAllowlist(files, allowlist) {
+  if (!allowlist?.size) return mergeDataVisualFileRows([], files || []);
+  return mergeDataVisualFileRows(
+    [],
+    (files || []).filter((file) =>
+      allowlist.has(normalizeDataVisualObjectName(file?.object_name)),
+    ),
+  );
+}
+
+export function dataVisualFileHasSeries(file) {
+  if (!file || file._stub) return false;
+  const series = file.series;
+  return Boolean(series && typeof series === "object" && Object.keys(series).length > 0);
+}
+
+export function objectNamesMissingSeries(stubOrFullFiles, objectNames) {
+  const names = Array.isArray(objectNames) ? objectNames : [];
+  const byObject = new Map();
+  for (const file of stubOrFullFiles || []) {
+    if (file?.object_name) byObject.set(file.object_name, file);
+  }
+  return names.filter((name) => !dataVisualFileHasSeries(byObject.get(name)));
+}
+
+/**
+ * Fetch chart payloads in parallel batches; invokes onBatch as each completes.
+ */
+export async function fetchDataVisualInBatches({
+  gen,
+  dataVisualGenRef,
+  projectCode,
+  destinationPrefix,
+  objectNames,
+  transIdsByObjectName = null,
+  requestId,
+  onBatch,
+  onProgress,
+  batchSize = DATA_VISUAL_BATCH_SIZE,
+  concurrency = DATA_VISUAL_BATCH_CONCURRENCY,
+}) {
+  const names = Array.isArray(objectNames) ? objectNames.filter(Boolean) : [];
+  if (!names.length) return null;
+
+  const batches = [];
+  for (let offset = 0; offset < names.length; offset += batchSize) {
+    batches.push(names.slice(offset, offset + batchSize));
+  }
+  const totalNames = names.length;
+  const totalBatches = batches.length;
+  let completedBatches = 0;
+  let lastPayload = null;
+
+  onProgress?.({ percent: 0, loaded: 0, total: totalNames });
+
+  const runOneBatch = async (batch) => {
+    if (gen !== dataVisualGenRef.current) return;
+    const payload = {
+      project_code: projectCode,
+      destination_prefix: destinationPrefix,
+      object_names: batch,
+    };
+    if (transIdsByObjectName) {
+      const batchTransIds = {};
+      for (const name of batch) {
+        if (transIdsByObjectName[name]) batchTransIds[name] = transIdsByObjectName[name];
+      }
+      if (Object.keys(batchTransIds).length) {
+        payload.trans_ids_by_object_name = batchTransIds;
+      }
+    }
+    const data = await fetchDataVisual(payload, requestId);
+    lastPayload = data;
+    onBatch?.(data, batch);
+    completedBatches += 1;
+    const loaded = Math.min(totalNames, completedBatches * batchSize);
+    onProgress?.({
+      percent: Math.min(99, Math.round((completedBatches / totalBatches) * 100)),
+      loaded,
+      total: totalNames,
+    });
+  };
+
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, batches.length) }, async () => {
+    while (cursor < batches.length) {
+      if (gen !== dataVisualGenRef.current) return;
+      const index = cursor;
+      cursor += 1;
+      await runOneBatch(batches[index]);
+    }
+  });
+  await Promise.all(workers);
+
+  onProgress?.({ percent: 100, loaded: totalNames, total: totalNames });
+  return lastPayload;
+}
+
+export function readBtAllFlowFilesCache(projectId) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return null;
+  try {
+    const raw = sessionStorage.getItem(`${ALL_FLOW_CACHE_PREFIX}${pid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.files)) return null;
+    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
+      sessionStorage.removeItem(`${ALL_FLOW_CACHE_PREFIX}${pid}`);
+      return null;
+    }
+    return parsed.files;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBtAllFlowFilesCache(projectId, files) {
+  const pid = String(projectId || "").trim();
+  if (!pid || !Array.isArray(files) || !files.length) return;
+  try {
+    sessionStorage.setItem(
+      `${ALL_FLOW_CACHE_PREFIX}${pid}`,
+      JSON.stringify({ storedAt: Date.now(), files }),
+    );
+  } catch {
+    /* ignore quota */
+  }
+}
+
+export function readBtAllFlowStateCache(projectId) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return null;
+  try {
+    const raw = sessionStorage.getItem(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.state || typeof parsed.state !== "object") return null;
+    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
+      sessionStorage.removeItem(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`);
+      return null;
+    }
+    return parsed.state;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBtAllFlowStateCache(projectId, state) {
+  const pid = String(projectId || "").trim();
+  if (!pid || !state || typeof state !== "object") return;
+  try {
+    sessionStorage.setItem(
+      `${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`,
+      JSON.stringify({ storedAt: Date.now(), state }),
+    );
+  } catch {
+    /* ignore quota */
+  }
+}

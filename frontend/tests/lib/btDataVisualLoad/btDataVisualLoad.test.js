@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/api/upload.js", () => ({
+  fetchDataVisual: vi.fn(),
+}));
+
+import { fetchDataVisual } from "@/api/upload.js";
+import {
+  buildDataVisualStubFiles,
+  dataVisualFileHasSeries,
+  mergeDataVisualFileRows,
+  objectNamesMissingSeries,
+  readBtAllFlowFilesCache,
+  writeBtAllFlowFilesCache,
+} from "@/lib/btDataVisualLoad.js";
+
+describe("btDataVisualLoad", () => {
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", {
+      store: new Map(),
+      getItem(key) {
+        return this.store.get(key) ?? null;
+      },
+      setItem(key, value) {
+        this.store.set(key, value);
+      },
+      removeItem(key) {
+        this.store.delete(key);
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("builds stub files from uploaded rows", () => {
+    const stubs = buildDataVisualStubFiles([{ filename: "proj/loc/Cars-001.csv" }]);
+    expect(stubs).toHaveLength(1);
+    expect(stubs[0].object_name).toBe("proj/loc/Cars-001.csv");
+    expect(stubs[0]._stub).toBe(true);
+  });
+
+  it("merge replaces stubs when series arrive", () => {
+    const merged = mergeDataVisualFileRows(
+      [{ object_name: "a.csv", _stub: true, series: {} }],
+      [{ object_name: "a.csv", series: { NB: { values: [1] } } }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]._stub).toBe(false);
+    expect(dataVisualFileHasSeries(merged[0])).toBe(true);
+  });
+
+  it("does not duplicate stub and trans_id rows for the same path", () => {
+    const merged = mergeDataVisualFileRows(
+      [{ object_name: "proj/Day 1 CSV/Cars-001.csv", _stub: true }],
+      [{
+        object_name: "proj/Day 1 CSV/Cars-001.csv",
+        trans_id: "abc",
+        series: { NB: { values: [1, 2] } },
+      }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].trans_id).toBe("abc");
+  });
+
+  it("objectNamesMissingSeries lists only files without chart data", () => {
+    const files = [
+      { object_name: "a.csv", series: { NB: { values: [1] } } },
+      { object_name: "b.csv", _stub: true, series: {} },
+    ];
+    expect(objectNamesMissingSeries(files, ["a.csv", "b.csv", "c.csv"])).toEqual(["b.csv", "c.csv"]);
+  });
+
+  it("round-trips All Flow cache in sessionStorage", () => {
+    writeBtAllFlowFilesCache("26-510022", [{ object_name: "x.csv" }]);
+    expect(readBtAllFlowFilesCache("26-510022")).toEqual([{ object_name: "x.csv" }]);
+  });
+
+  it("fetchDataVisualInBatches calls fetch per batch", async () => {
+    const { fetchDataVisualInBatches } = await import("@/lib/btDataVisualLoad.js");
+    fetchDataVisual.mockResolvedValue({ files: [{ object_name: "a.csv", series: { NB: { values: [1] } } }] });
+    const genRef = { current: 1 };
+    const batches = [];
+    await fetchDataVisualInBatches({
+      gen: 1,
+      dataVisualGenRef: genRef,
+      projectCode: "26-510022",
+      destinationPrefix: "p",
+      objectNames: ["a.csv", "b.csv"],
+      requestId: "req",
+      batchSize: 1,
+      concurrency: 2,
+      onBatch: (data) => batches.push(data),
+    });
+    expect(fetchDataVisual).toHaveBeenCalledTimes(2);
+    expect(batches).toHaveLength(2);
+  });
+});
