@@ -20,7 +20,7 @@ import { newRequestId } from "../lib/executeResumableUpload.js";
 import { processMetrocountBulk } from "../api/metrocount.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { isRetryableNetworkError, isNetworkInterruptionError } from "../lib/networkRetry.js";
-import { probeInternetConnectivity, startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
+import { probeUploadConnectivity, startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
 const VOLUME_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
@@ -265,7 +265,7 @@ async function processMetrocountBulkResilient(
     abortErr.code = "MC_RETRY_ABORT";
     throw abortErr;
   }
-  if (!(await probeInternetConnectivity(900))) {
+  if (!(await probeUploadConnectivity(1500))) {
     onNetworkWaiting?.({ waiting: true, remainingMs: 0 });
     throw networkLostError("No network connection.");
   }
@@ -1124,7 +1124,7 @@ export async function uploadMetrocountQueue({
     }
     if (isMetrocountNetworkRetryable(err) || isNetworkInterruptionError(err)) {
       uploadInterrupted = true;
-      setNetworkIssue(true);
+      setNetworkIssue(true, null, { force: true });
       setRetryQueue([]);
       setResult(null);
       setBannerAlert(null);

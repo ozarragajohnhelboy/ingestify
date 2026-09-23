@@ -9,9 +9,10 @@
 
 const DEFAULT_PROBE_TIMEOUT_MS = 1500;
 
-/** Active-upload watch: probe often with a short timeout for fast outage detection. */
-export const UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS = 300;
-export const UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS = 400;
+/** Active-upload watch: app reachability with debouncing (avoid false positives). */
+export const UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS = 2000;
+export const UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS = 1500;
+export const UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST = 4;
 
 /** Public endpoints that return quickly and work with mode: "no-cors". */
 const INTERNET_PROBE_URLS = [
@@ -93,14 +94,16 @@ export async function probeInternetConnectivity(timeoutMs = DEFAULT_PROBE_TIMEOU
 }
 
 /**
- * Watch for internet loss during an active upload. Fires `onLost` once, then
- * stops. Prefer this over waiting for hung GCS/XHR timeouts.
+ * Watch for upload connectivity loss during an active transfer. Fires `onLost`
+ * once after sustained probe failures (or immediate `offline`). Defaults to the
+ * app backend — raw uploads depend on /api and GCS, not public gstatic checks.
  *
  * @param {{
  *   onLost?: () => void;
  *   intervalMs?: number;
  *   probeTimeoutMs?: number;
  *   failuresBeforeLost?: number;
+ *   probe?: "app" | "internet";
  * }} [options]
  * @returns {() => void} stop
  */
@@ -109,9 +112,9 @@ export function startUploadConnectivityWatch(options = {}) {
     onLost,
     intervalMs = UPLOAD_CONNECTIVITY_WATCH_INTERVAL_MS,
     probeTimeoutMs = UPLOAD_CONNECTIVITY_PROBE_TIMEOUT_MS,
-    failuresBeforeLost = 1,
-    /** "internet" = public endpoints; "app" = /api/health (backend reachability). */
-    probe = "internet",
+    failuresBeforeLost = UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST,
+    /** "app" = /api/health; "internet" = public endpoints (strict, often false-negative). */
+    probe = "app",
   } = options;
 
   const runProbe = probe === "app"

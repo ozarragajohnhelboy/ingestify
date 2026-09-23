@@ -151,7 +151,6 @@ export function isNetworkInterruptionError(err) {
   ) {
     return true;
   }
-  if (status === 502 || status === 503 || status === 504) return true;
   if (err instanceof TypeError && !err?.response) return true;
   return (
     message.includes("network error")
@@ -191,11 +190,12 @@ export function isRetryableNetworkError(err) {
 }
 
 export function isRawUploadNetworkFailure(err) {
-  return (
-    isNetworkInterruptionError(err)
-    || isRetryableNetworkError(err)
-    || err?.code === "NETWORK_RETRY_TIMEOUT"
-  );
+  if (!err) return false;
+  if (err?.code === "NETWORK_RETRY_TIMEOUT") return true;
+  if (isNetworkInterruptionError(err)) return true;
+  // Transport-level failures only — transient 502/503 responses retry in-place.
+  if (!err?.response && isRetryableNetworkError(err)) return true;
+  return false;
 }
 
 export function isRawUploadNetworkBanner(alert) {
