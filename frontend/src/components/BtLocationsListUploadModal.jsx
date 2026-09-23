@@ -107,6 +107,7 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
           errorKind: "not_locations_list",
         });
       },
+      periodicProbe: false,
     });
   }, [busy]);
 

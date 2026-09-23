@@ -257,6 +257,25 @@ describe("connectivityProbe", () => {
     expect(mod.UPLOAD_CONNECTIVITY_FAILURES_BEFORE_LOST).toBeGreaterThanOrEqual(2);
   });
 
+  it("startUploadConnectivityWatch with periodicProbe false does not poll /api/health", async () => {
+    fetch.mockRejectedValue(new Error("offline"));
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      periodicProbe: false,
+      intervalMs: 50,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(onLost).not.toHaveBeenCalled();
+    navigator.onLine = false;
+    window.addEventListener.mock.calls.find(([event]) => event === "offline")?.[1]();
+    expect(onLost).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it("startUploadConnectivityWatch defaults to app probe with debounced failures", async () => {
     fetch.mockRejectedValue(new Error("offline"));
     const onLost = vi.fn();
