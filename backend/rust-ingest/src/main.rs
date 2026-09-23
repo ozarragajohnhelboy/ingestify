@@ -284,10 +284,16 @@ async fn run_row_copy_job(state: &mut WorkerState, job: RowCopyJob) -> IngestRes
     }
 }
 
-fn build_copy_parent(raw: &RawCopyParent, trans_id: Uuid) -> Result<(JobTransRow, Vec<TransObjectRow>), String> {
+fn build_copy_parent(raw: &RawCopyParent, fallback_trans_id: Uuid) -> Result<(JobTransRow, Vec<TransObjectRow>), String> {
     if raw.objects.is_empty() {
         return Err(format!("row {} has no objects", raw.id));
     }
+    let trans_id = match &raw.trans_id {
+        Some(value) if !value.is_empty() => {
+            Uuid::parse_str(value).map_err(|err| format!("invalid row trans_id '{value}': {err}"))?
+        }
+        _ => fallback_trans_id,
+    };
     let job_txn_id = Uuid::parse_str(&raw.id).map_err(|err| format!("invalid row id '{}': {err}", raw.id))?;
     let loc_id = match &raw.loc_id {
         Some(v) if !v.is_empty() => {
@@ -361,5 +367,55 @@ fn parse_optional_uuid(value: &Option<String>) -> Result<Option<Uuid>, String> {
         Some(raw) => Uuid::parse_str(raw)
             .map(Some)
             .map_err(|err| format!("invalid UUID '{raw}': {err}")),
+    }
+}
+
+#[cfg(test)]
+mod copy_parent_tests {
+    use super::*;
+    use crate::job::{RawCopyObject, RawCopyParent};
+
+    fn sample_parent(trans_id: Option<&str>) -> RawCopyParent {
+        RawCopyParent {
+            id: "33333333-3333-3333-3333-333333333333".into(),
+            trans_id: trans_id.map(str::to_string),
+            loc_id: None,
+            zone_index: None,
+            trajectory_index: None,
+            sequence_index: Some(0),
+            start_frame: None,
+            end_frame: None,
+            lane: None,
+            track_points_count: None,
+            wheel_records_count: None,
+            interval_start: None,
+            payload: None,
+            created_by: None,
+            objects: vec![RawCopyObject {
+                entry_name: None,
+                exit_name: None,
+                movement: Some("NT".into()),
+                confidence_value: None,
+                types: Some("car".into()),
+                vehicle_type_id: None,
+                count_value: Some(1),
+                speed: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn prefers_row_trans_id() {
+        let fallback = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let row_id = "22222222-2222-2222-2222-222222222222";
+        let (job_row, _) = build_copy_parent(&sample_parent(Some(row_id)), fallback).unwrap();
+        assert_eq!(job_row.trans_id, Uuid::parse_str(row_id).unwrap());
+    }
+
+    #[test]
+    fn falls_back_to_job_trans_id() {
+        let fallback = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let (job_row, _) = build_copy_parent(&sample_parent(None), fallback).unwrap();
+        assert_eq!(job_row.trans_id, fallback);
     }
 }
