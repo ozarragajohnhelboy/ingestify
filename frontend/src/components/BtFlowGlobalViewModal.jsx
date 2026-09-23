@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
-import { FLOW_COMPARE_PERIOD_OPTIONS } from "../lib/flowCompareCore.js";
+import { InlineEditableCount } from "./InlineEditableCount.jsx";
+import { FLOW_COMPARE_PERIOD_OPTIONS, flowCompare } from "../lib/flowCompareCore.js";
 import {
   GLOBAL_VIEW_GOOD,
   assignGlobalViewCode,
@@ -14,26 +15,35 @@ import {
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
+  globalViewStatusForCmp,
   globalViewStatusRowClass,
   globalViewStatusText,
   globalViewStreamLabels,
   globalViewSummary,
 } from "../lib/globalView.js";
+import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 
 const TILE = { width: 172, height: 156 };
 const TILE_EXPANDED = { width: 212, height: 190 };
 /** Fixed pitch so the block under a location is the one in the same column. */
 const GUTTER_X = 148;
 const GUTTER_Y = 88;
-const ZOOM_MIN = 0.15;
 const ZOOM_MAX = 2.5;
 /** Fit never blows a small project up past this, so a few blocks still read as blocks. */
 const FIT_MAX = 1.6;
 const ZOOM_STEP = 1.2;
 
-function clampZoom(value) {
-  if (!Number.isFinite(value)) return 1;
-  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+/** Keep the sheet from being dragged completely off the viewport. */
+function clampPan(next, viewW, viewH, sheetW, sheetH) {
+  if (!viewW || !viewH) return next;
+  const minX = Math.min(0, viewW - sheetW);
+  const maxX = Math.max(0, viewW - sheetW);
+  const minY = Math.min(0, viewH - sheetH);
+  const maxY = Math.max(0, viewH - sheetH);
+  const x = Math.min(maxX, Math.max(minX, next.x));
+  const y = Math.min(maxY, Math.max(minY, next.y));
+  if (next.x === x && next.y === y) return next;
+  return { x, y };
 }
 
 function statusChipCls(status, d) {
@@ -63,6 +73,46 @@ function countText(value) {
   const raw = String(value ?? "").trim();
   if (!raw) return "—";
   return raw === "null" ? "null" : raw;
+}
+
+function globalViewDataCellKey(connectionKey, comparisonId, entryKey) {
+  return `${connectionKey}|${comparisonId}|${entryKey}`;
+}
+
+function resolveGlobalViewDataEntry(entry, adjRow) {
+  const overrideA = adjRow?.a;
+  const overrideB = adjRow?.b;
+  const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(entry?.valA);
+  const numB = overrideB != null && overrideB !== "" ? Number(overrideB) : Number(entry?.valB);
+  const valA = Number.isFinite(numA) ? numA : null;
+  const valB = Number.isFinite(numB) ? numB : null;
+  const cmp = flowCompare(valA, valB);
+  return {
+    ...entry,
+    valA,
+    valB,
+    diff: cmp.diff,
+    status: globalViewStatusForCmp(cmp),
+  };
+}
+
+function globalViewDataTotals(resolvedBody) {
+  let sumA = 0;
+  let sumB = 0;
+  let any = false;
+  for (const entry of resolvedBody) {
+    if (!Number.isFinite(entry.valA) || !Number.isFinite(entry.valB)) continue;
+    sumA += entry.valA;
+    sumB += entry.valB;
+    any = true;
+  }
+  const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
+  return {
+    valA: any ? sumA : null,
+    valB: any ? sumB : null,
+    diff: cmp.diff,
+    status: any ? globalViewStatusForCmp(cmp) : GLOBAL_VIEW_GOOD,
+  };
 }
 
 function pctText(value) {
@@ -118,7 +168,7 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, on
       className={`absolute bottom-3 right-3 z-10 rounded-md border p-1 shadow-lg ${
         d ? "border-[#1e3052] bg-[#0b1730]" : "border-slate-300 bg-white"
       }`}
-      style={{ opacity: 0.6 }}
+      style={{ opacity: 0.4 }}
       onPointerEnter={() => {
         overRef.current = true;
         onHold?.();
@@ -257,7 +307,7 @@ function LocationBlock({
         }
       }}
       onBlur={onCommit}
-      className={`w-full bg-transparent text-center text-[11px] font-bold outline-none ${
+      className={`w-full select-text bg-transparent text-center text-[11px] font-bold outline-none ${
         d ? "text-violet-200" : "text-violet-800"
       }`}
       aria-label={`Location on this block, ${label}`}
@@ -279,7 +329,16 @@ function LocationBlock({
   );
 }
 
-function ConnectionCard({ connection, pinFileMap, period, periodLabel, theme, d }) {
+function ConnectionCard({
+  connection,
+  pinFileMap,
+  period,
+  periodLabel,
+  dataTabAdjByKey = {},
+  onDataTabCellChange = null,
+  theme,
+  d,
+}) {
   const aHead = locHeading(connection.aCode);
   const bHead = locHeading(connection.bCode);
   const flagged = connection.status !== GLOBAL_VIEW_GOOD;
@@ -343,6 +402,11 @@ function ConnectionCard({ connection, pinFileMap, period, periodLabel, theme, d 
                 diff: row.diff,
                 status: row.status,
               }];
+            const resolvedBody = body.map((entry) => resolveGlobalViewDataEntry(
+              entry,
+              dataTabAdjByKey[globalViewDataCellKey(connection.key, row.id, entry.key)],
+            ));
+            const totals = intervals.length ? globalViewDataTotals(resolvedBody) : null;
             return (
             <div key={row.id}>
               <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>
@@ -369,12 +433,34 @@ function ConnectionCard({ connection, pinFileMap, period, periodLabel, theme, d 
                   </tr>
                 </thead>
                 <tbody>
-                  {body.map((entry) => (
+                  {resolvedBody.map((entry) => (
                     <tr key={entry.key} className={statusRowCls(entry.status, d)}>
                       <td className={tdTime}>{entry.time}</td>
                       <td className={`${tdCls} font-bold`}>{signedText(entry.diff)}</td>
-                      <td className={tdCls}>{countText(entry.valA)}</td>
-                      <td className={tdCls}>{countText(entry.valB)}</td>
+                      <td className={tdCls}>
+                        <InlineEditableCount
+                          text={countText(entry.valA)}
+                          editable={Boolean(onDataTabCellChange)}
+                          onCommit={(raw) => onDataTabCellChange?.(
+                            globalViewDataCellKey(connection.key, row.id, entry.key),
+                            "a",
+                            raw,
+                          )}
+                          ariaLabel={`${aHead} ${ends.boundA || ""} at ${entry.time}`.trim()}
+                        />
+                      </td>
+                      <td className={tdCls}>
+                        <InlineEditableCount
+                          text={countText(entry.valB)}
+                          editable={Boolean(onDataTabCellChange)}
+                          onCommit={(raw) => onDataTabCellChange?.(
+                            globalViewDataCellKey(connection.key, row.id, entry.key),
+                            "b",
+                            raw,
+                          )}
+                          ariaLabel={`${bHead} ${ends.boundB || ""} at ${entry.time}`.trim()}
+                        />
+                      </td>
                       <td className={tdCls}>
                         <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(entry.status, d)}`}>
                           {statusLabel(entry.status)}
@@ -382,15 +468,15 @@ function ConnectionCard({ connection, pinFileMap, period, periodLabel, theme, d 
                       </td>
                     </tr>
                   ))}
-                  {intervals.length ? (
-                    <tr className={statusRowCls(row.status, d)}>
+                  {totals ? (
+                    <tr className={statusRowCls(totals.status, d)}>
                       <td className={`${tdTime} font-bold`}>Total</td>
-                      <td className={`${tdCls} font-bold`}>{signedText(row.diff)}</td>
-                      <td className={`${tdCls} font-bold`}>{countText(row.valA)}</td>
-                      <td className={`${tdCls} font-bold`}>{countText(row.valB)}</td>
+                      <td className={`${tdCls} font-bold`}>{signedText(totals.diff)}</td>
+                      <td className={`${tdCls} font-bold`}>{countText(totals.valA)}</td>
+                      <td className={`${tdCls} font-bold`}>{countText(totals.valB)}</td>
                       <td className={tdCls}>
-                        <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(row.status, d)}`}>
-                          {statusLabel(row.status)}
+                        <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(totals.status, d)}`}>
+                          {statusLabel(totals.status)}
                         </span>
                       </td>
                     </tr>
@@ -433,17 +519,22 @@ export function BtFlowGlobalViewModal({
   /** Slot → location corrections typed on the blocks. */
   const [overrides, setOverrides] = useState({});
   const [draft, setDraft] = useState(null);
-  const scrollRef = useRef(null);
-  const sizerRef = useRef(null);
+  /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
+  const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
+  const viewportRef = useRef(null);
   /** null = fit the whole sheet on screen; a number = the user's own zoom. */
   const [zoom, setZoom] = useState(null);
   const zoomRef = useRef(1);
+  const fitZoomRef = useRef(1);
   const zoomAnchor = useRef(null);
   const hideMinimapTimer = useRef(null);
   const minimapHeld = useRef(false);
-  const lastScroll = useRef({ left: 0, top: 0 });
-  const [scrollBox, setScrollBox] = useState(null);
   const [minimapOn, setMinimapOn] = useState(false);
+  const panRef = useRef({ x: 0, y: 0 });
+  const dragRef = useRef(null);
+  /** Sheet offset inside the clipped viewport. Drag moves this; there is no scrollbar. */
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
@@ -467,11 +558,24 @@ export function BtFlowGlobalViewModal({
     setPeriod("WHOLE_DAY");
     setLocQuery("");
     setStatusFilter("all");
-    setMinimapOn(false);
     setZoom(null);
+    setPan({ x: 0, y: 0 });
+    setMinimapOn(false);
     setOverrides({});
     setDraft(null);
+    setDataTabAdjByKey({});
   }, [open]);
+
+  const handleDataTabCellChange = useCallback((cellKey, side, raw) => {
+    const digits = sanitizeSignedDigitsInput(raw);
+    setDataTabAdjByKey((prev) => ({
+      ...prev,
+      [cellKey]: {
+        ...(prev[cellKey] || {}),
+        [side]: digits,
+      },
+    }));
+  }, []);
 
   const layout = useMemo(
     () => (open
@@ -510,91 +614,104 @@ export function BtFlowGlobalViewModal({
     return out;
   }, [layout]);
 
-  const syncScrollBox = useCallback((fromScroll) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const next = {
-      left: el.scrollLeft,
-      top: el.scrollTop,
-      width: el.clientWidth,
-      height: el.clientHeight,
-      scrollWidth: el.scrollWidth,
-      scrollHeight: el.scrollHeight,
-      originX: sizerRef.current?.offsetLeft || 0,
-      originY: sizerRef.current?.offsetTop || 0,
-    };
-    setScrollBox(next);
-    const movedX = Math.abs(el.scrollLeft - lastScroll.current.left) > 1;
-    const movedY = Math.abs(el.scrollTop - lastScroll.current.top) > 1;
-    lastScroll.current = { left: el.scrollLeft, top: el.scrollTop };
-    const canScrollX = next.scrollWidth > next.width + 8;
-    const canScrollY = next.scrollHeight > next.height + 8;
-    if (!fromScroll || !((movedX && canScrollX) || (movedY && canScrollY))) return;
-    setMinimapOn(true);
-    window.clearTimeout(hideMinimapTimer.current);
-    hideMinimapTimer.current = window.setTimeout(() => {
-      if (!minimapHeld.current) setMinimapOn(false);
-    }, 1200);
-  }, []);
-
   useEffect(() => {
     if (!open || tab !== "schematic") return undefined;
-    const el = scrollRef.current;
+    const el = viewportRef.current;
     if (!el) return undefined;
-    syncScrollBox(false);
-    const onScroll = () => syncScrollBox(true);
+    const measure = () => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    measure();
     const onWheel = (event) => {
-      if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
       const rect = el.getBoundingClientRect();
       zoomAnchor.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-      const factor = event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-      setZoom(clampZoom(zoomRef.current * factor));
+      const factor = delta < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+      const floor = fitZoomRef.current;
+      const next = Math.min(ZOOM_MAX, Math.max(floor, zoomRef.current * factor));
+      if (next <= floor + 0.001) {
+        zoomAnchor.current = null;
+        setZoom(null);
+        return;
+      }
+      setZoom(next);
     };
-    el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: false });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => syncScrollBox(false));
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(el);
     return () => {
-      el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel);
       observer?.disconnect();
-      window.clearTimeout(hideMinimapTimer.current);
     };
-  }, [open, tab, expanded, layout, syncScrollBox]);
+  }, [open, tab, expanded, layout]);
 
   const tile = expanded ? TILE_EXPANDED : TILE;
   const contentWidth = Math.max(1, layout.colCount) * (tile.width + GUTTER_X);
   const contentHeight = Math.max(1, layout.rowCount) * (tile.height + GUTTER_Y);
-  const fitZoom = scrollBox && scrollBox.width > 0 && scrollBox.height > 0
-    ? clampZoom(Math.min(
+  const fitZoom = viewportSize.width > 0 && viewportSize.height > 0
+    ? Math.min(
       FIT_MAX,
-      (scrollBox.width - 32) / contentWidth,
-      (scrollBox.height - 32) / contentHeight,
-    ))
+      (viewportSize.width - 32) / contentWidth,
+      (viewportSize.height - 32) / contentHeight,
+    )
     : 1;
-  const viewZoom = zoom ?? fitZoom;
+  const viewZoom = zoom == null ? fitZoom : Math.max(fitZoom, zoom);
+  fitZoomRef.current = fitZoom;
+  const sheetW = contentWidth * viewZoom;
+  const sheetH = contentHeight * viewZoom;
+  panRef.current = pan;
 
   useLayoutEffect(() => {
-    const el = scrollRef.current;
+    const viewW = viewportSize.width;
+    const viewH = viewportSize.height;
+    if (!viewW || !viewH) return;
     const previous = zoomRef.current;
     zoomRef.current = viewZoom;
-    if (!el || previous === viewZoom) return;
-    const anchor = zoomAnchor.current || { x: el.clientWidth / 2, y: el.clientHeight / 2 };
+    const place = (next) => clampPan(next, viewW, viewH, sheetW, sheetH);
+    if (zoom == null) {
+      const centered = place({ x: (viewW - sheetW) / 2, y: (viewH - sheetH) / 2 });
+      setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
+      return;
+    }
+    if (previous === viewZoom) {
+      setPan((current) => place(current));
+      return;
+    }
+    const anchor = zoomAnchor.current || { x: viewW / 2, y: viewH / 2 };
     zoomAnchor.current = null;
-    const sizer = sizerRef.current;
-    const originBefore = { x: scrollBox?.originX || 0, y: scrollBox?.originY || 0 };
-    const pointX = (el.scrollLeft + anchor.x - originBefore.x) / previous;
-    const pointY = (el.scrollTop + anchor.y - originBefore.y) / previous;
-    const originAfter = { x: sizer?.offsetLeft || 0, y: sizer?.offsetTop || 0 };
-    el.scrollLeft = pointX * viewZoom + originAfter.x - anchor.x;
-    el.scrollTop = pointY * viewZoom + originAfter.y - anchor.y;
-    syncScrollBox(false);
-  }, [viewZoom]); // eslint-disable-line react-hooks/exhaustive-deps
+    const current = panRef.current;
+    const pointX = (anchor.x - current.x) / (previous || 1);
+    const pointY = (anchor.y - current.y) / (previous || 1);
+    setPan(place({
+      x: anchor.x - pointX * viewZoom,
+      y: anchor.y - pointY * viewZoom,
+    }));
+  }, [viewZoom, zoom, sheetW, sheetH, viewportSize.width, viewportSize.height]);
 
   const stepZoom = (factor) => {
     zoomAnchor.current = null;
-    setZoom(clampZoom(viewZoom * factor));
+    const next = Math.min(ZOOM_MAX, Math.max(fitZoom, viewZoom * factor));
+    if (next <= fitZoom + 0.001) {
+      setZoom(null);
+      return;
+    }
+    setZoom(next);
+  };
+
+  const revealMinimap = () => {
+    window.clearTimeout(hideMinimapTimer.current);
+    setMinimapOn(true);
+  };
+
+  const scheduleHideMinimap = () => {
+    window.clearTimeout(hideMinimapTimer.current);
+    hideMinimapTimer.current = window.setTimeout(() => {
+      if (!minimapHeld.current && !dragRef.current) setMinimapOn(false);
+    }, 700);
   };
 
   const commitDraft = useCallback(() => {
@@ -603,6 +720,58 @@ export function BtFlowGlobalViewModal({
     setDraft(null);
     if (next !== assignments) setOverrides(next);
   }, [draft, assignments, layout]);
+
+  const jumpTo = (left, top) => {
+    setPan(clampPan(
+      { x: -left, y: -top },
+      viewportSize.width,
+      viewportSize.height,
+      sheetW,
+      sheetH,
+    ));
+  };
+
+  const beginPan = (event) => {
+    if (typeof event.button === "number" && event.button > 0) return;
+    if (event.target?.closest?.("input, textarea, select, button, a")) return;
+    if (zoom == null) setZoom(viewZoom);
+    dragRef.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const movePan = (event) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.id != null && event.pointerId != null && drag.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 2) revealMinimap();
+    setPan(clampPan(
+      {
+        x: drag.panX + (event.clientX - drag.x),
+        y: drag.panY + (event.clientY - drag.y),
+      },
+      viewportSize.width,
+      viewportSize.height,
+      sheetW,
+      sheetH,
+    ));
+  };
+
+  const endPan = (event) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.id != null && event.pointerId != null && drag.id !== event.pointerId) return;
+    dragRef.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    scheduleHideMinimap();
+  };
 
   if (!open) return null;
 
@@ -615,6 +784,16 @@ export function BtFlowGlobalViewModal({
     const b = String(link.bCode || "").toLowerCase();
     return a.includes(query) || b.includes(query);
   });
+  const scrollBox = viewportSize.width > 0 ? {
+    left: -pan.x,
+    top: -pan.y,
+    width: viewportSize.width,
+    height: viewportSize.height,
+    scrollWidth: sheetW,
+    scrollHeight: sheetH,
+    originX: 0,
+    originY: 0,
+  } : null;
   const showMinimap = tab === "schematic" && minimapOn && scrollBox
     && (scrollBox.scrollWidth > scrollBox.width + 8 || scrollBox.scrollHeight > scrollBox.height + 8);
   const toggleCls = (on) => `rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
@@ -702,12 +881,24 @@ export function BtFlowGlobalViewModal({
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {tab === "schematic" ? (
               <div className="relative min-h-0 min-w-0 flex-1">
-              <div ref={scrollRef} className="flex h-full min-h-0 min-w-0 overflow-auto p-4">
+              <div
+                ref={viewportRef}
+                data-testid="global-view-viewport"
+                className="relative h-full min-h-0 min-w-0 cursor-grab touch-none select-none overflow-hidden active:cursor-grabbing"
+                title="Drag to move. Scroll to zoom."
+                onPointerDown={beginPan}
+                onPointerMove={movePan}
+                onPointerUp={endPan}
+                onPointerCancel={endPan}
+              >
                 <div
-                  ref={sizerRef}
                   data-testid="global-view-sheet"
-                  className="relative m-auto shrink-0"
-                  style={{ width: contentWidth * viewZoom, height: contentHeight * viewZoom }}
+                  className="absolute left-0 top-0 select-none"
+                  style={{
+                    width: sheetW,
+                    height: sheetH,
+                    transform: `translate(${pan.x}px, ${pan.y}px)`,
+                  }}
                 >
                 <div
                   className="grid"
@@ -791,8 +982,8 @@ export function BtFlowGlobalViewModal({
                 <button
                   type="button"
                   aria-label="Zoom out"
-                  title="Zoom out (Ctrl + scroll)"
-                  disabled={viewZoom <= ZOOM_MIN + 0.001}
+                  title="Zoom out (scroll)"
+                  disabled={viewZoom <= fitZoom + 0.001}
                   onClick={() => stepZoom(1 / ZOOM_STEP)}
                   className={`px-2.5 py-1 text-sm leading-none disabled:opacity-40 ${d ? "hover:bg-white/10" : "hover:bg-slate-100"}`}
                 >
@@ -804,7 +995,7 @@ export function BtFlowGlobalViewModal({
                 <button
                   type="button"
                   aria-label="Zoom in"
-                  title="Zoom in (Ctrl + scroll)"
+                  title="Zoom in (scroll)"
                   disabled={viewZoom >= ZOOM_MAX - 0.001}
                   onClick={() => stepZoom(ZOOM_STEP)}
                   className={`px-2.5 py-1 text-sm leading-none disabled:opacity-40 ${d ? "hover:bg-white/10" : "hover:bg-slate-100"}`}
@@ -830,21 +1021,14 @@ export function BtFlowGlobalViewModal({
                   tile={tile}
                   zoom={viewZoom}
                   d={d}
-                  onJump={(left, top) => {
-                    const el = scrollRef.current;
-                    if (!el) return;
-                    el.scrollLeft = left;
-                    el.scrollTop = top;
-                  }}
+                  onJump={jumpTo}
                   onHold={() => {
                     minimapHeld.current = true;
-                    window.clearTimeout(hideMinimapTimer.current);
-                    setMinimapOn(true);
+                    revealMinimap();
                   }}
                   onRelease={() => {
                     minimapHeld.current = false;
-                    window.clearTimeout(hideMinimapTimer.current);
-                    hideMinimapTimer.current = window.setTimeout(() => setMinimapOn(false), 1200);
+                    scheduleHideMinimap();
                   }}
                 />
               ) : null}
@@ -894,6 +1078,8 @@ export function BtFlowGlobalViewModal({
                         pinFileMap={pinFileMap}
                         period={period}
                         periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
+                        dataTabAdjByKey={dataTabAdjByKey}
+                        onDataTabCellChange={handleDataTabCellChange}
                         theme={theme}
                         d={d}
                       />

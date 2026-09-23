@@ -175,15 +175,45 @@ describe("BtFlowGlobalViewModal", () => {
     const fitButton = screen.getByRole("button", { name: "Fit" });
     expect(fitButton.disabled).toBe(true);
     const start = parseInt(level(), 10);
+    expect(screen.getByRole("button", { name: "Zoom out" }).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(parseInt(level(), 10)).toBeGreaterThan(start);
-    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    expect(parseInt(level(), 10)).toBeLessThan(start);
     expect(fitButton.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    expect(parseInt(level(), 10)).toBe(start);
+    expect(fitButton.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     fireEvent.click(fitButton);
     expect(parseInt(level(), 10)).toBe(start);
     expect(screen.getByTestId("global-view-sheet").style.width).not.toBe("");
+  });
+
+  it("zooms with the scroll wheel and pans by dragging the canvas", () => {
+    renderModal();
+    const view = screen.getByTestId("global-view-viewport");
+    expect(view.className).toContain("overflow-hidden");
+    expect(view.className).not.toContain("overflow-auto");
+    const level = () => parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+    const start = level();
+    fireEvent.wheel(view, { deltaY: -120, clientX: 40, clientY: 30 });
+    expect(level()).toBeGreaterThan(start);
+    const sheet = screen.getByTestId("global-view-sheet");
+    const before = sheet.style.transform;
+    view.setPointerCapture = () => {};
+    view.releasePointerCapture = () => {};
+    const point = (type, x, y) => fireEvent(view, new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+    }));
+    point("pointerdown", 10, 12);
+    point("pointermove", 46, 40);
+    point("pointerup", 46, 40);
+    expect(sheet.style.transform).not.toBe(before);
+    expect(sheet.style.transform).toBe("translate(36px, 28px)");
   });
 
   it("closes from the header button and from Escape", () => {

@@ -85,7 +85,11 @@ import {
   extractLocIndexesFromFiles,
   movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
-import { globalViewStatusForCmp } from "../lib/globalView.js";
+import {
+  formatCollectionDateLabel,
+  globalViewCollectionDates,
+  globalViewStatusForCmp,
+} from "../lib/globalView.js";
 import {
   filterFilesByUploadDays,
   inspectUploadDayScope,
@@ -670,6 +674,18 @@ export function BtFlowCompareModal({
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
+
+  /** Collection day(s) from the interval timestamps on the files currently in scope. */
+  const collectionLabel = useMemo(() => {
+    const source = scopedFiles.filter((file) => {
+      if (!isFlowCompareFile(file)) return false;
+      const type = detectFlowType(file.file_name);
+      if (!type || isFlowCompareSkipType(type)) return false;
+      if (selectedTypes.length && !selectedTypes.includes(type)) return false;
+      return true;
+    });
+    return formatCollectionDateLabel(globalViewCollectionDates(source));
+  }, [scopedFiles, selectedTypes]);
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
@@ -1112,7 +1128,7 @@ export function BtFlowCompareModal({
         setNodeSlots(hydrated.nodeSlots);
         setNodeKeys(hydrated.nodeKeys);
         setPinGridArrowsById(hydrated.pinGridArrowsById || {});
-        setIterateAdjByPairKey(hydrated.iterateAdjByPairKey || {});
+        setIterateAdjByPairKey({});
         // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
         const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
           ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
@@ -1705,6 +1721,8 @@ export function BtFlowCompareModal({
         });
         sections.push({
           title: stream.title,
+          pairKey: locPairKey(locCodeA, locCodeB),
+          sectionKey: stream.boundA,
           segments: [{
             headA,
             headB,
@@ -1827,7 +1845,6 @@ export function BtFlowCompareModal({
         cells,
         nodeSlots,
         pinGridArrowsById,
-        iterateAdjByPairKey,
         ui: {
           selected_types: selectedTypes,
           from_min: fromMin,
@@ -1890,7 +1907,6 @@ export function BtFlowCompareModal({
     gridHeadingOffsetByPinId,
     confirmedLegsByPinId,
     northApproachByPinId,
-    iterateAdjByPairKey,
     savedCorridorOverrides,
     selectedTypes,
     selectedKeys,
@@ -1925,6 +1941,10 @@ export function BtFlowCompareModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [connectionEditMode, selectedCorridorKey, selectedEndpointCodes.length, exitConnectionEdit, draftCorridorOverrides]);
+
+  useEffect(() => {
+    if (!iterateMode) setIterateAdjByPairKey({});
+  }, [iterateMode]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
     const digits = sanitizeSignedDigitsInput(raw);
@@ -2084,6 +2104,12 @@ export function BtFlowCompareModal({
             <p className={`mt-0.5 text-xs ${theme.textSub}`}>
               Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
             </p>
+            {collectionLabel ? (
+              <p className={`mt-0.5 text-xs ${theme.textSub}`}>
+                Date of collection:{" "}
+                <span className={`font-semibold ${theme.text}`}>{collectionLabel}</span>
+              </p>
+            ) : null}
           </div>
         </div>
         <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 flex -translate-y-1/2 justify-center px-40 max-md:static max-md:z-auto max-md:translate-y-0 max-md:justify-start max-md:px-0 max-md:order-3 max-md:w-full">

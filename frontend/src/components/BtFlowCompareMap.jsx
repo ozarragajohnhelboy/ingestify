@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   GoogleMap,
@@ -6,6 +6,7 @@ import {
   useJsApiLoader,
 } from "@react-google-maps/api";
 import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
+import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import {
   comparisonBadgeBoundLabel,
   sortComparisonBadgesByBound,
@@ -1229,6 +1230,31 @@ function iterateCount(value) {
   return Number.isFinite(n) ? String(n) : "—";
 }
 
+function resolveIterateSegment(seg, adjRow) {
+  const overrideA = adjRow?.a;
+  const overrideB = adjRow?.b;
+  const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(seg?.valA);
+  const numB = overrideB != null && overrideB !== "" ? Number(overrideB) : Number(seg?.valB);
+  const valA = Number.isFinite(numA) ? numA : null;
+  const valB = Number.isFinite(numB) ? numB : null;
+  const cmp = flowCompare(valA, valB);
+  return {
+    valA,
+    valB,
+    dif: cmp.diff,
+    status: globalViewStatusForCmp(cmp),
+  };
+}
+
+function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey) {
+  return (rows || []).map((row) => {
+    const minutesKey = String(intervalMinutes(row.label));
+    const adjRow = iterateAdjByPairKey?.[pairKey]?.[sectionKey]?.[minutesKey];
+    const segments = (row.segments || []).map((seg) => resolveIterateSegment(seg, adjRow));
+    return { ...row, minutesKey, segments };
+  });
+}
+
 function iterateTotals(segments, rows) {
   return segments.map((_, index) => {
     let sumA = 0;
@@ -1248,7 +1274,17 @@ function iterateTotals(segments, rows) {
   });
 }
 
-function MapIterateSectionTable({ title, segments, rows, theme, d }) {
+const MapIterateSectionTable = memo(function MapIterateSectionTable({
+  title,
+  segments,
+  rows,
+  pairKey,
+  sectionKey,
+  iterateAdjByPairKey = {},
+  onIterateLocChange = null,
+  theme,
+  d,
+}) {
   if (!rows?.length || !segments?.length) return null;
 
   const thCls = `border px-[0.65em] py-[0.4em] text-right text-[0.92em] font-semibold uppercase ${
@@ -1257,7 +1293,8 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
   const tdCls = `border px-[0.65em] py-[0.28em] text-right font-mono text-[1em] tabular-nums ${
     d ? "border-[#1e3052]/80" : "border-slate-200/80"
   }`;
-  const totals = iterateTotals(segments, rows);
+  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey);
+  const totals = iterateTotals(segments, resolvedRows);
 
   return (
     <div className="flex shrink-0 flex-col">
@@ -1286,7 +1323,7 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {resolvedRows.map((r) => (
               <tr key={r.label} className={globalViewStatusRowClass(iterateRowStatus(r), d)}>
                 <td className={`${tdCls} text-left whitespace-nowrap`}>
                   {minutesToHHMM(intervalMinutes(r.label))}
@@ -1294,8 +1331,34 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
                 {r.segments.map((seg, i) => (
                   <Fragment key={`c-${i}`}>
                     <td className={`${tdCls} font-bold`}>{iterateSigned(seg.dif)}</td>
-                    <td className={tdCls}>{iterateCount(seg.valA)}</td>
-                    <td className={tdCls}>{iterateCount(seg.valB)}</td>
+                    <td className={tdCls}>
+                      <InlineEditableCount
+                        text={iterateCount(seg.valA)}
+                        editable={Boolean(onIterateLocChange)}
+                        onCommit={(raw) => onIterateLocChange?.(
+                          pairKey,
+                          sectionKey,
+                          r.minutesKey,
+                          "a",
+                          raw,
+                        )}
+                        ariaLabel={`${segments[i]?.headA || "Loc A"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
+                      />
+                    </td>
+                    <td className={tdCls}>
+                      <InlineEditableCount
+                        text={iterateCount(seg.valB)}
+                        editable={Boolean(onIterateLocChange)}
+                        onCommit={(raw) => onIterateLocChange?.(
+                          pairKey,
+                          sectionKey,
+                          r.minutesKey,
+                          "b",
+                          raw,
+                        )}
+                        ariaLabel={`${segments[i]?.headB || "Loc B"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
+                      />
+                    </td>
                     <td className={tdCls}>
                       <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(seg.status, d)}`}>
                         {globalViewStatusText(seg.status)}
@@ -1327,7 +1390,7 @@ function MapIterateSectionTable({ title, segments, rows, theme, d }) {
       </div>
     </div>
   );
-}
+});
 
 const ITERATE_PANEL_SESSION_KEY = "bt-flow-iterate-panel";
 const ITERATE_PANEL_DEFAULT_W = 560;
@@ -1394,6 +1457,8 @@ function writeIteratePanelSession(size, pos) {
 function MapIteratePanel({
   iteratePairs,
   selectedCount,
+  iterateAdjByPairKey = {},
+  onIterateLocChange = null,
   onIterateBoundChange = null,
   theme,
   d,
@@ -1797,6 +1862,10 @@ function MapIteratePanel({
                   title={sec.title}
                   segments={sec.segments}
                   rows={sec.rows}
+                  pairKey={sec.pairKey}
+                  sectionKey={sec.sectionKey}
+                  iterateAdjByPairKey={iterateAdjByPairKey}
+                  onIterateLocChange={onIterateLocChange}
                   theme={theme}
                   d={d}
                 />
@@ -4482,6 +4551,8 @@ export default function BtFlowCompareMap({
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
+            iterateAdjByPairKey={iterateAdjByPairKey}
+            onIterateLocChange={onIterateLocChange}
             onIterateBoundChange={onIterateBoundChange}
             theme={theme}
             d={d}

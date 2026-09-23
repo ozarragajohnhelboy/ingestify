@@ -1706,8 +1706,8 @@ function addStreetFacingCorridorPairs(edges, list, locByIndex, locOf, distBetwee
       if (!pinStreet) continue;
       const opp = CARDINAL_OPPOSITE[card];
 
-      let best = null;
-      let bestDist = Infinity;
+  let best = null;
+  let bestDist = Infinity;
 
       for (const other of list) {
         if (other.id === pin.id) continue;
@@ -1725,7 +1725,7 @@ function addStreetFacingCorridorPairs(edges, list, locByIndex, locOf, distBetwee
         if (dist > cap || dist < 8) continue;
 
         if (dist < bestDist) {
-          bestDist = dist;
+      bestDist = dist;
           best = other;
         }
       }
@@ -1908,7 +1908,7 @@ export function findCardinalNeighborPairs(pins, options = {}) {
       horizontal.push({ west, east });
     } else {
       if (seenV.has(key)) continue;
-      seenV.add(key);
+        seenV.add(key);
       const north = a.lat >= b.lat ? a : b;
       const south = a.lat >= b.lat ? b : a;
       vertical.push({ north, south });
