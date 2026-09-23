@@ -129,6 +129,23 @@ class ResumableInitResponse(BaseModel):
     request_id: str
 
 
+class ResumableInitBulkItem(BaseModel):
+    object_name: str = Field(..., description="Path relative to prefix (same as multipart filename)")
+    content_type: str = "application/octet-stream"
+    size_bytes: int = Field(..., ge=0)
+
+
+class ResumableInitBulkBody(BaseModel):
+    destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
+    upload_origin: str | None = Field(None, description="Browser origin for GCS CORS")
+    items: list[ResumableInitBulkItem] = Field(..., min_length=1, max_length=64)
+
+
+class ResumableInitBulkResponse(BaseModel):
+    sessions: list[ResumableInitResponse]
+    request_id: str
+
+
 class PlotBulkItem(BaseModel):
     gcs_uri: str = Field("", description="Full gs:// URI. Optional when content_b64 is set.")
     object_name: str = Field(..., description="Relative upload path")
@@ -779,6 +796,67 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
         max_file_bytes=_max_file_bytes(),
         request_id=_cid(request),
     )
+
+
+@router.post("/resumable/init-bulk", response_model=ResumableInitBulkResponse)
+@limiter.limit(_RL_RESUMABLE_INIT)
+async def init_resumable_upload_bulk(request: Request, body: ResumableInitBulkBody) -> ResumableInitBulkResponse:
+    """Open many GCS resumable sessions in one request (fewer browser→API round trips)."""
+    t0 = time.perf_counter()
+    bucket_name = settings.gcs_bucket_name
+    prefix = body.destination_prefix.strip().strip("/")
+    if prefix and unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    origin = body.upload_origin
+    max_file_bytes = _max_file_bytes()
+
+    def _open_one(item: ResumableInitBulkItem) -> ResumableInitResponse:
+        name = item.object_name or ""
+        if unsafe_relative_path(name):
+            raise ValueError("Invalid object path.")
+        if item.size_bytes > max_file_bytes:
+            raise ValueError(f"File exceeds max size of {settings.upload_max_file_mb} MB.")
+        blob_name = blob_name_for_upload(prefix, name)
+        if unsafe_relative_path(blob_name):
+            raise ValueError("Invalid resulting object name.")
+        content_type = item.content_type or "application/octet-stream"
+        ensure_bucket_exists(bucket_name, for_bt_upload=True)
+        upload_url = create_resumable_upload_session_url(
+            bucket_name,
+            blob_name,
+            content_type=content_type,
+            size=item.size_bytes,
+            origin=origin,
+            for_bt_upload=True,
+        )
+        return ResumableInitResponse(
+            upload_url=upload_url,
+            bucket=bucket_name,
+            object_name=name,
+            gcs_uri=f"gs://{bucket_name}/{blob_name}",
+            max_file_bytes=max_file_bytes,
+            request_id=_cid(request),
+        )
+
+    sessions: list[ResumableInitResponse] = []
+    for item in body.items:
+        try:
+            sessions.append(await asyncio.to_thread(_open_one, item))
+        except ValueError as exc:
+            raise _err(400, "INVALID_BULK_ITEM", str(exc), request) from exc
+        except Exception as exc:
+            logger.exception("resumable_init_bulk_failed")
+            raise _err(502, "GCS_SESSION_FAILED", "Could not start resumable upload with GCS.", request) from exc
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    _log_event(
+        request,
+        "resumable_init_bulk_ok",
+        count=len(sessions),
+        duration_ms=elapsed_ms,
+    )
+    return ResumableInitBulkResponse(sessions=sessions, request_id=_cid(request))
 
 
 @router.post("", response_model=UploadResponse)

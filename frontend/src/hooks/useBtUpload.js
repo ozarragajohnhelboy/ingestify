@@ -26,7 +26,11 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload, newRequestId, streamLocalBtPlot } from "../lib/executeResumableUpload.js";
+import {
+  executeResumableUpload,
+  newRequestId,
+  startGcsPipelinedBtPlot,
+} from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -53,7 +57,7 @@ import {
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
-import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
+import { applyGcsAppendPaths, gcsUploadObjectName } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
@@ -2804,6 +2808,23 @@ export function useBtUpload(shell = {}) {
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const plotTypeFn =
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
+      const btPlottableCount = isBtUpload
+        ? tasks.filter((row) => plotTypeFn(gcsUploadObjectName(row))).length
+        : 0;
+      const plotSession = isBtUpload
+        ? startGcsPipelinedBtPlot({
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            signal: uploadSignal,
+            onNetworkWait,
+            expectedPlottable: btPlottableCount,
+            onEnqueued: (parsing) => reportProgress?.({ reading: 100, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 100, parsing: 100, writing }),
+            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
+          })
+        : null;
       const btUploadConfig = {
         onNetworkWait,
         signal: uploadSignal,
@@ -2812,51 +2833,53 @@ export function useBtUpload(shell = {}) {
               plotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
               skipPlotItems: true,
+              onPlottableGcsUploaded: (item) => plotSession.enqueue(item),
             }
           : {}),
       };
       if (!gcsTasks.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
-      const gcsPromise = gcsTasks.length
-        ? executeResumableUpload(
+      let uploaded;
+      let errorItems;
+      let failedRows;
+      let plotItems;
+      try {
+        if (gcsTasks.length) {
+          ({ uploaded, errorItems, failedRows, plotItems } = await executeResumableUpload(
             gcsTasks,
             limits,
             requestId,
             destinationPrefix,
             onUploadByteProgress,
             manualCountProject,
-            btUploadConfig
-          )
-        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
-      const plotPromise = isBtUpload
-        ? streamLocalBtPlot(tasks, {
-            limits,
-            requestId,
-            destinationPrefix,
-            manualCountProject,
-            plotTypeFn,
-            isLocationsListFn: isBtLocationsListPath,
-            signal: uploadSignal,
-            onNetworkWait,
-            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
-            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
-            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
-          })
-        : Promise.resolve(null);
-      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
+            btUploadConfig,
+          ));
+        } else {
+          uploaded = [];
+          errorItems = [];
+          failedRows = [];
+          plotItems = [];
+        }
+      } catch (gcsErr) {
+        if (plotSession) {
+          await plotSession.finish().catch(() => {});
+        }
+        throw gcsErr;
+      }
       if (uploadStale()) return;
-      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
-      const { uploaded, errorItems, failedRows, plotItems } = gcsSettled.value;
-      let plotStats = plotSettled.status === "fulfilled"
-        ? plotSettled.value
-        : null;
-      if (plotSettled.status === "rejected") {
-        const plotErr = plotSettled.reason;
-        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
-        plotStats = {
-          plotted: 0,
-          failed: tasks.length,
-          failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
-        };
+      let plotStats = null;
+      if (isBtUpload && plotSession) {
+        try {
+          plotStats = btPlottableCount
+            ? await plotSession.finish()
+            : { plotted: 0, failed: 0, failures: [] };
+        } catch (plotErr) {
+          if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+          plotStats = {
+            plotted: 0,
+            failed: tasks.length,
+            failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
+          };
+        }
       }
 
       setResult({
@@ -3069,6 +3092,23 @@ export function useBtUpload(shell = {}) {
         isBtUpload && retryRows.length > 0
           ? createBtDbPlotTypeFn(retryRows)
           : btPlotTypeFn ?? dbPlotType;
+      const retryPlottableCount = isBtUpload
+        ? retryRows.filter((row) => retryPlotTypeFn(gcsUploadObjectName(row))).length
+        : 0;
+      const retryPlotSession = isBtUpload
+        ? startGcsPipelinedBtPlot({
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            signal: uploadSignal,
+            onNetworkWait,
+            expectedPlottable: retryPlottableCount,
+            onEnqueued: (parsing) => reportProgress?.({ reading: 100, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 100, parsing: 100, writing }),
+            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
+          })
+        : null;
       const btRetryConfig = {
         onNetworkWait,
         signal: uploadSignal,
@@ -3077,6 +3117,7 @@ export function useBtUpload(shell = {}) {
               plotTypeFn: retryPlotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
               skipPlotItems: true,
+              onPlottableGcsUploaded: (item) => retryPlotSession.enqueue(item),
             }
           : {}),
       };
@@ -3104,40 +3145,41 @@ export function useBtUpload(shell = {}) {
       }
 
       if (!retryGcsRows.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
-      const gcsPromise = retryGcsRows.length
-        ? executeResumableUpload(
+      let newOk;
+      let newErr;
+      let failedRows;
+      try {
+        if (retryGcsRows.length) {
+          ({ uploaded: newOk, errorItems: newErr, failedRows } = await executeResumableUpload(
             retryGcsRows,
             limits,
             requestId,
             destinationPrefix,
             onUploadByteProgress,
             manualCountProject,
-            btRetryConfig
-          )
-        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
-      const plotPromise = isBtUpload
-        ? streamLocalBtPlot(retryRows, {
-            limits,
-            requestId,
-            destinationPrefix,
-            manualCountProject,
-            plotTypeFn: retryPlotTypeFn,
-            isLocationsListFn: isBtLocationsListPath,
-            signal: uploadSignal,
-            onNetworkWait,
-            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
-            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
-            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
-          })
-        : Promise.resolve(null);
-      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
-      if (uploadStale()) return;
-      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
-      if (plotSettled.status === "rejected") {
-        const plotErr = plotSettled.reason;
-        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+            btRetryConfig,
+          ));
+        } else {
+          newOk = [];
+          newErr = [];
+          failedRows = [];
+        }
+      } catch (gcsErr) {
+        if (retryPlotSession) {
+          await retryPlotSession.finish().catch(() => {});
+        }
+        throw gcsErr;
       }
-      const { uploaded: newOk, errorItems: newErr, failedRows } = gcsSettled.value;
+      if (uploadStale()) return;
+      if (isBtUpload && retryPlotSession) {
+        try {
+          await (retryPlottableCount
+            ? retryPlotSession.finish()
+            : Promise.resolve({ plotted: 0, failed: 0, failures: [] }));
+        } catch (plotErr) {
+          if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+        }
+      }
 
       setResult((prev) => {
         if (!prev) {

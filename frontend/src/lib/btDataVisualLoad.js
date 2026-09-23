@@ -8,6 +8,8 @@ export const DATA_VISUAL_BATCH_CONCURRENCY = 3;
 
 const ALL_FLOW_CACHE_PREFIX = "bt-all-flow-files:";
 const ALL_FLOW_STATE_CACHE_PREFIX = "bt-all-flow-state:";
+/** localStorage — shared across All Flow standalone tab (sessionStorage is tab-isolated). */
+const PROJECT_LOCATIONS_CACHE_PREFIX = "bt-project-locations:";
 const ALL_FLOW_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export function normalizeDataVisualObjectName(name) {
@@ -213,6 +215,45 @@ export function writeBtAllFlowStateCache(projectId, state) {
     sessionStorage.setItem(
       `${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`,
       JSON.stringify({ storedAt: Date.now(), state }),
+    );
+  } catch {
+    /* ignore quota */
+  }
+}
+
+export function readBtProjectLocationsCache(projectId) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return null;
+  try {
+    const raw = localStorage.getItem(`${PROJECT_LOCATIONS_CACHE_PREFIX}${pid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.locations)) return null;
+    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
+      localStorage.removeItem(`${PROJECT_LOCATIONS_CACHE_PREFIX}${pid}`);
+      return null;
+    }
+    return {
+      project_id: parsed.project_id || pid,
+      locations: parsed.locations,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeBtProjectLocationsCache(projectId, payload) {
+  const pid = String(projectId || "").trim();
+  const locations = Array.isArray(payload?.locations) ? payload.locations : null;
+  if (!pid || !locations?.length) return;
+  try {
+    localStorage.setItem(
+      `${PROJECT_LOCATIONS_CACHE_PREFIX}${pid}`,
+      JSON.stringify({
+        storedAt: Date.now(),
+        project_id: payload?.project_id || pid,
+        locations,
+      }),
     );
   } catch {
     /* ignore quota */

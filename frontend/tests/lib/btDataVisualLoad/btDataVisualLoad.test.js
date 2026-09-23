@@ -11,12 +11,14 @@ import {
   mergeDataVisualFileRows,
   objectNamesMissingSeries,
   readBtAllFlowFilesCache,
+  readBtProjectLocationsCache,
   writeBtAllFlowFilesCache,
+  writeBtProjectLocationsCache,
 } from "@/lib/btDataVisualLoad.js";
 
 describe("btDataVisualLoad", () => {
   beforeEach(() => {
-    vi.stubGlobal("sessionStorage", {
+    const makeStorage = () => ({
       store: new Map(),
       getItem(key) {
         return this.store.get(key) ?? null;
@@ -28,6 +30,8 @@ describe("btDataVisualLoad", () => {
         this.store.delete(key);
       },
     });
+    vi.stubGlobal("sessionStorage", makeStorage());
+    vi.stubGlobal("localStorage", makeStorage());
   });
 
   afterEach(() => {
@@ -76,6 +80,17 @@ describe("btDataVisualLoad", () => {
   it("round-trips All Flow cache in sessionStorage", () => {
     writeBtAllFlowFilesCache("26-510022", [{ object_name: "x.csv" }]);
     expect(readBtAllFlowFilesCache("26-510022")).toEqual([{ object_name: "x.csv" }]);
+  });
+
+  it("round-trips project locations cache in localStorage", () => {
+    writeBtProjectLocationsCache("26-020098", {
+      project_id: "26-020098",
+      locations: [{ loc_id: "1", loc_index: "001" }],
+    });
+    expect(readBtProjectLocationsCache("26-020098")).toEqual({
+      project_id: "26-020098",
+      locations: [{ loc_id: "1", loc_index: "001" }],
+    });
   });
 
   it("fetchDataVisualInBatches calls fetch per batch", async () => {

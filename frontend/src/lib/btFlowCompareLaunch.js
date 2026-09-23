@@ -20,6 +20,7 @@ import {
   readBtAllFlowStateCache,
   writeBtAllFlowFilesCache,
   writeBtAllFlowStateCache,
+  writeBtProjectLocationsCache,
 } from "./btDataVisualLoad.js";
 
 /**
@@ -317,6 +318,11 @@ export function prefetchBtAllFlowSession(projectId, fallbackFiles = []) {
   void fetchAllFlowState(pid)
     .then((res) => {
       if (res?.state) writeBtAllFlowStateCache(pid, res.state);
+    })
+    .catch(() => {});
+  void fetchProjectLocations(pid)
+    .then((payload) => {
+      if (payload?.locations?.length) writeBtProjectLocationsCache(pid, payload);
     })
     .catch(() => {});
 }

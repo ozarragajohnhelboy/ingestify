@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const initResumableUpload = vi.fn();
 const uploadFileResumable = vi.fn();
-const readFileBase64Limited = vi.fn();
+const initResumableUploadBulk = vi.fn();
 
 vi.mock("@/api/upload.js", () => ({
   initResumableUpload: (...args) => initResumableUpload(...args),
+  initResumableUploadBulk: (...args) => initResumableUploadBulk(...args),
 }));
 
 vi.mock("@/lib/gcsResumable.js", async () => {
@@ -15,10 +16,6 @@ vi.mock("@/lib/gcsResumable.js", async () => {
     uploadFileResumable: (...args) => uploadFileResumable(...args),
   };
 });
-
-vi.mock("@/lib/btFolderValidation.js", () => ({
-  readFileBase64Limited: (...args) => readFileBase64Limited(...args),
-}));
 
 vi.mock("@/lib/connectivityProbe.js", () => ({
   startUploadConnectivityWatch: ({ onLost }) => {
@@ -44,9 +41,9 @@ function csvRow(name) {
 describe("executeResumableUpload", () => {
   beforeEach(() => {
     initResumableUpload.mockReset();
+    initResumableUploadBulk.mockReset();
     uploadFileResumable.mockReset();
-    readFileBase64Limited.mockReset();
-    readFileBase64Limited.mockResolvedValue("Y3N2");
+    initResumableUploadBulk.mockResolvedValue({ sessions: [] });
     initResumableUpload.mockImplementation(async ({ object_name }) => ({
       upload_url: `https://example.test/${object_name}`,
       gcs_uri: `gs://bucket/${object_name}`,
@@ -54,7 +51,7 @@ describe("executeResumableUpload", () => {
     uploadFileResumable.mockResolvedValue(undefined);
   });
 
-  it("uploads files and still builds plot payloads after GCS transfer", async () => {
+  it("uploads files and builds GCS-backed plot payloads after transfer", async () => {
     const rows = [csvRow("Cars/a.csv"), csvRow("notes.txt")];
     const { uploaded, errorItems, plotItems } = await executeResumableUpload(
       rows,
@@ -75,8 +72,8 @@ describe("executeResumableUpload", () => {
     expect(plotItems[0]).toMatchObject({
       object_name: "Cars/a.csv",
       gcs_uri: "gs://bucket/Cars/a.csv",
-      content_b64: "Y3N2",
     });
+    expect(plotItems[0].content_b64).toBeUndefined();
     expect(initResumableUpload).toHaveBeenCalledTimes(2);
     expect(uploadFileResumable).toHaveBeenCalledTimes(2);
   });
@@ -211,6 +208,28 @@ describe("executeResumableUpload", () => {
     );
 
     expect(onProgress).toHaveBeenLastCalledWith({ done: 4, total: 12 });
+  });
+
+  it("calls onPlottableGcsUploaded when skipPlotItems is set", async () => {
+    const onPlottableGcsUploaded = vi.fn();
+    await executeResumableUpload(
+      [csvRow("Cars/a.csv")],
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      null,
+      {
+        plotTypeFn: () => "csv",
+        isLocationsListFn: () => false,
+        skipPlotItems: true,
+        onPlottableGcsUploaded,
+      },
+    );
+    expect(onPlottableGcsUploaded).toHaveBeenCalledWith({
+      gcs_uri: "gs://bucket/Cars/a.csv",
+      object_name: "Cars/a.csv",
+    });
   });
 
   it("uses the upload path when it differs from the generated path", async () => {

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
+import { fetchProjectLocationsCached } from "../api/ops.js";
 import { readBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
 import {
   allFlowLoadStageMeta,
@@ -96,6 +97,8 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     if (showSpinner && !overlayDoneRef.current) setLoadStageMonotonic("files");
     setError("");
     try {
+      // Warm locations before the heavy bt-all-flow query (same DB pool).
+      await fetchProjectLocationsCached(projectId).catch(() => {});
       const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles, {
         allowCache: !showSpinner,
       });
@@ -116,6 +119,12 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   useEffect(() => {
     void import("./BtFlowCompare.jsx");
   }, []);
+
+  useEffect(() => {
+    const pid = String(projectId || "").trim();
+    if (!pid) return;
+    void fetchProjectLocationsCached(pid).catch(() => {});
+  }, [projectId]);
 
   useEffect(() => {
     let alive = true;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
+import { writeBtProjectLocationsCache } from "../lib/btDataVisualLoad.js";
 import { hasLocationsListStreetData, hasKmzPinCoords } from "../lib/flowCompareCore.js";
 import { openBtFlowCompareStandaloneTab, prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
 import { readBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
@@ -25,6 +26,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
     try {
       const payload = await fetchProjectLocations(projectId);
       const locations = payload?.locations;
+      if (locations?.length) writeBtProjectLocationsCache(projectId, payload);
       setAllFlowReady(
         hasKmzPinCoords(locations) || hasLocationsListStreetData(locations),
       );

@@ -1,5 +1,4 @@
-import { initResumableUpload } from "../api/upload.js";
-import { readFileBase64Limited } from "./btFolderValidation.js";
+import { initResumableUpload, initResumableUploadBulk } from "../api/upload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
@@ -8,6 +7,14 @@ import { gcsUploadObjectName } from "./gcsAppendPaths.js";
 import { isNetworkInterruptionError } from "./networkRetry.js";
 /** Fallback when upload limits are unavailable (see inline cap from max_file_mb). */
 export const PLOT_INLINE_MAX_BYTES = 256 * 1024 * 1024;
+
+/** Bulk resumable init batch size (matches backend max items). */
+const RESUMABLE_INIT_BULK_SIZE = 16;
+const RESUMABLE_INIT_BULK_MIN_FILES = 4;
+
+/** GCS-backed plot batches while uploads finish (server reads bytes from GCS). */
+const GCS_PLOT_CHUNK = 16;
+const GCS_PLOT_IN_FLIGHT = 8;
 
 /**
  * @typedef {Object} UploadConfig
@@ -22,6 +29,10 @@ export const PLOT_INLINE_MAX_BYTES = 256 * 1024 * 1024;
  *   Parent abort signal (e.g. BT upload session). Aborts in-flight GCS/init work when fired.
  * @property {(entry: { filename: string; relativePath: string; gcs_path: string; size_bytes: number; appended?: boolean }) => void} [onFileUploaded]
  *   Called after each file lands in GCS (for optimistic File Results UI).
+ * @property {boolean} [skipPlotItems]
+ *   When true, do not collect plotItems for a post-upload settle pass.
+ * @property {(item: { gcs_uri: string; object_name: string; plot_project_code?: string }) => void} [onPlottableGcsUploaded]
+ *   BT: enqueue DB plot as each plottable object lands in GCS (no duplicate client read).
  */
 
 function linkAbortSignal(parent, onAbort) {
@@ -32,6 +43,71 @@ function linkAbortSignal(parent, onAbort) {
   }
   parent.addEventListener("abort", onAbort, { once: true });
   return () => parent.removeEventListener("abort", onAbort);
+}
+
+function buildPlotPayload(objectName, gcsUri, manualCountProject, isLocListFn) {
+  const body = { gcs_uri: gcsUri, object_name: objectName };
+  if (manualCountProject && isLocListFn(objectName)) {
+    body.plot_project_code = manualCountProject;
+  }
+  return body;
+}
+
+/**
+ * Prefetch resumable session URLs in bulk while uploads consume from `initByObject`.
+ * @param {object[]} sortedRows
+ * @param {string} destinationPrefix
+ * @param {string | undefined} origin
+ * @param {string} requestId
+ * @param {Map<string, object>} initByObject
+ * @param {{ onNetworkWait?: Function; signal?: AbortSignal; isStopped?: () => boolean }} ctx
+ */
+async function prefetchResumableInits(sortedRows, destinationPrefix, origin, requestId, initByObject, ctx) {
+  const { onNetworkWait, signal, isStopped } = ctx;
+  for (let i = 0; i < sortedRows.length; i += RESUMABLE_INIT_BULK_SIZE) {
+    if (isStopped?.()) return;
+    const batch = sortedRows.slice(i, i + RESUMABLE_INIT_BULK_SIZE);
+    const items = batch.map((row) => {
+      const objectName = gcsUploadObjectName(row);
+      return {
+        object_name: objectName,
+        content_type: row.file.type || "application/octet-stream",
+        size_bytes: row.file.size,
+      };
+    });
+    try {
+      const data = await initResumableUploadBulk(
+        {
+          destination_prefix: destinationPrefix,
+          upload_origin: origin,
+          items,
+        },
+        requestId,
+        { onNetworkWait, signal },
+      );
+      for (const session of data?.sessions || []) {
+        if (session?.object_name) initByObject.set(session.object_name, session);
+      }
+    } catch {
+      /* Workers fall back to single init for missing keys. */
+    }
+  }
+}
+
+async function resolveResumableInit(row, objectName, destinationPrefix, origin, requestId, initByObject, ctx) {
+  const cached = initByObject.get(objectName);
+  if (cached) return cached;
+  return initResumableUpload(
+    {
+      destination_prefix: destinationPrefix,
+      object_name: objectName,
+      content_type: row.file.type || "application/octet-stream",
+      size_bytes: row.file.size,
+      upload_origin: origin,
+    },
+    requestId,
+    { onNetworkWait: ctx.onNetworkWait, signal: ctx.signal },
+  );
 }
 
 /**
@@ -50,17 +126,14 @@ export async function executeResumableUpload(
   destinationPrefix,
   onProgress,
   manualCountProject = null,
-  uploadConfig = {}
+  uploadConfig = {},
 ) {
   const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const onNetworkWait = uploadConfig.onNetworkWait;
   const parentSignal = uploadConfig.signal;
+  const onPlottableGcsUploaded = uploadConfig.onPlottableGcsUploaded;
   const refreshedConcurrent = limits.max_concurrent_resumable;
-  const plotInlineMaxBytes = Math.max(
-    1,
-    Math.floor(Number(limits.max_file_mb || 256) * 1024 * 1024) || PLOT_INLINE_MAX_BYTES,
-  );
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
     return { uploaded: [], errorItems: [], failedRows: [], plotItems: [] };
@@ -101,11 +174,17 @@ export async function executeResumableUpload(
     (a, b) =>
       plotJobSortKey(a.generatedPath, resolvedIsLocListFn) -
         plotJobSortKey(b.generatedPath, resolvedIsLocListFn) ||
-      a.generatedPath.localeCompare(b.generatedPath)
+      a.generatedPath.localeCompare(b.generatedPath),
   );
 
-  const plotItemPromises = [];
+  const plotItemBodies = [];
   const onFileUploaded = uploadConfig.onFileUploaded;
+  const initByObject = new Map();
+  const initCtx = {
+    onNetworkWait,
+    signal: stopController?.signal,
+    isStopped: () => networkLost,
+  };
 
   const throwIfInterrupted = () => {
     if (networkLost || stopController?.signal?.aborted || parentSignal?.aborted) {
@@ -115,53 +194,31 @@ export async function executeResumableUpload(
     }
   };
 
+  if (sortedRows.length >= RESUMABLE_INIT_BULK_MIN_FILES) {
+    void prefetchResumableInits(
+      sortedRows,
+      destinationPrefix,
+      origin,
+      requestId,
+      initByObject,
+      initCtx,
+    );
+  }
+
   try {
-    const inits = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
+    const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
       throwIfInterrupted();
       const objectName = gcsUploadObjectName(row);
       try {
-        const init = await initResumableUpload(
-          {
-            destination_prefix: destinationPrefix,
-            object_name: objectName,
-            content_type: row.file.type || "application/octet-stream",
-            size_bytes: row.file.size,
-            upload_origin: origin,
-          },
+        const init = await resolveResumableInit(
+          row,
+          objectName,
+          destinationPrefix,
+          origin,
           requestId,
-          { onNetworkWait, signal: stopController?.signal },
+          initByObject,
+          initCtx,
         );
-        return { ok: true, row, objectName, init };
-      } catch (e) {
-        if (networkLost || isNetworkInterruptionError(e)) {
-          markNetworkLost();
-          const interrupted = new Error("Network interruption detected. Upload incomplete.");
-          interrupted.code = "NETWORK_INTERRUPTED";
-          throw interrupted;
-        }
-        if (stopController?.signal?.aborted && (e?.name === "AbortError" || e?.code === "ERR_CANCELED")) {
-          markNetworkLost();
-          const interrupted = new Error("Network interruption detected. Upload incomplete.");
-          interrupted.code = "NETWORK_INTERRUPTED";
-          throw interrupted;
-        }
-        const raw = e?.message || String(e);
-        const { summary, technical } = friendlyUploadFailure(raw, e);
-        return { ok: false, row, filename: row.generatedPath, summary, technical };
-      }
-    });
-
-    if (networkLost) {
-      const interrupted = new Error("Network interruption detected. Upload incomplete.");
-      interrupted.code = "NETWORK_INTERRUPTED";
-      throw interrupted;
-    }
-
-    const outcomes = await mapPool(inits, refreshedConcurrent, async (initOutcome) => {
-      throwIfInterrupted();
-      if (!initOutcome.ok) return initOutcome;
-      const { row, objectName, init } = initOutcome;
-      try {
         await uploadFileResumable(init.upload_url, row.file, {
           onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
           onNetworkWait,
@@ -169,23 +226,12 @@ export async function executeResumableUpload(
         });
         const gcsUri = init.gcs_uri;
 
-        if (!uploadConfig.skipPlotItems && resolvedPlotTypeFn(objectName)) {
-          const body = {
-            gcs_uri: gcsUri,
-            object_name: objectName,
-          };
-          if (manualCountProject && resolvedIsLocListFn(objectName)) {
-            body.plot_project_code = manualCountProject;
-          }
-          if (row.file.size <= plotInlineMaxBytes) {
-            plotItemPromises.push(
-              readFileBase64Limited(row.file, plotInlineMaxBytes).then((content_b64) => ({
-                ...body,
-                content_b64,
-              })),
-            );
-          } else {
-            plotItemPromises.push(Promise.resolve(body));
+        if (resolvedPlotTypeFn(objectName)) {
+          const body = buildPlotPayload(objectName, gcsUri, manualCountProject, resolvedIsLocListFn);
+          if (uploadConfig.skipPlotItems && onPlottableGcsUploaded) {
+            onPlottableGcsUploaded(body);
+          } else if (!uploadConfig.skipPlotItems) {
+            plotItemBodies.push(body);
           }
         }
 
@@ -246,11 +292,7 @@ export async function executeResumableUpload(
         failedRows.push(o.row);
       }
     }
-    const plotSettled = await Promise.allSettled(plotItemPromises);
-    const plotItems = plotSettled
-      .filter((result) => result.status === "fulfilled")
-      .map((result) => result.value);
-    return { uploaded, errorItems, failedRows, plotItems };
+    return { uploaded, errorItems, failedRows, plotItems: plotItemBodies };
   } finally {
     unlinkParentSignal();
     stopConnectivityWatch();
@@ -265,43 +307,34 @@ function plotJobSortKey(generatedPath, isLocListFn = isLocationsListPlotPath) {
 
 export { plotJobSortKey };
 
-/** Locally read files per DB plot request. Several requests run at once with GCS upload. */
-const STREAM_PLOT_CHUNK = 8;
-const STREAM_PLOT_IN_FLIGHT = 8;
-
 /**
- * Plot BT files from browser bytes at the same time as GCS upload.
- * Each file is sent as soon as it is read; plot does not use GCS objects.
+ * Queue BT plot batches from GCS URIs as uploads complete (single client read per file).
+ * Call `finish()` after GCS upload settles to flush the tail batch and await stats.
  */
-export async function streamLocalBtPlot(rows, options = {}) {
+export function startGcsPipelinedBtPlot(options = {}) {
   const {
     limits = {},
     requestId,
     destinationPrefix,
     manualCountProject = null,
-    plotTypeFn = dbPlotType,
-    isLocationsListFn = isLocationsListPlotPath,
     signal,
     onNetworkWait,
+    onEnqueued,
     onWriting,
-    onParsed,
     onPlotChunkComplete,
+    expectedPlottable = null,
   } = options;
-  const plotInlineMaxBytes = Math.max(
-    1,
-    Math.floor(Number(limits.max_file_mb || 256) * 1024 * 1024) || PLOT_INLINE_MAX_BYTES,
-  );
-  const plottable = (rows || []).filter((row) => plotTypeFn(gcsUploadObjectName(row)));
-  if (!plottable.length) return { plotted: 0, failed: 0, failures: [] };
 
-  const { settleBulkPlotItems } = await import("../api/upload.js");
   const pending = [];
   const flights = [];
-  let queued = 0;
+  let enqueued = 0;
   let completed = 0;
   let inFlight = 0;
   const slots = [];
-  const total = plottable.length;
+  let backfillBatch = null;
+  let finishPromise = null;
+
+  const total = Math.max(0, Number(expectedPlottable) || 0);
 
   const mergeStats = (acc, part) => ({
     plotted: (acc?.plotted || 0) + (part?.plotted || 0),
@@ -316,13 +349,20 @@ export async function streamLocalBtPlot(rows, options = {}) {
     throw interrupted;
   };
 
+  const plotBulkMaxItems = Math.max(
+    1,
+    Math.floor(Number(limits.plot_bulk_max_items) || GCS_PLOT_CHUNK),
+  );
+  const chunkSize = Math.min(GCS_PLOT_CHUNK, plotBulkMaxItems);
+
   const runBatch = async (batch, { backfill = false } = {}) => {
-    while (inFlight >= STREAM_PLOT_IN_FLIGHT) {
+    while (inFlight >= GCS_PLOT_IN_FLIGHT) {
       await new Promise((resolve) => slots.push(resolve));
     }
     inFlight += 1;
     try {
       throwIfAborted();
+      const { settleBulkPlotItems } = await import("../api/upload.js");
       const part = await settleBulkPlotItems(
         batch,
         destinationPrefix,
@@ -337,7 +377,9 @@ export async function streamLocalBtPlot(rows, options = {}) {
         },
       );
       completed += batch.length;
-      onWriting?.(Math.round((completed / total) * 100));
+      if (total > 0) {
+        onWriting?.(Math.round((completed / total) * 100));
+      }
       return part;
     } finally {
       inFlight -= 1;
@@ -345,7 +387,6 @@ export async function streamLocalBtPlot(rows, options = {}) {
     }
   };
 
-  let backfillBatch = null;
   const flush = (batch, { backfill = false } = {}) => {
     if (!batch.length) return;
     if (backfill) {
@@ -355,26 +396,37 @@ export async function streamLocalBtPlot(rows, options = {}) {
     flights.push(runBatch(batch, { backfill: false }));
   };
 
-  await mapPool(plottable, STREAM_PLOT_IN_FLIGHT, async (row) => {
-    throwIfAborted();
-    const objectName = gcsUploadObjectName(row);
-    const content_b64 = await readFileBase64Limited(row.file, plotInlineMaxBytes);
-    const body = { gcs_uri: "", object_name: objectName, content_b64 };
-    if (manualCountProject && isLocationsListFn(objectName)) {
-      body.plot_project_code = manualCountProject;
+  const enqueue = (item) => {
+    if (!item?.object_name || !item?.gcs_uri) return;
+    pending.push(item);
+    enqueued += 1;
+    if (total > 0) {
+      onEnqueued?.(Math.round((enqueued / total) * 100));
     }
-    pending.push(body);
-    queued += 1;
-    onParsed?.(Math.round((queued / total) * 100));
-    if (pending.length >= STREAM_PLOT_CHUNK) {
-      flush(pending.splice(0, STREAM_PLOT_CHUNK), { backfill: queued === total });
+    if (pending.length >= chunkSize) {
+      flush(pending.splice(0, chunkSize), { backfill: total > 0 && enqueued >= total });
     }
-  });
+  };
 
-  if (pending.length) flush(pending.splice(0), { backfill: true });
-  const parts = await Promise.all(flights);
-  if (backfillBatch) parts.push(await runBatch(backfillBatch, { backfill: true }));
-  return parts.reduce((acc, part) => mergeStats(acc, part), { plotted: 0, failed: 0, failures: [] });
+  const finish = async () => {
+    if (finishPromise) return finishPromise;
+    finishPromise = (async () => {
+      if (pending.length) {
+        flush(pending.splice(0), { backfill: true });
+      }
+      const parts = await Promise.all(flights);
+      if (backfillBatch) {
+        parts.push(await runBatch(backfillBatch, { backfill: true }));
+      }
+      if (!parts.length) {
+        return { plotted: 0, failed: 0, failures: [] };
+      }
+      return parts.reduce((acc, part) => mergeStats(acc, part), { plotted: 0, failed: 0, failures: [] });
+    })();
+    return finishPromise;
+  };
+
+  return { enqueue, finish };
 }
 
 export function newRequestId() {
