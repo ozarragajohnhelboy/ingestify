@@ -2239,6 +2239,7 @@ export default function RawUploadWorkspace({
                     destinationPrefix={u.destinationPrefix}
                     result={u.dataVisualResult}
                     loading={u.dataVisualLoading}
+                    loadingPercent={u.dataVisualLoadingPercent}
                     error={u.dataVisualError}
                     onRecheck={u.onRefreshDataVisual}
                     dbValidationLoading={u.dbValidationLoading}

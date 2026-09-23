@@ -100,9 +100,9 @@ describe("uploadProgress", () => {
     const btOrder = buildPhasedUploadProgress(
       1000,
       { reading: 80, parsing: 100, writing: 0 },
-      { phaseOrder: ["parsing", "reading", "writing"] },
+      { phaseOrder: ["parsing", "writing", "reading"] },
     );
-    expect(btOrder.activePhase).toBe("reading");
+    expect(btOrder.activePhase).toBe("writing");
     expect(uploadPhaseLabel("reading")).toBe("Uploading files");
     expect(uploadPhaseLabel("writing")).toBe("Writing to DB");
     expect(uploadPhaseLabel("other")).toBe("Processing");

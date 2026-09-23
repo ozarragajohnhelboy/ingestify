@@ -92,7 +92,7 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   );
 
   const open = Boolean(session?.open);
-  const active = Boolean(session?.files?.length);
+  const active = Boolean(session && (session.loading || session.files?.length));
   const shown = active && open;
   const panelWidth = shown ? widthPx : active ? BT_FILE_SIDEBAR_CLOSED_GUTTER_PX : 0;
 
@@ -173,6 +173,8 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
                 d={d}
                 variant="app"
                 hideBurger
+                loading={Boolean(session.loading)}
+                loadingPercent={session.loadingPercent}
               />
               <div
                 role="separator"

@@ -68,8 +68,8 @@ export default function McUploadProgressPanel({
                 ...(u.isBtUpload
                   ? [
                       { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
-                      { key: "reading", label: "Upload", pct: uploadPhaseProgress.reading },
                       { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
+                      { key: "reading", label: "Upload", pct: uploadPhaseProgress.reading },
                     ]
                   : [
                       { key: "reading", label: "Read", pct: uploadPhaseProgress.reading },
