@@ -4,7 +4,7 @@ import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
 import { gcsUploadObjectName } from "./gcsAppendPaths.js";
-import { isNetworkInterruptionError } from "./networkRetry.js";
+import { isUploadTransportFailure } from "./networkRetry.js";
 /** Fallback when upload limits are unavailable (see inline cap from max_file_mb). */
 export const PLOT_INLINE_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -168,7 +168,14 @@ export async function executeResumableUpload(
     onLost: markNetworkLost,
     periodicProbe: false,
   });
-  const unlinkParentSignal = linkAbortSignal(parentSignal, markNetworkLost);
+  const abortInFlightWork = () => {
+    try {
+      stopController?.abort();
+    } catch {
+      /* noop */
+    }
+  };
+  const unlinkParentSignal = linkAbortSignal(parentSignal, abortInFlightWork);
 
   const sortedRows = [...rows].sort(
     (a, b) =>
@@ -252,17 +259,14 @@ export async function executeResumableUpload(
         });
         return entry;
       } catch (e) {
-        if (networkLost || isNetworkInterruptionError(e)) {
+        if (networkLost || isUploadTransportFailure(e) || e?.code === "NETWORK_INTERRUPTED") {
           markNetworkLost();
           const interrupted = new Error("Network interruption detected. Upload incomplete.");
           interrupted.code = "NETWORK_INTERRUPTED";
           throw interrupted;
         }
-        if (stopController?.signal?.aborted && (e?.name === "AbortError" || e?.code === "ERR_CANCELED")) {
-          markNetworkLost();
-          const interrupted = new Error("Network interruption detected. Upload incomplete.");
-          interrupted.code = "NETWORK_INTERRUPTED";
-          throw interrupted;
+        if (e?.name === "AbortError" || e?.code === "ERR_CANCELED") {
+          throw e;
         }
         const raw = e?.message || String(e);
         const { summary, technical } = friendlyUploadFailure(raw, e);
@@ -344,9 +348,7 @@ export function startGcsPipelinedBtPlot(options = {}) {
 
   const throwIfAborted = () => {
     if (!signal?.aborted) return;
-    const interrupted = new Error("Network interruption detected. Upload incomplete.");
-    interrupted.code = "NETWORK_INTERRUPTED";
-    throw interrupted;
+    throw new DOMException("Aborted", "AbortError");
   };
 
   const plotBulkMaxItems = Math.max(

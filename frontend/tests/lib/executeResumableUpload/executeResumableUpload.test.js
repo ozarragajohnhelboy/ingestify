@@ -188,7 +188,7 @@ describe("executeResumableUpload", () => {
     );
 
     controller.abort();
-    await expect(promise).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
+    await expect(promise).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("reports upload progress while chunks are transferred", async () => {
