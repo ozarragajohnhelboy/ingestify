@@ -102,7 +102,7 @@ class Settings(BaseSettings):
     upload_max_total_mb: int = 4096
     # When false, unmatched deliverables are rejected instead of stored as supporting files.
     deliverable_fallback_as_supporting_file: bool = False
-    upload_max_concurrent_resumable: int = 16
+    upload_max_concurrent_resumable: int = 32
     plot_bulk_max_items: int = 100
 
     # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=2000

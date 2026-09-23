@@ -94,6 +94,15 @@ describe("uploadProgress", () => {
     expect(payload.activeLabel).toBe("Parsing data");
     expect(overallUploadPct(payload.phases)).toBeCloseTo(50);
     expect(activeUploadPhase({ reading: 100, parsing: 100, writing: 20 })).toBe("writing");
+    expect(
+      activeUploadPhase({ reading: 40, parsing: 10, writing: 0 }, ["parsing", "reading", "writing"]),
+    ).toBe("parsing");
+    const btOrder = buildPhasedUploadProgress(
+      1000,
+      { reading: 80, parsing: 100, writing: 0 },
+      { phaseOrder: ["parsing", "writing", "reading"] },
+    );
+    expect(btOrder.activePhase).toBe("writing");
     expect(uploadPhaseLabel("reading")).toBe("Uploading files");
     expect(uploadPhaseLabel("writing")).toBe("Writing to DB");
     expect(uploadPhaseLabel("other")).toBe("Processing");

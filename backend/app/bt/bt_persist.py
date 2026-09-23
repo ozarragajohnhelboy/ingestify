@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import text
@@ -890,6 +891,32 @@ def _build_csv_tbl_batch(
     )
 
 
+@dataclass
+class BtPlotBatchContext:
+    """Shared caches for one /plot/bulk chunk (one project batch)."""
+
+    trans_id_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
+
+
+def _trans_id_cache_key(proj_id: str, object_name: str) -> tuple[str, str]:
+    return (proj_id, logical_plot_object_name(object_name))
+
+
+def _find_existing_trans_id_cached(
+    conn: Any,
+    proj_id: str,
+    object_name: str,
+    cache: dict[tuple[str, str], str | None] | None,
+) -> str | None:
+    key = _trans_id_cache_key(proj_id, object_name)
+    if cache is not None and key in cache:
+        return cache[key]
+    found = _find_existing_trans_id_by_object(conn, proj_id, object_name)
+    if cache is not None:
+        cache[key] = found
+    return found
+
+
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
     """Find the latest plot for the same project + logical GCS object path (newest created_at)."""
     norm_object = normalize_plot_object_name(object_name)
@@ -1223,6 +1250,7 @@ def persist_csv_plot(
     file_name: str,
     object_name: str,
     created_by: str | None = None,
+    batch_ctx: BtPlotBatchContext | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Persist a parsed manual-count CSV: ensure project/loc, insert dim_job_trans,
     build tbl_job_trans row mappings (no tbl insert). DB-only; no file parsing."""
@@ -1244,14 +1272,16 @@ def persist_csv_plot(
     norm_object = normalize_plot_object_name(object_name)
     logical_object = logical_plot_object_name(object_name)
     is_gcs_append = norm_object != logical_object
-    prior_trans_id = _find_existing_trans_id_by_object(conn, proj_id, object_name)
+    trans_cache = batch_ctx.trans_id_cache if batch_ctx else None
+    prior_trans_id = _find_existing_trans_id_cached(conn, proj_id, object_name, trans_cache)
 
     replaced_existing = False
     appended_new_source = False
     prior_trans_id_out: str | None = None
 
-    if prior_trans_id and is_gcs_append:
-        # GCS append re-upload: new dim_job_trans (new trans_id), insert all rows from this file.
+    if prior_trans_id:
+        # Re-upload always appends a new source and its fact rows.
+        # Existing GCS objects and existing DB rows are left in place.
         trans_id = str(uuid.uuid4())
         appended_new_source = True
         prior_trans_id_out = prior_trans_id
@@ -1259,19 +1289,6 @@ def persist_csv_plot(
         dim_payload["prior_trans_id"] = prior_trans_id
         dim_payload["appended"] = True
         _insert_dim_job_trans_source(
-            conn,
-            trans_id=trans_id,
-            proj_id=proj_id,
-            file_name=file_name,
-            dim_payload=dim_payload,
-            created_by=created_by,
-        )
-    elif prior_trans_id and not is_gcs_append:
-        # Same GCS path overwrite: replace rows on the existing transaction.
-        trans_id = prior_trans_id
-        replaced_existing = True
-        _delete_tbl_job_trans_for_trans(conn, trans_id)
-        _update_dim_job_trans_source(
             conn,
             trans_id=trans_id,
             proj_id=proj_id,
@@ -1306,6 +1323,8 @@ def persist_csv_plot(
         object_name=object_name,
         created_by=created_by,
     )
+    if trans_cache is not None:
+        trans_cache[_trans_id_cache_key(proj_id, object_name)] = trans_id
     return (
         {
             "plotted": True,
@@ -1378,6 +1397,7 @@ def plot_csv_file_mappings(
     destination_prefix: str,
     *,
     created_by: str | None = None,
+    batch_ctx: BtPlotBatchContext | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """
     Parse CSV and insert dim_job_trans; return outcome + tbl_job_trans row mappings (no tbl insert).
@@ -1443,6 +1463,7 @@ def plot_csv_file_mappings(
         file_name=file_name,
         object_name=object_name,
         created_by=created_by,
+        batch_ctx=batch_ctx,
     )
     if duplicate_time_rows:
         outcome["duplicate_rows_skipped"] = sorted(duplicate_lines)

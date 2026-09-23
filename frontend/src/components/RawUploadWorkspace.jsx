@@ -2239,6 +2239,7 @@ export default function RawUploadWorkspace({
                     destinationPrefix={u.destinationPrefix}
                     result={u.dataVisualResult}
                     loading={u.dataVisualLoading}
+                    loadingPercent={u.dataVisualLoadingPercent}
                     error={u.dataVisualError}
                     onRecheck={u.onRefreshDataVisual}
                     dbValidationLoading={u.dbValidationLoading}
@@ -2263,16 +2264,6 @@ export default function RawUploadWorkspace({
                           theme={u.theme}
                           d={u.d}
                         />
-                      </div>
-                    ) : null}
-                    {u.result?.skipped?.length > 0 ? (
-                      <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
-                        <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
-                        <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
-                          {u.result.skipped.map((s, i) => (
-                            <li key={i}>{s}</li>
-                          ))}
-                        </ul>
                       </div>
                     ) : null}
                     {(u.result?.errorItems?.length ?? 0) > 0 ? (

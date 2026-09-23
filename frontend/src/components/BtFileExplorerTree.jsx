@@ -60,6 +60,19 @@ function FileIcon({ className }) {
   );
 }
 
+function ExplorerLoadingSpinner({ className }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" aria-hidden>
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path
+        className="opacity-75"
+        fill="currentColor"
+        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+      />
+    </svg>
+  );
+}
+
 function collectFolderPaths(nodes, parentPath = "", out = []) {
   for (const node of nodes || []) {
     if (node.type !== "folder") continue;
@@ -180,6 +193,8 @@ export function BtFileExplorerTree({
   d,
   variant = "app",
   hideBurger = false,
+  loading = false,
+  loadingPercent = 0,
 }) {
   const tree = useMemo(() => buildBtFileTree(files, { projectId }), [files, projectId]);
   const flat = useMemo(() => isBtFileTreeFlat(tree), [tree]);
@@ -199,8 +214,10 @@ export function BtFileExplorerTree({
     setCollapsed(new Set(allFolderPaths));
   }, [allFolderPaths]);
 
-  if (!files?.length || !open) return null;
+  if (!open) return null;
+  if (!loading && !files?.length) return null;
 
+  const loadPct = Math.max(0, Math.min(100, Math.round(Number(loadingPercent) || 0)));
   const isApp = variant === "app";
 
   return (
@@ -245,33 +262,64 @@ export function BtFileExplorerTree({
             d ? "text-slate-500" : "text-slate-400"
           }`}
         >
-          {flat ? `Uploaded files (${files.length})` : "Uploaded folder"}
+          {loading ? "Uploaded folder" : flat ? `Uploaded files (${files.length})` : "Uploaded folder"}
         </p>
-        <button
-          type="button"
-          onClick={collapseAll}
-          aria-label="Collapse all folders"
-          title="Collapse Folders in Explorer"
-          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors ${
-            d
-              ? "text-slate-400 hover:bg-[#1e3052] hover:text-slate-200"
-              : "text-slate-500 hover:bg-slate-200 hover:text-slate-800"
-          }`}
-        >
-          <CollapseAllIcon className="h-4 w-4" />
-        </button>
+        {!loading ? (
+          <button
+            type="button"
+            onClick={collapseAll}
+            aria-label="Collapse all folders"
+            title="Collapse Folders in Explorer"
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors ${
+              d
+                ? "text-slate-400 hover:bg-[#1e3052] hover:text-slate-200"
+                : "text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            }`}
+          >
+            <CollapseAllIcon className="h-4 w-4" />
+          </button>
+        ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 pt-1">
-        <TreeNodes
-          nodes={tree.children}
-          depth={0}
-          parentPath=""
-          collapsed={collapsed}
-          onToggleFolder={toggleFolder}
-          selectedIndex={selectedIndex}
-          onSelect={onSelect}
-          d={d}
-        />
+        {loading ? (
+          <div
+            className={`flex flex-col items-center justify-center gap-2 px-3 py-10 text-center ${
+              d ? "text-slate-400" : "text-slate-500"
+            }`}
+            role="status"
+            aria-live="polite"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={loadPct}
+            aria-label={`Loading uploaded files, ${loadPct} percent`}
+          >
+            <ExplorerLoadingSpinner className="h-6 w-6 animate-spin" />
+            <p className="text-[11px] font-medium tabular-nums">Loading files… {loadPct}%</p>
+            <div
+              className={`mt-1 h-1.5 w-full max-w-[140px] overflow-hidden rounded-full ${
+                d ? "bg-[#1e3052]" : "bg-slate-200"
+              }`}
+            >
+              <div
+                className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                  d ? "bg-blue-400" : "bg-blue-500"
+                }`}
+                style={{ width: `${loadPct}%` }}
+              />
+            </div>
+          </div>
+        ) : (
+          <TreeNodes
+            nodes={tree.children}
+            depth={0}
+            parentPath=""
+            collapsed={collapsed}
+            onToggleFolder={toggleFolder}
+            selectedIndex={selectedIndex}
+            onSelect={onSelect}
+            d={d}
+          />
+        )}
       </div>
     </aside>
   );

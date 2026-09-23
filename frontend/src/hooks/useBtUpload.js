@@ -27,7 +27,7 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
+import { executeResumableUpload, newRequestId, streamLocalBtPlot } from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -141,8 +141,12 @@ async function fetchDataVisualInBatches({
   transIdsByObjectName = null,
   requestId,
   onBatch,
+  onProgress,
 }) {
   let lastPayload = null;
+  const totalNames = objectNames.length;
+  const totalBatches = Math.max(1, Math.ceil(totalNames / DATA_VISUAL_BATCH_SIZE));
+  onProgress?.({ percent: 0, loaded: 0, total: totalNames });
   for (let offset = 0; offset < objectNames.length; offset += DATA_VISUAL_BATCH_SIZE) {
     if (gen !== dataVisualGenRef.current) return null;
     const batch = objectNames.slice(offset, offset + DATA_VISUAL_BATCH_SIZE);
@@ -163,7 +167,15 @@ async function fetchDataVisualInBatches({
     const data = await fetchDataVisual(payload, requestId);
     lastPayload = data;
     onBatch?.(data, batch);
+    const batchIndex = Math.floor(offset / DATA_VISUAL_BATCH_SIZE) + 1;
+    const loaded = Math.min(totalNames, batchIndex * DATA_VISUAL_BATCH_SIZE);
+    onProgress?.({
+      percent: Math.min(99, Math.round((batchIndex / totalBatches) * 100)),
+      loaded,
+      total: totalNames,
+    });
   }
+  onProgress?.({ percent: 100, loaded: totalNames, total: totalNames });
   return lastPayload;
 }
 
@@ -242,6 +254,7 @@ export function useBtUpload(shell = {}) {
   // Data Visual tab state
   const [dataVisualOpen, setDataVisualOpen] = useState(false);
   const [dataVisualLoading, setDataVisualLoading] = useState(false);
+  const [dataVisualLoadingPercent, setDataVisualLoadingPercent] = useState(0);
   const [dataVisualResult, setDataVisualResult] = useState(null);
   const [dataVisualError, setDataVisualError] = useState(null);
   const dataVisualGen = useRef(0);
@@ -270,6 +283,7 @@ export function useBtUpload(shell = {}) {
   const metrocountPrepareInFlightRef = useRef(false);
   const metrocountPendingExistingPromptRef = useRef(null);
   const btUploadAbortRef = useRef(null);
+  const btUploadRunRef = useRef(0);
 
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
@@ -927,6 +941,7 @@ export function useBtUpload(shell = {}) {
     dataVisualDuringPlotMergedRef.current = [];
     setDataVisualOpen(false);
     setDataVisualLoading(false);
+    setDataVisualLoadingPercent(0);
     setDataVisualResult(null);
     setDataVisualError(null);
   };
@@ -947,6 +962,7 @@ export function useBtUpload(shell = {}) {
     dataVisualDuringPlotTasksRef.current = [];
     dataVisualDuringPlotMergedRef.current = [];
     setDataVisualLoading(true);
+    setDataVisualLoadingPercent(0);
     setDataVisualError(null);
     setDataVisualResult(null);
     return true;
@@ -980,6 +996,10 @@ export function useBtUpload(shell = {}) {
           objectNames,
           transIdsByObjectName,
           requestId,
+          onProgress: (progress) => {
+            if (gen !== dataVisualGen.current) return;
+            setDataVisualLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
+          },
           onBatch: (data) => {
             if (gen !== dataVisualGen.current) return;
             const merged = mergeDataVisualFiles(
@@ -1035,6 +1055,7 @@ export function useBtUpload(shell = {}) {
     const requestId = newRequestId();
 
     setDataVisualLoading(true);
+    setDataVisualLoadingPercent(0);
     setDataVisualError(null);
     if (!keepExisting) {
       setDataVisualResult(null);
@@ -1051,6 +1072,10 @@ export function useBtUpload(shell = {}) {
         destinationPrefix,
         objectNames,
         requestId,
+        onProgress: (progress) => {
+          if (gen !== dataVisualGen.current) return;
+          setDataVisualLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
+        },
         onBatch: (data) => {
           if (gen !== dataVisualGen.current) return;
           const merged = mergeDataVisualFiles(
@@ -1067,7 +1092,10 @@ export function useBtUpload(shell = {}) {
         setDataVisualError(friendlyTopLevelApiError(err, requestId));
       }
     } finally {
-      if (gen === dataVisualGen.current) setDataVisualLoading(false);
+      if (gen === dataVisualGen.current) {
+        setDataVisualLoading(false);
+        setDataVisualLoadingPercent(0);
+      }
     }
   };
 
@@ -1113,17 +1141,23 @@ export function useBtUpload(shell = {}) {
   };
 
   const handleMetrocountNetworkIssueChange = useCallback(
-    (active) => {
-      if (!active) return;
+    (active, _remainingMs, { force = false } = {}) => {
+      if (!active || !force) return;
       markNetworkInterruption();
     },
     [markNetworkInterruption],
   );
 
   const beginBtUploadSession = useCallback(() => {
+    try {
+      btUploadAbortRef.current?.abort();
+    } catch {
+      /* ignore */
+    }
+    const runId = ++btUploadRunRef.current;
     const controller = new AbortController();
     btUploadAbortRef.current = controller;
-    return controller;
+    return { signal: controller.signal, runId };
   }, []);
 
   const abortBtUploadSession = useCallback(() => {
@@ -1901,6 +1935,9 @@ export function useBtUpload(shell = {}) {
   };
 
   const onClearSelection = () => {
+    btUploadRunRef.current += 1;
+    abortBtUploadSession();
+    setLoading(false);
     setFolderLabel("");
     setProjectId("");
     setBtSelectedProjectCode(null);
@@ -2492,11 +2529,14 @@ export function useBtUpload(shell = {}) {
     const bucketName = uploadLimits?.bucket ?? "";
     const uploadSession = isBtUpload ? beginBtUploadSession() : null;
     const uploadSignal = uploadSession?.signal ?? null;
+    const uploadRunId = uploadSession?.runId ?? null;
+    const uploadStale = () => isBtUpload && uploadRunId != null && btUploadRunRef.current !== uploadRunId;
 
     try {
       let limits = uploadLimits;
       if (!limits) {
         limits = await fetchUploadLimits(requestId);
+        if (uploadStale()) return;
         setUploadLimits(limits);
       }
 
@@ -2517,21 +2557,27 @@ export function useBtUpload(shell = {}) {
         skipped.push(...filtered.skipped);
       }
 
-      if (BT_GCS_APPEND_ON_REUPLOAD && candidateRows.length) {
-        const existingPaths =
-          reviewChoices?.diff?.existing_paths ??
-          Object.keys(reviewChoices?.diff?.upload_path_map ?? {});
-        candidateRows = applyGcsAppendPaths(candidateRows, existingPaths);
-      }
-
-      const tasks = [];
+      const sizedRows = [];
       for (const row of candidateRows) {
         if (row.file.size > refreshedMaxFile) {
           skipped.push(`${row.generatedPath}: exceeds per-file limit (${limits.max_file_mb} MB)`);
           continue;
         }
-        tasks.push(row);
+        sizedRows.push(row);
       }
+
+      let gcsTasks = sizedRows;
+      if (BT_GCS_APPEND_ON_REUPLOAD && sizedRows.length) {
+        const existingPaths =
+          reviewChoices?.diff?.existing_paths ??
+          Object.keys(reviewChoices?.diff?.upload_path_map ?? {});
+        candidateRows = applyGcsAppendPaths(sizedRows, existingPaths);
+        gcsTasks = candidateRows;
+      } else {
+        candidateRows = sizedRows;
+      }
+
+      const tasks = candidateRows;
 
       if (tasks.length === 0) {
         setBannerAlert({
@@ -2547,6 +2593,8 @@ export function useBtUpload(shell = {}) {
           total_files: generatedPlan.uploadItems.length,
           bucket: limits.bucket,
         });
+        setLoading(false);
+        setUploadProgress(null);
         return;
       }
 
@@ -2559,22 +2607,29 @@ export function useBtUpload(shell = {}) {
         return;
       }
 
-      const reportProgress = isBtUpload
-        ? createPhasedProgressReporter(setUploadProgress, totalBytes)
+      const phasedProgress = isBtUpload
+        ? createPhasedProgressReporter(setUploadProgress, totalBytes, {
+            phaseOrder: ["parsing", "reading", "writing"],
+          })
+        : null;
+      const reportProgress = phasedProgress
+        ? (state) => {
+            if (uploadStale()) return;
+            phasedProgress(state);
+          }
         : null;
       const onUploadByteProgress = reportProgress
         ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
-        : setUploadProgress;
+        : (progress) => {
+            if (uploadStale()) return;
+            setUploadProgress(progress);
+          };
 
       if (reportProgress) {
         reportProgress(createUploadPhaseState());
       }
 
-      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
-      const onNetworkWait = (state) => {
-        if (state?.waiting) markNetworkInterruption();
-        baseNetworkWait(state);
-      };
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const plotTypeFn =
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
@@ -2584,18 +2639,52 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
+              skipPlotItems: true,
             }
           : {}),
       };
-      const { uploaded, errorItems, failedRows, plotItems } = await executeResumableUpload(
-        tasks,
-        limits,
-        requestId,
-        destinationPrefix,
-        onUploadByteProgress,
-        manualCountProject,
-        btUploadConfig
-      );
+      if (!gcsTasks.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
+      const gcsPromise = gcsTasks.length
+        ? executeResumableUpload(
+            gcsTasks,
+            limits,
+            requestId,
+            destinationPrefix,
+            onUploadByteProgress,
+            manualCountProject,
+            btUploadConfig
+          )
+        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
+      const plotPromise = isBtUpload
+        ? streamLocalBtPlot(tasks, {
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            plotTypeFn,
+            isLocationsListFn: isBtLocationsListPath,
+            signal: uploadSignal,
+            onNetworkWait,
+            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
+          })
+        : Promise.resolve(null);
+      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
+      if (uploadStale()) return;
+      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
+      const { uploaded, errorItems, failedRows, plotItems } = gcsSettled.value;
+      let plotStats = plotSettled.status === "fulfilled"
+        ? plotSettled.value
+        : null;
+      if (plotSettled.status === "rejected") {
+        const plotErr = plotSettled.reason;
+        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+        plotStats = {
+          plotted: 0,
+          failed: tasks.length,
+          failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
+        };
+      }
 
       setResult({
         uploaded,
@@ -2603,36 +2692,16 @@ export function useBtUpload(shell = {}) {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
-        plot_pending: plotItems?.length ?? 0,
+        plot_pending: isBtUpload ? 0 : (plotItems?.length ?? 0),
       });
 
       setRetryQueue(failedRows);
 
-      if (plotItems?.length) {
-        if (reportProgress) {
-          reportProgress({ reading: 100, parsing: 8, writing: 0 });
-        }
-        const preparingAnalytics = beginDataVisualDuringPlot();
-        const plotStats = await runBtPlotSettlement({
-          plotItems,
-          destinationPrefix,
-          manualCountProject,
-          requestId,
-          isBtUpload,
-          onProgress: reportProgress || undefined,
-          uploadLimits: limits,
-          onNetworkWait,
-          signal: uploadSignal,
-          onPlotChunkComplete: ({ files }) => {
-            ingestDataVisualFromPlotChunk(files);
-          },
-        });
-        if (preparingAnalytics) {
-          await finalizeDataVisualDuringPlot();
-        }
+      if (isBtUpload && plotStats) {
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
         }
+        if (uploadStale()) return;
         setResult((prev) =>
           prev
             ? {
@@ -2686,31 +2755,24 @@ export function useBtUpload(shell = {}) {
           setDbValidationResult(null);
           setDbValidationError(null);
           resetDataVisual();
-        } else {
-          void runDbValidation(uploaded, plotStats.failures || []);
         }
       } else {
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
         }
-        if (
-          uploaded.some((item) =>
-            isBtUpload
-              ? filterBtPlottableCsvUploads([item]).length > 0
-              : dbPlotType(item.filename) === "csv"
-          )
-        ) {
-          void runDbValidation(uploaded);
-          void runDataVisual(uploaded);
-        }
       }
 
+      if (uploadStale()) return;
+      if (isBtUpload && filterBtPlottableCsvUploads(uploaded).length) {
+        void runDataVisual(uploaded);
+      }
       setLoading(false);
       setUploadProgress(null);
       if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
         setPostUploadMinimalUi(true);
       }
     } catch (err) {
+      if (uploadStale()) return;
       setLoading(false);
       setUploadProgress(null);
       if (isRawUploadNetworkFailure(err)) {
@@ -2724,7 +2786,9 @@ export function useBtUpload(shell = {}) {
       }
       clearNetworkRetry();
     } finally {
-      if (isBtUpload) btUploadAbortRef.current = null;
+      if (isBtUpload && uploadRunId != null && btUploadRunRef.current === uploadRunId) {
+        btUploadAbortRef.current = null;
+      }
     }
   };
 
@@ -2805,15 +2869,19 @@ export function useBtUpload(shell = {}) {
     const retried = [...retryQueue];
     const uploadSession = beginBtUploadSession();
     const uploadSignal = uploadSession.signal;
+    const uploadRunId = uploadSession.runId;
+    const uploadStale = () => btUploadRunRef.current !== uploadRunId;
 
     try {
       let limits = uploadLimits;
       if (!limits) {
         limits = await fetchUploadLimits(requestId);
+        if (uploadStale()) return;
         setUploadLimits(limits);
       }
 
       let retryRows = retried;
+      let retryGcsRows = retried;
       if (BT_GCS_APPEND_ON_REUPLOAD) {
         const retryDiff = await fetchUploadDiff(
           {
@@ -2823,13 +2891,10 @@ export function useBtUpload(shell = {}) {
           requestId
         );
         retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
+        retryGcsRows = retryRows;
       }
 
-      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
-      const onNetworkWait = (state) => {
-        if (state?.waiting) markNetworkInterruption();
-        baseNetworkWait(state);
-      };
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const retryPlotTypeFn =
         isBtUpload && retryRows.length > 0
           ? createBtDbPlotTypeFn(retryRows)
@@ -2841,31 +2906,67 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn: retryPlotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
+              skipPlotItems: true,
             }
           : {}),
       };
       const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
-      const reportProgress = isBtUpload
-        ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes)
+      const phasedProgress = isBtUpload
+        ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes, {
+            phaseOrder: ["parsing", "reading", "writing"],
+          })
+        : null;
+      const reportProgress = phasedProgress
+        ? (state) => {
+            if (uploadStale()) return;
+            phasedProgress(state);
+          }
         : null;
       const onUploadByteProgress = reportProgress
         ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
-        : setUploadProgress;
+        : (progress) => {
+            if (uploadStale()) return;
+            setUploadProgress(progress);
+          };
 
       if (reportProgress) {
         reportProgress(createUploadPhaseState());
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows, plotItems } =
-        await executeResumableUpload(
-          retryRows,
-          limits,
-          requestId,
-          destinationPrefix,
-          onUploadByteProgress,
-          manualCountProject,
-          btRetryConfig
-        );
+      if (!retryGcsRows.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
+      const gcsPromise = retryGcsRows.length
+        ? executeResumableUpload(
+            retryGcsRows,
+            limits,
+            requestId,
+            destinationPrefix,
+            onUploadByteProgress,
+            manualCountProject,
+            btRetryConfig
+          )
+        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
+      const plotPromise = isBtUpload
+        ? streamLocalBtPlot(retryRows, {
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            plotTypeFn: retryPlotTypeFn,
+            isLocationsListFn: isBtLocationsListPath,
+            signal: uploadSignal,
+            onNetworkWait,
+            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
+          })
+        : Promise.resolve(null);
+      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
+      if (uploadStale()) return;
+      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
+      if (plotSettled.status === "rejected") {
+        const plotErr = plotSettled.reason;
+        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+      }
+      const { uploaded: newOk, errorItems: newErr, failedRows } = gcsSettled.value;
 
       setResult((prev) => {
         if (!prev) {
@@ -2894,41 +2995,18 @@ export function useBtUpload(shell = {}) {
 
       setRetryQueue(failedRows);
 
-      if (plotItems?.length) {
-        if (reportProgress) {
-          reportProgress({ reading: 100, parsing: 8, writing: 0 });
-        }
-        const preparingAnalytics = beginDataVisualDuringPlot();
-        await runBtPlotSettlement({
-          plotItems,
-          destinationPrefix,
-          manualCountProject,
-          requestId,
-          isBtUpload,
-          onProgress: reportProgress || undefined,
-          uploadLimits: limits,
-          onNetworkWait,
-          signal: uploadSignal,
-          onPlotChunkComplete: ({ files }) => {
-            ingestDataVisualFromPlotChunk(files);
-          },
-        });
-        if (preparingAnalytics) {
-          await finalizeDataVisualDuringPlot();
-        }
-        if (reportProgress) {
-          await animateProgressToFull(reportProgress);
-        }
-      } else if (reportProgress) {
+      if (reportProgress) {
         await animateProgressToFull(reportProgress);
       }
 
+      if (uploadStale()) return;
       setLoading(false);
       setUploadProgress(null);
       if (newOk.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
         setPostUploadMinimalUi(true);
       }
     } catch (err) {
+      if (uploadStale()) return;
       setLoading(false);
       setUploadProgress(null);
       if (isRawUploadNetworkFailure(err)) {
@@ -2941,7 +3019,9 @@ export function useBtUpload(shell = {}) {
       }
       clearNetworkRetry();
     } finally {
-      btUploadAbortRef.current = null;
+      if (btUploadRunRef.current === uploadRunId) {
+        btUploadAbortRef.current = null;
+      }
     }
   };
 
@@ -3118,6 +3198,7 @@ export function useBtUpload(shell = {}) {
     // Data Visual tab
     dataVisualOpen,
     dataVisualLoading,
+    dataVisualLoadingPercent,
     dataVisualResult,
     dataVisualError,
     onToggleDataVisual,

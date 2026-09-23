@@ -1011,8 +1011,8 @@ export function BtDataVisualPanel({
   destinationPrefix,
   result,
   loading,
+  loadingPercent = 0,
   error,
-  onRecheck,
   dbValidationLoading = false,
   dbValidationResult = null,
   dbValidationError = null,
@@ -1127,32 +1127,51 @@ export function BtDataVisualPanel({
 
   // Publish folder tree to the app-level left gutter (outside the centered card).
   useEffect(() => {
-    const ready = active && !error && files.length > 0 && !isQualityView;
-    if (!ready) {
+    const showSidebar = active && !error && !isQualityView && dataVisualEnabled;
+    if (!showSidebar) {
+      clearFileSidebar();
+      return;
+    }
+    if (loading) {
+      publishFileSidebar({
+        loading: true,
+        loadingPercent: Math.max(0, Math.min(100, Number(loadingPercent) || 0)),
+        files: [],
+        selectedIndex: 0,
+        onSelect: selectFile,
+        open: sidebarOpen,
+        onToggle: toggleSidebar,
+        projectId: treeProjectId,
+      });
+      return;
+    }
+    if (!files.length) {
       clearFileSidebar();
       return;
     }
     publishFileSidebar({
+      loading: false,
       files,
       selectedIndex: selectedFile,
       onSelect: selectFile,
       open: sidebarOpen,
       onToggle: toggleSidebar,
-      projectId: projectId || result?.project_code || "",
+      projectId: treeProjectId,
     });
   }, [
     loading,
+    loadingPercent,
     error,
     files,
     selectedFile,
     selectFile,
     sidebarOpen,
     toggleSidebar,
-    projectId,
-    result?.project_code,
+    treeProjectId,
     publishFileSidebar,
     clearFileSidebar,
     isQualityView,
+    dataVisualEnabled,
     active,
   ]);
 
@@ -1315,7 +1334,6 @@ export function BtDataVisualPanel({
 
   const hasFiles = !error && files.length > 0;
   const initialLoad = loading && !hasFiles;
-  const loadingMore = loading && hasFiles;
   const showChartWorkspace = !isQualityView && dataVisualEnabled;
   const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
@@ -1376,19 +1394,6 @@ export function BtDataVisualPanel({
           {BT_FLOW_COMPARE_ENABLED && projectId ? (
             <BtFlowCompareLauncher projectId={projectId} files={allFiles} theme={theme} d={d} />
           ) : null}
-          <button
-            onClick={onRecheck}
-            disabled={loading}
-            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-              loading
-                ? theme.btnDisabled
-                : d
-                ? "border-[#1e3052] text-blue-400 hover:bg-[#1e3052]/60"
-                : "border-slate-300 text-blue-700 hover:bg-slate-100"
-            }`}
-          >
-            {loading ? "Loading…" : "Refresh"}
-          </button>
             </>
           ) : (
             <button
@@ -1444,10 +1449,6 @@ export function BtDataVisualPanel({
           Fetching data from database…
         </div>
       )}
-
-      {loadingMore ? (
-        <p className={`text-xs ${theme.textSub}`}>Loading remaining files…</p>
-      ) : null}
 
       {/* Error */}
       {!initialLoad && error && (

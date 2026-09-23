@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
@@ -129,7 +130,7 @@ class ResumableInitResponse(BaseModel):
 
 
 class PlotBulkItem(BaseModel):
-    gcs_uri: str = Field(..., description="Full gs:// URI of the uploaded object")
+    gcs_uri: str = Field("", description="Full gs:// URI. Optional when content_b64 is set.")
     object_name: str = Field(..., description="Relative upload path")
     content_b64: str | None = Field(
         None,
@@ -148,6 +149,10 @@ class PlotBulkRequest(BaseModel):
         description="Default project for Locations List rows in this batch",
     )
     items: list[PlotBulkItem] = Field(..., min_length=1, max_length=100)
+    run_loc_backfill: bool = Field(
+        True,
+        description="When false, skip project loc_id backfill (client runs once after final chunk).",
+    )
 
 
 class PlotBulkFileResult(BaseModel):
@@ -709,7 +714,6 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
 async def init_resumable_upload(request: Request, body: ResumableInitBody) -> ResumableInitResponse:
     t0 = time.perf_counter()
     bucket_name = settings.gcs_bucket_name
-    ensure_bucket_exists(bucket_name, for_bt_upload=True)
 
     prefix = body.destination_prefix.strip().strip("/")
     if prefix and unsafe_relative_path(prefix):
@@ -731,15 +735,23 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
     if unsafe_relative_path(blob_name):
         raise _err(400, "INVALID_BLOB_NAME", "Invalid resulting object name.", request)
 
-    try:
-        upload_url = create_resumable_upload_session_url(
+    content_type = body.content_type or "application/octet-stream"
+    size_bytes = body.size_bytes
+    origin = body.upload_origin
+
+    def _open_session() -> str:
+        ensure_bucket_exists(bucket_name, for_bt_upload=True)
+        return create_resumable_upload_session_url(
             bucket_name,
             blob_name,
-            content_type=body.content_type or "application/octet-stream",
-            size=body.size_bytes,
-            origin=body.upload_origin,
+            content_type=content_type,
+            size=size_bytes,
+            origin=origin,
             for_bt_upload=True,
         )
+
+    try:
+        upload_url = await asyncio.to_thread(_open_session)
     except Exception as exc:
         _log_event(
             request,
@@ -899,6 +911,7 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
         plot_project_code=body.plot_project_code,
         created_by=resolve_request_created_by(request),
         runtime=runtime,
+        run_loc_backfill=body.run_loc_backfill,
     )
     _log_event(
         request,

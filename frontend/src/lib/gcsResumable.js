@@ -1,7 +1,14 @@
-/** Default chunk size for GCS JSON resumable uploads (bytes). */
+/** Chunk size for GCS JSON resumable uploads (bytes). Must be a multiple of 256 KiB. */
 import { isTransientHttpStatus, isNetworkInterruptionError } from "./networkRetry.js";
 
-const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024;
+const CHUNK_SIZE = 32 * 1024 * 1024;
+
+function resolveChunkSize(fileSize, chunkSize) {
+  if (chunkSize) return chunkSize;
+  if (fileSize > 0 && fileSize <= CHUNK_SIZE) return fileSize;
+  return CHUNK_SIZE;
+}
+
 const GCS_429_MAX_RETRIES = 5;
 const GCS_429_BASE_DELAY_MS = 400;
 
@@ -54,7 +61,8 @@ async function putWithNetworkRetry(uploadUrl, init, options = {}) {
  * @param {{ onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; chunkSize?: number; onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
  */
 export async function uploadFileResumable(uploadUrl, file, options = {}) {
-  const { onProgress, signal, chunkSize = DEFAULT_CHUNK_SIZE, onNetworkWait } = options;
+  const { onProgress, signal, onNetworkWait } = options;
+  const chunkSize = resolveChunkSize(file.size, options.chunkSize);
   const total = file.size;
   let offset = 0;
 
