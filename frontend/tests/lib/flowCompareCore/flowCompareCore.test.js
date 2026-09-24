@@ -39,6 +39,7 @@ import {
   resolveAllFilesForPin,
   isFlowCompareSkipType,
   resolvePinLocDisplay,
+  slotValuesByMinute,
   startSlotValues,
   takeNextPinCode,
   comparisonBadgeBoundLabel,
@@ -445,6 +446,27 @@ describe("flowCompareCore", () => {
     const values = startSlotValues(file, 7 * 60, 8 * 60 + 45);
     expect(values.NT).toBe("15");
     expect(values.ST).not.toBe("null");
+  });
+
+  it("reads every interval's slots in one pass, matching the per-interval call", () => {
+    const file = {
+      movements: ["NL", "NT", "SL", "ST"],
+      intervals: ["01/01/2024 07:00", "01/01/2024 07:15", "01/01/2024 07:15"],
+      series: {
+        NL: { values: [10, 1, 2] },
+        NT: { values: [5, 3, 4] },
+        SL: { values: [8, null, 1] },
+        ST: { values: [4, 6, 7] },
+      },
+    };
+    const byMinute = slotValuesByMinute(file);
+    expect([...byMinute.keys()]).toEqual([7 * 60, 7 * 60 + 15]);
+    for (const [mins, values] of byMinute) {
+      expect(values).toEqual(startSlotValues(file, mins, mins));
+    }
+    // Repeated labels add together, same as asking for that single minute.
+    expect(byMinute.get(7 * 60 + 15).NT).toBe("7");
+    expect(slotValuesByMinute(null).size).toBe(0);
   });
 
   it("marks all-flow slots null when a contributing movement is blank", () => {

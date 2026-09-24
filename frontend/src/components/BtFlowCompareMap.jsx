@@ -3093,6 +3093,8 @@ export default function BtFlowCompareMap({
   sidebarFilters = null,
   pinFileMap = {},
   pinGeometryFileMap = {},
+  files = [],
+  selectedTypes = [],
   flowTypeSelected = true,
   fromMin = null,
   toMin = null,
@@ -3296,7 +3298,13 @@ export default function BtFlowCompareMap({
     setRoadGraphState((prev) => (prev.key === roadPinKey ? prev : { ...prev, status: "loading" }));
     const timer = window.setTimeout(async () => {
       try {
-        const graph = await loadRoadGraphForPins(roadPinsRef.current);
+        const graph = await loadRoadGraphForPins(roadPinsRef.current, {
+          // Roads arrive in batches; showing each one keeps the locations
+          // resolving instead of holding the whole view until the last request.
+          onPartial: (partial) => {
+            if (!cancelled) setRoadGraphState({ key: roadPinKey, graph: partial, status: "loading" });
+          },
+        });
         if (!cancelled) setRoadGraphState({ key: roadPinKey, graph, status: "ready" });
       } catch (err) {
         if (!cancelled) {
@@ -4687,6 +4695,8 @@ export default function BtFlowCompareMap({
           cells={cells}
           nodeSlots={nodeSlots}
           pinFileMap={pinFileMap}
+          files={files}
+          selectedTypes={selectedTypes}
           corridorPairs={corridorPairs}
           projectId={projectId}
           theme={theme}

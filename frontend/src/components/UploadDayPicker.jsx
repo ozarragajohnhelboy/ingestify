@@ -15,6 +15,8 @@ export function UploadDayPicker({
   theme,
   d,
   labelCls,
+  compact = false,
+  hint = "Includes each day's subfolders.",
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
@@ -48,27 +50,39 @@ export function UploadDayPicker({
     ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-[#1e3052]/50"
     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50";
 
-  return (
-    <div ref={rootRef} className="relative flex flex-col gap-1.5">
-      <span className={labelCls}>
-        Days{selected.length > 1 ? " (added together)" : ""}
-      </span>
+  const button = (
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm ${btnCls}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Choose which uploaded day folders to display"
+        aria-label="Days"
+        title={hint}
       >
         <span className="truncate">{badge}</span>
         <span className={`text-[10px] ${theme?.textSub || ""}`} aria-hidden>
           {open ? "▲" : "▼"}
         </span>
       </button>
+  );
+
+  return (
+    <div ref={rootRef} className={`relative ${compact ? "w-36" : "flex flex-col gap-1.5"}`}>
+      {compact ? null : (
+        <span className={labelCls}>
+          Days{selected.length > 1 ? " (added together)" : ""}
+        </span>
+      )}
+      {compact || !hint ? null : (
+        <p className={`max-w-[16rem] text-[10px] leading-snug ${theme?.textSub || (d ? "text-slate-400" : "text-slate-500")}`}>
+          {hint}
+        </p>
+      )}
+      {button}
       {open ? (
         <div
-          className={`absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-lg border shadow-lg ${panelCls}`}
+          className={`absolute left-0 right-0 top-full z-[80] mt-1 overflow-hidden rounded-lg border shadow-lg ${panelCls}`}
           role="listbox"
           aria-multiselectable="true"
         >

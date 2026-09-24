@@ -1206,14 +1206,61 @@ function flowThroughValueForSlot(totals, slotKey) {
     : getThroughOutFlow(totals, spec.dir);
 }
 
-export function startSlotValues(file, fromMin, toMin) {
-  const totals = movementTotals(file, fromMin, toMin);
+function slotValuesFromTotals(totals) {
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
     const v = flowValueForSlot(totals, slotKey);
     values[slotKey] = v === null ? "null" : String(v);
   }
   return values;
+}
+
+export function startSlotValues(file, fromMin, toMin) {
+  return slotValuesFromTotals(movementTotals(file, fromMin, toMin));
+}
+
+/**
+ * Slot values for every interval of a file, in one pass.
+ *
+ * Asking for a single interval at a time re-walks the whole interval list per
+ * movement, so a per-interval table used to cost O(intervals²). Callers that
+ * need many intervals should take the whole map from here instead.
+ *
+ * @returns {Map<number, object>} interval start minute → slot values
+ */
+export function slotValuesByMinute(file) {
+  const intervals = file?.intervals || [];
+  const movements = [...(file?.movements || [])];
+  const totalsByMinute = new Map();
+  const order = [];
+  intervals.forEach((iv, i) => {
+    const mins = intervalMinutes(iv);
+    if (mins == null) return;
+    let totals = totalsByMinute.get(mins);
+    if (!totals) {
+      totals = {};
+      for (const mv of movements) {
+        const key = String(mv || "").trim().toUpperCase();
+        if (key) totals[key] = 0;
+      }
+      totalsByMinute.set(mins, totals);
+      order.push(mins);
+    }
+    for (const mv of movements) {
+      const key = String(mv || "").trim().toUpperCase();
+      if (!key) continue;
+      const v = file?.series?.[mv]?.values?.[i];
+      if (v === undefined) continue;
+      if (v === null) {
+        totals[key] = null;
+        continue;
+      }
+      if (totals[key] !== null) totals[key] += Number(v);
+    }
+  });
+  const out = new Map();
+  for (const mins of order) out.set(mins, slotValuesFromTotals(totalsByMinute.get(mins)));
+  return out;
 }
 
 /**

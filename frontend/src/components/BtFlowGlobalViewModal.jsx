@@ -1,17 +1,25 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import { FLOW_COMPARE_PERIOD_OPTIONS, flowCompare } from "../lib/flowCompareCore.js";
+import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
+import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
   GLOBAL_VIEW_GOOD,
+  applyGlobalViewEdits,
   assignGlobalViewCode,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
+  buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
+  dropGlobalViewGroup,
   formatCollectionDateLabel,
   globalViewCellsForPeriod,
   globalViewCollectionDates,
+  globalViewConnectCandidatesForKeys,
+  globalViewDropRect,
+  globalViewGroupKeys,
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
@@ -21,11 +29,11 @@ import {
   globalViewStreamLabels,
   globalViewSummary,
   placeGlobalViewLinkChips,
+  shiftGlobalViewGroup,
 } from "../lib/globalView.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 
 const TILE = { width: 172, height: 156 };
-const TILE_EXPANDED = { width: 212, height: 190 };
 /** Fixed pitch so the block under a location is the one in the same column. */
 const GUTTER_X = 148;
 const GUTTER_Y = 88;
@@ -33,12 +41,16 @@ const ZOOM_MAX = 2.5;
 /** Fit never blows a small project up past this, so a few blocks still read as blocks. */
 const FIT_MAX = 1.6;
 const ZOOM_STEP = 1.2;
+/** Empty space on each side of the location grid, so a zoomed-in block is never flush to the viewport. */
+const SHEET_PAD_X = 72;
+/** Extra inset kept when the user has zoomed in, so panning cannot glue a location to the side. */
+const ZOOM_SIDE_PAD = 48;
 
 /** Keep the sheet from being dragged completely off the viewport. */
-function clampPan(next, viewW, viewH, sheetW, sheetH) {
+function clampPan(next, viewW, viewH, sheetW, sheetH, padX = 0) {
   if (!viewW || !viewH) return next;
-  const minX = Math.min(0, viewW - sheetW);
-  const maxX = Math.max(0, viewW - sheetW);
+  const minX = Math.min(padX, viewW - sheetW - padX);
+  const maxX = Math.max(padX, viewW - sheetW - padX);
   const minY = Math.min(0, viewH - sheetH);
   const maxY = Math.max(0, viewH - sheetH);
   const x = Math.min(maxX, Math.max(minX, next.x));
@@ -61,6 +73,31 @@ function statusLabel(status) {
 
 function locHeading(code) {
   return code ? `Loc ${code}` : "Loc —";
+}
+
+function locMatchesQuery(code, displayName, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+  const loc = String(code || "").toLowerCase();
+  const name = String(displayName || "").toLowerCase();
+  return loc.includes(q) || name.includes(q) || `loc ${loc}`.includes(q);
+}
+
+function LocationSearchField({ value, onChange, d, className = "" }) {
+  return (
+    <input
+      type="search"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder="Search location"
+      aria-label="Search location"
+      className={`w-44 rounded-lg border px-2.5 py-1 text-[11px] outline-none ${
+        d
+          ? "border-[#1e3052] bg-[#0b1730] text-slate-100 placeholder:text-slate-500"
+          : "border-slate-300 bg-white text-slate-800 placeholder:text-slate-400"
+      } ${className}`}
+    />
+  );
 }
 
 function signedText(value) {
@@ -120,7 +157,7 @@ function pctText(value) {
   return value == null ? "—" : `${value}%`;
 }
 
-function ComparisonChip({ entry, aCode, bCode, d }) {
+const ComparisonChip = memo(function ComparisonChip({ entry, aCode, bCode, d }) {
   const title = `${entry.bound || "Compare"}: ${entry.aSlot} @ ${locHeading(aCode)} → ${entry.bSlot} @ ${locHeading(bCode)}`
     + `\n${locHeading(aCode)} = ${countText(entry.valA)} · ${locHeading(bCode)} = ${countText(entry.valB)}`
     + `\nDiff = ${locHeading(bCode)} − ${locHeading(aCode)} = ${signedText(entry.diff)}`
@@ -136,7 +173,7 @@ function ComparisonChip({ entry, aCode, bCode, d }) {
       <span>{entry.text}</span>
     </span>
   );
-}
+});
 
 function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, onRelease }) {
   const mapRef = useRef(null);
@@ -248,14 +285,25 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, on
   );
 }
 
-function LinkChips({ links, arrow = "", alwaysLabel = false, d }) {
+function linkPairLabel(link) {
+  return `${locHeading(link.aCode)} ↔ ${locHeading(link.bCode)}`;
+}
+
+function LinkChips({ links, d, onUnconnect }) {
   return links.map((link) => (
-    <div key={link.key} className="flex flex-col items-center gap-0.5">
-      {arrow && (alwaysLabel || link.adjacent === false) ? (
-        <span className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
-          {`${arrow} ${locHeading(link.bCode)}`}
-        </span>
-      ) : null}
+    <div
+      key={link.key}
+      data-link-chips="true"
+      className="flex flex-col items-center gap-0.5"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onUnconnect?.(event, link);
+      }}
+    >
+      <span className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
+        {linkPairLabel(link)}
+      </span>
       {link.comparisons.length === 0 ? (
         <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>no shared counts</span>
       ) : (
@@ -277,7 +325,7 @@ function LinkChips({ links, arrow = "", alwaysLabel = false, d }) {
  * One block: the location code in the middle is editable, so a wrong pairing
  * can be corrected by typing the loc code that really belongs here.
  */
-function LocationBlock({
+const LocationBlock = memo(function LocationBlock({
   code,
   displayName,
   values,
@@ -328,13 +376,14 @@ function LocationBlock({
       d={d}
     />
   );
-}
+});
 
-function ConnectionCard({
+const ConnectionCard = memo(function ConnectionCard({
   connection,
   pinFileMap,
-  period,
+  periodWindow,
   periodLabel,
+  showIntervals = false,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
   theme,
@@ -343,10 +392,6 @@ function ConnectionCard({
   const aHead = locHeading(connection.aCode);
   const bHead = locHeading(connection.bCode);
   const flagged = connection.status !== GLOBAL_VIEW_GOOD;
-  const periodWindow = useMemo(
-    () => globalViewPeriodWindow(pinFileMap, period),
-    [pinFileMap, period],
-  );
   const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
     d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
   }`;
@@ -385,14 +430,16 @@ function ConnectionCard({
         <div className="space-y-2 p-2">
           {connection.comparisons.map((row) => {
             const ends = globalViewStreamLabels(row.bound);
-            const intervals = globalViewIntervalRows(
-              pinFileMap?.[connection.aPinId],
-              pinFileMap?.[connection.bPinId],
-              row.aSlot,
-              row.bSlot,
-              periodWindow.from,
-              periodWindow.to,
-            );
+            const intervals = showIntervals
+              ? globalViewIntervalRows(
+                pinFileMap?.[connection.aPinId],
+                pinFileMap?.[connection.bPinId],
+                row.aSlot,
+                row.bSlot,
+                periodWindow?.from,
+                periodWindow?.to,
+              )
+              : [];
             const body = intervals.length
               ? intervals
               : [{
@@ -491,7 +538,7 @@ function ConnectionCard({
       )}
     </div>
   );
-}
+});
 
 /**
  * All Flow Global View (DEV-351): a Schematic tab with connected locations
@@ -507,6 +554,8 @@ export function BtFlowGlobalViewModal({
   cells = {},
   nodeSlots = {},
   pinFileMap = {},
+  files = [],
+  selectedTypes = [],
   corridorPairs = null,
   projectId = "",
   theme,
@@ -516,9 +565,22 @@ export function BtFlowGlobalViewModal({
   const [locQuery, setLocQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [tab, setTab] = useState("schematic");
+  /** Keep the Data tab mounted after the first visit so toggling back is cheap. */
+  const [dataReady, setDataReady] = useState(false);
+  const [showIntervals, setShowIntervals] = useState(false);
   const [period, setPeriod] = useState("WHOLE_DAY");
+  /** null = not picked yet (every day). [] = the user cleared every day. */
+  const [selectedDays, setSelectedDays] = useState(null);
   /** Slot → location corrections typed on the blocks. */
   const [overrides, setOverrides] = useState({});
+  /** Dragged schematic positions. null = still the auto lattice. */
+  const [schematicCells, setSchematicCells] = useState(null);
+  const [removedLinkKeys, setRemovedLinkKeys] = useState([]);
+  const [addedPairs, setAddedPairs] = useState([]);
+  const [blockDrag, setBlockDrag] = useState(null);
+  const blockDragRef = useRef(null);
+  const [connectFromKey, setConnectFromKey] = useState("");
+  const [chipMenu, setChipMenu] = useState(null);
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
@@ -539,12 +601,20 @@ export function BtFlowGlobalViewModal({
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
+    if (chipMenu) {
+      setChipMenu(null);
+      return;
+    }
+    if (connectFromKey) {
+      setConnectFromKey("");
+      return;
+    }
     if (expanded) {
       setExpanded(false);
       return;
     }
     onClose?.();
-  }, [expanded, onClose]);
+  }, [chipMenu, connectFromKey, expanded, onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -556,6 +626,9 @@ export function BtFlowGlobalViewModal({
     if (open) return;
     setExpanded(false);
     setTab("schematic");
+    setDataReady(false);
+    setShowIntervals(false);
+    setSelectedDays(null);
     setPeriod("WHOLE_DAY");
     setLocQuery("");
     setStatusFilter("all");
@@ -563,6 +636,12 @@ export function BtFlowGlobalViewModal({
     setPan({ x: 0, y: 0 });
     setMinimapOn(false);
     setOverrides({});
+    setSchematicCells(null);
+    setRemovedLinkKeys([]);
+    setAddedPairs([]);
+    setBlockDrag(null);
+    setConnectFromKey("");
+    setChipMenu(null);
     setDraft(null);
     setDataTabAdjByKey({});
   }, [open]);
@@ -584,46 +663,108 @@ export function BtFlowGlobalViewModal({
       : { cells: [], links: [], codeByPinId: {}, pinIdByCode: {}, rowCount: 0, colCount: 0 }),
     [open, pins, labels, corridorPairs],
   );
+  const editedLayout = useMemo(
+    () => applyGlobalViewEdits(layout, {
+      cells: schematicCells,
+      removedKeys: removedLinkKeys,
+      added: addedPairs,
+    }),
+    [layout, schematicCells, removedLinkKeys, addedPairs],
+  );
   const assignments = useMemo(() => {
-    const base = defaultGlobalViewAssignments(layout);
+    const base = defaultGlobalViewAssignments(editedLayout);
     for (const key of Object.keys(base)) {
       const override = overrides[key];
-      if (override && layout.codeByPinId?.[override] != null) base[key] = override;
+      if (override && editedLayout.codeByPinId?.[override] != null) base[key] = override;
     }
     return base;
-  }, [layout, overrides]);
-  const hasFiles = Object.keys(pinFileMap || {}).length > 0;
+  }, [editedLayout, overrides]);
+  const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
+  useEffect(() => {
+    if (!open || !dayScope.showPicker) return;
+    setSelectedDays((prev) => (prev == null ? prev : prev.filter((day) => dayScope.days.includes(day))));
+  }, [open, dayScope.showPicker, dayScope.days.join("|")]);
+  const dayPick = selectedDays == null ? dayScope.days : selectedDays;
+  const viewPinFileMap = useMemo(() => {
+    if (!dayScope.showPicker || !files.length) return pinFileMap;
+    return buildGlobalViewPinFileMap(pins, labels, files, {
+      selectedTypes,
+      selectedDays: dayPick,
+      showPicker: true,
+    });
+  }, [dayScope.showPicker, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
+  const hasFiles = Object.keys(viewPinFileMap || {}).length > 0;
+  const periodWindow = useMemo(
+    () => (hasFiles ? globalViewPeriodWindow(viewPinFileMap, period) : { from: 0, to: 24 * 60 }),
+    [hasFiles, viewPinFileMap, period],
+  );
   const viewCells = useMemo(
-    () => (hasFiles ? globalViewCellsForPeriod(pinFileMap, period) : cells),
-    [hasFiles, pinFileMap, period, cells],
+    () => (hasFiles ? globalViewCellsForPeriod(viewPinFileMap, period) : cells),
+    [hasFiles, viewPinFileMap, period, cells],
   );
   const collectionLabel = useMemo(
-    () => formatCollectionDateLabel(globalViewCollectionDates(pinFileMap)),
-    [pinFileMap],
+    () => formatCollectionDateLabel(globalViewCollectionDates(viewPinFileMap)),
+    [viewPinFileMap],
   );
   const links = useMemo(
-    () => buildGlobalViewLinks({ layout, assignments, cells: viewCells, nodeSlots }),
-    [layout, assignments, viewCells, nodeSlots],
+    () => buildGlobalViewLinks({ layout: editedLayout, assignments, cells: viewCells, nodeSlots }),
+    [editedLayout, assignments, viewCells, nodeSlots],
   );
   const summary = useMemo(
-    () => globalViewSummary(links, layout.cells.length),
-    [links, layout],
+    () => globalViewSummary(links, editedLayout.cells.length),
+    [links, editedLayout],
   );
-  const tile = expanded ? TILE_EXPANDED : TILE;
+  const tile = TILE;
   const pitchX = tile.width + GUTTER_X;
   const pitchY = tile.height + GUTTER_Y;
   const linkPlacements = useMemo(
-    () => placeGlobalViewLinkChips(layout.cells, links, {
+    () => placeGlobalViewLinkChips(editedLayout.cells, links, {
       tileW: tile.width,
       tileH: tile.height,
       pitchX,
       pitchY,
     }),
-    [layout.cells, links, tile.width, tile.height, pitchX, pitchY],
+    [editedLayout.cells, links, tile.width, tile.height, pitchX, pitchY],
+  );
+  const dragGroupKeys = useMemo(
+    () => globalViewGroupKeys(editedLayout.cells, editedLayout.links, blockDrag?.key || connectFromKey),
+    [editedLayout.cells, editedLayout.links, blockDrag?.key, connectFromKey],
+  );
+  const displayCells = useMemo(() => {
+    if (!blockDrag) return editedLayout.cells;
+    const from = editedLayout.cells.find((cell) => cell.key === blockDrag.key);
+    if (!from) return editedLayout.cells;
+    const moved = shiftGlobalViewGroup(
+      editedLayout.cells,
+      dragGroupKeys.length ? dragGroupKeys : [blockDrag.key],
+      blockDrag.row - from.row,
+      blockDrag.col - from.col,
+    );
+    return moved || editedLayout.cells;
+  }, [editedLayout.cells, blockDrag, dragGroupKeys]);
+  const dropRect = useMemo(
+    () => globalViewDropRect(displayCells, 1),
+    [displayCells],
+  );
+  const connectCandidates = useMemo(() => {
+    const keys = dragGroupKeys.length
+      ? dragGroupKeys
+      : (blockDrag?.key || connectFromKey ? [blockDrag?.key || connectFromKey] : []);
+    if (!keys.length) return [];
+    return globalViewConnectCandidatesForKeys(displayCells, editedLayout.links, keys);
+  }, [dragGroupKeys, blockDrag, connectFromKey, displayCells, editedLayout.links]);
+  const connectPlacements = useMemo(
+    () => placeGlobalViewLinkChips(displayCells, connectCandidates, {
+      tileW: tile.width,
+      tileH: tile.height,
+      pitchX,
+      pitchY,
+    }),
+    [displayCells, connectCandidates, tile.width, tile.height, pitchX, pitchY],
   );
 
   useEffect(() => {
-    if (!open || tab !== "schematic") return undefined;
+    if (!open) return undefined;
     const el = viewportRef.current;
     if (!el) return undefined;
     const measure = () => {
@@ -655,10 +796,22 @@ export function BtFlowGlobalViewModal({
       el.removeEventListener("wheel", onWheel);
       observer?.disconnect();
     };
-  }, [open, tab, expanded, layout]);
+  }, [open]);
 
-  const contentWidth = Math.max(1, layout.colCount) * pitchX;
-  const contentHeight = Math.max(1, layout.rowCount) * pitchY;
+  useEffect(() => {
+    if (!open || tab !== "schematic") return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const width = el.clientWidth;
+    const height = el.clientHeight;
+    if (!width || !height) return;
+    setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+  }, [open, tab, expanded]);
+
+  const colCount = Math.max(1, editedLayout.colCount, dropRect.maxCol + 1);
+  const rowCount = Math.max(1, editedLayout.rowCount, dropRect.maxRow + 1);
+  const contentWidth = SHEET_PAD_X * 2 + colCount * pitchX;
+  const contentHeight = rowCount * pitchY;
   const fitZoom = viewportSize.width > 0 && viewportSize.height > 0
     ? Math.min(
       FIT_MAX,
@@ -670,6 +823,7 @@ export function BtFlowGlobalViewModal({
   fitZoomRef.current = fitZoom;
   const sheetW = contentWidth * viewZoom;
   const sheetH = contentHeight * viewZoom;
+  const sidePad = zoom == null ? 0 : ZOOM_SIDE_PAD;
   panRef.current = pan;
 
   useLayoutEffect(() => {
@@ -678,7 +832,7 @@ export function BtFlowGlobalViewModal({
     if (!viewW || !viewH) return;
     const previous = zoomRef.current;
     zoomRef.current = viewZoom;
-    const place = (next) => clampPan(next, viewW, viewH, sheetW, sheetH);
+    const place = (next) => clampPan(next, viewW, viewH, sheetW, sheetH, sidePad);
     if (zoom == null) {
       const centered = place({ x: (viewW - sheetW) / 2, y: (viewH - sheetH) / 2 });
       setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
@@ -697,7 +851,7 @@ export function BtFlowGlobalViewModal({
       x: anchor.x - pointX * viewZoom,
       y: anchor.y - pointY * viewZoom,
     }));
-  }, [viewZoom, zoom, sheetW, sheetH, viewportSize.width, viewportSize.height]);
+  }, [viewZoom, zoom, sheetW, sheetH, sidePad, viewportSize.width, viewportSize.height]);
 
   const stepZoom = (factor) => {
     zoomAnchor.current = null;
@@ -735,12 +889,117 @@ export function BtFlowGlobalViewModal({
       viewportSize.height,
       sheetW,
       sheetH,
+      sidePad,
     ));
+  };
+
+  const locQueryRef = useRef("");
+  useEffect(() => {
+    const query = locQuery.trim().toLowerCase();
+    if (!open || tab !== "schematic") return;
+    if (!query) {
+      locQueryRef.current = "";
+      return;
+    }
+    if (query === locQueryRef.current) return;
+    locQueryRef.current = query;
+    const match = editedLayout.cells.find((cell) => {
+      const pinId = assignments[cell.key] || cell.pinId;
+      return locMatchesQuery(
+        editedLayout.codeByPinId?.[pinId] || cell.code,
+        pinDisplayNames?.[pinId],
+        query,
+      );
+    });
+    if (!match || !viewportSize.width) return;
+    jumpTo(
+      SHEET_PAD_X * viewZoom + match.col * pitchX * viewZoom + (tile.width * viewZoom) / 2 - viewportSize.width / 2,
+      match.row * pitchY * viewZoom + (tile.height * viewZoom) / 2 - viewportSize.height / 2,
+    );
+  }, [open, tab, locQuery, editedLayout, assignments, pinDisplayNames, pitchX, pitchY, viewZoom, tile.width, tile.height, viewportSize.width, viewportSize.height]);
+
+  const clientToSlot = (clientX, clientY) => {
+    const el = viewportRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const x = (clientX - rect.left - pan.x) / viewZoom - SHEET_PAD_X;
+    const y = (clientY - rect.top - pan.y) / viewZoom;
+    const col = Math.max(0, Math.round(x / pitchX));
+    const row = Math.max(0, Math.round(y / pitchY));
+    return { row, col };
+  };
+
+  const beginBlockDrag = (event, cell) => {
+    if (typeof event.button === "number" && event.button > 0) return;
+    if (event.target?.closest?.("input, textarea, select, button, a")) return;
+    event.stopPropagation();
+    setChipMenu(null);
+    setConnectFromKey("");
+    const next = {
+      key: cell.key,
+      row: cell.row,
+      col: cell.col,
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      live: false,
+    };
+    blockDragRef.current = next;
+    setBlockDrag(next);
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const moveBlockDrag = (event) => {
+    const drag = blockDragRef.current;
+    if (!drag) return;
+    if (drag.pointerId != null && event.pointerId != null && drag.pointerId !== event.pointerId) return;
+    const slot = clientToSlot(event.clientX, event.clientY);
+    if (!slot) return;
+    const live = drag.live || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4;
+    const next = { ...drag, row: slot.row, col: slot.col, live };
+    blockDragRef.current = next;
+    setBlockDrag(next);
+  };
+
+  const endBlockDrag = (event) => {
+    const drag = blockDragRef.current;
+    if (!drag) return;
+    if (drag.pointerId != null && event.pointerId != null && drag.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    blockDragRef.current = null;
+    setBlockDrag(null);
+    if (!drag.live) return;
+    setSchematicCells(dropGlobalViewGroup(
+      editedLayout.cells,
+      globalViewGroupKeys(editedLayout.cells, editedLayout.links, drag.key),
+      drag.key,
+      drag.row,
+      drag.col,
+    ));
+    setConnectFromKey(drag.key);
+  };
+
+  const unconnectLink = (link) => {
+    setRemovedLinkKeys((prev) => (prev.includes(link.key) ? prev : [...prev, link.key]));
+    setAddedPairs((prev) => prev.filter((pair) => !(
+      (pair.aCellKey === link.aCellKey && pair.bCellKey === link.bCellKey)
+      || (pair.aCellKey === link.bCellKey && pair.bCellKey === link.aCellKey)
+    )));
+    setChipMenu(null);
+  };
+
+  const connectPair = (link) => {
+    setAddedPairs((prev) => [...prev, { aCellKey: link.aCellKey, bCellKey: link.bCellKey }]);
+    setRemovedLinkKeys((prev) => prev.filter((key) => key !== link.key));
   };
 
   const beginPan = (event) => {
     if (typeof event.button === "number" && event.button > 0) return;
-    if (event.target?.closest?.("input, textarea, select, button, a")) return;
+    if (event.target?.closest?.("input, textarea, select, button, a, [data-schematic-block], [data-link-chips]")) return;
+    setChipMenu(null);
+    setConnectFromKey("");
     if (zoom == null) setZoom(viewZoom);
     dragRef.current = {
       id: event.pointerId,
@@ -766,6 +1025,7 @@ export function BtFlowGlobalViewModal({
       viewportSize.height,
       sheetW,
       sheetH,
+      sidePad,
     ));
   };
 
@@ -787,9 +1047,7 @@ export function BtFlowGlobalViewModal({
     if (statusFilter === "good" && link.status !== GLOBAL_VIEW_GOOD) return false;
     if (statusFilter === "review" && link.status === GLOBAL_VIEW_GOOD) return false;
     if (!query) return true;
-    const a = String(link.aCode || "").toLowerCase();
-    const b = String(link.bCode || "").toLowerCase();
-    return a.includes(query) || b.includes(query);
+    return locMatchesQuery(link.aCode, "", query) || locMatchesQuery(link.bCode, "", query);
   });
   const scrollBox = viewportSize.width > 0 ? {
     left: -pan.x,
@@ -798,7 +1056,7 @@ export function BtFlowGlobalViewModal({
     height: viewportSize.height,
     scrollWidth: sheetW,
     scrollHeight: sheetH,
-    originX: 0,
+    originX: SHEET_PAD_X * viewZoom,
     originY: 0,
   } : null;
   const showMinimap = tab === "schematic" && minimapOn && scrollBox
@@ -841,6 +1099,17 @@ export function BtFlowGlobalViewModal({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <LocationSearchField value={locQuery} onChange={setLocQuery} d={d} />
+            {dayScope.showPicker ? (
+              <UploadDayPicker
+                days={dayScope.days}
+                selectedDays={dayPick}
+                onChange={(next) => setSelectedDays(Array.isArray(next) ? next : [])}
+                theme={theme}
+                d={d}
+                compact
+              />
+            ) : null}
             <div className="flex items-center gap-1" role="group" aria-label="Count period">
               {FLOW_COMPARE_PERIOD_OPTIONS.map((option) => (
                 <button
@@ -886,92 +1155,11 @@ export function BtFlowGlobalViewModal({
           </div>
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {tab === "schematic" ? (
-              <div className="relative min-h-0 min-w-0 flex-1">
+            <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${tab === "schematic" ? "" : "hidden"}`}>
               <div
-                ref={viewportRef}
-                data-testid="global-view-viewport"
-                className="relative h-full min-h-0 min-w-0 cursor-grab touch-none select-none overflow-hidden active:cursor-grabbing"
-                title="Drag to move. Scroll to zoom."
-                onPointerDown={beginPan}
-                onPointerMove={movePan}
-                onPointerUp={endPan}
-                onPointerCancel={endPan}
-              >
-                <div
-                  data-testid="global-view-sheet"
-                  className="absolute left-0 top-0 select-none"
-                  style={{
-                    width: sheetW,
-                    height: sheetH,
-                    transform: `translate(${pan.x}px, ${pan.y}px)`,
-                  }}
-                >
-                <div
-                  className="relative grid"
-                  style={{
-                    width: contentWidth,
-                    height: contentHeight,
-                    gridTemplateColumns: `repeat(${Math.max(1, layout.colCount)}, ${tile.width + GUTTER_X}px)`,
-                    gridAutoRows: `${tile.height + GUTTER_Y}px`,
-                    transform: `scale(${viewZoom})`,
-                    transformOrigin: "0 0",
-                  }}
-                >
-                  {layout.cells.map((cell) => {
-                    const pinId = assignments[cell.key] || cell.pinId;
-                    const code = layout.codeByPinId?.[pinId] || "";
-                    return (
-                      <div
-                        key={cell.key}
-                        className="relative"
-                        style={{
-                          gridRow: cell.row + 1,
-                          gridColumn: cell.col + 1,
-                          width: tile.width,
-                          height: tile.height,
-                          justifySelf: "start",
-                          alignSelf: "start",
-                        }}
-                      >
-                        <LocationBlock
-                          code={code}
-                          displayName={pinDisplayNames?.[pinId] || ""}
-                          values={viewCells?.[pinId]}
-                          visibleSlots={nodeSlots?.[pinId] || []}
-                          tile={tile}
-                          draftValue={draft?.key === cell.key ? draft.value : null}
-                          onDraftChange={(value) => setDraft({ key: cell.key, value })}
-                          onCommit={commitDraft}
-                          onCancel={() => setDraft(null)}
-                          theme={theme}
-                          d={d}
-                        />
-                      </div>
-                    );
-                  })}
-                  <div className="pointer-events-none absolute inset-0">
-                    {linkPlacements.map((placed) => (
-                      <div
-                        key={placed.key}
-                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
-                        style={{ left: placed.left, top: placed.top }}
-                      >
-                        <LinkChips
-                          links={[placed.link]}
-                          arrow={placed.arrow}
-                          alwaysLabel={placed.link.adjacent === false}
-                          d={d}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                </div>
-              </div>
-              <div
-                className={`absolute left-3 top-3 z-10 flex items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-md ${
-                  d ? "border-[#1e3052] bg-[#0b1730]/95 text-slate-200" : "border-slate-300 bg-white/95 text-slate-700"
+                data-testid="global-view-zoom"
+                className={`mx-3 mt-2 flex w-fit items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-sm ${
+                  d ? "border-[#1e3052] bg-[#0b1730] text-slate-200" : "border-slate-300 bg-white text-slate-700"
                 }`}
               >
                 <button
@@ -1009,10 +1197,158 @@ export function BtFlowGlobalViewModal({
                   Fit
                 </button>
               </div>
+              <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
+                Right-click a percentage to unconnect. Drag a location — connected ones move together. Connect stays available on every open side.
+              </p>
+              <div
+                ref={viewportRef}
+                data-testid="global-view-viewport"
+                className="relative min-h-0 min-w-0 flex-1 cursor-grab touch-none select-none overflow-hidden active:cursor-grabbing"
+                title="Drag to move. Scroll to zoom."
+                onPointerDown={beginPan}
+                onPointerMove={movePan}
+                onPointerUp={endPan}
+                onPointerCancel={endPan}
+              >
+                <div
+                  data-testid="global-view-sheet"
+                  className="absolute left-0 top-0 select-none"
+                  style={{
+                    width: sheetW,
+                    height: sheetH,
+                    transform: `translate(${pan.x}px, ${pan.y}px)`,
+                  }}
+                >
+                <div
+                  style={{
+                    width: contentWidth,
+                    height: contentHeight,
+                    paddingLeft: SHEET_PAD_X,
+                    paddingRight: SHEET_PAD_X,
+                    boxSizing: "border-box",
+                    transform: `scale(${viewZoom})`,
+                    transformOrigin: "0 0",
+                  }}
+                >
+                <div
+                  className="relative grid"
+                  style={{
+                    width: colCount * pitchX,
+                    height: contentHeight,
+                    gridTemplateColumns: `repeat(${colCount}, ${tile.width + GUTTER_X}px)`,
+                    gridAutoRows: `${tile.height + GUTTER_Y}px`,
+                  }}
+                >
+                  {blockDrag?.live
+                    ? Array.from({ length: (dropRect.maxRow - dropRect.minRow + 1) * (dropRect.maxCol - dropRect.minCol + 1) }, (_, i) => {
+                      const width = dropRect.maxCol - dropRect.minCol + 1;
+                      const row = dropRect.minRow + Math.floor(i / width);
+                      const col = dropRect.minCol + (i % width);
+                      if (displayCells.some((cell) => cell.row === row && cell.col === col)) return null;
+                      return (
+                        <div
+                          key={`slot-${row}-${col}`}
+                          className={`pointer-events-none rounded-xl border border-dashed ${
+                            d ? "border-slate-600/70 bg-slate-800/20" : "border-slate-300 bg-slate-100/40"
+                          }`}
+                          style={{
+                            gridRow: row + 1,
+                            gridColumn: col + 1,
+                            width: tile.width,
+                            height: tile.height,
+                          }}
+                        />
+                      );
+                    })
+                    : null}
+                  {displayCells.map((cell) => {
+                    const pinId = assignments[cell.key] || cell.pinId;
+                    const code = editedLayout.codeByPinId?.[pinId] || "";
+                    const matched = locMatchesQuery(code, pinDisplayNames?.[pinId], query);
+                    const dragging = Boolean(blockDrag?.live && dragGroupKeys.includes(cell.key));
+                    const linedUp = connectCandidates.some((item) => item.partnerKey === cell.key);
+                    return (
+                      <div
+                        key={cell.key}
+                        data-schematic-block="true"
+                        data-loc-match={matched ? "true" : "false"}
+                        className={`relative cursor-grab active:cursor-grabbing ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${linedUp ? "ring-2 ring-emerald-400 ring-offset-1" : ""}`}
+                        style={{
+                          gridRow: cell.row + 1,
+                          gridColumn: cell.col + 1,
+                          width: tile.width,
+                          height: tile.height,
+                          justifySelf: "start",
+                          alignSelf: "start",
+                        }}
+                        onPointerDown={(event) => beginBlockDrag(event, cell)}
+                        onPointerMove={moveBlockDrag}
+                        onPointerUp={endBlockDrag}
+                        onPointerCancel={endBlockDrag}
+                      >
+                        <LocationBlock
+                          code={code}
+                          displayName={pinDisplayNames?.[pinId] || ""}
+                          values={viewCells?.[pinId]}
+                          visibleSlots={nodeSlots?.[pinId] || []}
+                          tile={tile}
+                          draftValue={draft?.key === cell.key ? draft.value : null}
+                          onDraftChange={(value) => setDraft({ key: cell.key, value })}
+                          onCommit={commitDraft}
+                          onCancel={() => setDraft(null)}
+                          theme={theme}
+                          d={d}
+                        />
+                      </div>
+                    );
+                  })}
+                  <div className="pointer-events-none absolute inset-0">
+                    {linkPlacements.filter((placed) => shownLinks.some((link) => link.key === placed.key)).map((placed) => (
+                      <div
+                        key={placed.key}
+                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
+                        style={{ left: placed.left, top: placed.top }}
+                      >
+                        <LinkChips
+                          links={[placed.link]}
+                          d={d}
+                          onUnconnect={(event, link) => setChipMenu({
+                            x: event.clientX,
+                            y: event.clientY,
+                            link,
+                          })}
+                        />
+                      </div>
+                    ))}
+                    {connectPlacements.map((placed) => (
+                      <div
+                        key={`connect-${placed.key}`}
+                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
+                        style={{ left: placed.left, top: placed.top }}
+                      >
+                        <button
+                          type="button"
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold shadow-sm ${
+                            d
+                              ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-100"
+                              : "border-emerald-500 bg-emerald-50 text-emerald-800"
+                          }`}
+                          aria-label={`Connect ${locHeading(editedLayout.codeByPinId?.[placed.link.aCellKey])} and ${locHeading(editedLayout.codeByPinId?.[placed.link.bCellKey])}`}
+                          onClick={() => connectPair(placed.link)}
+                        >
+                          Connect
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                </div>
+                </div>
+              </div>
               {showMinimap ? (
                 <SchematicMinimap
                   scrollBox={scrollBox}
-                  layout={layout}
+                  layout={editedLayout}
                   tile={tile}
                   zoom={viewZoom}
                   d={d}
@@ -1027,22 +1363,10 @@ export function BtFlowGlobalViewModal({
                   }}
                 />
               ) : null}
-              </div>
-            ) : (
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4">
+            </div>
+            {dataReady ? (
+              <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4 ${tab === "data" ? "" : "hidden"}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <input
-                    type="search"
-                    value={locQuery}
-                    onChange={(event) => setLocQuery(event.target.value)}
-                    placeholder="Search location"
-                    aria-label="Search location"
-                    className={`w-44 rounded-lg border px-2.5 py-1 text-[11px] outline-none ${
-                      d
-                        ? "border-[#1e3052] bg-[#0b1730] text-slate-100 placeholder:text-slate-500"
-                        : "border-slate-300 bg-white text-slate-800 placeholder:text-slate-400"
-                    }`}
-                  />
                   <select
                     aria-label="Status"
                     value={statusFilter}
@@ -1057,6 +1381,16 @@ export function BtFlowGlobalViewModal({
                     <option value="good">Good</option>
                     <option value="review">Needs review</option>
                   </select>
+                  {hasFiles ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowIntervals((prev) => !prev)}
+                      className={toggleCls(showIntervals)}
+                      aria-pressed={showIntervals}
+                    >
+                      {showIntervals ? "Hide intervals" : "Show intervals"}
+                    </button>
+                  ) : null}
                 </div>
                 {shownLinks.length === 0 ? (
                   <div className={`py-6 text-center text-xs ${theme.textSub}`}>
@@ -1070,9 +1404,10 @@ export function BtFlowGlobalViewModal({
                       <ConnectionCard
                         key={link.key}
                         connection={link}
-                        pinFileMap={pinFileMap}
-                        period={period}
+                        pinFileMap={viewPinFileMap}
+                        periodWindow={periodWindow}
                         periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
+                        showIntervals={showIntervals}
                         dataTabAdjByKey={dataTabAdjByKey}
                         onDataTabCellChange={handleDataTabCellChange}
                         theme={theme}
@@ -1082,7 +1417,7 @@ export function BtFlowGlobalViewModal({
                   </div>
                 )}
               </div>
-            )}
+            ) : null}
             <div className={`relative flex shrink-0 items-center justify-center border-t px-4 py-2 ${theme.divider}`}>
               <div role="tablist" aria-label="Global View parts" className="flex items-center gap-2">
                 <button
@@ -1099,7 +1434,10 @@ export function BtFlowGlobalViewModal({
                   type="button"
                   role="tab"
                   aria-selected={tab === "data"}
-                  onClick={() => setTab("data")}
+                  onClick={() => {
+                    setDataReady(true);
+                    setTab("data");
+                  }}
                   className={tabCls(tab === "data")}
                   title="Comparison table per connection, flagged when the counts do not match"
                 >
@@ -1110,6 +1448,24 @@ export function BtFlowGlobalViewModal({
           </div>
         )}
       </div>
+      {chipMenu ? (
+        <div
+          role="menu"
+          className={`fixed z-[90] min-w-[8rem] overflow-hidden rounded-md border py-1 text-xs font-semibold shadow-lg ${
+            d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-200 bg-white text-slate-800"
+          }`}
+          style={{ left: chipMenu.x, top: chipMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className={`block w-full px-3 py-1.5 text-left ${d ? "hover:bg-white/10" : "hover:bg-slate-100"}`}
+            onClick={() => unconnectLink(chipMenu.link)}
+          >
+            Unconnect
+          </button>
+        </div>
+      ) : null}
     </div>,
     document.body,
   );

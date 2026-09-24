@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyGlobalViewEdits,
   assignGlobalViewCode,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
+  buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
+  dropGlobalViewCell,
+  dropGlobalViewGroup,
   formatCollectionDateLabel,
   GLOBAL_VIEW_GRID_SIZE,
   globalViewCellsForPeriod,
+  globalViewConnectCandidates,
+  globalViewConnectCandidatesForKeys,
+  globalViewGroupKeys,
   globalViewIntervalRows,
   globalViewStreamLabels,
   globalViewCollectionDates,
@@ -14,7 +21,9 @@ import {
   globalViewStatusForCmp,
   globalViewSummary,
   layoutGlobalViewCells,
+  makeGlobalViewLink,
   placeGlobalViewLinkChips,
+  shiftGlobalViewGroup,
 } from "../../../src/lib/globalView.js";
 
 const pinA = { id: "pin-a", lat: 34.07, lng: -118.02 };
@@ -248,6 +257,69 @@ describe("buildGlobalViewLayout", () => {
     expect(placed.links.every((link) => link.adjacent)).toBe(true);
   });
 
+  it("straightens each town on its own and packs them, instead of one angle for all", () => {
+    // A project spread over two towns whose streets run at different angles,
+    // plus locations nobody connects to. One shared tilt left most streets
+    // crooked and every lone location claimed a whole row and column, which
+    // spread the sheet out and broke connections that were fine on their own.
+    const rotate = (lat, lng, deg, aboutLat, aboutLng) => {
+      const rad = (deg * Math.PI) / 180;
+      const dx = lng - aboutLng;
+      const dy = lat - aboutLat;
+      return {
+        lat: aboutLat + dx * Math.sin(rad) + dy * Math.cos(rad),
+        lng: aboutLng + dx * Math.cos(rad) - dy * Math.sin(rad),
+      };
+    };
+    const town = (prefix, aboutLat, aboutLng, deg) => {
+      const step = 0.01;
+      const corners = [[0, 0], [0, 1], [1, 0], [1, 1]];
+      return corners.map(([r, c], i) => ({
+        id: `${prefix}${i}`,
+        ...rotate(aboutLat - r * step, aboutLng + c * step, deg, aboutLat, aboutLng),
+      }));
+    };
+    // El Monte tilts one way, Los Nietos the other, and they sit far apart.
+    const [a0, a1, a2, a3] = town("a", 34.07, -118.03, 20);
+    const [b0, b1, b2, b3] = town("b", 33.96, -118.09, -40);
+    const lone = [
+      { id: "x0", lat: 34.02, lng: -117.9 },
+      { id: "x1", lat: 33.99, lng: -118.15 },
+      { id: "x2", lat: 34.11, lng: -118.001 },
+    ];
+    const pins = [a0, a1, a2, a3, b0, b1, b2, b3, ...lone];
+    const labels = {};
+    pins.forEach((pin, i) => { labels[pin.id] = String(i + 1).padStart(3, "0"); });
+    const grid = (p0, p1, p2, p3) => [
+      { a: p0, b: p1, key: `${p0.id}|${p1.id}`, approachA: "east", approachB: "west" },
+      { a: p2, b: p3, key: `${p2.id}|${p3.id}`, approachA: "east", approachB: "west" },
+      { a: p0, b: p2, key: `${p0.id}|${p2.id}`, approachA: "south", approachB: "north" },
+      { a: p1, b: p3, key: `${p1.id}|${p3.id}`, approachA: "south", approachB: "north" },
+    ];
+    const placed = buildGlobalViewLayout({
+      pins,
+      labels,
+      corridorPairs: [...grid(a0, a1, a2, a3), ...grid(b0, b1, b2, b3)],
+    });
+
+    // Every connection still reads along its axis, in both towns at once.
+    const cellOf = (key) => placed.cells.find((cell) => cell.key === key);
+    expect(placed.links).toHaveLength(8);
+    for (const link of placed.links) {
+      const from = cellOf(link.aCellKey);
+      const to = cellOf(link.bCellKey);
+      if (link.direction === "h") expect(from.row).toBe(to.row);
+      else expect(from.col).toBe(to.col);
+      expect(link.adjacent).toBe(true);
+    }
+
+    // Eleven locations used to need a lattice of well over a hundred blocks.
+    const rows = Math.max(...placed.cells.map((cell) => cell.row)) + 1;
+    const cols = Math.max(...placed.cells.map((cell) => cell.col)) + 1;
+    expect(rows * cols).toBeLessThanOrEqual(30);
+    expect(new Set(placed.cells.map((cell) => `${cell.row}|${cell.col}`)).size).toBe(pins.length);
+  });
+
   it("pushes two close streets apart instead of knocking a location off its line", () => {
     // 004 sits almost directly under 003, so both columns used to collapse onto
     // one index. The loser was then nudged sideways and its WB/EB partner ended
@@ -292,6 +364,81 @@ describe("buildGlobalViewLayout", () => {
     expect(at("003").col).toBeGreaterThan(at("001").col);
     expect(at("002").col).not.toBe(at("003").col);
     expect(crowded.links.every((link) => typeof link.adjacent === "boolean")).toBe(true);
+  });
+});
+
+describe("schematic edits", () => {
+  const west = { key: "a", pinId: "a", code: "001", row: 0, col: 0 };
+  const east = { key: "b", pinId: "b", code: "002", row: 0, col: 1 };
+  const south = { key: "c", pinId: "c", code: "003", row: 1, col: 0 };
+  const layout = {
+    cells: [west, east, south],
+    links: [
+      { key: "h-a-b", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true, street: "" },
+    ],
+    codeByPinId: { a: "001", b: "002", c: "003" },
+    pinIdByCode: { "001": "a", "002": "b", "003": "c" },
+    rowCount: 2,
+    colCount: 2,
+  };
+
+  it("unlinks a pair without moving the blocks", () => {
+    const next = applyGlobalViewEdits(layout, { removedKeys: ["h-a-b"] });
+    expect(next.links).toEqual([]);
+    expect(next.cells.map((cell) => `${cell.key}:${cell.row},${cell.col}`))
+      .toEqual(["a:0,0", "b:0,1", "c:1,0"]);
+  });
+
+  it("moves a block onto an empty slot and swaps when the slot is taken", () => {
+    const moved = dropGlobalViewCell(layout.cells, "c", 0, 2);
+    expect(moved.find((cell) => cell.key === "c")).toEqual(expect.objectContaining({ row: 0, col: 2 }));
+    const swapped = dropGlobalViewCell(layout.cells, "a", 0, 1);
+    expect(swapped.find((cell) => cell.key === "a")).toEqual(expect.objectContaining({ row: 0, col: 1 }));
+    expect(swapped.find((cell) => cell.key === "b")).toEqual(expect.objectContaining({ row: 0, col: 0 }));
+  });
+
+  it("connects two aligned blocks and refuses a diagonal", () => {
+    const bare = { ...layout, links: [] };
+    const joined = applyGlobalViewEdits(bare, { added: [{ aCellKey: "a", bCellKey: "c" }] });
+    expect(joined.links).toHaveLength(1);
+    expect(joined.links[0]).toMatchObject({
+      direction: "v",
+      aCellKey: "a",
+      bCellKey: "c",
+      adjacent: true,
+    });
+    expect(makeGlobalViewLink(layout.cells, "b", "c")).toBeNull();
+  });
+
+  it("lists unconnected partners on the same row or column", () => {
+    const bare = { ...layout, links: [] };
+    const open = globalViewConnectCandidates(bare.cells, bare.links, "a", 0, 0);
+    expect(open.map((item) => item.partnerKey).sort()).toEqual(["b", "c"]);
+    const already = globalViewConnectCandidates(layout.cells, layout.links, "a", 0, 0);
+    expect(already.map((item) => item.partnerKey)).toEqual(["c"]);
+  });
+
+  it("still offers the other side after a middle location connects once", () => {
+    const mid = { key: "m", pinId: "m", code: "010", row: 0, col: 1 };
+    const left = { key: "l", pinId: "l", code: "008", row: 0, col: 0 };
+    const right = { key: "r", pinId: "r", code: "012", row: 0, col: 2 };
+    const cells = [left, mid, right];
+    const afterLeft = applyGlobalViewEdits({
+      cells,
+      links: [],
+      codeByPinId: { l: "008", m: "010", r: "012" },
+    }, { added: [{ aCellKey: "l", bCellKey: "m" }] });
+    const open = globalViewConnectCandidatesForKeys(afterLeft.cells, afterLeft.links, ["m"]);
+    expect(open.map((item) => item.partnerKey)).toEqual(["r"]);
+  });
+
+  it("drags a connected pair together and refuses a landing on a stranger", () => {
+    expect(globalViewGroupKeys(layout.cells, layout.links, "a").sort()).toEqual(["a", "b"]);
+    const moved = dropGlobalViewGroup(layout.cells, ["a", "b"], "a", 0, 2);
+    expect(moved.find((cell) => cell.key === "a")).toEqual(expect.objectContaining({ row: 0, col: 2 }));
+    expect(moved.find((cell) => cell.key === "b")).toEqual(expect.objectContaining({ row: 0, col: 3 }));
+    expect(moved.find((cell) => cell.key === "c")).toEqual(expect.objectContaining({ row: 1, col: 0 }));
+    expect(shiftGlobalViewGroup(layout.cells, ["a", "b"], 1, 0)).toBeNull();
   });
 });
 
@@ -390,6 +537,40 @@ describe("placeGlobalViewLinkChips", () => {
     expect(placed).toHaveLength(2);
     expect(placed[0].top).not.toBe(placed[1].top);
     expect(placed.every((point) => !onTile(point, cells))).toBe(true);
+  });
+});
+
+describe("buildGlobalViewPinFileMap", () => {
+  const dayFile = (day, loc, et) => ({
+    file_name: `26-020098 Cars-${loc}.csv`,
+    object_name: `${day}/26-020098 Cars-${loc}.csv`,
+    intervals: ["9/12/2024 7:00"],
+    movements: ["ET"],
+    series: { ET: { values: [et] } },
+  });
+
+  it("adds selected day folders together and keeps files in their subfolders", () => {
+    const files = [
+      dayFile("Day 1 CSV", "001", 100),
+      dayFile("Day 2 CSV", "001", 40),
+      {
+        ...dayFile("Day 1 CSV", "001", 10),
+        object_name: "Project/Day 1 CSV/CSV/26-020098 Cars-001.csv",
+        file_name: "26-020098 Cars-001.csv",
+        series: { ET: { values: [10] } },
+      },
+    ];
+    const both = buildGlobalViewPinFileMap([pinA], labels, files, {
+      selectedDays: ["Day 1 CSV", "Day 2 CSV"],
+      showPicker: true,
+    });
+    expect(both["pin-a"].series.ET.values[0]).toBe(150);
+
+    const dayOne = buildGlobalViewPinFileMap([pinA], labels, files, {
+      selectedDays: ["Day 1 CSV"],
+      showPicker: true,
+    });
+    expect(dayOne["pin-a"].series.ET.values[0]).toBe(110);
   });
 });
 

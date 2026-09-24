@@ -83,7 +83,7 @@ export function buildOverpassQuery(coordKeys, radiusM = ROAD_FETCH_RADIUS_M) {
   const coords = (coordKeys || []).filter(Boolean).join(",");
   if (!coords) return "";
   const types = ROAD_HIGHWAY_TYPES.join("|");
-  return `[out:json][timeout:90];way[highway~"^(${types})$"](around:${radiusM},${coords});out geom;`;
+  return `[out:json][timeout:25];way[highway~"^(${types})$"](around:${radiusM},${coords});out geom;`;
 }
 
 function cardinalOf(bearing) {
@@ -609,23 +609,62 @@ export function analyzeRoadCorridors(pins, graph, { headingOverrides = {}, locBy
 
 /* ------------------------------------------------------------------ fetch */
 
+/**
+ * Coordinates per Overpass request. One request for every pin in a 29-location
+ * project asks for a single huge area and Overpass queues it for a long time;
+ * several small requests come back far sooner and run at the same time.
+ */
+export const ROAD_FETCH_BATCH = 6;
+/** Overpass requests in flight at once. More than this and the mirror throttles. */
+export const ROAD_FETCH_CONCURRENCY = 4;
+/** A mirror that has not answered by now is treated as down, so no endless wait. */
+export const ROAD_FETCH_TIMEOUT_MS = 15000;
+
 /** @type {Map<number, object>} way id → Overpass element */
 const wayCache = new Map();
 /** Coord keys whose ROAD_FETCH_RADIUS_M neighbourhood is already cached. */
 const coveredCoords = new Set();
-/** @type {Promise<void>|null} serialize Overpass calls (they rate-limit). */
-let fetchChain = Promise.resolve();
+/** @type {Map<string, Promise<void>>} coord key → request that is already fetching it. */
+const inFlightByCoord = new Map();
+/** Rebuilding the graph is O(all ways), so it is reused until new ways land. */
+let graphCache = null;
+let graphCacheVersion = -1;
+let wayCacheVersion = 0;
 
-export async function fetchOverpassElements(query, { fetchImpl, endpoints = OVERPASS_ENDPOINTS } = {}) {
+function cachedRoadGraph() {
+  if (graphCache && graphCacheVersion === wayCacheVersion) return graphCache;
+  graphCache = buildRoadGraph([...wayCache.values()]);
+  graphCacheVersion = wayCacheVersion;
+  return graphCache;
+}
+
+function chunk(list, size) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+export async function fetchOverpassElements(query, {
+  fetchImpl,
+  endpoints = OVERPASS_ENDPOINTS,
+  timeoutMs = ROAD_FETCH_TIMEOUT_MS,
+} = {}) {
   const doFetch = fetchImpl || (typeof fetch === "function" ? fetch : null);
   if (!doFetch) throw new Error("fetch unavailable");
   let lastErr = null;
   for (const url of endpoints) {
+    // A hung mirror used to leave the promise pending forever, which is what
+    // parked the Grid View on "Loading road network…". Abort and try the next.
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
     try {
       const res = await doFetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: `data=${encodeURIComponent(query)}`,
+        signal: controller?.signal,
       });
       if (!res.ok) {
         lastErr = new Error(`Overpass ${res.status}`);
@@ -639,37 +678,83 @@ export async function fetchOverpassElements(query, { fetchImpl, endpoints = OVER
       return data.elements;
     } catch (err) {
       lastErr = err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw lastErr || new Error("Overpass unavailable");
 }
 
 /**
- * Roads around every pin, fetching only coordinates not yet covered, merged
- * into one graph. Rejects when the network is unreachable (caller falls back
- * to the geometric heuristics).
+ * Roads around every pin, merged into one graph.
+ *
+ * Only coordinates that are not cached yet are requested, in small batches that
+ * run concurrently. A batch that fails leaves its coordinates uncached so the
+ * next call retries them, and the ways that did arrive are still returned —
+ * partially known roads beat waiting on the whole network.
+ *
+ * @param {(graph: object) => void} [options.onPartial] Called as batches land.
  */
 export function loadRoadGraphForPins(pins, options = {}) {
+  const { onPartial = null } = options;
   const keys = [...new Set(geoPins(pins).map(pinCoordKey))].filter(Boolean);
-  const run = async () => {
-    const missing = keys.filter((k) => !coveredCoords.has(k));
-    if (missing.length) {
-      const elements = await fetchOverpassElements(buildOverpassQuery(missing), options);
-      for (const el of elements) {
-        if (el?.type === "way" && el.id != null) wayCache.set(el.id, el);
+
+  const fetchBatch = async (batch) => {
+    const elements = await fetchOverpassElements(buildOverpassQuery(batch), options);
+    let added = false;
+    for (const el of elements) {
+      if (el?.type === "way" && el.id != null) {
+        wayCache.set(el.id, el);
+        added = true;
       }
-      for (const k of missing) coveredCoords.add(k);
     }
-    return buildRoadGraph([...wayCache.values()]);
+    if (added) wayCacheVersion += 1;
+    for (const key of batch) coveredCoords.add(key);
   };
-  const next = fetchChain.then(run, run);
-  fetchChain = next.then(() => undefined, () => undefined);
-  return next;
+
+  const run = async () => {
+    const pending = keys.filter((key) => !coveredCoords.has(key) && inFlightByCoord.has(key));
+    const missing = keys.filter((key) => !coveredCoords.has(key) && !inFlightByCoord.has(key));
+    const batches = chunk(missing, ROAD_FETCH_BATCH);
+    const errors = [];
+
+    const queue = batches.slice();
+    const worker = async () => {
+      for (;;) {
+        const batch = queue.shift();
+        if (!batch) return;
+        const job = fetchBatch(batch);
+        for (const key of batch) inFlightByCoord.set(key, job);
+        try {
+          await job;
+          if (onPartial) onPartial(cachedRoadGraph());
+        } catch (err) {
+          errors.push(err);
+        } finally {
+          for (const key of batch) inFlightByCoord.delete(key);
+        }
+      }
+    };
+
+    await Promise.all([
+      ...Array.from({ length: Math.min(ROAD_FETCH_CONCURRENCY, queue.length) }, worker),
+      // Coordinates another caller is already loading: wait, never re-request.
+      ...pending.map((key) => inFlightByCoord.get(key)?.catch(() => undefined)),
+    ]);
+
+    if (errors.length && errors.length === batches.length && !wayCache.size) throw errors[0];
+    return cachedRoadGraph();
+  };
+
+  return run();
 }
 
 /** Test helper. */
 export function clearRoadNetworkCache() {
   wayCache.clear();
   coveredCoords.clear();
-  fetchChain = Promise.resolve();
+  inFlightByCoord.clear();
+  graphCache = null;
+  graphCacheVersion = -1;
+  wayCacheVersion = 0;
 }

@@ -23,13 +23,18 @@ import {
   findCardinalNeighborPairs,
   flowCompare,
   intervalMinutes,
+  mergeFlowFiles,
   minutesToHHMM,
   normalizeLocIndex,
+  resolveAllFilesForPin,
+  resolveFilesForPin,
+  slotValuesByMinute,
   slotVisible,
   snapPeriodToAvailableTimes,
   startSlotValues,
 } from "./flowCompareCore.js";
 import { pinLocCode } from "./corridorOverrides.js";
+import { filterFilesByUploadDays } from "./uploadDayScope.js";
 
 export const GLOBAL_VIEW_GOOD = "good";
 export const GLOBAL_VIEW_REVIEW = "review";
@@ -260,47 +265,24 @@ function resolveLatticeIndices(members, rowMeans, colMeans, cellY, cellX) {
 }
 
 /**
- * Places every location on the schematic lattice.
+ * One connected group of locations on its own upright lattice.
  *
- * The corridors already form a grid on the ground, just a rotated one, so the
- * tilt is measured and undone first. Each east/west corridor then becomes one
- * row and each north/south corridor one column, which keeps a WB/EB connection
- * horizontal and an NB/SB connection vertical while the whole sheet still looks
- * like the Grid View network stood upright.
+ * Each group is measured and de-rotated on its own: a project can cover several
+ * towns whose streets do not share a tilt, and a single angle for the whole
+ * sheet leaves most of them crooked and interleaves streets from areas that are
+ * miles apart. Within a group the corridors still form a rotated grid, so every
+ * east/west corridor becomes one row and every north/south corridor one column.
+ *
+ * @returns {{ positions: Map<string, {row: number, col: number}>, width: number, height: number }}
  */
-export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], vertical = []) {
-  const list = (pins || []).filter((pin) => pin?.id != null);
-  if (!list.length) return [];
-
-  const byId = new Map(list.map((pin) => [pinKey(pin.id), pin]));
-  const codeOf = (pin) => pinLocCode(pin, labels);
-
-  // Metric frame: x grows east, y grows south, so rows read north to south.
-  const located = new Map();
-  const geo = list.filter((pin) => finiteOrNull(pin.lat) != null && finiteOrNull(pin.lng) != null);
-  if (geo.length) {
-    const midLat = (geo.reduce((sum, pin) => sum + Number(pin.lat), 0) / geo.length) * (Math.PI / 180);
-    const lngScale = Math.max(0.01, Math.cos(midLat));
-    for (const pin of geo) {
-      located.set(pinKey(pin.id), { x: Number(pin.lng) * lngScale, y: -Number(pin.lat) });
-    }
-  }
-
-  const edges = [];
-  const addEdge = (from, to, dir) => {
-    const a = pinKey(from?.id);
-    const b = pinKey(to?.id);
-    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
-    edges.push({ a, b, dir });
-  };
-  for (const pair of horizontal || []) addEdge(pair?.west, pair?.east, "h");
-  for (const pair of vertical || []) addEdge(pair?.north, pair?.south, "v");
-
+function latticeForCluster(ids, edges, located) {
   const alpha = -latticeAngle(edges, located);
   const cosA = Math.cos(alpha);
   const sinA = Math.sin(alpha);
   const upright = new Map();
-  for (const [id, point] of located) {
+  for (const id of ids) {
+    const point = located.get(id);
+    if (!point) continue;
     upright.set(id, {
       x: point.x * cosA - point.y * sinA,
       y: point.x * sinA + point.y * cosA,
@@ -311,7 +293,7 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
   const colOf = unionFind();
   const linkedAcross = new Set();
   const linkedAlong = new Set();
-  for (const id of byId.keys()) {
+  for (const id of ids) {
     rowOf.find(id);
     colOf.find(id);
   }
@@ -342,7 +324,7 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
 
   const groupMean = (union, pick) => {
     const totals = new Map();
-    for (const id of byId.keys()) {
+    for (const id of ids) {
       const point = upright.get(id);
       if (!point) continue;
       const group = union.find(id);
@@ -356,7 +338,7 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
     return out;
   };
 
-  const members = [...byId.keys()]
+  const members = ids
     .filter((id) => upright.has(id))
     .map((id) => ({ id, rowGroup: rowOf.find(id), colGroup: colOf.find(id) }));
   const { rowIndex, colIndex } = resolveLatticeIndices(
@@ -367,19 +349,18 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
     cellX,
   );
 
-  const ordered = [...byId.keys()].sort((a, b) => {
-    const rowA = rowIndex.get(rowOf.find(a)) ?? Infinity;
-    const rowB = rowIndex.get(rowOf.find(b)) ?? Infinity;
+  const ordered = [...members].sort((a, b) => {
+    const rowA = rowIndex.get(a.rowGroup) ?? Infinity;
+    const rowB = rowIndex.get(b.rowGroup) ?? Infinity;
     if (rowA !== rowB) return rowA - rowB;
-    const colA = colIndex.get(colOf.find(a)) ?? Infinity;
-    const colB = colIndex.get(colOf.find(b)) ?? Infinity;
+    const colA = colIndex.get(a.colGroup) ?? Infinity;
+    const colB = colIndex.get(b.colGroup) ?? Infinity;
     if (colA !== colB) return colA - colB;
-    return String(a).localeCompare(String(b));
+    return String(a.id).localeCompare(String(b.id));
   });
 
   const positions = new Map();
   const taken = new Set();
-  const waiting = [];
   // Last resort. The street indices already keep separate streets on separate
   // lines, so this only fires when two locations share both a row street and a
   // column street — they sit on one intersection and one has to give.
@@ -396,24 +377,144 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
     return { row, col };
   };
 
-  for (const id of ordered) {
-    const row = rowIndex.get(rowOf.find(id));
-    const col = colIndex.get(colOf.find(id));
-    if (row == null || col == null) {
-      waiting.push(id);
-      continue;
-    }
-    const spot = freeCell(id, row, col);
-    positions.set(id, spot);
+  for (const member of ordered) {
+    const row = rowIndex.get(member.rowGroup);
+    const col = colIndex.get(member.colGroup);
+    if (row == null || col == null) continue;
+    const spot = freeCell(member.id, row, col);
+    positions.set(member.id, spot);
     taken.add(`${spot.row}|${spot.col}`);
   }
 
+  const spots = [...positions.values()];
+  if (!spots.length) return { positions, width: 0, height: 0 };
+  const minRow = Math.min(...spots.map((spot) => spot.row));
+  const minCol = Math.min(...spots.map((spot) => spot.col));
+  for (const [id, spot] of positions) {
+    positions.set(id, { row: spot.row - minRow, col: spot.col - minCol });
+  }
+  return {
+    positions,
+    width: Math.max(...spots.map((spot) => spot.col)) - minCol + 1,
+    height: Math.max(...spots.map((spot) => spot.row)) - minRow + 1,
+  };
+}
+
+/**
+ * Lays the clusters out on the sheet, in reading order, wrapping onto a new
+ * shelf when the row gets wide. Separate clusters share no connection, so the
+ * space between them carries no meaning and packing them tightly is what keeps
+ * a scattered project from spreading into a mostly blank sheet.
+ */
+function packClusters(boxes, gutter = 1) {
+  const widest = Math.max(...boxes.map((box) => box.width));
+  const area = boxes.reduce((sum, box) => sum + box.width * box.height, 0);
+  const budget = Math.max(widest, Math.ceil(Math.sqrt(area)));
+  let shelfRow = 0;
+  let shelfHeight = 0;
+  let cursor = 0;
+  for (const box of boxes) {
+    if (cursor > 0 && cursor + box.width > budget) {
+      shelfRow += shelfHeight + gutter;
+      shelfHeight = 0;
+      cursor = 0;
+    }
+    box.row = shelfRow;
+    box.col = cursor;
+    cursor += box.width + gutter;
+    shelfHeight = Math.max(shelfHeight, box.height);
+  }
+  return shelfRow + shelfHeight;
+}
+
+/**
+ * Places every location on the schematic lattice.
+ *
+ * Locations joined by corridors are laid out together on one upright lattice
+ * per connected group, then the groups are packed onto the sheet. A project
+ * covering one town is a single group and reads exactly like the Grid View
+ * network stood upright; a project spread over several towns gets one upright
+ * lattice per town instead of one compromise angle for all of them.
+ */
+export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], vertical = []) {
+  const list = (pins || []).filter((pin) => pin?.id != null);
+  if (!list.length) return [];
+
+  const byId = new Map(list.map((pin) => [pinKey(pin.id), pin]));
+  const codeOf = (pin) => pinLocCode(pin, labels);
+
+  // Metric frame: x grows east, y grows south, so rows read north to south.
+  const located = new Map();
+  const geo = list.filter((pin) => finiteOrNull(pin.lat) != null && finiteOrNull(pin.lng) != null);
+  if (geo.length) {
+    const midLat = (geo.reduce((sum, pin) => sum + Number(pin.lat), 0) / geo.length) * (Math.PI / 180);
+    const lngScale = Math.max(0.01, Math.cos(midLat));
+    for (const pin of geo) {
+      located.set(pinKey(pin.id), { x: Number(pin.lng) * lngScale, y: -Number(pin.lat) });
+    }
+  }
+
+  const edges = [];
+  const addEdge = (from, to, dir) => {
+    const a = pinKey(from?.id);
+    const b = pinKey(to?.id);
+    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
+    edges.push({ a, b, dir });
+  };
+  for (const pair of horizontal || []) addEdge(pair?.west, pair?.east, "h");
+  for (const pair of vertical || []) addEdge(pair?.north, pair?.south, "v");
+
+  // A cluster is everything a corridor can reach, along either axis. No link
+  // ever crosses between clusters, so each one can be straightened on its own.
+  const clusterOf = unionFind();
+  for (const id of located.keys()) clusterOf.find(id);
+  for (const edge of edges) {
+    if (located.has(edge.a) && located.has(edge.b)) clusterOf.join(edge.a, edge.b);
+  }
+  const idsByCluster = new Map();
+  for (const id of byId.keys()) {
+    if (!located.has(id)) continue;
+    const root = clusterOf.find(id);
+    if (!idsByCluster.has(root)) idsByCluster.set(root, []);
+    idsByCluster.get(root).push(id);
+  }
+  const edgesByCluster = new Map();
+  for (const edge of edges) {
+    if (!located.has(edge.a) || !located.has(edge.b)) continue;
+    const root = clusterOf.find(edge.a);
+    if (!edgesByCluster.has(root)) edgesByCluster.set(root, []);
+    edgesByCluster.get(root).push(edge);
+  }
+
+  const boxes = [...idsByCluster.entries()].map(([root, ids]) => {
+    const lattice = latticeForCluster(ids, edgesByCluster.get(root) || [], located);
+    const points = ids.map((id) => located.get(id)).filter(Boolean);
+    return {
+      ...lattice,
+      // Clusters keep their geographic reading order, north-west first, so the
+      // sheet still resembles the map even though the gaps are squeezed out.
+      anchorY: points.reduce((sum, point) => sum + point.y, 0) / (points.length || 1),
+      anchorX: points.reduce((sum, point) => sum + point.x, 0) / (points.length || 1),
+    };
+  }).filter((box) => box.width > 0);
+
+  const positions = new Map();
+  let parkRow = 0;
+  if (boxes.length) {
+    boxes.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
+    parkRow = packClusters(boxes) + 2;
+    for (const box of boxes) {
+      for (const [id, spot] of box.positions) {
+        positions.set(id, { row: box.row + spot.row, col: box.col + spot.col });
+      }
+    }
+  }
+
   // Locations with no map coordinates park under the sheet instead of stacking.
-  let parkRow = positions.size
-    ? Math.max(...[...positions.values()].map((spot) => spot.row)) + 2
-    : 0;
+  const taken = new Set([...positions.values()].map((spot) => `${spot.row}|${spot.col}`));
   let parkCol = 0;
-  for (const id of waiting) {
+  for (const id of byId.keys()) {
+    if (positions.has(id)) continue;
     while (taken.has(`${parkRow}|${parkCol}`)) {
       parkCol += 1;
       if (parkCol >= GLOBAL_VIEW_GRID_SIZE) {
@@ -505,6 +606,219 @@ export function buildGlobalViewLayout({
     pinIdByCode,
     rowCount: cells.length ? Math.max(...cells.map((cell) => cell.row)) + 1 : 0,
     colCount: cells.length ? Math.max(...cells.map((cell) => cell.col)) + 1 : 0,
+  };
+}
+
+function pairEndsKey(a, b) {
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function normalizeSchematicCells(cells = []) {
+  if (!cells.length) return [];
+  const minRow = Math.min(...cells.map((cell) => cell.row));
+  const minCol = Math.min(...cells.map((cell) => cell.col));
+  return cells.map((cell) => ({
+    ...cell,
+    row: cell.row - minRow,
+    col: cell.col - minCol,
+  }));
+}
+
+function refreshLinkAdjacent(cells, links = []) {
+  const at = new Map(cells.map((cell) => [cell.key, cell]));
+  return (links || []).map((link) => {
+    const a = at.get(link.aCellKey);
+    const b = at.get(link.bCellKey);
+    if (!a || !b) return link;
+    return {
+      ...link,
+      adjacent: link.direction === "h"
+        ? a.row === b.row && b.col === a.col + 1
+        : a.col === b.col && b.row === a.row + 1,
+    };
+  });
+}
+
+/** Empty-slot window around the current blocks, so a drag can sit beside them. */
+export function globalViewDropRect(cells = [], pad = 1) {
+  if (!cells.length) return { minRow: 0, minCol: 0, maxRow: 0, maxCol: 0 };
+  const rows = cells.map((cell) => cell.row);
+  const cols = cells.map((cell) => cell.col);
+  return {
+    minRow: Math.max(0, Math.min(...rows) - pad),
+    minCol: Math.max(0, Math.min(...cols) - pad),
+    maxRow: Math.max(...rows) + pad,
+    maxCol: Math.max(...cols) + pad,
+  };
+}
+
+/**
+ * A new schematic link only when the two blocks share a row (WB/EB) or a
+ * column (NB/SB). West/north is always end A so bound labels stay consistent.
+ */
+export function makeGlobalViewLink(cells = [], aKey, bKey) {
+  const at = new Map(cells.map((cell) => [cell.key, cell]));
+  const a = at.get(aKey);
+  const b = at.get(bKey);
+  if (!a || !b || a.key === b.key) return null;
+  let first = a;
+  let second = b;
+  let direction = "";
+  if (a.row === b.row && a.col !== b.col) {
+    direction = "h";
+    if (a.col > b.col) {
+      first = b;
+      second = a;
+    }
+  } else if (a.col === b.col && a.row !== b.row) {
+    direction = "v";
+    if (a.row > b.row) {
+      first = b;
+      second = a;
+    }
+  } else {
+    return null;
+  }
+  return {
+    key: `${direction}-${first.key}-${second.key}`,
+    direction,
+    aCellKey: first.key,
+    bCellKey: second.key,
+    adjacent: direction === "h"
+      ? second.col === first.col + 1
+      : second.row === first.row + 1,
+    street: "",
+  };
+}
+
+/** Unconnected partners that share a row or column with this block. */
+export function globalViewConnectCandidates(cells = [], links = [], cellKey, row, col) {
+  const preview = (cells || []).map((cell) => (
+    cell.key === cellKey ? { ...cell, row, col } : cell
+  ));
+  const taken = new Set();
+  for (const link of links || []) {
+    taken.add(pairEndsKey(link.aCellKey, link.bCellKey));
+  }
+  const out = [];
+  for (const cell of preview) {
+    if (cell.key === cellKey) continue;
+    if (taken.has(pairEndsKey(cellKey, cell.key))) continue;
+    const link = makeGlobalViewLink(preview, cellKey, cell.key);
+    if (link) out.push({ ...link, partnerKey: cell.key, partnerCode: cell.code });
+  }
+  return out;
+}
+
+/** Every still-open Connect around these blocks — a middle location can join both sides. */
+export function globalViewConnectCandidatesForKeys(cells = [], links = [], keys = []) {
+  const seen = new Set();
+  const out = [];
+  for (const key of keys || []) {
+    const cell = (cells || []).find((item) => item.key === key);
+    if (!cell) continue;
+    for (const item of globalViewConnectCandidates(cells, links, key, cell.row, cell.col)) {
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** Every location reachable through current connections, including the start. */
+export function globalViewGroupKeys(cells = [], links = [], cellKey) {
+  if (!cellKey) return [];
+  const members = new Set([cellKey]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const link of links || []) {
+      const hasA = members.has(link.aCellKey);
+      const hasB = members.has(link.bCellKey);
+      if (hasA === hasB) continue;
+      members.add(hasA ? link.bCellKey : link.aCellKey);
+      grew = true;
+    }
+  }
+  return [...members].filter((key) => (cells || []).some((cell) => cell.key === key));
+}
+
+/**
+ * Moves a connected group by a row/col delta. Returns null when that would
+ * land on a location that is not in the group, so the drag stays valid.
+ */
+export function shiftGlobalViewGroup(cells = [], keys = [], dRow = 0, dCol = 0) {
+  const group = new Set(keys);
+  const members = (cells || []).filter((cell) => group.has(cell.key));
+  if (!members.length) return cells;
+  let rowShift = Number(dRow) || 0;
+  let colShift = Number(dCol) || 0;
+  const minRow = Math.min(...members.map((cell) => cell.row + rowShift));
+  const minCol = Math.min(...members.map((cell) => cell.col + colShift));
+  if (minRow < 0) rowShift -= minRow;
+  if (minCol < 0) colShift -= minCol;
+  const nextByKey = new Map(
+    members.map((cell) => [cell.key, { row: cell.row + rowShift, col: cell.col + colShift }]),
+  );
+  const foreign = new Set(
+    (cells || []).filter((cell) => !group.has(cell.key)).map((cell) => `${cell.row}|${cell.col}`),
+  );
+  for (const spot of nextByKey.values()) {
+    if (foreign.has(`${spot.row}|${spot.col}`)) return null;
+  }
+  return (cells || []).map((cell) => (nextByKey.has(cell.key) ? { ...cell, ...nextByKey.get(cell.key) } : cell));
+}
+
+/** Drop onto an empty slot, or swap if another location already sits there. */
+export function dropGlobalViewCell(cells = [], cellKey, row, col) {
+  const from = (cells || []).find((cell) => cell.key === cellKey);
+  if (!from) return cells;
+  const occupant = (cells || []).find((cell) => cell.key !== cellKey && cell.row === row && cell.col === col);
+  const next = (cells || []).map((cell) => {
+    if (cell.key === cellKey) return { ...cell, row, col };
+    if (occupant && cell.key === occupant.key) return { ...cell, row: from.row, col: from.col };
+    return cell;
+  });
+  return normalizeSchematicCells(next);
+}
+
+/** Translate a connected group, or swap when the dragged location is alone. */
+export function dropGlobalViewGroup(cells = [], keys = [], grabbedKey, row, col) {
+  const from = (cells || []).find((cell) => cell.key === grabbedKey);
+  if (!from) return cells;
+  if ((keys || []).length <= 1) return dropGlobalViewCell(cells, grabbedKey, row, col);
+  return shiftGlobalViewGroup(cells, keys, row - from.row, col - from.col) || cells;
+}
+
+/**
+ * Applies session edits on top of the auto lattice: moved blocks, unconnected
+ * pairs, and pairs the user joined. The auto layout is not run again, so a
+ * drag does not reshuffle the rest of the sheet.
+ */
+export function applyGlobalViewEdits(layout = {}, {
+  cells = null,
+  removedKeys = [],
+  added = [],
+} = {}) {
+  const nextCells = normalizeSchematicCells(cells || layout.cells || []);
+  const removed = new Set(removedKeys || []);
+  const kept = (layout.links || []).filter((link) => !removed.has(link.key));
+  const seen = new Set(kept.map((link) => pairEndsKey(link.aCellKey, link.bCellKey)));
+  const extra = [];
+  for (const pair of added || []) {
+    const link = makeGlobalViewLink(nextCells, pair.aCellKey, pair.bCellKey);
+    if (!link || seen.has(pairEndsKey(link.aCellKey, link.bCellKey))) continue;
+    seen.add(pairEndsKey(link.aCellKey, link.bCellKey));
+    extra.push(link);
+  }
+  const links = refreshLinkAdjacent(nextCells, [...kept, ...extra]);
+  return {
+    ...layout,
+    cells: nextCells,
+    links,
+    rowCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.row)) + 1 : 0,
+    colCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.col)) + 1 : 0,
   };
 }
 
@@ -795,25 +1109,38 @@ export function globalViewPeriodWindow(pinFileMap = {}, periodId = "WHOLE_DAY") 
   return { from, to };
 }
 
-function fileMinutes(file) {
-  const out = new Set();
-  for (const label of file?.intervals || []) {
-    const mins = intervalMinutes(label);
-    if (mins != null) out.add(mins);
+/**
+ * Per-file interval work, kept across calls.
+ *
+ * Every location shows up in several connections and every connection compares
+ * two bounds, so the same file used to be re-scanned once per interval per row.
+ * Each file's slot values per interval are computed once here and reused, which
+ * is what makes Show intervals open quickly on a big project.
+ *
+ * @type {WeakMap<object, Map<number, object>>}
+ */
+const slotsByFile = new WeakMap();
+
+function intervalSlots(file) {
+  let slots = slotsByFile.get(file);
+  if (!slots) {
+    slots = slotValuesByMinute(file);
+    slotsByFile.set(file, slots);
   }
-  return out;
+  return slots;
 }
 
 /** One row per shared interval, using the same slots as the period total. */
 export function globalViewIntervalRows(fileA, fileB, slotA, slotB, fromMin, toMin) {
   if (!fileA || !fileB || fromMin == null || toMin == null) return [];
-  const inB = fileMinutes(fileB);
-  const minutes = [...fileMinutes(fileA)]
-    .filter((mins) => mins >= fromMin && mins <= toMin && inB.has(mins))
+  const slotsA = intervalSlots(fileA);
+  const slotsB = intervalSlots(fileB);
+  const minutes = [...slotsA.keys()]
+    .filter((mins) => mins >= fromMin && mins <= toMin && slotsB.has(mins))
     .sort((a, b) => a - b);
   return minutes.map((mins) => {
-    const valA = startSlotValues(fileA, mins, mins)?.[slotA];
-    const valB = startSlotValues(fileB, mins, mins)?.[slotB];
+    const valA = slotsA.get(mins)?.[slotA];
+    const valB = slotsB.get(mins)?.[slotB];
     const cmp = flowCompare(valA, valB);
     return {
       key: String(mins),
@@ -848,6 +1175,30 @@ export function formatCollectionDateLabel(dates = []) {
   if (!dates.length) return "";
   if (dates.length === 1) return dates[0];
   return `${dates[0]} – ${dates[dates.length - 1]}`;
+}
+
+/**
+ * Counts for the Global View day picker. Selected days add together; the
+ * vehicle Types stay whatever All Flow already has checked.
+ */
+export function buildGlobalViewPinFileMap(pins = [], labels = {}, files = [], {
+  selectedTypes = [],
+  selectedDays = [],
+  showPicker = false,
+} = {}) {
+  const scoped = filterFilesByUploadDays(files, selectedDays, { showPicker: Boolean(showPicker) });
+  const map = {};
+  for (const pin of pins || []) {
+    if (pin?.id == null) continue;
+    const code = pinLocCode(pin, labels);
+    if (!code) continue;
+    const matches = selectedTypes?.length
+      ? resolveFilesForPin(code, selectedTypes, scoped)
+      : resolveAllFilesForPin(code, scoped);
+    const file = mergeFlowFiles(matches);
+    if (file) map[pin.id] = file;
+  }
+  return map;
 }
 
 /**
