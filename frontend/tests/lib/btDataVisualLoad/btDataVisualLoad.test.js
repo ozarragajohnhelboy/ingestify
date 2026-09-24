@@ -77,7 +77,7 @@ describe("btDataVisualLoad", () => {
     expect(objectNamesMissingSeries(files, ["a.csv", "b.csv", "c.csv"])).toEqual(["b.csv", "c.csv"]);
   });
 
-  it("round-trips All Flow cache in sessionStorage", () => {
+  it("round-trips All Flow cache in localStorage (shared with All Flow tab)", () => {
     writeBtAllFlowFilesCache("26-510022", [{ object_name: "x.csv" }]);
     expect(readBtAllFlowFilesCache("26-510022")).toEqual([{ object_name: "x.csv" }]);
   });

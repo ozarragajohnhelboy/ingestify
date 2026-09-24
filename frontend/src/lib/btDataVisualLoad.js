@@ -12,6 +12,55 @@ const ALL_FLOW_STATE_CACHE_PREFIX = "bt-all-flow-state:";
 const PROJECT_LOCATIONS_CACHE_PREFIX = "bt-project-locations:";
 const ALL_FLOW_CACHE_TTL_MS = 30 * 60 * 1000;
 
+function readAllFlowLocalCache(key, { stateKey = false } = {}) {
+  try {
+    let raw = localStorage.getItem(key);
+    if (!raw) {
+      raw = sessionStorage.getItem(key);
+      if (raw) {
+        try {
+          localStorage.setItem(key, raw);
+          sessionStorage.removeItem(key);
+        } catch {
+          /* keep session copy if quota blocks migrate */
+        }
+      }
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
+      try {
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    if (stateKey) {
+      if (!parsed?.state || typeof parsed.state !== "object") return null;
+      return parsed.state;
+    }
+    if (!parsed || !Array.isArray(parsed.files)) return null;
+    return parsed.files;
+  } catch {
+    return null;
+  }
+}
+
+function writeAllFlowLocalCache(key, body) {
+  try {
+    localStorage.setItem(key, JSON.stringify(body));
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  } catch {
+    /* ignore quota */
+  }
+}
+
 export function normalizeDataVisualObjectName(name) {
   return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "").trim().toLowerCase();
 }
@@ -162,63 +211,25 @@ export async function fetchDataVisualInBatches({
 export function readBtAllFlowFilesCache(projectId) {
   const pid = String(projectId || "").trim();
   if (!pid) return null;
-  try {
-    const raw = sessionStorage.getItem(`${ALL_FLOW_CACHE_PREFIX}${pid}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.files)) return null;
-    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
-      sessionStorage.removeItem(`${ALL_FLOW_CACHE_PREFIX}${pid}`);
-      return null;
-    }
-    return parsed.files;
-  } catch {
-    return null;
-  }
+  return readAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`);
 }
 
 export function writeBtAllFlowFilesCache(projectId, files) {
   const pid = String(projectId || "").trim();
   if (!pid || !Array.isArray(files) || !files.length) return;
-  try {
-    sessionStorage.setItem(
-      `${ALL_FLOW_CACHE_PREFIX}${pid}`,
-      JSON.stringify({ storedAt: Date.now(), files }),
-    );
-  } catch {
-    /* ignore quota */
-  }
+  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), files });
 }
 
 export function readBtAllFlowStateCache(projectId) {
   const pid = String(projectId || "").trim();
   if (!pid) return null;
-  try {
-    const raw = sessionStorage.getItem(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed?.state || typeof parsed.state !== "object") return null;
-    if (Date.now() - (parsed.storedAt || 0) > ALL_FLOW_CACHE_TTL_MS) {
-      sessionStorage.removeItem(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`);
-      return null;
-    }
-    return parsed.state;
-  } catch {
-    return null;
-  }
+  return readAllFlowLocalCache(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`, { stateKey: true });
 }
 
 export function writeBtAllFlowStateCache(projectId, state) {
   const pid = String(projectId || "").trim();
   if (!pid || !state || typeof state !== "object") return;
-  try {
-    sessionStorage.setItem(
-      `${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`,
-      JSON.stringify({ storedAt: Date.now(), state }),
-    );
-  } catch {
-    /* ignore quota */
-  }
+  writeAllFlowLocalCache(`${ALL_FLOW_STATE_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), state });
 }
 
 export function readBtProjectLocationsCache(projectId) {

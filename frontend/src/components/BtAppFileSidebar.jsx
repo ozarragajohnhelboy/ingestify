@@ -162,27 +162,29 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
           aria-hidden={!shown}
         >
           {shown && session ? (
-            <div className="relative h-full" style={{ width: widthPx }}>
-              <BtFileExplorerTree
-                files={session.files}
-                selectedIndex={session.selectedIndex}
-                onSelect={session.onSelect}
-                open
-                onToggle={session.onToggle}
-                projectId={session.projectId}
-                d={d}
-                variant="app"
-                hideBurger
-                loading={Boolean(session.loading)}
-                loadingPercent={session.loadingPercent}
-              />
+            <div className="flex h-full" style={{ width: widthPx }}>
+              <div className="min-h-0 min-w-0 flex-1">
+                <BtFileExplorerTree
+                  files={session.files}
+                  selectedIndex={session.selectedIndex}
+                  onSelect={session.onSelect}
+                  open
+                  onToggle={session.onToggle}
+                  projectId={session.projectId}
+                  d={d}
+                  variant="app"
+                  hideBurger
+                  loading={Boolean(session.loading)}
+                  loadingPercent={session.loadingPercent}
+                />
+              </div>
               <div
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize file explorer"
                 title="Drag to resize"
                 onPointerDown={onResizePointerDown}
-                className={`absolute inset-y-0 right-0 z-10 w-1.5 cursor-col-resize touch-none ${
+                className={`w-1.5 shrink-0 cursor-col-resize touch-none self-stretch ${
                   d ? "hover:bg-sky-500/40" : "hover:bg-sky-400/50"
                 } ${resizing ? (d ? "bg-sky-500/50" : "bg-sky-400/60") : "bg-transparent"}`}
               />

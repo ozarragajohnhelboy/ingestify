@@ -92,6 +92,7 @@ import {
   normalizeDataVisualObjectName,
   objectNamesMissingSeries,
 } from "../lib/btDataVisualLoad.js";
+import { prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
 import {
   filterUploadItemsForReview,
   uploadDiffNeedsReview,
@@ -1147,6 +1148,9 @@ export function useBtUpload(shell = {}) {
       if (gen === dataVisualGen.current) {
         setDataVisualLoading(false);
         setDataVisualLoadingPercent(0);
+        if (projectCode && dataVisualDuringPlotMergedRef.current?.length) {
+          prefetchBtAllFlowSession(projectCode, dataVisualDuringPlotMergedRef.current);
+        }
       }
     }
   };

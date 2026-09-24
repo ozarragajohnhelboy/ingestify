@@ -37,6 +37,11 @@ from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 from app.services.ad_identity import resolve_request_created_by
+from app.ingest.upload_safety import (
+    is_infrastructure_error,
+    is_infrastructure_error_message,
+    safe_upload_error,
+)
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -574,12 +579,22 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
             and (norm := normalize_plottable_object_path(path)) in object_names
         } or None
 
-    result = get_data_visual_series(
-        project_code=project_code,
-        destination_prefix=prefix,
-        object_names=object_names,
-        trans_ids_by_object_name=trans_ids_by_object_name,
-    )
+    try:
+        result = await asyncio.to_thread(
+            get_data_visual_series,
+            project_code=project_code,
+            destination_prefix=prefix,
+            object_names=object_names,
+            trans_ids_by_object_name=trans_ids_by_object_name,
+        )
+    except Exception as exc:
+        logger.exception("data-visual failed request_id=%s", _cid(request))
+        if is_infrastructure_error(exc):
+            raise _err(503, "DATABASE_UNAVAILABLE", safe_upload_error(exc), request) from exc
+        raise
+
+    if not result.get("ok") and is_infrastructure_error_message(result.get("error")):
+        raise _err(503, "DATABASE_UNAVAILABLE", str(result.get("error") or ""), request)
 
     files_out = []
     for f in result.get("files", []):

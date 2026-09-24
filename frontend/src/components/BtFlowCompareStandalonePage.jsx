@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
-import { readBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
+import { readBtAllFlowFilesCache, writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
 import {
   allFlowLoadStageMeta,
   nextAllFlowLoadStage,
@@ -61,6 +61,12 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
   }, [projectId]);
+
+  useEffect(() => {
+    const pid = String(projectId || "").trim();
+    if (!pid || !fallbackFiles.length) return;
+    writeBtAllFlowFilesCache(pid, fallbackFiles);
+  }, [projectId, fallbackFiles]);
 
   useEffect(() => {
     const meta = allFlowLoadStageMeta(loadStage);

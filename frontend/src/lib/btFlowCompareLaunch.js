@@ -310,21 +310,28 @@ export async function fetchAllFlowStateCached(projectId, signal) {
   return res;
 }
 
+const prefetchInFlightByProject = new Map();
+
 /** Warm All Flow file list + saved layout while the user is on Analytics. */
 export function prefetchBtAllFlowSession(projectId, fallbackFiles = []) {
   const pid = String(projectId || "").trim();
-  if (!pid) return;
-  void loadBtAllFlowFiles(pid, fallbackFiles, { allowCache: true }).catch(() => {});
-  void fetchAllFlowState(pid)
-    .then((res) => {
-      if (res?.state) writeBtAllFlowStateCache(pid, res.state);
-    })
-    .catch(() => {});
-  void fetchProjectLocations(pid)
-    .then((payload) => {
-      if (payload?.locations?.length) writeBtProjectLocationsCache(pid, payload);
-    })
-    .catch(() => {});
+  if (!pid || prefetchInFlightByProject.has(pid)) return;
+  const job = (async () => {
+    await loadBtAllFlowFiles(pid, fallbackFiles, { allowCache: true }).catch(() => {});
+    await fetchAllFlowState(pid)
+      .then((res) => {
+        if (res?.state) writeBtAllFlowStateCache(pid, res.state);
+      })
+      .catch(() => {});
+    await fetchProjectLocations(pid)
+      .then((payload) => {
+        if (payload?.locations?.length) writeBtProjectLocationsCache(pid, payload);
+      })
+      .catch(() => {});
+  })().finally(() => {
+    prefetchInFlightByProject.delete(pid);
+  });
+  prefetchInFlightByProject.set(pid, job);
 }
 
 export async function loadBtAllFlowFiles(
