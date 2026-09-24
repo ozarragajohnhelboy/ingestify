@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
+import { writeBtProjectLocationsCache } from "../lib/btDataVisualLoad.js";
 import { hasLocationsListStreetData, hasKmzPinCoords } from "../lib/flowCompareCore.js";
-import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
+import { openBtFlowCompareStandaloneTab, prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
+import { readBtAllFlowFilesCache, writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
 import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
@@ -24,6 +26,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
     try {
       const payload = await fetchProjectLocations(projectId);
       const locations = payload?.locations;
+      if (locations?.length) writeBtProjectLocationsCache(projectId, payload);
       setAllFlowReady(
         hasKmzPinCoords(locations) || hasLocationsListStreetData(locations),
       );
@@ -36,11 +39,23 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
     refreshAllFlowReadiness();
   }, [refreshAllFlowReadiness]);
 
+  useEffect(() => {
+    if (!projectId) return;
+    prefetchBtAllFlowSession(projectId, files);
+  }, [projectId, files]);
+
+  useEffect(() => {
+    void import("./BtFlowCompare.jsx");
+  }, []);
+
   const openAllFlow = useCallback(() => {
+    const cached = readBtAllFlowFilesCache(projectId);
+    const handoffFiles = cached?.length ? cached : files;
+    if (handoffFiles.length) writeBtAllFlowFilesCache(projectId, handoffFiles);
     // Synchronous — must not await before window.open (popup blockers).
     openBtFlowCompareStandaloneTab({
       projectId,
-      files,
+      files: handoffFiles,
       loadAllLocations: true,
     });
   }, [projectId, files]);

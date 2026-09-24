@@ -1,4 +1,8 @@
 import { api } from "./client.js";
+import {
+  readBtProjectLocationsCache,
+  writeBtProjectLocationsCache,
+} from "../lib/btDataVisualLoad.js";
 
 export async function fetchAppInfo() {
   const { data } = await api.get("/ops/app-info");
@@ -16,9 +20,27 @@ export async function fetchUnifiedAnalytics(payload, signal) {
 export async function fetchProjectLocations(projectId, signal) {
   const { data } = await api.get("/ops/project-locations", {
     params: { project_id: projectId },
-    timeout: 60000,
+    timeout: 120000,
     signal,
   });
+  return data;
+}
+
+/** Cache-first project locations (localStorage) for instant All Flow map / street preview. */
+export async function fetchProjectLocationsCached(projectId, signal) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return { project_id: "", locations: [] };
+  const cached = readBtProjectLocationsCache(pid);
+  if (cached) {
+    void fetchProjectLocations(pid)
+      .then((fresh) => {
+        if (fresh?.locations?.length) writeBtProjectLocationsCache(pid, fresh);
+      })
+      .catch(() => {});
+    return cached;
+  }
+  const data = await fetchProjectLocations(pid, signal);
+  if (data?.locations?.length) writeBtProjectLocationsCache(pid, data);
   return data;
 }
 

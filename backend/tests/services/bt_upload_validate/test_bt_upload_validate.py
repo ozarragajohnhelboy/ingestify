@@ -11,6 +11,8 @@
     unknown_column_warnings,
     upload_content_warnings,
     validate_manual_count_csv_bytes,
+    validate_plottable_csv_path_name,
+    decode_validation_b64,
 )
 
 VALID_CSV = b"""Location,start
@@ -381,4 +383,28 @@ def test_decode_validation_b64_round_trip_and_reject_invalid() -> None:
         raise AssertionError("expected ValueError")
     except ValueError as exc:
         assert "base64" in str(exc).lower()
+
+
+def test_validate_plottable_csv_path_name_ok_from_folder_segment() -> None:
+    ok, errors = validate_plottable_csv_path_name(
+        "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        expected_project_code="26-430064",
+    )
+    assert ok is True
+    assert errors == []
+
+
+def test_validate_plottable_csv_path_name_rejects_mismatch() -> None:
+    ok, errors = validate_plottable_csv_path_name(
+        "26-430064/Flowed/csv/Cars/26-999999 Cars-001.csv",
+        expected_project_code="26-430064",
+    )
+    assert ok is False
+    assert errors and "does not match" in errors[0]
+
+
+def test_validate_plottable_csv_path_name_requires_project_in_path() -> None:
+    ok, errors = validate_plottable_csv_path_name("Manual-counts/Cars/counts.csv")
+    assert ok is False
+    assert errors and "project id" in errors[0].lower()
 

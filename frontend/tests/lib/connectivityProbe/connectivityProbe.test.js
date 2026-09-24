@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   browserReportsOnline,
+  confirmNoInternetConnection,
   probeInternetConnectivity,
   probeUploadConnectivity,
   startUploadConnectivityWatch,
@@ -102,12 +103,29 @@ describe("connectivityProbe", () => {
     await expect(probeInternetConnectivity()).resolves.toBe(false);
   });
 
+  it("confirmNoInternetConnection is true when the browser reports offline", async () => {
+    navigator.onLine = false;
+    await expect(confirmNoInternetConnection()).resolves.toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("startUploadConnectivityWatch fires onLost when browser goes offline", async () => {
     const onLost = vi.fn();
     const stop = startUploadConnectivityWatch({ onLost, intervalMs: 10_000 });
     navigator.onLine = false;
     window.addEventListener.mock.calls.find(([event]) => event === "offline")?.[1]();
-    expect(onLost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+    stop();
+  });
+
+  it("startUploadConnectivityWatch ignores offline events while internet probes still succeed", async () => {
+    fetch.mockResolvedValue({});
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({ onLost, intervalMs: 10_000 });
+    navigator.onLine = true;
+    window.addEventListener.mock.calls.find(([event]) => event === "offline")?.[1]();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onLost).not.toHaveBeenCalled();
     stop();
   });
 
@@ -196,7 +214,7 @@ describe("connectivityProbe", () => {
     offlineListener?.();
     offlineListener?.();
 
-    expect(onLost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
     stop();
   });
 
@@ -272,7 +290,7 @@ describe("connectivityProbe", () => {
     expect(onLost).not.toHaveBeenCalled();
     navigator.onLine = false;
     window.addEventListener.mock.calls.find(([event]) => event === "offline")?.[1]();
-    expect(onLost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
     stop();
   });
 
@@ -292,6 +310,53 @@ describe("connectivityProbe", () => {
       expect.stringMatching(/^\/api\/health\?probe=/),
       expect.any(Object),
     );
+    stop();
+  });
+
+  it("startUploadConnectivityWatch reschedules when a periodic check overlaps an in-flight probe", async () => {
+    vi.useFakeTimers();
+    let resolveProbe;
+    fetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 50,
+      probeTimeoutMs: 5000,
+      probe: "app",
+    });
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    resolveProbe?.({ status: 204 });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(onLost).not.toHaveBeenCalled();
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("startUploadConnectivityWatch does not fire onLost when only /api/health fails but internet works", async () => {
+    fetch.mockImplementation((url) => {
+      if (String(url).includes("/api/health")) {
+        return Promise.reject(new Error("backend busy"));
+      }
+      return Promise.resolve({});
+    });
+    const onLost = vi.fn();
+    const stop = startUploadConnectivityWatch({
+      onLost,
+      intervalMs: 50,
+      probeTimeoutMs: 50,
+      failuresBeforeLost: 2,
+    });
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(4));
+    expect(onLost).not.toHaveBeenCalled();
     stop();
   });
 });

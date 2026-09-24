@@ -266,7 +266,7 @@ describe("networkRetry", () => {
 
   it("classifies raw upload network failures and banner copy", () => {
     expect(isRawUploadNetworkFailure({ code: "NETWORK_INTERRUPTED" })).toBe(true);
-    expect(isRawUploadNetworkFailure({ code: "NETWORK_RETRY_TIMEOUT" })).toBe(true);
+    expect(isRawUploadNetworkFailure({ code: "NETWORK_RETRY_TIMEOUT" })).toBe(false);
     expect(isRawUploadNetworkFailure({ code: "ERR_NETWORK" })).toBe(true);
     expect(isRawUploadNetworkFailure({ response: { status: 503 } })).toBe(false);
     expect(isRawUploadNetworkFailure({ response: { status: 400 } })).toBe(false);

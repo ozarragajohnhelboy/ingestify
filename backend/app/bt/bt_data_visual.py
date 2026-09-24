@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.db import get_engine
+from app.ingest.upload_safety import is_infrastructure_error, safe_upload_error
 from app.bt.bt_parse import (
     DEFAULT_INTERVAL_MINUTES,
     is_nonstandard_time_format,
@@ -247,7 +248,14 @@ def get_data_visual_series(
     if engine is None:
         return {"ok": False, "error": "Database is not configured.", "files": []}
 
-    with engine.connect() as conn:
+    try:
+        conn_ctx = engine.connect()
+    except Exception as exc:
+        if is_infrastructure_error(exc):
+            return {"ok": False, "error": safe_upload_error(exc), "files": []}
+        raise
+
+    with conn_ctx as conn:
         if source_files is not None:
             file_versions = [
                 (

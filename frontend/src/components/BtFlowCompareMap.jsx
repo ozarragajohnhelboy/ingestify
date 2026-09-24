@@ -36,7 +36,7 @@ import {
   globalViewStatusRowClass,
   globalViewStatusText,
 } from "../lib/globalView.js";
-import { fetchProjectLocations } from "../api/ops.js";
+import { fetchProjectLocationsCached } from "../api/ops.js";
 import {
   mergeKmzOverridesIntoCoords,
 } from "../lib/kmzPinCoords.js";
@@ -3949,7 +3949,7 @@ export default function BtFlowCompareMap({
     (async () => {
       try {
         setLocationsError("");
-        const payload = await fetchProjectLocations(pid);
+        const payload = await fetchProjectLocationsCached(pid);
         if (cancelled || gen !== projectLocationsGen.current) return;
 
         const apiLocations = Array.isArray(payload?.locations) ? payload.locations : [];

@@ -13,6 +13,7 @@ vi.mock("@/api/ops.js", () => ({
 
 vi.mock("@/lib/btFlowCompareLaunch.js", () => ({
   openBtFlowCompareStandaloneTab: (...args) => openBtFlowCompareStandaloneTab(...args),
+  prefetchBtAllFlowSession: vi.fn(),
 }));
 
 vi.mock("@/components/BtLocationsListUploadModal.jsx", () => ({

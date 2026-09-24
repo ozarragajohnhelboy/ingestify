@@ -75,6 +75,16 @@ describe("uploadProgress", () => {
       parsing: 100,
       writing: 70,
     });
+    expect(phasesFromJobProgress({ phase: "db_processing", percent: 55 })).toEqual({
+      reading: 100,
+      parsing: 100,
+      writing: 55,
+    });
+    expect(phasesFromJobProgress({ phase: "parse", percent: 33 })).toEqual({
+      reading: 100,
+      parsing: 33,
+      writing: 0,
+    });
     expect(phasesFromJobProgress({ phase: "reading", percent: 25 })).toEqual({
       reading: 25,
       parsing: 0,
@@ -91,7 +101,7 @@ describe("uploadProgress", () => {
     const payload = buildPhasedUploadProgress(1000, { reading: 100, parsing: 50, writing: 0 });
     expect(payload.total).toBe(1000);
     expect(payload.activePhase).toBe("parsing");
-    expect(payload.activeLabel).toBe("Parsing data");
+    expect(payload.activeLabel).toBe("Parse");
     expect(overallUploadPct(payload.phases)).toBeCloseTo(50);
     expect(activeUploadPhase({ reading: 100, parsing: 100, writing: 20 })).toBe("writing");
     expect(
@@ -103,8 +113,8 @@ describe("uploadProgress", () => {
       { phaseOrder: ["parsing", "writing", "reading"] },
     );
     expect(btOrder.activePhase).toBe("writing");
-    expect(uploadPhaseLabel("reading")).toBe("Uploading files");
-    expect(uploadPhaseLabel("writing")).toBe("Writing to DB");
+    expect(uploadPhaseLabel("reading")).toBe("Upload");
+    expect(uploadPhaseLabel("writing")).toBe("DB");
     expect(uploadPhaseLabel("other")).toBe("Processing");
 
     const finalized = buildPhasedUploadProgress(
