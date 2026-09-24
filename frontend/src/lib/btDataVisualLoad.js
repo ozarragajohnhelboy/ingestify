@@ -154,6 +154,56 @@ export function allFlowFilesCacheHasSeries(files) {
   return (Array.isArray(files) ? files : []).some(dataVisualFileHasSeries);
 }
 
+export function allFlowFilesCacheHasCatalog(files) {
+  return (Array.isArray(files) ? files : []).some((f) => String(f?.object_name || "").trim());
+}
+
+/** Batch-load chart series for explorer / All Flow catalog stubs. */
+export function startBtCatalogSeriesHydration({
+  catalogFiles,
+  projectCode,
+  destinationPrefix,
+  genRef,
+  requestIdPrefix = "bt-hydrate",
+  onProgress,
+  onBatch,
+}) {
+  const catalog = Array.isArray(catalogFiles) ? catalogFiles : [];
+  const project_code = String(projectCode || "").trim();
+  const prefix = String(destinationPrefix || "").trim();
+  const objectNames = catalog.map((f) => f.object_name).filter(Boolean);
+  const missing = objectNamesMissingSeries(catalog, objectNames);
+  if (!missing.length || !prefix || !project_code) {
+    return { promise: Promise.resolve(catalog), gen: genRef?.current ?? 0 };
+  }
+
+  const gen = ++genRef.current;
+  let merged = catalog;
+  const transIdsByObjectName = {};
+  for (const file of catalog) {
+    if (file?.object_name && file?.trans_id) {
+      transIdsByObjectName[file.object_name] = file.trans_id;
+    }
+  }
+
+  const promise = fetchDataVisualInBatches({
+    gen,
+    dataVisualGenRef: genRef,
+    projectCode: project_code,
+    destinationPrefix: prefix,
+    objectNames: missing,
+    transIdsByObjectName,
+    requestId: `${requestIdPrefix}-${gen}`,
+    onProgress,
+    onBatch: (data) => {
+      merged = mergeDataVisualFileRows(merged, data?.files || []);
+      onBatch?.(merged);
+    },
+  }).then(() => merged);
+
+  return { promise, gen };
+}
+
 export function objectNamesMissingSeries(stubOrFullFiles, objectNames) {
   const names = Array.isArray(objectNames) ? objectNames : [];
   const byObject = new Map();

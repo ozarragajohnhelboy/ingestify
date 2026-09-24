@@ -2,7 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
-import { allFlowFilesCacheHasSeries, readBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
+import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
+import {
+  allFlowFilesCacheHasCatalog,
+  allFlowFilesCacheHasSeries,
+  readBtAllFlowFilesCache,
+  startBtCatalogSeriesHydration,
+} from "../lib/btDataVisualLoad.js";
 import {
   allFlowLoadStageMeta,
   nextAllFlowLoadStage,
@@ -14,54 +20,65 @@ const BtFlowCompareModal = lazy(() =>
   import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })),
 );
 
+function readInitialCatalog(projectId, fallbackFiles, loadAllLocations) {
+  if (!loadAllLocations) return fallbackFiles;
+  const cached = readBtAllFlowFilesCache(projectId);
+  if (allFlowFilesCacheHasSeries(cached)) return cached;
+  if (allFlowFilesCacheHasCatalog(cached)) return cached;
+  if (allFlowFilesCacheHasSeries(fallbackFiles)) return fallbackFiles;
+  if (allFlowFilesCacheHasCatalog(fallbackFiles)) return fallbackFiles;
+  return [];
+}
+
 /**
  * Standalone "All Flow" page — opened in its own browser tab via
- * BtFlowCompareLauncher. When loadAllLocations is set, fetches the full
- * project series here (so the opener can window.open sync and avoid popup
- * blockers). Fallback files from handoff are used if the fetch fails.
- *
- * Soft-reloads project files when the tab becomes visible again so corrected
- * filenames (re-uploaded after a misspelling warning) sync into the banner
- * and Flow Type list without forcing a full close/reopen.
+ * BtFlowCompareLauncher. When loadAllLocations is set, fetches the project
+ * file catalog then loads chart series in batches (same pattern as Analytics).
  */
 export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations = false }) {
   const [isDarkMode] = useState(true);
   const d = isDarkMode;
   const theme = useMemo(() => getUploadTheme(d), [d]);
   const fallbackFiles = useMemo(() => (Array.isArray(files) ? files : []), [files]);
-  const initialHadFilesRef = useRef(null);
-  if (initialHadFilesRef.current === null) {
-    if (!loadAllLocations) {
-      initialHadFilesRef.current = fallbackFiles.length > 0;
-    } else {
-      const cached = readBtAllFlowFilesCache(projectId);
-      initialHadFilesRef.current = Boolean(
-        allFlowFilesCacheHasSeries(cached) || allFlowFilesCacheHasSeries(fallbackFiles),
-      );
-    }
-  }
-  const [resolvedFiles, setResolvedFiles] = useState(() => {
-    if (!loadAllLocations) return fallbackFiles;
-    const cached = readBtAllFlowFilesCache(projectId);
-    if (allFlowFilesCacheHasSeries(cached)) return cached;
-    if (allFlowFilesCacheHasSeries(fallbackFiles)) return fallbackFiles;
-    return [];
-  });
+  const initialCatalog = useMemo(
+    () => readInitialCatalog(projectId, fallbackFiles, loadAllLocations),
+    [projectId, fallbackFiles, loadAllLocations],
+  );
+  const initialHadCatalogRef = useRef(initialCatalog.length > 0);
+  const [catalogFiles, setCatalogFiles] = useState(() =>
+    loadAllLocations ? initialCatalog : fallbackFiles,
+  );
+  const [resolvedFiles, setResolvedFiles] = useState(() =>
+    loadAllLocations ? initialCatalog : fallbackFiles,
+  );
   const [error, setError] = useState("");
   const [loadStage, setLoadStage] = useState(() => {
     if (!loadAllLocations) return "layout";
-    const cached = readBtAllFlowFilesCache(projectId);
-    if (allFlowFilesCacheHasSeries(cached) || allFlowFilesCacheHasSeries(fallbackFiles)) return "layout";
-    return "files";
+    if (allFlowFilesCacheHasSeries(initialCatalog)) return "layout";
+    return initialCatalog.length ? "layout" : "files";
   });
-  const [percent, setPercent] = useState(() => allFlowLoadStageMeta(loadAllLocations ? "files" : "layout").percent);
+  const [percent, setPercent] = useState(() =>
+    allFlowLoadStageMeta(
+      !loadAllLocations || allFlowFilesCacheHasSeries(initialCatalog) || initialCatalog.length
+        ? "layout"
+        : "files",
+    ).percent,
+  );
   const refreshInFlightRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
   const overlayDoneRef = useRef(false);
+  const hydrateGenRef = useRef(0);
+  const catalogGenRef = useRef(0);
 
   const setLoadStageMonotonic = useCallback((next) => {
     setLoadStage((prev) => nextAllFlowLoadStage(prev, next));
   }, []);
+
+  const destinationPrefix = useMemo(() => {
+    const pid = String(projectId || "").trim();
+    if (!pid) return "";
+    return buildBtDestinationPrefix(parseProjectInput(pid));
+  }, [projectId]);
 
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
@@ -95,26 +112,27 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     }
     if (refreshInFlightRef.current) return;
     const now = Date.now();
-    // Avoid hammering the API when focus + visibility both fire.
     if (!showSpinner && now - lastRefreshAtRef.current < 1500) return;
     refreshInFlightRef.current = true;
     lastRefreshAtRef.current = now;
+    const catalogGen = ++catalogGenRef.current;
     if (showSpinner && !overlayDoneRef.current) setLoadStageMonotonic("files");
     setError("");
     try {
-      // Warm locations before the heavy bt-all-flow query (same DB pool).
       await fetchProjectLocationsCached(projectId).catch(() => {});
       const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles, {
-        allowCache: !showSpinner,
+        allowCache: true,
       });
-      if (allFiles?.length) setResolvedFiles(allFiles);
-      if (!allFiles?.length) {
+      if (catalogGen !== catalogGenRef.current) return;
+      if (allFiles?.length) {
+        setCatalogFiles(allFiles);
+        setResolvedFiles(allFiles);
+        setLoadStageMonotonic("layout");
+      } else {
         setError(
-          "No BT files found for this project. Please reopen All Flow from the BT Analytics tab.",
+          "No BT files found for this project. Search the project in Data Analytics Explorer, then open All Flow again.",
         );
         setLoadStageMonotonic("ready");
-      } else {
-        setLoadStageMonotonic("layout");
       }
     } finally {
       refreshInFlightRef.current = false;
@@ -135,7 +153,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     let alive = true;
     (async () => {
       if (!alive) return;
-      await refreshFiles({ showSpinner: !initialHadFilesRef.current });
+      await refreshFiles({ showSpinner: !initialHadCatalogRef.current });
     })();
     return () => {
       alive = false;
@@ -155,6 +173,36 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       window.removeEventListener("focus", softReload);
     };
   }, [loadAllLocations, refreshFiles]);
+
+  const catalogHydrateKey = useMemo(() => {
+    if (!catalogFiles.length) return "";
+    return catalogFiles
+      .map((f) => f.object_name || "")
+      .filter(Boolean)
+      .sort()
+      .join("|");
+  }, [catalogFiles]);
+
+  useEffect(() => {
+    if (!loadAllLocations || !catalogFiles.length || !destinationPrefix || !catalogHydrateKey) {
+      return undefined;
+    }
+    setResolvedFiles(catalogFiles);
+    const { promise } = startBtCatalogSeriesHydration({
+      catalogFiles,
+      projectCode: projectId,
+      destinationPrefix,
+      genRef: hydrateGenRef,
+      requestIdPrefix: "all-flow",
+      onBatch: (merged) => {
+        setResolvedFiles([...merged]);
+      },
+    });
+    void promise.catch(() => {});
+    return () => {
+      hydrateGenRef.current += 1;
+    };
+  }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey, catalogFiles]);
 
   const handleLayoutReady = useCallback(() => {
     overlayDoneRef.current = true;

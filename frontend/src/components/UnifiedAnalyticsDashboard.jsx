@@ -15,11 +15,7 @@ import {
   mergeTrjValidationWithAnalytics,
 } from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
-import {
-  fetchDataVisualInBatches,
-  mergeDataVisualFileRows,
-  objectNamesMissingSeries,
-} from "../lib/btDataVisualLoad.js";
+import { startBtCatalogSeriesHydration } from "../lib/btDataVisualLoad.js";
 import {
   buildUploadSnapshots,
   filterFilesAsOfSnapshot,
@@ -325,48 +321,30 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
       setBtSeriesLoadingPercent(0);
       return undefined;
     }
-    const objectNames = catalog.map((f) => f.object_name).filter(Boolean);
-    const missing = objectNamesMissingSeries(catalog, objectNames);
-    if (!missing.length) {
-      setBtHydratedFiles(catalog);
-      setBtSeriesLoading(false);
-      setBtSeriesLoadingPercent(100);
-      return undefined;
-    }
     const destinationPrefix = buildBtDestinationPrefix(parseProjectInput(result.project_id));
     if (!destinationPrefix) return undefined;
 
-    const gen = ++btSeriesGenRef.current;
-    let merged = catalog;
     setBtSeriesLoading(true);
     setBtSeriesLoadingPercent(0);
     setBtHydratedFiles(catalog);
 
-    const transIdsByObjectName = {};
-    for (const file of catalog) {
-      if (file?.object_name && file?.trans_id) {
-        transIdsByObjectName[file.object_name] = file.trans_id;
-      }
-    }
-
-    void fetchDataVisualInBatches({
-      gen,
-      dataVisualGenRef: btSeriesGenRef,
+    const { promise, gen } = startBtCatalogSeriesHydration({
+      catalogFiles: catalog,
       projectCode: result.project_id,
       destinationPrefix,
-      objectNames: missing,
-      transIdsByObjectName,
-      requestId: `explorer-${gen}`,
+      genRef: btSeriesGenRef,
+      requestIdPrefix: "explorer",
       onProgress: (progress) => {
         if (gen !== btSeriesGenRef.current) return;
         setBtSeriesLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
       },
-      onBatch: (data) => {
+      onBatch: (merged) => {
         if (gen !== btSeriesGenRef.current) return;
-        merged = mergeDataVisualFileRows(merged, data?.files || []);
         setBtHydratedFiles([...merged]);
       },
-    })
+    });
+
+    void promise
       .catch(() => {})
       .finally(() => {
         if (gen === btSeriesGenRef.current) {

@@ -718,12 +718,23 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
     source_file_versions = _bt_plottable_source_file_versions(rows)
     if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
-    return get_data_visual_series(
-        project_code=project_code,
-        destination_prefix="",
-        object_names=[version["object_name"] for version in source_file_versions],
-        source_files=source_file_versions,
-    )
+    files_out: list[dict[str, Any]] = []
+    for version in source_file_versions:
+        object_name = str(version["object_name"] or "")
+        created_at = version.get("created_at")
+        files_out.append(
+            {
+                "object_name": object_name,
+                "file_name": Path(object_name.replace("\\", "/")).name or object_name,
+                "trans_id": str(version["trans_id"] or ""),
+                "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+                "movements": [],
+                "intervals": [],
+                "series": {},
+                "_stub": True,
+            }
+        )
+    return {"ok": True, "project_code": project_code, "files": files_out}
 
 
 @router.get("/auth-status")

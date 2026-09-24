@@ -16,6 +16,7 @@ import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
+  allFlowFilesCacheHasCatalog,
   allFlowFilesCacheHasSeries,
   readBtAllFlowFilesCache,
   readBtAllFlowStateCache,
@@ -353,6 +354,13 @@ export async function loadBtAllFlowFiles(
       }).catch(() => {});
       return cached;
     }
+    if (cached.length && allFlowFilesCacheHasCatalog(cached)) {
+      void loadBtAllFlowFiles(projectId, fallbackFiles, {
+        allowCache: false,
+        backgroundRefresh: true,
+      }).catch(() => {});
+      return cached;
+    }
   }
 
   try {
@@ -365,7 +373,10 @@ export async function loadBtAllFlowFiles(
     if (backgroundRefresh) return files.length ? files : null;
     return files.length ? files : fallback;
   } catch {
-    return backgroundRefresh ? null : fallback;
+    if (backgroundRefresh) return null;
+    const cached = latestBtAllFlowFiles(readBtAllFlowFilesCache(pid) || []);
+    if (cached.length) return cached;
+    return fallback;
   }
 }
 
