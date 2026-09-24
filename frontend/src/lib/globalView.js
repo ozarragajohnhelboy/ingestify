@@ -38,7 +38,8 @@ const BOUND_ORDER = { NB: 0, SB: 1, EB: 2, WB: 3 };
 
 /** The schematic sheet is packed into this many columns (a 30×30 view). */
 export const GLOBAL_VIEW_GRID_SIZE = 30;
-const GROUP_GAP = 1;
+/** Most blank blocks kept between two locations that sit far apart on the map. */
+export const GLOBAL_VIEW_MAX_GAP = 2;
 
 /** Inclusive percentage band that still counts as good. ±6% and beyond is review. */
 export const GLOBAL_VIEW_GOOD_PCT = 5;
@@ -105,11 +106,167 @@ function streetsByPairKey(corridorPairs) {
   return out;
 }
 
+function medianPositive(values) {
+  const list = values.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+  if (!list.length) return 0;
+  const mid = Math.floor(list.length / 2);
+  return list.length % 2 ? list[mid] : (list[mid - 1] + list[mid]) / 2;
+}
+
+function unionFind() {
+  const parent = new Map();
+  const find = (key) => {
+    if (!parent.has(key)) parent.set(key, key);
+    let root = key;
+    while (parent.get(root) !== root) root = parent.get(root);
+    let walk = key;
+    while (parent.get(walk) !== walk) {
+      const next = parent.get(walk);
+      parent.set(walk, root);
+      walk = next;
+    }
+    return root;
+  };
+  return {
+    find,
+    join: (a, b) => {
+      const rootA = find(a);
+      const rootB = find(b);
+      if (rootA !== rootB) parent.set(rootA, rootB);
+    },
+  };
+}
+
 /**
- * Stitches locations by the corridor each leg actually uses. An east/west
- * connection sits in the next column. A north/south connection sits in the
- * next row, so the block under a location is that south connection. Each leg
- * keeps one partner, matching the grid-view dash lines.
+ * Tilt of the street lattice the locations sit on. A project surveyed along
+ * roads that run diagonally is still a grid — it is only rotated — so folding
+ * the north/south corridors onto the east/west axis and averaging the doubled
+ * angle recovers that tilt. Undoing it is what makes the Global View read like
+ * the Grid View sheet turned upright.
+ */
+function latticeAngle(edges, points) {
+  let sumX = 0;
+  let sumY = 0;
+  for (const edge of edges) {
+    const from = points.get(edge.a);
+    const to = points.get(edge.b);
+    if (!from || !to) continue;
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 1e-12) continue;
+    const angle = Math.atan2(dy, dx) - (edge.dir === "v" ? Math.PI / 2 : 0);
+    sumX += Math.cos(angle * 2) * length;
+    sumY += Math.sin(angle * 2) * length;
+  }
+  if (!sumX && !sumY) return 0;
+  return Math.atan2(sumY, sumX) / 2;
+}
+
+/** Typical spacing between neighbours, for projects with no corridors at all. */
+function nearestNeighborSpan(points) {
+  const list = [...points.values()];
+  if (list.length < 2) return 0;
+  const spans = [];
+  for (let i = 0; i < list.length; i += 1) {
+    let best = Infinity;
+    for (let j = 0; j < list.length; j += 1) {
+      if (i === j) continue;
+      const distance = Math.hypot(list[j].x - list[i].x, list[j].y - list[i].y);
+      if (distance > 0 && distance < best) best = distance;
+    }
+    if (Number.isFinite(best)) spans.push(best);
+  }
+  return medianPositive(spans);
+}
+
+/**
+ * Lattice index per street. Streets keep their order and their spacing, but a
+ * long empty run is capped at GLOBAL_VIEW_MAX_GAP blank blocks — far-apart
+ * locations still read as connected across the gap without a huge blank sheet.
+ * Boundaries listed in `separated` are forced at least one block apart.
+ */
+function axisIndexByGroup(valueByGroup, cell, separated = null) {
+  const ordered = [...valueByGroup.entries()].sort(
+    (a, b) => a[1] - b[1] || String(a[0]).localeCompare(String(b[0])),
+  );
+  const indexByGroup = new Map();
+  let index = 0;
+  let previous = null;
+  for (const [group, value] of ordered) {
+    if (previous) {
+      const steps = cell > 0 ? Math.round((value - previous.value) / cell) : 1;
+      const floor = separated?.has(`${previous.group}|${group}`) ? 1 : 0;
+      index += Math.min(GLOBAL_VIEW_MAX_GAP + 1, Math.max(floor, steps));
+    }
+    indexByGroup.set(group, index);
+    previous = { group, value };
+  }
+  return { indexByGroup, order: ordered.map(([group]) => group) };
+}
+
+/** Forces a blank block between two streets, and every street between them. */
+function separateGroups(order, separated, groupA, groupB) {
+  const from = order.indexOf(groupA);
+  const to = order.indexOf(groupB);
+  if (from < 0 || to < 0 || from === to) return false;
+  let added = false;
+  for (let i = Math.min(from, to); i < Math.max(from, to); i += 1) {
+    const key = `${order[i]}|${order[i + 1]}`;
+    if (separated.has(key)) continue;
+    separated.add(key);
+    added = true;
+  }
+  return added;
+}
+
+/**
+ * Turns the street groups into row and column indices with no two locations on
+ * one block. Two streets that sit closer together than one block would collapse
+ * onto the same index and drop their locations on top of each other; the earlier
+ * fix nudged the loser aside, which silently broke the alignment its connection
+ * depends on. Pushing the two streets apart instead keeps every street whole, so
+ * a WB/EB pair always shares its row and an NB/SB pair always shares its column.
+ */
+function resolveLatticeIndices(members, rowMeans, colMeans, cellY, cellX) {
+  const rowSep = new Set();
+  const colSep = new Set();
+  let rows = axisIndexByGroup(rowMeans, cellY, rowSep);
+  let cols = axisIndexByGroup(colMeans, cellX, colSep);
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const holder = new Map();
+    let pushed = false;
+    for (const member of members) {
+      const row = rows.indexByGroup.get(member.rowGroup);
+      const col = cols.indexByGroup.get(member.colGroup);
+      if (row == null || col == null) continue;
+      const slot = `${row}|${col}`;
+      const rival = holder.get(slot);
+      if (!rival) {
+        holder.set(slot, member);
+        continue;
+      }
+      if (rival.colGroup !== member.colGroup) {
+        pushed = separateGroups(cols.order, colSep, rival.colGroup, member.colGroup) || pushed;
+      } else if (rival.rowGroup !== member.rowGroup) {
+        pushed = separateGroups(rows.order, rowSep, rival.rowGroup, member.rowGroup) || pushed;
+      }
+    }
+    if (!pushed) break;
+    rows = axisIndexByGroup(rowMeans, cellY, rowSep);
+    cols = axisIndexByGroup(colMeans, cellX, colSep);
+  }
+  return { rowIndex: rows.indexByGroup, colIndex: cols.indexByGroup };
+}
+
+/**
+ * Places every location on the schematic lattice.
+ *
+ * The corridors already form a grid on the ground, just a rotated one, so the
+ * tilt is measured and undone first. Each east/west corridor then becomes one
+ * row and each north/south corridor one column, which keeps a WB/EB connection
+ * horizontal and an NB/SB connection vertical while the whole sheet still looks
+ * like the Grid View network stood upright.
  */
 export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], vertical = []) {
   const list = (pins || []).filter((pin) => pin?.id != null);
@@ -117,128 +274,171 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
 
   const byId = new Map(list.map((pin) => [pinKey(pin.id), pin]));
   const codeOf = (pin) => pinLocCode(pin, labels);
-  const lngOf = (pin) => finiteOrNull(pin?.lng);
-  const latOf = (pin) => finiteOrNull(pin?.lat);
 
-  const eastOf = new Map();
-  const westOf = new Map();
-  const southOf = new Map();
-  const northOf = new Map();
-  const link = (map, from, to) => {
-    if (!from || !to || from === to || !byId.has(from) || !byId.has(to)) return;
-    if (!map.has(from)) map.set(from, to);
-  };
-  for (const { west, east } of horizontal || []) {
-    const w = pinKey(west?.id);
-    const e = pinKey(east?.id);
-    link(eastOf, w, e);
-    link(westOf, e, w);
-  }
-  for (const { north, south } of vertical || []) {
-    const n = pinKey(north?.id);
-    const s = pinKey(south?.id);
-    link(southOf, n, s);
-    link(northOf, s, n);
+  // Metric frame: x grows east, y grows south, so rows read north to south.
+  const located = new Map();
+  const geo = list.filter((pin) => finiteOrNull(pin.lat) != null && finiteOrNull(pin.lng) != null);
+  if (geo.length) {
+    const midLat = (geo.reduce((sum, pin) => sum + Number(pin.lat), 0) / geo.length) * (Math.PI / 180);
+    const lngScale = Math.max(0.01, Math.cos(midLat));
+    for (const pin of geo) {
+      located.set(pinKey(pin.id), { x: Number(pin.lng) * lngScale, y: -Number(pin.lat) });
+    }
   }
 
-  const grow = (originId) => {
-    const local = new Map();
-    const at = new Map();
-    const queue = [[originId, 0, 0]];
-    local.set(originId, { row: 0, col: 0 });
-    at.set("0|0", originId);
-    while (queue.length) {
-      const [id, row, col] = queue.shift();
-      const steps = [
-        [southOf.get(id), row + 1, col],
-        [northOf.get(id), row - 1, col],
-        [eastOf.get(id), row, col + 1],
-        [westOf.get(id), row, col - 1],
-      ];
-      for (const [nextId, nextRow, nextCol] of steps) {
-        if (!nextId || local.has(nextId)) continue;
-        const key = `${nextRow}|${nextCol}`;
-        if (at.has(key)) continue;
-        local.set(nextId, { row: nextRow, col: nextCol });
-        at.set(key, nextId);
-        queue.push([nextId, nextRow, nextCol]);
-      }
-    }
-    return local;
+  const edges = [];
+  const addEdge = (from, to, dir) => {
+    const a = pinKey(from?.id);
+    const b = pinKey(to?.id);
+    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
+    edges.push({ a, b, dir });
   };
+  for (const pair of horizontal || []) addEdge(pair?.west, pair?.east, "h");
+  for (const pair of vertical || []) addEdge(pair?.north, pair?.south, "v");
 
-  const unplaced = new Set(list.map((pin) => pinKey(pin.id)));
-  const idsBySeed = [...unplaced].sort((a, b) => {
-    const pinA = byId.get(a);
-    const pinB = byId.get(b);
-    const rootA = northOf.has(a) ? 1 : 0;
-    const rootB = northOf.has(b) ? 1 : 0;
-    if (rootA !== rootB) return rootA - rootB;
-    const latA = latOf(pinA);
-    const latB = latOf(pinB);
-    if (latA !== latB) return (latB ?? -Infinity) - (latA ?? -Infinity);
-    const lngA = lngOf(pinA);
-    const lngB = lngOf(pinB);
-    if (lngA !== lngB) return (lngA ?? Infinity) - (lngB ?? Infinity);
-    return codeOf(pinA).localeCompare(codeOf(pinB));
-  });
-
-  const groups = [];
-  for (const id of idsBySeed) {
-    if (!unplaced.has(id)) continue;
-    const local = grow(id);
-    let minRow = Infinity;
-    let minCol = Infinity;
-    let maxRow = -Infinity;
-    let maxCol = -Infinity;
-    for (const pos of local.values()) {
-      minRow = Math.min(minRow, pos.row);
-      minCol = Math.min(minCol, pos.col);
-      maxRow = Math.max(maxRow, pos.row);
-      maxCol = Math.max(maxCol, pos.col);
-    }
-    const cells = new Map();
-    for (const [pinId, pos] of local) {
-      cells.set(pinId, { row: pos.row - minRow, col: pos.col - minCol });
-      unplaced.delete(pinId);
-    }
-    groups.push({
-      order: groups.length,
-      cells,
-      width: maxCol - minCol + 1,
-      height: maxRow - minRow + 1,
+  const alpha = -latticeAngle(edges, located);
+  const cosA = Math.cos(alpha);
+  const sinA = Math.sin(alpha);
+  const upright = new Map();
+  for (const [id, point] of located) {
+    upright.set(id, {
+      x: point.x * cosA - point.y * sinA,
+      y: point.x * sinA + point.y * cosA,
     });
   }
 
-  // Shelf-pack the connected groups into a sheet at most 30 columns wide, with
-  // an empty lane between groups so unrelated blocks never look connected.
-  groups.sort((a, b) => b.height - a.height || b.width - a.width || a.order - b.order);
-  const positions = new Map();
-  let x = 0;
-  let y = 0;
-  let shelfHeight = 0;
-  for (const group of groups) {
-    if (x > 0 && x + group.width > GLOBAL_VIEW_GRID_SIZE) {
-      y += shelfHeight + GROUP_GAP;
-      x = 0;
-      shelfHeight = 0;
-    }
-    for (const [pinId, pos] of group.cells) {
-      positions.set(pinId, { row: y + pos.row, col: x + pos.col });
-    }
-    x += group.width + GROUP_GAP;
-    shelfHeight = Math.max(shelfHeight, group.height);
+  const rowOf = unionFind();
+  const colOf = unionFind();
+  const linkedAcross = new Set();
+  const linkedAlong = new Set();
+  for (const id of byId.keys()) {
+    rowOf.find(id);
+    colOf.find(id);
   }
+  for (const edge of edges) {
+    if (edge.dir === "h") {
+      rowOf.join(edge.a, edge.b);
+      linkedAcross.add(edge.a);
+      linkedAcross.add(edge.b);
+    } else {
+      colOf.join(edge.a, edge.b);
+      linkedAlong.add(edge.a);
+      linkedAlong.add(edge.b);
+    }
+  }
+
+  const acrossSpans = [];
+  const alongSpans = [];
+  for (const edge of edges) {
+    const from = upright.get(edge.a);
+    const to = upright.get(edge.b);
+    if (!from || !to) continue;
+    if (edge.dir === "h") acrossSpans.push(Math.abs(to.x - from.x));
+    else alongSpans.push(Math.abs(to.y - from.y));
+  }
+  const fallbackCell = nearestNeighborSpan(upright);
+  const cellX = medianPositive(acrossSpans) || medianPositive(alongSpans) || fallbackCell;
+  const cellY = medianPositive(alongSpans) || medianPositive(acrossSpans) || fallbackCell;
+
+  const groupMean = (union, pick) => {
+    const totals = new Map();
+    for (const id of byId.keys()) {
+      const point = upright.get(id);
+      if (!point) continue;
+      const group = union.find(id);
+      const entry = totals.get(group) || { sum: 0, count: 0 };
+      entry.sum += pick(point);
+      entry.count += 1;
+      totals.set(group, entry);
+    }
+    const out = new Map();
+    for (const [group, entry] of totals) out.set(group, entry.sum / entry.count);
+    return out;
+  };
+
+  const members = [...byId.keys()]
+    .filter((id) => upright.has(id))
+    .map((id) => ({ id, rowGroup: rowOf.find(id), colGroup: colOf.find(id) }));
+  const { rowIndex, colIndex } = resolveLatticeIndices(
+    members,
+    groupMean(rowOf, (point) => point.y),
+    groupMean(colOf, (point) => point.x),
+    cellY,
+    cellX,
+  );
+
+  const ordered = [...byId.keys()].sort((a, b) => {
+    const rowA = rowIndex.get(rowOf.find(a)) ?? Infinity;
+    const rowB = rowIndex.get(rowOf.find(b)) ?? Infinity;
+    if (rowA !== rowB) return rowA - rowB;
+    const colA = colIndex.get(colOf.find(a)) ?? Infinity;
+    const colB = colIndex.get(colOf.find(b)) ?? Infinity;
+    if (colA !== colB) return colA - colB;
+    return String(a).localeCompare(String(b));
+  });
+
+  const positions = new Map();
+  const taken = new Set();
+  const waiting = [];
+  // Last resort. The street indices already keep separate streets on separate
+  // lines, so this only fires when two locations share both a row street and a
+  // column street — they sit on one intersection and one has to give.
+  const freeCell = (id, row, col) => {
+    if (!taken.has(`${row}|${col}`)) return { row, col };
+    const moveRow = linkedAlong.has(id) && !linkedAcross.has(id);
+    for (let step = 1; step <= GLOBAL_VIEW_GRID_SIZE * 2; step += 1) {
+      for (const sign of [1, -1]) {
+        const nextRow = moveRow ? row + step * sign : row;
+        const nextCol = moveRow ? col : col + step * sign;
+        if (!taken.has(`${nextRow}|${nextCol}`)) return { row: nextRow, col: nextCol };
+      }
+    }
+    return { row, col };
+  };
+
+  for (const id of ordered) {
+    const row = rowIndex.get(rowOf.find(id));
+    const col = colIndex.get(colOf.find(id));
+    if (row == null || col == null) {
+      waiting.push(id);
+      continue;
+    }
+    const spot = freeCell(id, row, col);
+    positions.set(id, spot);
+    taken.add(`${spot.row}|${spot.col}`);
+  }
+
+  // Locations with no map coordinates park under the sheet instead of stacking.
+  let parkRow = positions.size
+    ? Math.max(...[...positions.values()].map((spot) => spot.row)) + 2
+    : 0;
+  let parkCol = 0;
+  for (const id of waiting) {
+    while (taken.has(`${parkRow}|${parkCol}`)) {
+      parkCol += 1;
+      if (parkCol >= GLOBAL_VIEW_GRID_SIZE) {
+        parkCol = 0;
+        parkRow += 1;
+      }
+    }
+    positions.set(id, { row: parkRow, col: parkCol });
+    taken.add(`${parkRow}|${parkCol}`);
+    parkCol += 1;
+  }
+
+  const spots = [...positions.values()];
+  const minRow = spots.length ? Math.min(...spots.map((spot) => spot.row)) : 0;
+  const minCol = spots.length ? Math.min(...spots.map((spot) => spot.col)) : 0;
 
   return list.map((pin) => {
     const id = pinKey(pin.id);
-    const pos = positions.get(id) || { row: 0, col: 0 };
+    const spot = positions.get(id) || { row: minRow, col: minCol };
     return {
       key: id,
       pinId: id,
       code: codeOf(pin),
-      row: pos.row,
-      col: pos.col,
+      row: spot.row - minRow,
+      col: spot.col - minCol,
     };
   });
 }
@@ -270,6 +470,7 @@ export function buildGlobalViewLayout({
   }
 
   const streets = streetsByPairKey(corridorPairs);
+  const cellByKey = new Map(cells.map((cell) => [cell.key, cell]));
   const links = [];
   const seen = new Set();
   const addLink = (aPin, bPin, direction) => {
@@ -279,11 +480,18 @@ export function buildGlobalViewLayout({
     const key = `${direction}-${a}-${b}`;
     if (seen.has(key)) return;
     seen.add(key);
+    const cellA = cellByKey.get(a);
+    const cellB = cellByKey.get(b);
     links.push({
       key,
       direction,
       aCellKey: a,
       bCellKey: b,
+      // False when the pair could not be seated side by side, so the schematic
+      // can name the partner instead of pointing at whichever block is next to it.
+      adjacent: direction === "h"
+        ? cellA.row === cellB.row && cellB.col === cellA.col + 1
+        : cellA.col === cellB.col && cellB.row === cellA.row + 1,
       street: streets.get(pairKeyOf(a, b)) || "",
     });
   };
@@ -298,6 +506,143 @@ export function buildGlobalViewLayout({
     rowCount: cells.length ? Math.max(...cells.map((cell) => cell.row)) + 1 : 0,
     colCount: cells.length ? Math.max(...cells.map((cell) => cell.col)) + 1 : 0,
   };
+}
+
+/**
+ * Pixel placement for connection chips. Never uses the geometric midpoint —
+ * that lands on a third location when one sits between the pair (050↔054
+ * with 055 in the middle). Chips go in the gutter on the connection axis, or
+ * in an empty box in the gap, then stack if several share the same slot.
+ */
+export function placeGlobalViewLinkChips(cells = [], links = [], {
+  tileW = 172,
+  tileH = 156,
+  pitchX = 320,
+  pitchY = 244,
+} = {}) {
+  const occupied = new Set((cells || []).map((cell) => `${cell.row}|${cell.col}`));
+  const at = new Map((cells || []).map((cell) => [cell.key, cell]));
+  const tileBox = (row, col) => ({
+    left: col * pitchX,
+    top: row * pitchY,
+    right: col * pitchX + tileW,
+    bottom: row * pitchY + tileH,
+  });
+  const hitsTile = (x, y) => {
+    for (const cell of cells || []) {
+      const box = tileBox(cell.row, cell.col);
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return true;
+    }
+    return false;
+  };
+
+  const slotFor = (link, a, b) => {
+    if (link.direction === "v") {
+      const col = a.col === b.col ? a.col : Math.min(a.col, b.col);
+      const lo = Math.min(a.row, b.row);
+      const hi = Math.max(a.row, b.row);
+      if (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (mid !== lo && mid !== hi && !occupied.has(`${mid}|${col}`)) {
+          return { kind: "empty", row: mid, col };
+        }
+        for (let row = lo + 1; row < hi; row += 1) {
+          if (!occupied.has(`${row}|${col}`)) return { kind: "empty", row, col };
+        }
+      }
+      return { kind: "vgutter", row: lo, col };
+    }
+    const row = a.row === b.row ? a.row : Math.min(a.row, b.row);
+    const lo = Math.min(a.col, b.col);
+    const hi = Math.max(a.col, b.col);
+    if (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (mid !== lo && mid !== hi && !occupied.has(`${row}|${mid}`)) {
+        return { kind: "empty", row, col: mid };
+      }
+      for (let col = lo + 1; col < hi; col += 1) {
+        if (!occupied.has(`${row}|${col}`)) return { kind: "empty", row, col };
+      }
+    }
+    return { kind: "hgutter", row, col: lo };
+  };
+
+  const pixelFor = (slot) => {
+    if (slot.kind === "hgutter") {
+      return {
+        left: slot.col * pitchX + tileW + (pitchX - tileW) / 2,
+        top: slot.row * pitchY + tileH / 2,
+      };
+    }
+    if (slot.kind === "vgutter") {
+      return {
+        left: slot.col * pitchX + tileW / 2,
+        top: slot.row * pitchY + tileH + (pitchY - tileH) / 2,
+      };
+    }
+    return {
+      left: slot.col * pitchX + tileW / 2,
+      top: slot.row * pitchY + tileH / 2,
+    };
+  };
+
+  const raw = [];
+  for (const link of links || []) {
+    const a = at.get(link.aCellKey);
+    const b = at.get(link.bCellKey);
+    if (!a || !b) continue;
+    raw.push({
+      link,
+      slot: slotFor(link, a, b),
+      arrow: link.direction === "v" ? "↕" : "↔",
+    });
+  }
+
+  const groups = new Map();
+  for (const item of raw) {
+    const key = `${item.slot.kind}|${item.slot.row}|${item.slot.col}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  const out = [];
+  for (const group of groups.values()) {
+    group.sort((left, right) => String(left.link.key).localeCompare(String(right.link.key)));
+    const mid = (group.length - 1) / 2;
+    for (let i = 0; i < group.length; i += 1) {
+      const item = group[i];
+      const pixel = pixelFor(item.slot);
+      const stack = i - mid;
+      const verticalLink = item.link.direction === "v";
+      let left = verticalLink ? pixel.left + stack * 22 : pixel.left;
+      let top = verticalLink ? pixel.top : pixel.top + stack * 20;
+      if (hitsTile(left, top)) {
+        // Last-resort nudge into the nearest gutter so a stack never covers a block.
+        if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
+        else left = item.slot.col * pitchX + tileW + (pitchX - tileW) / 2;
+      }
+      // An across connection names its partner, so the chip is much taller than
+      // the gap it sits in and covers the block it points at. NB/SB moves up,
+      // WB/EB moves left, but never onto a location block.
+      if (item.link.adjacent === false) {
+        const nudge = 80;
+        const nextLeft = verticalLink ? left : left - nudge;
+        const nextTop = verticalLink ? top - nudge : top;
+        if (!hitsTile(nextLeft, nextTop)) {
+          left = nextLeft;
+          top = nextTop;
+        }
+      }
+      out.push({
+        key: item.link.key,
+        left,
+        top,
+        arrow: item.arrow,
+        link: item.link,
+      });
+    }
+  }
+  return out;
 }
 
 /** Every slot starts out holding the location the app put there. */

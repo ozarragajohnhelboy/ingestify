@@ -20,7 +20,10 @@ import {
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
   projectPinsToMeterXY,
+  resolveCorridorPairSides,
+  resolveSchematicHeadings,
   schematicSideToward,
+  schematicSidesToward,
   screenToWorld,
   visibleWorldBounds,
   wheelDeltaPixels,
@@ -368,5 +371,76 @@ describe("grid corridor layout (DEV-319)", () => {
     const padBox = worldOverlayBox([{ x: "nope" }, { x: 20, y: 20 }], 10, 10, Number.NaN);
     expect(padBox.width).toBeGreaterThan(1);
     expect(padBox.height).toBeGreaterThan(1);
+  });
+});
+
+describe("resolveCorridorPairSides", () => {
+  // Y sits north-north-east of X, so raw bearing calls the pair north/south.
+  const locX = { id: "x", lat: 34.07, lng: -118.02 };
+  const locY = { id: "y", lat: 34.0714, lng: -118.019 };
+  const pair = { a: locX, b: locY, key: "x|y" };
+
+  it("reads the sides off the tilted schematic, not the raw bearing", () => {
+    const upright = resolveCorridorPairSides([pair], [locX, locY], { x: 0, y: 0 });
+    expect(upright[0].approachA).toBe("north");
+
+    // Rotating the schematic turns the same corridor into an east/west one,
+    // which is what the grid view draws and the Global View has to agree with.
+    const tilted = resolveCorridorPairSides([pair], [locX, locY], { x: -60, y: -60 });
+    expect(tilted[0].approachA).toBe("east");
+    expect(tilted[0].approachB).toBe("west");
+  });
+
+  it("keeps an authored side and never re-derives it", () => {
+    const authored = [{ ...pair, approachA: "west", approachB: "east" }];
+    expect(resolveCorridorPairSides(authored, [locX, locY], {})[0]).toBe(authored[0]);
+  });
+
+  it("hands the second neighbor on one side its next closest free leg", () => {
+    const mid = { id: "m", lat: 34.07, lng: -118.02 };
+    const upper = { id: "p", lat: 34.0705, lng: -118.018 };
+    const lower = { id: "q", lat: 34.0695, lng: -118.018 };
+    const resolved = resolveCorridorPairSides(
+      [
+        { a: mid, b: upper, key: "m|p" },
+        { a: mid, b: lower, key: "m|q" },
+      ],
+      [mid, upper, lower],
+      {},
+    );
+    expect(resolved[0].approachA).toBe("east");
+    expect(resolved[1].approachA).toBe("south");
+  });
+
+  it("ranks all four legs and leaves unplottable pairs alone", () => {
+    expect(schematicSidesToward(10, 0, 0)).toEqual(["east", "south", "north", "west"]);
+    expect(schematicSidesToward(0, -10, 0)).toEqual(["north", "east", "west", "south"]);
+    expect(resolveCorridorPairSides([], [])).toEqual([]);
+    const noCoords = [{ a: { id: "a" }, b: { id: "b" }, key: "a|b" }];
+    expect(resolveCorridorPairSides(noCoords, [])[0]).toBe(noCoords[0]);
+  });
+});
+
+describe("resolveSchematicHeadings", () => {
+  const pins = [
+    { id: "a", lat: 34.07, lng: -118.02 },
+    { id: "b", lat: 34.07, lng: -118.018 },
+    { id: "skip", lat: null, lng: null },
+  ];
+
+  it("prefers a stored rotation, then the snapped road axis, then the corridor lean", () => {
+    const headings = resolveSchematicHeadings(pins, {
+      gridHeadingOffsetByPinId: { a: 400 },
+      roadCorridors: { ready: true, snappedPinIds: new Set(["b"]), headingByPinId: { b: 12 } },
+    });
+    expect(headings.a).toBe(40);
+    expect(headings.b).toBe(12);
+    expect(headings.skip).toBeUndefined();
+  });
+
+  it("falls back to the nearest-neighbor lean when nothing is stored or snapped", () => {
+    const headings = resolveSchematicHeadings(pins, {});
+    expect(Number.isFinite(headings.a)).toBe(true);
+    expect(Math.abs(headings.a)).toBeLessThanOrEqual(45);
   });
 });

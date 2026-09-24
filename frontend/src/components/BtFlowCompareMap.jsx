@@ -42,7 +42,12 @@ import {
 } from "../lib/kmzPinCoords.js";
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
 import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
-import { mapBoundsForGridView, normalizeLatLngBounds } from "../lib/flowViewSync.js";
+import {
+  mapBoundsForGridView,
+  normalizeLatLngBounds,
+  resolveCorridorPairSides,
+  resolveSchematicHeadings,
+} from "../lib/flowViewSync.js";
 import { refreshGoogleMapOverlays } from "../lib/mapOverlayRefresh.js";
 import {
   effectiveCorridorNeighborPairs,
@@ -3321,6 +3326,16 @@ export default function BtFlowCompareMap({
     };
   }, [pins, labels, roadGraphState, gridHeadingOffsetByPinId, locByIndex]);
 
+  const schematicHeadingByPinId = useMemo(
+    () => resolveSchematicHeadings(pins, {
+      gridHeadingOffsetByPinId,
+      roadCorridors,
+    }),
+    [pins, gridHeadingOffsetByPinId, roadCorridors],
+  );
+
+  // Sides are resolved once, here, so the dash lines, the badges and the Global
+  // View all read the same leg for a connection instead of each re-deriving it.
   const corridorPairs = useMemo(() => {
     if (pins.length < 2) return [];
     const enriched = pins.map((pin) => {
@@ -3329,13 +3344,17 @@ export default function BtFlowCompareMap({
       if (fromLabel == null || fromLabel === "") return pin;
       return { ...pin, locIndex: fromLabel };
     });
-    return effectiveCorridorNeighborPairs(enriched, {
-      locByIndex,
-      corridorOverrides,
-      labels,
-      pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
-    });
-  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors]);
+    return resolveCorridorPairSides(
+      effectiveCorridorNeighborPairs(enriched, {
+        locByIndex,
+        corridorOverrides,
+        labels,
+        pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
+      }),
+      enriched,
+      schematicHeadingByPinId,
+    );
+  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors, schematicHeadingByPinId]);
 
   // Edit Connections runs in the parent, so it needs the same pairs drawn here
   // (road network + overrides) — geometric guesses mark different legs occupied.

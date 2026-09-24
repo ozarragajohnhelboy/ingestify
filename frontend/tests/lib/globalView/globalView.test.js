@@ -14,6 +14,7 @@ import {
   globalViewStatusForCmp,
   globalViewSummary,
   layoutGlobalViewCells,
+  placeGlobalViewLinkChips,
 } from "../../../src/lib/globalView.js";
 
 const pinA = { id: "pin-a", lat: 34.07, lng: -118.02 };
@@ -94,15 +95,16 @@ const vertical = [
 ];
 
 describe("layoutGlobalViewCells", () => {
-  it("puts an east/west corridor on one row, west on the left", () => {
+  it("keeps an east/west corridor left-to-right on one row", () => {
     const placed = layoutGlobalViewCells(pins, labels, horizontal, vertical);
     const byCode = Object.fromEntries(placed.map((cell) => [cell.code, cell]));
-    expect(byCode["001"]).toMatchObject({ row: 0, col: 0 });
-    expect(byCode["002"]).toMatchObject({ row: 0, col: 1 });
-    expect(byCode["003"]).toMatchObject({ row: 0, col: 2 });
+    expect(byCode["001"].row).toBe(byCode["002"].row);
+    expect(byCode["002"].row).toBe(byCode["003"].row);
+    expect(byCode["001"].col).toBeLessThan(byCode["002"].col);
+    expect(byCode["002"].col).toBeLessThan(byCode["003"].col);
   });
 
-  it("puts the south connection in the column directly under its location", () => {
+  it("keeps a south connection under its north location even with map spacing", () => {
     const stranger = { id: "pin-stranger", lat: 34.06, lng: -118.02 };
     const placed = layoutGlobalViewCells(
       [...pins, stranger],
@@ -111,18 +113,12 @@ describe("layoutGlobalViewCells", () => {
       vertical,
     );
     const byCode = Object.fromEntries(placed.map((cell) => [cell.code, cell]));
-    expect(byCode["004"]).toMatchObject({
-      row: byCode["002"].row + 1,
-      col: byCode["002"].col,
-    });
-    const under002 = placed.filter((cell) => (
-      cell.col === byCode["002"].col && cell.row > byCode["002"].row
-    ));
-    expect(under002.map((cell) => cell.code)).toEqual(["004"]);
+    expect(byCode["004"].col).toBe(byCode["002"].col);
+    expect(byCode["004"].row).toBeGreaterThan(byCode["002"].row);
     expect(byCode["051"].col).not.toBe(byCode["002"].col);
   });
 
-  it("puts each south connection directly above its partner instead of beside it", () => {
+  it("keeps each south connection below its north partner", () => {
     const loc034 = { id: "p034", lat: 34.071, lng: -118.05 };
     const loc039 = { id: "p039", lat: 34.07, lng: -118.04 };
     const loc021 = { id: "p021", lat: 34.06, lng: -118.03 };
@@ -137,19 +133,13 @@ describe("layoutGlobalViewCells", () => {
       ],
     );
     const byCode = Object.fromEntries(placed.map((cell) => [cell.code, cell]));
-    expect(byCode["021"]).toMatchObject({
-      row: byCode["034"].row + 1,
-      col: byCode["034"].col,
-    });
-    expect(byCode["023"]).toMatchObject({
-      row: byCode["039"].row + 1,
-      col: byCode["039"].col,
-    });
+    expect(byCode["021"].row).toBeGreaterThan(byCode["034"].row);
+    expect(byCode["023"].row).toBeGreaterThan(byCode["039"].row);
     expect(byCode["034"].row).not.toBe(byCode["021"].row);
     expect(byCode["039"].row).not.toBe(byCode["023"].row);
   });
 
-  it("keeps a long corridor side by side even when the locations are miles apart", () => {
+  it("still orders far east/west locations correctly from left to right", () => {
     const farWest = { id: "p1", lat: 34.2, lng: -118.5 };
     const farEast = { id: "p2", lat: 34.2, lng: -118.0 };
     const alone = { id: "p3", lat: 33.8, lng: -118.0 };
@@ -159,12 +149,12 @@ describe("layoutGlobalViewCells", () => {
       [{ west: farWest, east: farEast }],
     );
     const byId = Object.fromEntries(placed.map((cell) => [cell.pinId, cell]));
-    expect(byId.p1).toMatchObject({ row: 0, col: 0 });
-    expect(byId.p2).toMatchObject({ row: 0, col: 1 });
-    expect(byId.p3).toMatchObject({ row: 0, col: 3 });
+    expect(byId.p1.col).toBeLessThan(byId.p2.col);
+    expect(byId.p1.row).toBe(byId.p2.row);
+    expect(byId.p3.row).toBeGreaterThanOrEqual(byId.p2.row);
   });
 
-  it("packs separate groups into a 30-column sheet with a lane between them", () => {
+  it("keeps every slot unique inside the 30-column sheet", () => {
     const pins = Array.from({ length: 40 }, (_, i) => ({ id: `s${i}`, lat: 34 - i * 0.01, lng: -118 }));
     const placed = layoutGlobalViewCells(pins, {}, []);
     const maxCol = Math.max(...placed.map((cell) => cell.col));
@@ -173,18 +163,14 @@ describe("layoutGlobalViewCells", () => {
     expect(rows.size).toBeGreaterThan(1);
     const seen = new Set(placed.map((cell) => `${cell.row}|${cell.col}`));
     expect(seen.size).toBe(pins.length);
-    for (const cell of placed) {
-      expect(seen.has(`${cell.row}|${cell.col + 1}`)).toBe(false);
-      expect(seen.has(`${cell.row + 1}|${cell.col}`)).toBe(false);
-    }
   });
 
-  it("puts a location with no corridor beside the others, not underneath them", () => {
+  it("still places a location even when it has no map coordinates", () => {
     const placed = layoutGlobalViewCells([pinA, { id: "pin-no-geo" }], { "pin-a": "001" }, []);
     const parked = placed.find((cell) => cell.pinId === "pin-no-geo");
     const home = placed.find((cell) => cell.pinId === "pin-a");
-    expect(parked.row).toBe(home.row);
-    expect(parked.col).not.toBe(home.col);
+    expect(parked).toBeTruthy();
+    expect(parked.row === home.row && parked.col === home.col).toBe(false);
   });
 
   it("returns nothing without locations", () => {
@@ -193,6 +179,18 @@ describe("layoutGlobalViewCells", () => {
 });
 
 describe("buildGlobalViewLayout", () => {
+  it("keeps every WB/EB link horizontal and every NB/SB link vertical", () => {
+    for (const link of layout.links) {
+      const a = layout.cells.find((cell) => cell.key === link.aCellKey);
+      const b = layout.cells.find((cell) => cell.key === link.bCellKey);
+      if (link.direction === "h") {
+        expect(a.row).toBe(b.row);
+      } else {
+        expect(a.col).toBe(b.col);
+      }
+    }
+  });
+
   it("links the slots the app paired, tagged east/west or north/south", () => {
     expect(layout.links).toHaveLength(3);
     expect(layout.links.map((link) => `${link.direction}:${link.aCellKey}>${link.bCellKey}`)).toEqual([
@@ -206,6 +204,192 @@ describe("buildGlobalViewLayout", () => {
   it("indexes the loc codes both ways for the editable blocks", () => {
     expect(layout.codeByPinId["pin-a"]).toBe("001");
     expect(layout.pinIdByCode["004"]).toBe("pin-d");
+    expect(layout.links.every((link) => typeof link.adjacent === "boolean")).toBe(true);
+  });
+
+  it("orders a connection by the leg it leaves, not by longitude", () => {
+    // 003 sits east of 001 on the map, but the corridor leaves 001 westward,
+    // which is the leg the grid view draws once the schematic is rotated.
+    const rotated = buildGlobalViewLayout({
+      pins: [pinA, pinC],
+      labels,
+      corridorPairs: [{ a: pinA, b: pinC, key: "pin-a|pin-c", approachA: "west", approachB: "east" }],
+    });
+    expect(rotated.links).toHaveLength(1);
+    expect(rotated.links[0].direction).toBe("h");
+    expect(rotated.links[0].aCellKey).toBe("pin-c");
+    expect(rotated.links[0].bCellKey).toBe("pin-a");
+  });
+
+  it("stands a diagonal street network upright instead of stepping it", () => {
+    // Four locations on a grid rotated 45°: two north/south streets crossed by
+    // two east/west ones. Upright they must land on two rows and two columns.
+    const nw = { id: "nw", lat: 34.000, lng: -118.000 };
+    const ne = { id: "ne", lat: 34.010, lng: -117.988 };
+    const sw = { id: "sw", lat: 33.990, lng: -117.988 };
+    const se = { id: "se", lat: 34.000, lng: -117.976 };
+    const placed = buildGlobalViewLayout({
+      pins: [nw, ne, sw, se],
+      labels: { nw: "001", ne: "002", sw: "003", se: "004" },
+      corridorPairs: [
+        { a: nw, b: ne, key: "nw|ne", approachA: "east", approachB: "west" },
+        { a: sw, b: se, key: "sw|se", approachA: "east", approachB: "west" },
+        { a: nw, b: sw, key: "nw|sw", approachA: "south", approachB: "north" },
+        { a: ne, b: se, key: "ne|se", approachA: "south", approachB: "north" },
+      ],
+    });
+    const at = (code) => placed.cells.find((cell) => cell.code === code);
+    expect(new Set(placed.cells.map((cell) => cell.row)).size).toBe(2);
+    expect(new Set(placed.cells.map((cell) => cell.col)).size).toBe(2);
+    expect(at("001").row).toBe(at("002").row);
+    expect(at("003").row).toBe(at("004").row);
+    expect(at("001").col).toBe(at("003").col);
+    expect(at("002").col).toBe(at("004").col);
+    expect(placed.links.every((link) => link.adjacent)).toBe(true);
+  });
+
+  it("pushes two close streets apart instead of knocking a location off its line", () => {
+    // 004 sits almost directly under 003, so both columns used to collapse onto
+    // one index. The loser was then nudged sideways and its WB/EB partner ended
+    // up on another row — the connection read as wrong even though it was right.
+    const loc001 = { id: "l1", lat: 34.02, lng: -118.0 };
+    const loc002 = { id: "l2", lat: 34.02, lng: -117.99 };
+    const loc003 = { id: "l3", lat: 34.01, lng: -118.0 };
+    const loc004 = { id: "l4", lat: 34.01, lng: -117.99999 };
+    const placed = buildGlobalViewLayout({
+      pins: [loc001, loc002, loc003, loc004],
+      labels: { l1: "001", l2: "002", l3: "003", l4: "004" },
+      corridorPairs: [
+        { a: loc001, b: loc002, key: "l1|l2", approachA: "east", approachB: "west" },
+        { a: loc001, b: loc003, key: "l1|l3", approachA: "south", approachB: "north" },
+        { a: loc003, b: loc004, key: "l3|l4", approachA: "east", approachB: "west" },
+      ],
+    });
+    const at = (code) => placed.cells.find((cell) => cell.code === code);
+    expect(at("001").row).toBe(at("002").row);
+    expect(at("003").row).toBe(at("004").row);
+    expect(at("001").col).toBe(at("003").col);
+    expect(at("003").col).toBeLessThan(at("004").col);
+    const slots = new Set(placed.cells.map((cell) => `${cell.row}|${cell.col}`));
+    expect(slots.size).toBe(4);
+  });
+
+  it("keeps both connections when one location has two partners on one side", () => {
+    const crowded = buildGlobalViewLayout({
+      pins: [pinA, pinB, pinC],
+      labels,
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+        { a: pinA, b: pinC, key: "pin-a|pin-c", approachA: "east", approachB: "west" },
+      ],
+    });
+    expect(crowded.links.map((link) => link.key)).toEqual(["h-pin-a-pin-b", "h-pin-a-pin-c"]);
+    const at = (code) => crowded.cells.find((cell) => cell.code === code);
+    // Both partners stay east of 001 and keep distinct slots.
+    expect(at("002").row).toBe(at("001").row);
+    expect(at("003").row).toBe(at("001").row);
+    expect(at("002").col).toBeGreaterThan(at("001").col);
+    expect(at("003").col).toBeGreaterThan(at("001").col);
+    expect(at("002").col).not.toBe(at("003").col);
+    expect(crowded.links.every((link) => typeof link.adjacent === "boolean")).toBe(true);
+  });
+});
+
+describe("placeGlobalViewLinkChips", () => {
+  const tile = { tileW: 172, tileH: 156, pitchX: 320, pitchY: 244 };
+
+  const boxOf = (row, col) => ({
+    left: col * tile.pitchX,
+    top: row * tile.pitchY,
+    right: col * tile.pitchX + tile.tileW,
+    bottom: row * tile.pitchY + tile.tileH,
+  });
+
+  const onTile = (point, cells) => cells.some((cell) => {
+    const box = boxOf(cell.row, cell.col);
+    return point.left >= box.left && point.left <= box.right
+      && point.top >= box.top && point.top <= box.bottom;
+  });
+
+  it("puts an adjacent pair in the gutter, not on either block", () => {
+    const cells = [
+      { key: "a", row: 0, col: 0 },
+      { key: "b", row: 0, col: 1 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "h-a-b", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true }],
+      tile,
+    );
+    expect(placed).toHaveLength(1);
+    expect(onTile(placed[0], cells)).toBe(false);
+    // Dead centre of the gutter. Only an across connection is nudged aside, so a
+    // normal side-by-side pair must keep the plain midpoint between the blocks.
+    expect(placed[0].left).toBe(tile.tileW + (tile.pitchX - tile.tileW) / 2);
+    expect(placed[0].top).toBe(tile.tileH / 2);
+  });
+
+  it("leaves a normal vertical pair in the gutter without lifting it", () => {
+    const cells = [
+      { key: "a", row: 0, col: 0 },
+      { key: "b", row: 1, col: 0 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "v-a-b", direction: "v", aCellKey: "a", bCellKey: "b", adjacent: true }],
+      tile,
+    );
+    expect(placed[0].top).toBe(tile.tileH + (tile.pitchY - tile.tileH) / 2);
+    expect(placed[0].left).toBe(tile.tileW / 2);
+  });
+
+  it("keeps a skip-hop chip off the location sitting between the pair", () => {
+    // 050 above, 055 in the middle, 054 below — the 050↔054 chip used to land on 055.
+    const cells = [
+      { key: "050", row: 0, col: 1 },
+      { key: "055", row: 1, col: 1 },
+      { key: "054", row: 2, col: 1 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "v-050-054", direction: "v", aCellKey: "050", bCellKey: "054", adjacent: false }],
+      tile,
+    );
+    expect(placed).toHaveLength(1);
+    expect(onTile(placed[0], cells)).toBe(false);
+  });
+
+  it("puts a chip in the empty box between two locations", () => {
+    const cells = [
+      { key: "004", row: 0, col: 0 },
+      { key: "005", row: 2, col: 0 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "v-004-005", direction: "v", aCellKey: "004", bCellKey: "005", adjacent: false }],
+      tile,
+    );
+    expect(placed[0].top).toBe(1 * tile.pitchY + tile.tileH / 2 - 80);
+    expect(onTile(placed[0], cells)).toBe(false);
+  });
+
+  it("stacks chips that share a gutter so they do not sit on one another", () => {
+    const cells = [
+      { key: "a", row: 0, col: 0 },
+      { key: "b", row: 0, col: 1 },
+      { key: "c", row: 0, col: 2 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [
+        { key: "h-a-b", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true },
+        { key: "h-a-c", direction: "h", aCellKey: "a", bCellKey: "c", adjacent: false },
+      ],
+      tile,
+    );
+    expect(placed).toHaveLength(2);
+    expect(placed[0].top).not.toBe(placed[1].top);
+    expect(placed.every((point) => !onTile(point, cells))).toBe(true);
   });
 });
 

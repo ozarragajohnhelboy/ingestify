@@ -1886,31 +1886,24 @@ export function findCardinalNeighborPairs(pins, options = {}) {
     : findCorridorNeighborPairs(pins, options);
 
   for (const { a, b, key, approachA } of source) {
-    let horizontalPair;
-    if (approachA === "east" || approachA === "west") {
-      horizontalPair = true;
-    } else if (approachA === "north" || approachA === "south") {
-      horizontalPair = false;
-    } else {
-      // No named approach (plain proximity edge): fall back to raw bearing.
-      const br = bearingDeg(a, b);
-      const eastish = br >= 45 && br < 135;
-      const westish = br >= 225 && br < 315;
-      const southish = br >= 135 && br < 225;
-      horizontalPair = eastish || westish
-        || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
-    }
-    if (horizontalPair) {
+    // The leg the corridor leaves decides which slots face each other, so it
+    // also decides the axis: an east/west leg compares ET/WT (a WB/EB pair) and
+    // a north/south leg compares NT/ST (an NB/SB pair). Raw lng/lat ordering
+    // disagrees once a schematic is rotated and would flip the bound labels.
+    const side = CARDINAL_OPPOSITE[approachA]
+      ? approachA
+      : bearingToCardinal(bearingDeg(a, b));
+    if (side === "east" || side === "west") {
       if (seenH.has(key)) continue;
       seenH.add(key);
-      const west = a.lng <= b.lng ? a : b;
-      const east = a.lng <= b.lng ? b : a;
+      const west = side === "east" ? a : b;
+      const east = side === "east" ? b : a;
       horizontal.push({ west, east });
     } else {
       if (seenV.has(key)) continue;
-        seenV.add(key);
-      const north = a.lat >= b.lat ? a : b;
-      const south = a.lat >= b.lat ? b : a;
+      seenV.add(key);
+      const north = side === "south" ? a : b;
+      const south = side === "south" ? b : a;
       vertical.push({ north, south });
     }
   }

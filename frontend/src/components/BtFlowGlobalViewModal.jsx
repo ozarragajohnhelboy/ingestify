@@ -20,6 +20,7 @@ import {
   globalViewStatusText,
   globalViewStreamLabels,
   globalViewSummary,
+  placeGlobalViewLinkChips,
 } from "../lib/globalView.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 
@@ -247,10 +248,10 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, on
   );
 }
 
-function LinkChips({ links, arrow, d }) {
+function LinkChips({ links, arrow = "", alwaysLabel = false, d }) {
   return links.map((link) => (
     <div key={link.key} className="flex flex-col items-center gap-0.5">
-      {arrow ? (
+      {arrow && (alwaysLabel || link.adjacent === false) ? (
         <span className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
           {`${arrow} ${locHeading(link.bCode)}`}
         </span>
@@ -608,11 +609,18 @@ export function BtFlowGlobalViewModal({
     () => globalViewSummary(links, layout.cells.length),
     [links, layout],
   );
-  const cellAt = useMemo(() => {
-    const out = new Map();
-    for (const cell of layout.cells) out.set(`${cell.row}|${cell.col}`, cell);
-    return out;
-  }, [layout]);
+  const tile = expanded ? TILE_EXPANDED : TILE;
+  const pitchX = tile.width + GUTTER_X;
+  const pitchY = tile.height + GUTTER_Y;
+  const linkPlacements = useMemo(
+    () => placeGlobalViewLinkChips(layout.cells, links, {
+      tileW: tile.width,
+      tileH: tile.height,
+      pitchX,
+      pitchY,
+    }),
+    [layout.cells, links, tile.width, tile.height, pitchX, pitchY],
+  );
 
   useEffect(() => {
     if (!open || tab !== "schematic") return undefined;
@@ -649,9 +657,8 @@ export function BtFlowGlobalViewModal({
     };
   }, [open, tab, expanded, layout]);
 
-  const tile = expanded ? TILE_EXPANDED : TILE;
-  const contentWidth = Math.max(1, layout.colCount) * (tile.width + GUTTER_X);
-  const contentHeight = Math.max(1, layout.rowCount) * (tile.height + GUTTER_Y);
+  const contentWidth = Math.max(1, layout.colCount) * pitchX;
+  const contentHeight = Math.max(1, layout.rowCount) * pitchY;
   const fitZoom = viewportSize.width > 0 && viewportSize.height > 0
     ? Math.min(
       FIT_MAX,
@@ -901,7 +908,7 @@ export function BtFlowGlobalViewModal({
                   }}
                 >
                 <div
-                  className="grid"
+                  className="relative grid"
                   style={{
                     width: contentWidth,
                     height: contentHeight,
@@ -914,18 +921,6 @@ export function BtFlowGlobalViewModal({
                   {layout.cells.map((cell) => {
                     const pinId = assignments[cell.key] || cell.pinId;
                     const code = layout.codeByPinId?.[pinId] || "";
-                    const eastCell = cellAt.get(`${cell.row}|${cell.col + 1}`);
-                    const belowCell = cellAt.get(`${cell.row + 1}|${cell.col}`);
-                    const between = eastCell
-                      ? links.filter((link) => (
-                        link.direction === "h" && link.aCellKey === cell.key && link.bCellKey === eastCell.key
-                      ))
-                      : [];
-                    const southLinks = belowCell
-                      ? links.filter((link) => (
-                        link.direction === "v" && link.aCellKey === cell.key && link.bCellKey === belowCell.key
-                      ))
-                      : [];
                     return (
                       <div
                         key={cell.key}
@@ -952,25 +947,25 @@ export function BtFlowGlobalViewModal({
                           theme={theme}
                           d={d}
                         />
-                        {between.length ? (
-                          <div
-                            className="absolute flex flex-col justify-center gap-1 overflow-hidden"
-                            style={{ left: tile.width + 4, top: 0, height: tile.height, width: GUTTER_X - 8 }}
-                          >
-                            <LinkChips links={between} d={d} />
-                          </div>
-                        ) : null}
-                        {southLinks.length ? (
-                          <div
-                            className="absolute flex flex-col items-center gap-0.5 overflow-hidden"
-                            style={{ top: tile.height + 4, left: 0, width: tile.width, maxHeight: GUTTER_Y - 8 }}
-                          >
-                            <LinkChips links={southLinks} arrow="↓" d={d} />
-                          </div>
-                        ) : null}
                       </div>
                     );
                   })}
+                  <div className="pointer-events-none absolute inset-0">
+                    {linkPlacements.map((placed) => (
+                      <div
+                        key={placed.key}
+                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
+                        style={{ left: placed.left, top: placed.top }}
+                      >
+                        <LinkChips
+                          links={[placed.link]}
+                          arrow={placed.arrow}
+                          alwaysLabel={placed.link.adjacent === false}
+                          d={d}
+                        />
+                      </div>
+                    ))}
+                  </div>
                 </div>
                 </div>
               </div>
