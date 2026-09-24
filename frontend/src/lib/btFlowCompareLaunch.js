@@ -16,6 +16,7 @@ import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
+  allFlowFilesCacheHasSeries,
   readBtAllFlowFilesCache,
   readBtAllFlowStateCache,
   writeBtAllFlowFilesCache,
@@ -345,7 +346,7 @@ export async function loadBtAllFlowFiles(
 
   if (allowCache && !backgroundRefresh) {
     const cached = latestBtAllFlowFiles(readBtAllFlowFilesCache(pid) || []);
-    if (cached.length) {
+    if (cached.length && allFlowFilesCacheHasSeries(cached)) {
       void loadBtAllFlowFiles(projectId, fallbackFiles, {
         allowCache: false,
         backgroundRefresh: true,
@@ -368,31 +369,52 @@ export async function loadBtAllFlowFiles(
   }
 }
 
+function buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations }) {
+  const loadAll = Boolean(loadAllLocations);
+  return {
+    projectId,
+    files: loadAll ? [] : files || [],
+    loadAllLocations: loadAll,
+    authToken: readCurrentJwt(),
+    storedAt: Date.now(),
+  };
+}
+
+function persistBtFlowCompareHandoff(token, payload) {
+  localStorage.setItem(`${STORAGE_PREFIX}${token}`, JSON.stringify(payload));
+}
+
 /**
  * Store the current Flow Compare handoff and open the standalone page in a new tab.
  * Must stay synchronous after the user click (no await before window.open) or
  * browsers will block the popup.
+ *
+ * When `loadAllLocations` is true the handoff stays small (project id + JWT only);
+ * the standalone tab loads series from `/ops/bt-all-flow`.
  *
  * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
  * @returns {boolean}
  */
 export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocations = false }) {
   const token = newToken();
+  const loadAll = Boolean(loadAllLocations);
   try {
     pruneExpiredHandoffs(localStorage);
-    localStorage.setItem(
-      `${STORAGE_PREFIX}${token}`,
-      JSON.stringify({
-        projectId,
-        files: files || [],
-        loadAllLocations: Boolean(loadAllLocations),
-        authToken: readCurrentJwt(),
-        storedAt: Date.now(),
-      }),
-    );
+    persistBtFlowCompareHandoff(token, buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations }));
   } catch {
-    window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
-    return false;
+    if (!loadAll) {
+      window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
+      return false;
+    }
+    try {
+      persistBtFlowCompareHandoff(
+        token,
+        buildBtFlowCompareHandoffPayload({ projectId, files: [], loadAllLocations: true }),
+      );
+    } catch {
+      window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
+      return false;
+    }
   }
   const url = new URL(window.location.href);
   url.search = "";

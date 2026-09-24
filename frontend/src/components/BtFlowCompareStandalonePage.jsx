@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
-import { readBtAllFlowFilesCache, writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
+import { allFlowFilesCacheHasSeries, readBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
 import {
   allFlowLoadStageMeta,
   nextAllFlowLoadStage,
@@ -31,22 +31,27 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const fallbackFiles = useMemo(() => (Array.isArray(files) ? files : []), [files]);
   const initialHadFilesRef = useRef(null);
   if (initialHadFilesRef.current === null) {
-    initialHadFilesRef.current = !loadAllLocations
-      ? fallbackFiles.length > 0
-      : Boolean(readBtAllFlowFilesCache(projectId)?.length || fallbackFiles.length);
+    if (!loadAllLocations) {
+      initialHadFilesRef.current = fallbackFiles.length > 0;
+    } else {
+      const cached = readBtAllFlowFilesCache(projectId);
+      initialHadFilesRef.current = Boolean(
+        allFlowFilesCacheHasSeries(cached) || allFlowFilesCacheHasSeries(fallbackFiles),
+      );
+    }
   }
   const [resolvedFiles, setResolvedFiles] = useState(() => {
     if (!loadAllLocations) return fallbackFiles;
     const cached = readBtAllFlowFilesCache(projectId);
-    if (cached?.length) return cached;
-    if (fallbackFiles.length) return fallbackFiles;
+    if (allFlowFilesCacheHasSeries(cached)) return cached;
+    if (allFlowFilesCacheHasSeries(fallbackFiles)) return fallbackFiles;
     return [];
   });
   const [error, setError] = useState("");
   const [loadStage, setLoadStage] = useState(() => {
     if (!loadAllLocations) return "layout";
     const cached = readBtAllFlowFilesCache(projectId);
-    if (cached?.length || fallbackFiles.length) return "layout";
+    if (allFlowFilesCacheHasSeries(cached) || allFlowFilesCacheHasSeries(fallbackFiles)) return "layout";
     return "files";
   });
   const [percent, setPercent] = useState(() => allFlowLoadStageMeta(loadAllLocations ? "files" : "layout").percent);
@@ -61,12 +66,6 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
   }, [projectId]);
-
-  useEffect(() => {
-    const pid = String(projectId || "").trim();
-    if (!pid || !fallbackFiles.length) return;
-    writeBtAllFlowFilesCache(pid, fallbackFiles);
-  }, [projectId, fallbackFiles]);
 
   useEffect(() => {
     const meta = allFlowLoadStageMeta(loadStage);

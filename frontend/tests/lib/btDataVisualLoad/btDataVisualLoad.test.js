@@ -10,8 +10,10 @@ import {
   dataVisualFileHasSeries,
   mergeDataVisualFileRows,
   objectNamesMissingSeries,
+  allFlowFilesCacheHasSeries,
   readBtAllFlowFilesCache,
   readBtProjectLocationsCache,
+  stripAllFlowFilesForCache,
   writeBtAllFlowFilesCache,
   writeBtProjectLocationsCache,
 } from "@/lib/btDataVisualLoad.js";
@@ -77,9 +79,21 @@ describe("btDataVisualLoad", () => {
     expect(objectNamesMissingSeries(files, ["a.csv", "b.csv", "c.csv"])).toEqual(["b.csv", "c.csv"]);
   });
 
-  it("round-trips All Flow cache in localStorage (shared with All Flow tab)", () => {
-    writeBtAllFlowFilesCache("26-510022", [{ object_name: "x.csv" }]);
-    expect(readBtAllFlowFilesCache("26-510022")).toEqual([{ object_name: "x.csv" }]);
+  it("stores metadata-only rows in All Flow cache (no chart series)", () => {
+    const heavy = [{
+      object_name: "proj/x.csv",
+      file_name: "x.csv",
+      trans_id: "t1",
+      series: { NB: { values: [1, 2, 3] } },
+      intervals: ["08:00"],
+    }];
+    expect(stripAllFlowFilesForCache(heavy)[0].series).toEqual({});
+    writeBtAllFlowFilesCache("26-510022", heavy);
+    const cached = readBtAllFlowFilesCache("26-510022");
+    expect(cached).toHaveLength(1);
+    expect(cached[0].object_name).toBe("proj/x.csv");
+    expect(cached[0].trans_id).toBe("t1");
+    expect(allFlowFilesCacheHasSeries(cached)).toBe(false);
   });
 
   it("round-trips project locations cache in localStorage", () => {
