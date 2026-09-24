@@ -8,13 +8,20 @@ import {
   isLocationsListExcel,
   parseProjectInput,
 } from "./uploadClassification.js";
-import { fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
+import { fetchAllFlowState, fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
+import {
+  readBtAllFlowFilesCache,
+  readBtAllFlowStateCache,
+  writeBtAllFlowFilesCache,
+  writeBtAllFlowStateCache,
+  writeBtProjectLocationsCache,
+} from "./btDataVisualLoad.js";
 
 /**
  * Validate a picked/dropped file for the Locations List upload modal.
@@ -281,19 +288,83 @@ export function latestBtAllFlowFiles(files) {
  * @param {string} projectId
  * @param {object[]} [fallbackFiles]
  */
-export async function loadBtAllFlowFiles(projectId, fallbackFiles = []) {
+/**
+ * Cached GET /ops/all-flow-state — instant reopen when prefetched on Analytics.
+ * @param {string} projectId
+ * @param {AbortSignal | undefined} signal
+ */
+export async function fetchAllFlowStateCached(projectId, signal) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return null;
+  const cached = readBtAllFlowStateCache(pid);
+  if (cached) {
+    void fetchAllFlowState(pid)
+      .then((res) => {
+        if (res?.state) writeBtAllFlowStateCache(pid, res.state);
+      })
+      .catch(() => {});
+    return { ok: true, state: cached };
+  }
+  const res = await fetchAllFlowState(pid, signal);
+  if (res?.state) writeBtAllFlowStateCache(pid, res.state);
+  return res;
+}
+
+const prefetchInFlightByProject = new Map();
+
+/** Warm All Flow file list + saved layout while the user is on Analytics. */
+export function prefetchBtAllFlowSession(projectId, fallbackFiles = []) {
+  const pid = String(projectId || "").trim();
+  if (!pid || prefetchInFlightByProject.has(pid)) return;
+  const job = (async () => {
+    await loadBtAllFlowFiles(pid, fallbackFiles, { allowCache: true }).catch(() => {});
+    await fetchAllFlowState(pid)
+      .then((res) => {
+        if (res?.state) writeBtAllFlowStateCache(pid, res.state);
+      })
+      .catch(() => {});
+    await fetchProjectLocations(pid)
+      .then((payload) => {
+        if (payload?.locations?.length) writeBtProjectLocationsCache(pid, payload);
+      })
+      .catch(() => {});
+  })().finally(() => {
+    prefetchInFlightByProject.delete(pid);
+  });
+  prefetchInFlightByProject.set(pid, job);
+}
+
+export async function loadBtAllFlowFiles(
+  projectId,
+  fallbackFiles = [],
+  { allowCache = true, backgroundRefresh = false } = {},
+) {
   const fallback = latestBtAllFlowFiles(fallbackFiles);
   const pid = String(projectId || "").trim();
   if (!pid) return fallback;
+
+  if (allowCache && !backgroundRefresh) {
+    const cached = latestBtAllFlowFiles(readBtAllFlowFilesCache(pid) || []);
+    if (cached.length) {
+      void loadBtAllFlowFiles(projectId, fallbackFiles, {
+        allowCache: false,
+        backgroundRefresh: true,
+      }).catch(() => {});
+      return cached;
+    }
+  }
+
   try {
     const payload = await fetchBtAllFlow(pid);
     if (payload?.ok === false && !Array.isArray(payload?.files)) {
-      return fallback;
+      return backgroundRefresh ? null : fallback;
     }
     const files = latestBtAllFlowFiles(payload?.files);
+    if (files.length) writeBtAllFlowFilesCache(pid, files);
+    if (backgroundRefresh) return files.length ? files : null;
     return files.length ? files : fallback;
   } catch {
-    return fallback;
+    return backgroundRefresh ? null : fallback;
   }
 }
 

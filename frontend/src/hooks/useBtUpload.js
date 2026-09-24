@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchDataVisual,
   fetchUploadDiff,
   fetchUploadLimits,
   settleBulkPlotItems,
@@ -27,7 +26,11 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload, newRequestId, streamLocalBtPlot } from "../lib/executeResumableUpload.js";
+import {
+  executeResumableUpload,
+  newRequestId,
+  startGcsPipelinedBtPlot,
+} from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -54,7 +57,7 @@ import {
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
-import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
+import { applyGcsAppendPaths, gcsUploadObjectName } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
@@ -81,23 +84,33 @@ import {
   createUploadPhaseState,
   phasesFromBytes,
 } from "../lib/uploadProgress.js";
-import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
+import {
+  buildDataVisualStubFiles,
+  fetchDataVisualInBatches,
+  filterDataVisualFilesToAllowlist,
+  mergeDataVisualFileRows,
+  normalizeDataVisualObjectName,
+  objectNamesMissingSeries,
+} from "../lib/btDataVisualLoad.js";
+import { prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
+import {
+  filterUploadItemsForReview,
+  uploadDiffNeedsReview,
+  uploadDiffRequestSignature,
+} from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
-  formatBtPreUploadDataQualityAlert,
-  formatDuplicateContentAlert,
   formatMissingClassificationAlert,
   formatMisspelledClassificationAlert,
   mergeUploadAlerts,
   formatMalformedProjectIdAlert,
-  findDuplicateContentGroupsAmongPlottableCsvs,
   findMissingClassificationsAcrossLocations,
   findMisspelledClassificationsInUpload,
-  formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
-  validatePlottableCsvsLocally,
+  csvValidationFileResultsForObjectNames,
+  mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
 import {
   buildBtPreUploadLocationReport,
@@ -116,68 +129,6 @@ function withBtLocationReport(alert, reportInput, fileItems = []) {
   return { ...rest, locationReport };
 }
 
-function mergeDataVisualFiles(existing, incoming) {
-  const seen = new Set(existing.map((file) => `${file.object_name}::${file.trans_id || ""}`));
-  const merged = [...existing];
-  for (const file of incoming) {
-    const key = `${file.object_name}::${file.trans_id || ""}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(file);
-    }
-  }
-  return merged;
-}
-
-/** Backend /upload/data-visual accepts at most 60 object_names per request. */
-const DATA_VISUAL_BATCH_SIZE = 24;
-
-async function fetchDataVisualInBatches({
-  gen,
-  dataVisualGenRef,
-  projectCode,
-  destinationPrefix,
-  objectNames,
-  transIdsByObjectName = null,
-  requestId,
-  onBatch,
-  onProgress,
-}) {
-  let lastPayload = null;
-  const totalNames = objectNames.length;
-  const totalBatches = Math.max(1, Math.ceil(totalNames / DATA_VISUAL_BATCH_SIZE));
-  onProgress?.({ percent: 0, loaded: 0, total: totalNames });
-  for (let offset = 0; offset < objectNames.length; offset += DATA_VISUAL_BATCH_SIZE) {
-    if (gen !== dataVisualGenRef.current) return null;
-    const batch = objectNames.slice(offset, offset + DATA_VISUAL_BATCH_SIZE);
-    const payload = {
-      project_code: projectCode,
-      destination_prefix: destinationPrefix,
-      object_names: batch,
-    };
-    if (transIdsByObjectName) {
-      const batchTransIds = {};
-      for (const name of batch) {
-        if (transIdsByObjectName[name]) batchTransIds[name] = transIdsByObjectName[name];
-      }
-      if (Object.keys(batchTransIds).length === batch.length) {
-        payload.trans_ids_by_object_name = batchTransIds;
-      }
-    }
-    const data = await fetchDataVisual(payload, requestId);
-    lastPayload = data;
-    onBatch?.(data, batch);
-    const batchIndex = Math.floor(offset / DATA_VISUAL_BATCH_SIZE) + 1;
-    const loaded = Math.min(totalNames, batchIndex * DATA_VISUAL_BATCH_SIZE);
-    onProgress?.({
-      percent: Math.min(99, Math.round((batchIndex / totalBatches) * 100)),
-      loaded,
-      total: totalNames,
-    });
-  }
-  onProgress?.({ percent: 100, loaded: totalNames, total: totalNames });
-  return lastPayload;
-}
 
 async function runBtPlotSettlement({
   plotItems,
@@ -241,6 +192,12 @@ export function useBtUpload(shell = {}) {
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
   const csvValidationGen = useRef(0);
+  /** Foreground CSV validation runs in flight; spinner clears when this hits 0. */
+  const csvValidationInFlightRef = useRef(0);
+  /** Latest csvValidationOk for await-after-optimistic-unlock. */
+  const csvValidationOkRef = useRef(csvValidationOk);
+  /** Resolves when server-side CSV parse finishes (after optimistic local unlock). */
+  const btCsvForegroundValidationRef = useRef(null);
   const btCsvValidationAbortRef = useRef(null);
   const btActiveValidationProjectRef = useRef(null);
   const btBackgroundValidationGenRef = useRef(0);
@@ -250,6 +207,8 @@ export function useBtUpload(shell = {}) {
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
   const dbValidationGen = useRef(0);
+  /** Latest pre-upload path validation snapshot (Data Quality fills in after upload). */
+  const btCsvValidationSnapshotRef = useRef(null);
 
   // Data Visual tab state
   const [dataVisualOpen, setDataVisualOpen] = useState(false);
@@ -260,6 +219,9 @@ export function useBtUpload(shell = {}) {
   const dataVisualGen = useRef(0);
   const dataVisualDuringPlotTasksRef = useRef([]);
   const dataVisualDuringPlotMergedRef = useRef([]);
+  const dataVisualTransIdsRef = useRef({});
+  /** Plottable CSV object_names successfully uploaded in the current BT run. */
+  const dataVisualAllowlistRef = useRef(null);
 
   const METROCOUNT_PREVALIDATION_IDLE = {
     status: "idle",
@@ -291,6 +253,9 @@ export function useBtUpload(shell = {}) {
   /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / append */
   const [confirmModalKind, setConfirmModalKind] = useState(null);
   const [uploadReviewDiff, setUploadReviewDiff] = useState(null);
+  const [uploadReviewChecking, setUploadReviewChecking] = useState(false);
+  const uploadDiffCacheRef = useRef({ signature: "", diff: null, promise: null });
+  const btUploadPrepareInFlightRef = useRef(false);
   /** MetroCount overwrite/version warning modal state. */
   const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
   const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
@@ -851,16 +816,28 @@ export function useBtUpload(shell = {}) {
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
-    const BATCH_SIZE = 24;
+    const BATCH_SIZE = 60;
+    const BATCH_CONCURRENCY = 4;
     const plotFailures = Array.isArray(plotFailuresArg)
       ? plotFailuresArg
       : Array.isArray(result?.plot_failures)
         ? result.plot_failures
         : [];
 
-    setDbValidationLoading(true);
+    const seedRows = csvValidationFileResultsForObjectNames(
+      btCsvValidationSnapshotRef.current,
+      objectNames,
+    );
+    const hasSeed = seedRows.length > 0;
+
     setDbValidationError(null);
-    setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+    if (hasSeed) {
+      const enrichedSeed = enrichBtValidationWithPlotFailures(seedRows, plotFailures);
+      setDbValidationResult(buildDbValidationSummary(enrichedSeed, objectNames.length));
+    } else {
+      setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+    }
+    setDbValidationLoading(true);
 
     const publish = (fileResults) => {
       if (gen !== dbValidationGen.current) return;
@@ -869,22 +846,32 @@ export function useBtUpload(shell = {}) {
     };
 
     try {
-      const allResults = [];
+      const batches = [];
       for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
-        if (gen !== dbValidationGen.current) return;
-        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        batches.push(objectNames.slice(offset, offset + BATCH_SIZE));
+      }
+      const byObjectName = new Map();
+      for (const row of seedRows) {
+        if (row?.object_name) byObjectName.set(row.object_name, row);
+      }
+      await mapWithConcurrency(batches, BATCH_CONCURRENCY, async (batch) => {
+        if (gen !== dbValidationGen.current) return [];
         const data = await validateJobTransData(
           {
             project_code: projectCode,
             destination_prefix: destinationPrefix,
             object_names: batch,
           },
-          requestId
+          requestId,
         );
-        const batchResults = data?.results || [];
-        allResults.push(...batchResults);
-        publish(allResults);
-      }
+        for (const row of data?.results || []) {
+          if (row?.object_name) byObjectName.set(row.object_name, row);
+        }
+        publish([...byObjectName.values()]);
+      });
+      if (gen !== dbValidationGen.current) return;
+      const allResults = [...byObjectName.values()];
+      publish(allResults);
       // Even if validate returns nothing useful, still surface plot failures.
       if (!allResults.length && plotFailures.length) {
         publish([]);
@@ -952,6 +939,8 @@ export function useBtUpload(shell = {}) {
     dataVisualGen.current += 1;
     dataVisualDuringPlotTasksRef.current = [];
     dataVisualDuringPlotMergedRef.current = [];
+    dataVisualTransIdsRef.current = {};
+    dataVisualAllowlistRef.current = null;
     setDataVisualOpen(false);
     setDataVisualLoading(false);
     setDataVisualLoadingPercent(0);
@@ -959,13 +948,23 @@ export function useBtUpload(shell = {}) {
     setDataVisualError(null);
   };
 
+  const syncDataVisualAllowlist = (uploadedList) => {
+    const csvFiles = filterBtPlottableCsvUploads(uploadedList);
+    dataVisualAllowlistRef.current = new Set(
+      csvFiles.map((item) => normalizeDataVisualObjectName(item.filename)),
+    );
+    return csvFiles;
+  };
+
   const publishDataVisualFiles = (gen, mergedFiles, lastPayload, projectCode) => {
     if (gen !== dataVisualGen.current) return;
+    const files = filterDataVisualFilesToAllowlist(mergedFiles, dataVisualAllowlistRef.current);
+    dataVisualDuringPlotMergedRef.current = files;
     setDataVisualResult({
       ...(lastPayload || {}),
-      ok: mergedFiles.length > 0,
+      ok: files.length > 0,
       project_code: projectCode,
-      files: mergedFiles,
+      files,
     });
   };
 
@@ -986,27 +985,34 @@ export function useBtUpload(shell = {}) {
     const gen = dataVisualGen.current;
     if (!gen) return;
 
-    const csvPlotted = (plotFiles || []).filter(
-      (row) => row?.plotted && row?.plot_type === "csv" && row?.object_name,
-    );
+    const allow = dataVisualAllowlistRef.current;
+    const csvPlotted = (plotFiles || []).filter((row) => {
+      if (!row?.plotted || row?.plot_type !== "csv" || !row?.object_name) return false;
+      if (!allow?.size) return true;
+      return allow.has(normalizeDataVisualObjectName(row.object_name));
+    });
     if (!csvPlotted.length) return;
 
-    const objectNames = csvPlotted.map((row) => row.object_name);
-    const transIdsByObjectName = {};
+    const transIdsByObjectName = { ...dataVisualTransIdsRef.current };
     for (const row of csvPlotted) {
       if (row.trans_id) transIdsByObjectName[row.object_name] = row.trans_id;
     }
+    dataVisualTransIdsRef.current = transIdsByObjectName;
+
+    const objectNames = csvPlotted.map((row) => row.object_name);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
 
     const task = (async () => {
       try {
+        const missing = objectNamesMissingSeries(dataVisualDuringPlotMergedRef.current, objectNames);
+        const namesToFetch = missing.length ? missing : objectNames;
         await fetchDataVisualInBatches({
           gen,
           dataVisualGenRef: dataVisualGen,
           projectCode,
           destinationPrefix,
-          objectNames,
+          objectNames: namesToFetch,
           transIdsByObjectName,
           requestId,
           onProgress: (progress) => {
@@ -1015,7 +1021,7 @@ export function useBtUpload(shell = {}) {
           },
           onBatch: (data) => {
             if (gen !== dataVisualGen.current) return;
-            const merged = mergeDataVisualFiles(
+            const merged = mergeDataVisualFileRows(
               dataVisualDuringPlotMergedRef.current,
               data?.files || [],
             );
@@ -1032,6 +1038,24 @@ export function useBtUpload(shell = {}) {
     })();
 
     dataVisualDuringPlotTasksRef.current.push(task);
+  };
+
+  const seedDataVisualStubsForUpload = (uploadedList) => {
+    if (!BT_DATA_VISUAL_ENABLED || !projectPathSegments?.length) return;
+    const csvFiles = filterBtPlottableCsvUploads(uploadedList);
+    if (!csvFiles.length) return;
+    const stubs = buildDataVisualStubFiles(csvFiles);
+    dataVisualDuringPlotMergedRef.current = stubs;
+    const projectCode = projectPathSegments.join("-");
+    if (dataVisualGen.current) {
+      publishDataVisualFiles(dataVisualGen.current, stubs, null, projectCode);
+    } else {
+      setDataVisualResult({
+        ok: true,
+        project_code: projectCode,
+        files: stubs,
+      });
+    }
   };
 
   const finalizeDataVisualDuringPlot = async () => {
@@ -1058,32 +1082,48 @@ export function useBtUpload(shell = {}) {
       : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
-    const gen = ++dataVisualGen.current;
-    dataVisualDuringPlotTasksRef.current = [];
-    if (!keepExisting) {
-      dataVisualDuringPlotMergedRef.current = [];
-    }
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
-    const requestId = newRequestId();
 
-    setDataVisualLoading(true);
-    setDataVisualLoadingPercent(0);
-    setDataVisualError(null);
     if (!keepExisting) {
-      setDataVisualResult(null);
+      const gen = ++dataVisualGen.current;
+      dataVisualDuringPlotTasksRef.current = [];
+      dataVisualTransIdsRef.current = {};
+      const stubs = buildDataVisualStubFiles(csvFiles);
+      dataVisualDuringPlotMergedRef.current = stubs;
+      setDataVisualError(null);
+      publishDataVisualFiles(gen, stubs, null, projectCode);
+    } else if (!dataVisualGen.current) {
+      beginDataVisualDuringPlot();
+      seedDataVisualStubsForUpload(csvFiles);
     }
 
-    dataVisualDuringPlotMergedRef.current = keepExisting
-      ? [...(dataVisualDuringPlotMergedRef.current || [])]
-      : [];
+    const gen = dataVisualGen.current;
+    if (!gen) return;
+
+    const merged = dataVisualDuringPlotMergedRef.current?.length
+      ? dataVisualDuringPlotMergedRef.current
+      : buildDataVisualStubFiles(csvFiles);
+    dataVisualDuringPlotMergedRef.current = merged;
+    const missingNames = objectNamesMissingSeries(merged, objectNames);
+    if (!missingNames.length) {
+      setDataVisualLoading(false);
+      setDataVisualLoadingPercent(0);
+      return;
+    }
+
+    const requestId = newRequestId();
+    setDataVisualLoading(true);
+    setDataVisualError(null);
     try {
+      await finalizeDataVisualDuringPlot();
       await fetchDataVisualInBatches({
         gen,
         dataVisualGenRef: dataVisualGen,
         projectCode,
         destinationPrefix,
-        objectNames,
+        objectNames: missingNames,
+        transIdsByObjectName: dataVisualTransIdsRef.current,
         requestId,
         onProgress: (progress) => {
           if (gen !== dataVisualGen.current) return;
@@ -1091,25 +1131,43 @@ export function useBtUpload(shell = {}) {
         },
         onBatch: (data) => {
           if (gen !== dataVisualGen.current) return;
-          const merged = mergeDataVisualFiles(
+          const nextMerged = mergeDataVisualFileRows(
             dataVisualDuringPlotMergedRef.current,
             data?.files || [],
           );
-          dataVisualDuringPlotMergedRef.current = merged;
-          publishDataVisualFiles(gen, merged, data, projectCode);
+          dataVisualDuringPlotMergedRef.current = nextMerged;
+          publishDataVisualFiles(gen, nextMerged, data, projectCode);
         },
       });
     } catch (err) {
       if (gen !== dataVisualGen.current) return;
-      if (!dataVisualDuringPlotMergedRef.current.length) {
+      if (!dataVisualDuringPlotMergedRef.current.some((f) => !f._stub)) {
         setDataVisualError(friendlyTopLevelApiError(err, requestId));
       }
     } finally {
       if (gen === dataVisualGen.current) {
         setDataVisualLoading(false);
         setDataVisualLoadingPercent(0);
+        if (projectCode && dataVisualDuringPlotMergedRef.current?.length) {
+          prefetchBtAllFlowSession(projectCode, dataVisualDuringPlotMergedRef.current);
+        }
       }
     }
+  };
+
+  const startBtPostUploadAnalytics = (uploadedList, plotFailuresArg = null, plotStatsArg = null) => {
+    startBtPostUploadDbValidation(uploadedList, plotFailuresArg, plotStatsArg);
+    const csvFiles = syncDataVisualAllowlist(uploadedList);
+    if (!BT_DATA_VISUAL_ENABLED || !csvFiles.length) return;
+    if (!dataVisualGen.current) {
+      beginDataVisualDuringPlot();
+    }
+    seedDataVisualStubsForUpload(csvFiles);
+    dataVisualDuringPlotMergedRef.current = filterDataVisualFilesToAllowlist(
+      dataVisualDuringPlotMergedRef.current,
+      dataVisualAllowlistRef.current,
+    );
+    void runDataVisual(uploadedList, { keepExisting: true });
   };
 
   const onToggleDataVisual = () => {
@@ -1119,8 +1177,14 @@ export function useBtUpload(shell = {}) {
     setDataVisualOpen(next);
     if (next) {
       setDbValidationOpen(false);
-      if (BT_DATA_VISUAL_ENABLED && !dataVisualLoading && !dataVisualResult) {
-        void runDataVisual();
+      if (BT_DATA_VISUAL_ENABLED && !dataVisualLoading && plottableUploadedCsvs.length) {
+        if (!dataVisualAllowlistRef.current?.size) {
+          syncDataVisualAllowlist(plottableUploadedCsvs);
+        }
+        const hasSeries = (dataVisualResult?.files || []).some((f) => f?.series && Object.keys(f.series).length > 0);
+        if (!hasSeries) {
+          void runDataVisual(plottableUploadedCsvs, { keepExisting: Boolean(dataVisualResult?.files?.length) });
+        }
       }
     }
   };
@@ -1196,6 +1260,10 @@ export function useBtUpload(shell = {}) {
   useEffect(() => {
     btPrevalidationByProjectCodeRef.current = btPrevalidationByProjectCode;
   }, [btPrevalidationByProjectCode]);
+
+  useEffect(() => {
+    csvValidationOkRef.current = csvValidationOk;
+  }, [csvValidationOk]);
 
   useEffect(() => {
     if (!isBtUpload || !loading) return undefined;
@@ -1309,7 +1377,78 @@ export function useBtUpload(shell = {}) {
       /* ignore */
     }
     btCsvValidationAbortRef.current = null;
+    btCsvForegroundValidationRef.current = null;
   };
+
+  /** Wait for in-flight server CSV parse after optimistic local unlock. */
+  const awaitForegroundCsvValidation = async () => {
+    const pending = btCsvForegroundValidationRef.current;
+    if (!pending?.promise) return csvValidationOkRef.current;
+    if (pending.gen !== csvValidationGen.current) return csvValidationOkRef.current;
+    try {
+      await pending.promise;
+    } catch {
+      /* errors applied via banner state */
+    }
+    return csvValidationOkRef.current;
+  };
+
+  const clearUploadDiffCache = useCallback(() => {
+    uploadDiffCacheRef.current = { signature: "", diff: null, promise: null };
+  }, []);
+
+  const ensureUploadDiffCached = useCallback(
+    async ({ force = false } = {}) => {
+      if (!destinationPrefix || !generatedPlan.uploadItems.length) return null;
+      const payload = {
+        destination_prefix: destinationPrefix,
+        planned_paths: generatedPlan.uploadItems.map((row) => row.generatedPath),
+      };
+      const signature = uploadDiffRequestSignature(payload);
+      const cache = uploadDiffCacheRef.current;
+      if (!force && cache.signature === signature && cache.diff) return cache.diff;
+      if (!force && cache.signature === signature && cache.promise) return cache.promise;
+
+      const requestId = newRequestId();
+      const promise = fetchUploadDiff(payload, requestId)
+        .then((diff) => {
+          uploadDiffCacheRef.current = { signature, diff, promise: null };
+          return diff;
+        })
+        .catch((err) => {
+          if (uploadDiffCacheRef.current.signature === signature) {
+            uploadDiffCacheRef.current = { signature, diff: null, promise: null };
+          }
+          throw err;
+        });
+      uploadDiffCacheRef.current = {
+        signature,
+        diff: cache.signature === signature ? cache.diff : null,
+        promise,
+      };
+      return promise;
+    },
+    [destinationPrefix, generatedPlan.uploadItems],
+  );
+
+  const uploadDiffPrefetchKey = useMemo(() => {
+    if (!isBtUpload || !destinationPrefix || !generatedPlan.uploadItems.length) return "";
+    return uploadDiffRequestSignature({
+      destination_prefix: destinationPrefix,
+      planned_paths: generatedPlan.uploadItems.map((row) => row.generatedPath),
+    });
+  }, [isBtUpload, destinationPrefix, generatedPlan.uploadItems]);
+
+  useEffect(() => {
+    if (!isBtUpload || !destinationReady || !generatedPlanReady || !uploadDiffPrefetchKey) return;
+    void ensureUploadDiffCached().catch(() => {});
+  }, [
+    isBtUpload,
+    destinationReady,
+    generatedPlanReady,
+    uploadDiffPrefetchKey,
+    ensureUploadDiffCached,
+  ]);
 
   const clearBtPrevalidationCache = () => {
     btBackgroundValidationGenRef.current += 1;
@@ -1422,8 +1561,8 @@ export function useBtUpload(shell = {}) {
 
     if (!background) {
       btActiveValidationProjectRef.current = projectCode;
-      setCsvValidating(true);
       setCsvValidationOk(false);
+      setCsvValidating(false);
     }
 
     const isStale = () => {
@@ -1462,75 +1601,69 @@ export function useBtUpload(shell = {}) {
         ...extra,
       }, items);
     };
-    try {
-      const localFailures = await validatePlottableCsvsLocally(items, { filePickMode, signal });
-      if (isStale()) return;
-      if (localFailures.length) {
-        const localAlert = formatLocalCsvValidationAlert(localFailures);
-        applyValidationResult(
-          withClassificationReport(localAlert, {
-            blockingCategories: localAlert?.categories,
-          }),
-          false,
-        );
-        return;
-      }
-
-      const data = await validateAllPlottableCsvs(items, requestId, { filePickMode, signal });
-      if (isStale()) return;
-      const alert = formatCsvValidationAlert(data);
-      if (alert) {
-        applyValidationResult(
-          withClassificationReport(alert, {
-            blockingCategories: alert.categories,
-          }),
-          false,
-        );
-        return;
-      }
-
-      const duplicateGroups = await findDuplicateContentGroupsAmongPlottableCsvs(items, {
-        filePickMode,
-        signal,
-      });
-      if (isStale()) return;
-      const { misspelledClassifications, classificationGaps } = classificationIssues();
-      const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
-      const merged = mergeUploadAlerts([
-        formatMisspelledClassificationAlert(misspelledClassifications),
-        formatMissingClassificationAlert(classificationGaps),
-        dataQualityAlert,
-        formatDuplicateContentAlert(duplicateGroups),
-      ]);
-      applyValidationResult(
-        withBtLocationReport(merged, {
-          misspellings: misspelledClassifications,
-          gaps: classificationGaps,
-          duplicateGroups,
-          dataQualityCategories: dataQualityAlert?.categories,
-        }, items),
-        true,
-      );
-
-      if (!background && projectCode) {
-        queueBackgroundBtProjectValidations(
+    const runValidationBody = async () => {
+      try {
+        const data = await validateAllPlottableCsvs(items, requestId, {
+          filePickMode,
+          signal,
           projectCode,
-          allItems || fileItems,
-          buildBtProjectCodeGroups(allItems || fileItems),
+          typedProjectId: projectId,
+        });
+        if (isStale()) return;
+        btCsvValidationSnapshotRef.current = data;
+        const alert = formatCsvValidationAlert(data);
+        if (alert) {
+          applyValidationResult(
+            withClassificationReport(alert, {
+              blockingCategories: alert.categories,
+            }),
+            false,
+          );
+          return;
+        }
+
+        const { misspelledClassifications, classificationGaps } = classificationIssues();
+        const merged = mergeUploadAlerts([
+          formatMisspelledClassificationAlert(misspelledClassifications),
+          formatMissingClassificationAlert(classificationGaps),
+        ]);
+        applyValidationResult(
+          withBtLocationReport(merged, {
+            misspellings: misspelledClassifications,
+            gaps: classificationGaps,
+          }, items),
+          true,
         );
+
+        if (!background && projectCode) {
+          queueBackgroundBtProjectValidations(
+            projectCode,
+            allItems || fileItems,
+            buildBtProjectCodeGroups(allItems || fileItems),
+          );
+        }
+      } catch (err) {
+        if (err?.name === "AbortError" || err?.code === "ERR_CANCELED") return;
+        if (isStale()) return;
+        if (!background) setCsvValidationOk(false);
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        applyValidationResult({
+          summary: `Could not validate CSV paths. ${summary}`,
+          technical,
+        }, false);
       }
-    } catch (err) {
-      if (err?.name === "AbortError" || err?.code === "ERR_CANCELED") return;
-      if (isStale()) return;
-      if (!background) setCsvValidationOk(false);
-      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-      applyValidationResult({
-        summary: `Could not validate CSV contents. ${summary}`,
-        technical,
-      }, false);
-    } finally {
-      if (!background && gen === csvValidationGen.current) setCsvValidating(false);
+    };
+
+    const validationPromise = runValidationBody();
+    if (!background) {
+      btCsvForegroundValidationRef.current = { gen, promise: validationPromise };
+      validationPromise.finally(() => {
+        if (btCsvForegroundValidationRef.current?.gen === gen) {
+          btCsvForegroundValidationRef.current = null;
+        }
+      });
     }
+    await validationPromise;
   };
 
   /**
@@ -1564,6 +1697,7 @@ export function useBtUpload(shell = {}) {
       setBtSelectedProjectCode(null);
       clearBtPrevalidationCache();
       abortBtCsvValidation();
+      clearUploadDiffCache();
     }
     if (!items.length) {
       const folderName = String(rootName || "").trim();
@@ -1674,7 +1808,7 @@ export function useBtUpload(shell = {}) {
 
     setBannerAlert(null);
     setCsvValidationOk(false);
-    setCsvValidating(true);
+    setCsvValidating(false);
 
     if (mixedOnPick?.codes?.length) {
       const defaultCode = mixedOnPick.codes[0].code;
@@ -1716,7 +1850,7 @@ export function useBtUpload(shell = {}) {
       }
 
       setCsvValidationOk(false);
-      setCsvValidating(true);
+      setCsvValidating(false);
       setBannerAlert(null);
       void runBtCsvContentValidation(projectItems, {
         projectCode: nextCode,
@@ -1918,6 +2052,8 @@ export function useBtUpload(shell = {}) {
     if (loading) return;
     csvValidationGen.current += 1;
     abortBtCsvValidation();
+    csvValidationInFlightRef.current = 0;
+    clearUploadDiffCache();
     clearBtPrevalidationCache();
     setFileItems([]);
     setFolderLabel("");
@@ -1959,12 +2095,15 @@ export function useBtUpload(shell = {}) {
     setMetrocountSingleGroupMode(false);
     resetMetrocountBucketsState();
     abortBtCsvValidation();
+    csvValidationInFlightRef.current = 0;
+    clearUploadDiffCache();
     clearBtPrevalidationCache();
     setFileItems([]);
     setPostUploadMinimalUi(false);
     setFolderDragActive(false);
     setCsvValidationOk(true);
     setCsvValidating(false);
+    setUploadReviewChecking(false);
     csvValidationGen.current += 1;
     setShowConfirmModal(false);
     setConfirmModalKind(null);
@@ -2032,24 +2171,19 @@ export function useBtUpload(shell = {}) {
    */
   const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
     if (networkInterruptionActive && !uploadOnlineReady) return;
-    clearNetworkInterruption();
-    uploadResultTabRef.current = "bt";
-    setLoading(true);
-    setBannerAlert(null);
-    setResult(null);
-    setRetryQueue([]);
-    setUploadProgress(null);
-    const requestId = newRequestId();
-    try {
-      const diff = await fetchUploadDiff(
-        {
-          destination_prefix: destinationPrefix,
-          planned_paths: generatedPlan.uploadItems.map((r) => r.generatedPath),
-        },
-        requestId
-      );
+    if (btUploadPrepareInFlightRef.current) return;
 
-      setLoading(false);
+    setUploadReviewChecking(true);
+    btUploadPrepareInFlightRef.current = true;
+    try {
+      const csvOk = await awaitForegroundCsvValidation();
+      if (!csvOk) return;
+
+      clearNetworkInterruption();
+      uploadResultTabRef.current = "bt";
+      const diff = await ensureUploadDiffCached();
+      if (!diff) return;
+
       setUploadReviewDiff(diff);
 
       if (uploadDiffNeedsReview(diff)) {
@@ -2066,18 +2200,29 @@ export function useBtUpload(shell = {}) {
         setShowConfirmModal(true);
       }
     } catch (err) {
-      setLoading(false);
-      setUploadProgress(null);
+      const requestId = newRequestId();
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({
         summary: `Upload could not start. ${summary}`,
         technical,
       });
+    } finally {
+      btUploadPrepareInFlightRef.current = false;
+      setUploadReviewChecking(false);
     }
   };
 
   const onPrepareBtUpload = () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk || !uploadOnlineReady) {
+    if (
+      !fileItems.length
+      || !destinationReady
+      || !generatedPlanReady
+      || !destinationPrefix
+      || loading
+      || uploadReviewChecking
+      || !csvValidationOk
+      || !uploadOnlineReady
+    ) {
       return;
     }
     void _runPrepareBtUpload();
@@ -2122,6 +2267,7 @@ export function useBtUpload(shell = {}) {
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
+    setUploadReviewChecking(false);
   };
 
   /** Confirm from either the simple or review modal — runs the upload. */
@@ -2522,8 +2668,13 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || csvValidating || !csvValidationOk) return;
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || !csvValidationOk) return;
     if (networkInterruptionActive && !uploadOnlineReady) return;
+
+    if (isBtUpload) {
+      const csvOk = await awaitForegroundCsvValidation();
+      if (!csvOk) return;
+    }
 
     uploadResultTabRef.current = isMetrocountUpload ? "metrocount" : "bt";
     clearNetworkInterruption();
@@ -2539,7 +2690,6 @@ export function useBtUpload(shell = {}) {
       setResult(null);
       setRetryQueue([]);
     }
-
     const bucketName = uploadLimits?.bucket ?? "";
     const uploadSession = isBtUpload ? beginBtUploadSession() : null;
     const uploadSignal = uploadSession?.signal ?? null;
@@ -2623,7 +2773,7 @@ export function useBtUpload(shell = {}) {
 
       const phasedProgress = isBtUpload
         ? createPhasedProgressReporter(setUploadProgress, totalBytes, {
-            phaseOrder: ["parsing", "reading", "writing"],
+            phaseOrder: ["reading", "parsing", "writing"],
           })
         : null;
       const reportProgress = phasedProgress
@@ -2646,6 +2796,23 @@ export function useBtUpload(shell = {}) {
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const plotTypeFn =
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
+      const btPlottableCount = isBtUpload
+        ? tasks.filter((row) => plotTypeFn(gcsUploadObjectName(row))).length
+        : 0;
+      const plotSession = isBtUpload
+        ? startGcsPipelinedBtPlot({
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            signal: uploadSignal,
+            onNetworkWait,
+            expectedPlottable: btPlottableCount,
+            onEnqueued: (parsing) => reportProgress?.({ reading: 100, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 100, parsing: 100, writing }),
+            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
+          })
+        : null;
       const btUploadConfig = {
         onNetworkWait,
         signal: uploadSignal,
@@ -2654,50 +2821,53 @@ export function useBtUpload(shell = {}) {
               plotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
               skipPlotItems: true,
+              onPlottableGcsUploaded: (item) => plotSession.enqueue(item),
             }
           : {}),
       };
       if (!gcsTasks.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
-      const gcsPromise = gcsTasks.length
-        ? executeResumableUpload(
+      let uploaded;
+      let errorItems;
+      let failedRows;
+      let plotItems;
+      try {
+        if (gcsTasks.length) {
+          ({ uploaded, errorItems, failedRows, plotItems } = await executeResumableUpload(
             gcsTasks,
             limits,
             requestId,
             destinationPrefix,
             onUploadByteProgress,
             manualCountProject,
-            btUploadConfig
-          )
-        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
-      const plotPromise = isBtUpload
-        ? streamLocalBtPlot(tasks, {
-            limits,
-            requestId,
-            destinationPrefix,
-            manualCountProject,
-            plotTypeFn,
-            isLocationsListFn: isBtLocationsListPath,
-            signal: uploadSignal,
-            onNetworkWait,
-            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
-            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
-          })
-        : Promise.resolve(null);
-      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
+            btUploadConfig,
+          ));
+        } else {
+          uploaded = [];
+          errorItems = [];
+          failedRows = [];
+          plotItems = [];
+        }
+      } catch (gcsErr) {
+        if (plotSession) {
+          await plotSession.finish().catch(() => {});
+        }
+        throw gcsErr;
+      }
       if (uploadStale()) return;
-      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
-      const { uploaded, errorItems, failedRows, plotItems } = gcsSettled.value;
-      let plotStats = plotSettled.status === "fulfilled"
-        ? plotSettled.value
-        : null;
-      if (plotSettled.status === "rejected") {
-        const plotErr = plotSettled.reason;
-        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
-        plotStats = {
-          plotted: 0,
-          failed: tasks.length,
-          failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
-        };
+      let plotStats = null;
+      if (isBtUpload && plotSession) {
+        try {
+          plotStats = btPlottableCount
+            ? await plotSession.finish()
+            : { plotted: 0, failed: 0, failures: [] };
+        } catch (plotErr) {
+          if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+          plotStats = {
+            plotted: 0,
+            failed: tasks.length,
+            failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
+          };
+        }
       }
 
       setResult({
@@ -2712,9 +2882,6 @@ export function useBtUpload(shell = {}) {
       setRetryQueue(failedRows);
 
       if (isBtUpload && plotStats) {
-        if (reportProgress) {
-          await animateProgressToFull(reportProgress);
-        }
         if (uploadStale()) return;
         setResult((prev) =>
           prev
@@ -2770,18 +2937,16 @@ export function useBtUpload(shell = {}) {
           setDbValidationError(null);
           resetDataVisual();
         } else {
-          startBtPostUploadDbValidation(uploaded, plotStats.failures || null, plotStats);
+          startBtPostUploadAnalytics(uploaded, plotStats.failures || null, plotStats);
         }
-      } else {
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
         }
+      } else if (reportProgress) {
+        await animateProgressToFull(reportProgress);
       }
 
       if (uploadStale()) return;
-      if (isBtUpload && filterBtPlottableCsvUploads(uploaded).length) {
-        void runDataVisual(uploaded);
-      }
       setLoading(false);
       setUploadProgress(null);
       if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
@@ -2915,6 +3080,23 @@ export function useBtUpload(shell = {}) {
         isBtUpload && retryRows.length > 0
           ? createBtDbPlotTypeFn(retryRows)
           : btPlotTypeFn ?? dbPlotType;
+      const retryPlottableCount = isBtUpload
+        ? retryRows.filter((row) => retryPlotTypeFn(gcsUploadObjectName(row))).length
+        : 0;
+      const retryPlotSession = isBtUpload
+        ? startGcsPipelinedBtPlot({
+            limits,
+            requestId,
+            destinationPrefix,
+            manualCountProject,
+            signal: uploadSignal,
+            onNetworkWait,
+            expectedPlottable: retryPlottableCount,
+            onEnqueued: (parsing) => reportProgress?.({ reading: 100, parsing, writing: 0 }),
+            onWriting: (writing) => reportProgress?.({ reading: 100, parsing: 100, writing }),
+            onPlotChunkComplete: ({ files }) => ingestDataVisualFromPlotChunk(files),
+          })
+        : null;
       const btRetryConfig = {
         onNetworkWait,
         signal: uploadSignal,
@@ -2923,13 +3105,14 @@ export function useBtUpload(shell = {}) {
               plotTypeFn: retryPlotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
               skipPlotItems: true,
+              onPlottableGcsUploaded: (item) => retryPlotSession.enqueue(item),
             }
           : {}),
       };
       const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
       const phasedProgress = isBtUpload
         ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes, {
-            phaseOrder: ["parsing", "reading", "writing"],
+            phaseOrder: ["reading", "parsing", "writing"],
           })
         : null;
       const reportProgress = phasedProgress
@@ -2950,39 +3133,41 @@ export function useBtUpload(shell = {}) {
       }
 
       if (!retryGcsRows.length) reportProgress?.({ reading: 100, parsing: 0, writing: 0 });
-      const gcsPromise = retryGcsRows.length
-        ? executeResumableUpload(
+      let newOk;
+      let newErr;
+      let failedRows;
+      try {
+        if (retryGcsRows.length) {
+          ({ uploaded: newOk, errorItems: newErr, failedRows } = await executeResumableUpload(
             retryGcsRows,
             limits,
             requestId,
             destinationPrefix,
             onUploadByteProgress,
             manualCountProject,
-            btRetryConfig
-          )
-        : Promise.resolve({ uploaded: [], errorItems: [], failedRows: [], plotItems: [] });
-      const plotPromise = isBtUpload
-        ? streamLocalBtPlot(retryRows, {
-            limits,
-            requestId,
-            destinationPrefix,
-            manualCountProject,
-            plotTypeFn: retryPlotTypeFn,
-            isLocationsListFn: isBtLocationsListPath,
-            signal: uploadSignal,
-            onNetworkWait,
-            onParsed: (parsing) => reportProgress?.({ reading: 0, parsing, writing: 0 }),
-            onWriting: (writing) => reportProgress?.({ reading: 0, parsing: writing, writing }),
-          })
-        : Promise.resolve(null);
-      const [gcsSettled, plotSettled] = await Promise.allSettled([gcsPromise, plotPromise]);
-      if (uploadStale()) return;
-      if (gcsSettled.status === "rejected") throw gcsSettled.reason;
-      if (plotSettled.status === "rejected") {
-        const plotErr = plotSettled.reason;
-        if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+            btRetryConfig,
+          ));
+        } else {
+          newOk = [];
+          newErr = [];
+          failedRows = [];
+        }
+      } catch (gcsErr) {
+        if (retryPlotSession) {
+          await retryPlotSession.finish().catch(() => {});
+        }
+        throw gcsErr;
       }
-      const { uploaded: newOk, errorItems: newErr, failedRows } = gcsSettled.value;
+      if (uploadStale()) return;
+      if (isBtUpload && retryPlotSession) {
+        try {
+          await (retryPlottableCount
+            ? retryPlotSession.finish()
+            : Promise.resolve({ plotted: 0, failed: 0, failures: [] }));
+        } catch (plotErr) {
+          if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
+        }
+      }
 
       setResult((prev) => {
         if (!prev) {
@@ -3058,7 +3243,7 @@ export function useBtUpload(shell = {}) {
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
-        !csvValidating &&
+        !uploadReviewChecking &&
         !busy &&
         uploadOnlineReady &&
         !uploadWaitingForReconnect &&
@@ -3240,6 +3425,7 @@ export function useBtUpload(shell = {}) {
     showConfirmModal,
     confirmModalKind,
     uploadReviewDiff,
+    uploadReviewChecking,
     showMetrocountExistingModal,
     metrocountExistingFiles,
     onUpload,

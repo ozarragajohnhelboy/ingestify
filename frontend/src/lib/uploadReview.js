@@ -6,6 +6,21 @@ import { fetchUploadDiff } from "../api/upload.js";
 
 export { fetchUploadDiff };
 
+/**
+ * Stable cache key for POST /upload/diff (destination + planned paths).
+ * @param {{ destination_prefix?: string; planned_paths?: string[] }} payload
+ */
+export function uploadDiffRequestSignature(payload) {
+  const prefix = String(payload?.destination_prefix ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  const paths = [...(payload?.planned_paths ?? [])]
+    .map((p) => String(p).replace(/\\/g, "/").trim())
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return `${prefix}\0${paths.length}\0${paths.join("\0")}`;
+}
+
 /** @param {string} destinationPrefix @param {string} objectName */
 export function blobNameForUpload(destinationPrefix, objectName) {
   const prefix = destinationPrefix.trim().replace(/\/+$/, "");

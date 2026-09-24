@@ -97,15 +97,22 @@ describe("uploadFileResumable", () => {
     expect(fetchMock.mock.calls[1][1].headers["Content-Range"]).toBe("bytes 8-15/16");
   });
 
-  it("throws a network interruption for transient GCS HTTP statuses", async () => {
+  it("surfaces transient GCS HTTP statuses as server errors after retries", async () => {
+    vi.useFakeTimers();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("bad gateway", { status: 502 })),
     );
 
-    await expect(
-      uploadFileResumable("https://example.test/upload", new File([new Uint8Array(4)], "a.bin"), { chunkSize: 4 }),
-    ).rejects.toMatchObject({ code: "NETWORK_INTERRUPTED" });
+    const promise = uploadFileResumable(
+      "https://example.test/upload",
+      new File([new Uint8Array(4)], "a.bin"),
+      { chunkSize: 4 },
+    );
+    const assertion = expect(promise).rejects.toThrow(/HTTP 502/i);
+    await vi.runAllTimersAsync();
+    await assertion;
+    vi.useRealTimers();
   });
 
   it("surfaces a 429 error after retry budget is exhausted", async () => {
@@ -132,5 +139,36 @@ describe("uploadFileResumable", () => {
     await expect(
       uploadFileResumable("https://example.test/upload", new File([], "empty.bin")),
     ).rejects.toThrow(/HTTP 400/i);
+  });
+
+  it("throws NETWORK_INTERRUPTED when fetch fails with a network-shaped error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+
+    await expect(
+      uploadFileResumable("https://example.test/upload", new File([new Uint8Array(4)], "a.bin"), {
+        chunkSize: 4,
+      }),
+    ).rejects.toMatchObject({
+      code: "NETWORK_INTERRUPTED",
+      message: expect.stringMatching(/Network interruption detected/i),
+    });
+  });
+
+  it("advances offset when GCS returns 308 without a Range header", async () => {
+    const file = new File([new Uint8Array(16)], "chunked.bin");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 308 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(fetchMock.mock.calls[1][1].headers["Content-Range"]).toBe("bytes 8-15/16");
   });
 });

@@ -26,6 +26,18 @@ export function browserReportsOnline() {
 }
 
 /**
+ * True when the user appears to have no usable internet (browser offline or
+ * public connectivity probes fail). Used before surfacing "network lost" UI.
+ *
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>}
+ */
+export async function confirmNoInternetConnection(timeoutMs = DEFAULT_PROBE_TIMEOUT_MS) {
+  if (!browserReportsOnline()) return true;
+  return !(await probeInternetConnectivity(timeoutMs));
+}
+
+/**
  * @param {number} [timeoutMs]
  * @returns {Promise<boolean>}
  */
@@ -139,6 +151,13 @@ export function startUploadConnectivityWatch(options = {}) {
     }
   };
 
+  const fireLostIfOfflineConfirmed = async () => {
+    if (stopped || fired) return;
+    if (await confirmNoInternetConnection(probeTimeoutMs)) {
+      fireLost();
+    }
+  };
+
   const scheduleNext = (delayMs = intervalMs) => {
     if (stopped || fired) return;
     timer = window.setTimeout(() => {
@@ -149,7 +168,7 @@ export function startUploadConnectivityWatch(options = {}) {
   const check = async () => {
     if (stopped || fired) return;
     if (!browserReportsOnline()) {
-      fireLost();
+      await fireLostIfOfflineConfirmed();
       return;
     }
     if (probing) {
@@ -165,7 +184,7 @@ export function startUploadConnectivityWatch(options = {}) {
       } else {
         failures += 1;
         if (failures >= failuresBeforeLost) {
-          fireLost();
+          await fireLostIfOfflineConfirmed();
           return;
         }
       }
@@ -175,7 +194,9 @@ export function startUploadConnectivityWatch(options = {}) {
     }
   };
 
-  const onOffline = () => fireLost();
+  const onOffline = () => {
+    void fireLostIfOfflineConfirmed();
+  };
   window.addEventListener("offline", onOffline);
   if (periodicProbe) {
     void check();

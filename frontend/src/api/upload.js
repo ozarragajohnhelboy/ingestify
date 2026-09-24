@@ -36,15 +36,17 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
- * Validate manual-count CSV contents (same parser as DB plot).
- * @param {{ object_name: string; content_b64: string; truncated?: boolean }[]} items
+ * Validate manual-count CSV paths (project ID + folder scope only; no file bytes).
+ * @param {{ object_name: string; content_b64?: string | null; truncated?: boolean }[]} items
  * @param {string | undefined} requestId
+ * @param {AbortSignal | undefined} signal
+ * @param {{ project_code?: string | null }} [options]
  */
-export async function validateUploadCsvs(items, requestId, signal) {
+export async function validateUploadCsvs(items, requestId, signal, options = {}) {
   const { data } = await api.post(
     "/upload/validate-csvs",
-    { items },
-    { headers: correlationHeaders(requestId), timeout: 120000, signal }
+    { items, project_code: options.project_code || null },
+    { headers: correlationHeaders(requestId), timeout: 30000, signal }
   );
   return data;
 }
@@ -295,6 +297,36 @@ export async function initResumableUpload(payload, requestId, options = {}) {
     return await withTransientStatusRetry(
       async () => {
         const { data } = await api.post("/upload/resumable/init", payload, {
+          headers: correlationHeaders(requestId),
+          signal: options.signal,
+        });
+        return data;
+      },
+      { onWaiting: options.onNetworkWait, maxAttempts: 6, signal: options.signal },
+    );
+  } catch (err) {
+    if (isNetworkInterruptionError(err)) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+    throw err;
+  }
+}
+
+/**
+ * @param {{
+ *   destination_prefix: string;
+ *   upload_origin?: string | null;
+ *   items: { object_name: string; content_type: string; size_bytes: number }[];
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function initResumableUploadBulk(payload, requestId, options = {}) {
+  try {
+    return await withTransientStatusRetry(
+      async () => {
+        const { data } = await api.post("/upload/resumable/init-bulk", payload, {
           headers: correlationHeaders(requestId),
           signal: options.signal,
         });

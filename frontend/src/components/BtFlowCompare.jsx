@@ -4,7 +4,8 @@ import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
 import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
-import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
+import { saveAllFlowState } from "../api/ops.js";
+import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
@@ -1104,7 +1105,7 @@ export function BtFlowCompareModal({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetchAllFlowState(projectId, ac.signal);
+        const res = await fetchAllFlowStateCached(projectId, ac.signal);
         if (cancelled) return;
         const hydrated = hydrateAllFlowState(res?.state);
         if (!hydrated) {

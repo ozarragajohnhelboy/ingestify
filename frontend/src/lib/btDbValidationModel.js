@@ -5,7 +5,7 @@ function linePrefix(item) {
   return `Line ${line} · `;
 }
 
-function normalizeValidationObjectName(name) {
+export function normalizeValidationObjectName(name) {
   return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "");
 }
 

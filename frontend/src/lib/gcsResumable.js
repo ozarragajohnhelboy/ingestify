@@ -11,6 +11,7 @@ function resolveChunkSize(fileSize, chunkSize) {
 
 const GCS_429_MAX_RETRIES = 5;
 const GCS_429_BASE_DELAY_MS = 400;
+const GCS_TRANSIENT_HTTP_MAX_RETRIES = 4;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,27 +20,37 @@ function sleep(ms) {
 async function putWithNetworkRetry(uploadUrl, init, options = {}) {
   const { signal } = options;
   let last429 = null;
-  for (let attempt = 0; attempt <= GCS_429_MAX_RETRIES; attempt += 1) {
+  let attempt429 = 0;
+  let transientHttpAttempts = 0;
+
+  while (attempt429 <= GCS_429_MAX_RETRIES) {
     try {
       const res = await fetch(uploadUrl, { ...init, signal });
       if (res.status === 429) {
         last429 = res;
-        if (attempt === GCS_429_MAX_RETRIES) break;
+        if (attempt429 === GCS_429_MAX_RETRIES) break;
         const retryAfter = Number(res.headers.get("Retry-After"));
         const waitMs = Number.isFinite(retryAfter) && retryAfter >= 0
           ? Math.min(8000, retryAfter < 100 ? retryAfter * 1000 : retryAfter)
-          : Math.min(8000, GCS_429_BASE_DELAY_MS * 2 ** attempt);
+          : Math.min(8000, GCS_429_BASE_DELAY_MS * 2 ** attempt429);
+        attempt429 += 1;
         await sleep(waitMs);
         continue;
       }
       if (isTransientHttpStatus(res.status)) {
-        const interrupted = new Error(`Network interruption detected (GCS HTTP ${res.status}).`);
-        interrupted.code = "NETWORK_INTERRUPTED";
-        throw interrupted;
+        transientHttpAttempts += 1;
+        if (transientHttpAttempts <= GCS_TRANSIENT_HTTP_MAX_RETRIES) {
+          await sleep(Math.min(8000, GCS_429_BASE_DELAY_MS * 2 ** (transientHttpAttempts - 1)));
+          continue;
+        }
+        throw new Error(`GCS upload failed (HTTP ${res.status}).`);
       }
+      transientHttpAttempts = 0;
       return res;
     } catch (e) {
       if (e?.name === "AbortError") throw e;
+      const msg = String(e?.message || "");
+      if (msg.startsWith("GCS upload failed (HTTP")) throw e;
       if (isNetworkInterruptionError(e)) {
         const interrupted = new Error("Network interruption detected. Upload incomplete.");
         interrupted.code = "NETWORK_INTERRUPTED";

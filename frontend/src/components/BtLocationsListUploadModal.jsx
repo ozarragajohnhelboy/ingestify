@@ -244,7 +244,7 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
       }
       setPlotted(true);
     } catch (err) {
-      if (isRawUploadNetworkFailure(err) || uploadSession.signal.aborted) {
+      if (isRawUploadNetworkFailure(err)) {
         setError({
           error: "Network interruption detected. Upload incomplete.",
           errorKind: "not_locations_list",

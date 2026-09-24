@@ -6,6 +6,7 @@ import {
   toggleOne,
   toggleSelectAll,
   uploadDiffNeedsReview,
+  uploadDiffRequestSignature,
 } from "@/lib/uploadReview.js";
 
 describe("blobNameForUpload", () => {
@@ -22,6 +23,32 @@ describe("blobNameForUpload", () => {
   it("uses object path alone when prefix is blank", () => {
     expect(blobNameForUpload("  ", "/Cars/a.csv")).toBe("Cars/a.csv");
     expect(blobNameForUpload("", "Cars/a.csv")).toBe("Cars/a.csv");
+  });
+});
+
+describe("uploadDiffRequestSignature", () => {
+  it("is stable regardless of path order", () => {
+    const a = uploadDiffRequestSignature({
+      destination_prefix: "moved/26-430064/",
+      planned_paths: ["b.csv", "a.csv"],
+    });
+    const b = uploadDiffRequestSignature({
+      destination_prefix: "moved/26-430064",
+      planned_paths: ["a.csv", "b.csv"],
+    });
+    expect(a).toBe(b);
+  });
+
+  it("changes when planned paths change", () => {
+    const base = uploadDiffRequestSignature({
+      destination_prefix: "pfx",
+      planned_paths: ["a.csv"],
+    });
+    const other = uploadDiffRequestSignature({
+      destination_prefix: "pfx",
+      planned_paths: ["a.csv", "b.csv"],
+    });
+    expect(base).not.toBe(other);
   });
 });
 

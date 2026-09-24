@@ -24,16 +24,8 @@ from app.bt.bt_paths import (
     is_plottable_csv_object_path,
     normalize_plottable_object_path,
 )
-from app.bt.bt_upload_validate import (
-    decode_validation_b64,
-    upload_content_warnings,
-    validate_manual_count_csv_bytes,
-)
-from app.bt.bt_validate import (
-    bt_db_check_issue_counts,
-    source_file_issues_from_bytes,
-    validate_job_trans_batch,
-)
+from app.bt.bt_upload_validate import validate_plottable_csv_path_name
+from app.bt.bt_validate import validate_job_trans_batch
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
     EXPORT_ALL_TYPE_CODE,
@@ -45,6 +37,11 @@ from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 from app.services.ad_identity import resolve_request_created_by
+from app.ingest.upload_safety import (
+    is_infrastructure_error,
+    is_infrastructure_error_message,
+    safe_upload_error,
+)
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -126,6 +123,23 @@ class ResumableInitResponse(BaseModel):
     object_name: str
     gcs_uri: str
     max_file_bytes: int
+    request_id: str
+
+
+class ResumableInitBulkItem(BaseModel):
+    object_name: str = Field(..., description="Path relative to prefix (same as multipart filename)")
+    content_type: str = "application/octet-stream"
+    size_bytes: int = Field(..., ge=0)
+
+
+class ResumableInitBulkBody(BaseModel):
+    destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
+    upload_origin: str | None = Field(None, description="Browser origin for GCS CORS")
+    items: list[ResumableInitBulkItem] = Field(..., min_length=1, max_length=64)
+
+
+class ResumableInitBulkResponse(BaseModel):
+    sessions: list[ResumableInitResponse]
     request_id: str
 
 
@@ -239,7 +253,10 @@ class JobTransFileIssues(BaseModel):
 
 class ValidateCsvItem(BaseModel):
     object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
-    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
+    content_b64: str | None = Field(
+        None,
+        description="Deprecated; ignored. Pre-upload validation uses path/filename only.",
+    )
     truncated: bool = False
 
 
@@ -264,6 +281,10 @@ class ValidateCsvResult(BaseModel):
 
 
 class ValidateCsvsRequest(BaseModel):
+    project_code: str | None = Field(
+        None,
+        description="Typed or selected project code; paths must resolve to this YY-NNNNNN base.",
+    )
     items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
 
 
@@ -448,10 +469,11 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
 @router.post("/validate-csvs", response_model=ValidateCsvsResponse)
 @limiter.limit(_RL_LIMITS)
 async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest) -> ValidateCsvsResponse:
-    """Parse manual-count CSVs with the same logic as DB plot (pre-upload check)."""
+    """Pre-upload manual-count CSV check: folder scope + project ID in path/filename only."""
     selection_names = [
         (item.object_name or "").replace("\\", "/").strip() for item in body.items
     ]
+    expected_project = (body.project_code or "").strip() or None
     results: list[ValidateCsvResult] = []
     for item in body.items:
         name = (item.object_name or "").replace("\\", "/").strip()
@@ -469,45 +491,15 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 )
             )
             continue
-        try:
-            raw = decode_validation_b64(item.content_b64)
-        except ValueError as exc:
-            results.append(
-                ValidateCsvResult(object_name=name, ok=False, errors=[str(exc)], truncated=item.truncated)
-            )
-            continue
-        ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
-        issues_raw: dict[str, list] = {}
-        if ok:
-            issues_raw = source_file_issues_from_bytes(raw, object_name=name)
-            if item.truncated:
-                issues_raw = {
-                    **issues_raw,
-                    "validation_incomplete": [
-                        *(issues_raw.get("validation_incomplete") or []),
-                        {
-                            "detail": (
-                                "Only the first 5 MB was pre-checked; run Data Quality "
-                                "again after upload to validate the full file."
-                            )
-                        },
-                    ],
-                }
-        issues = JobTransFileIssues(**{
-            key: issues_raw.get(key, [])
-            for key in JobTransFileIssues.model_fields.keys()
-        })
-        issue_counts = bt_db_check_issue_counts(issues_raw) if ok else {}
+        ok, errors = validate_plottable_csv_path_name(
+            name,
+            expected_project_code=expected_project,
+        )
         results.append(
             ValidateCsvResult(
                 object_name=name,
                 ok=ok,
                 errors=errors,
-                warnings=upload_content_warnings(raw) if ok else [],
-                issues=issues,
-                issue_counts=issue_counts,
-                row_count=row_count,
-                truncated=item.truncated,
             )
         )
     return ValidateCsvsResponse(results=results, request_id=_cid(request))
@@ -541,7 +533,8 @@ async def validate_job_trans_data(request: Request, body: ValidateJobTransReques
     if not object_names:
         raise _err(400, "NO_CSV_FILES", "No plottable manual-count CSV paths to validate.", request)
 
-    payload = validate_job_trans_batch(
+    payload = await asyncio.to_thread(
+        validate_job_trans_batch,
         project_code=project_code,
         destination_prefix=prefix,
         object_names=object_names,
@@ -586,12 +579,22 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
             and (norm := normalize_plottable_object_path(path)) in object_names
         } or None
 
-    result = get_data_visual_series(
-        project_code=project_code,
-        destination_prefix=prefix,
-        object_names=object_names,
-        trans_ids_by_object_name=trans_ids_by_object_name,
-    )
+    try:
+        result = await asyncio.to_thread(
+            get_data_visual_series,
+            project_code=project_code,
+            destination_prefix=prefix,
+            object_names=object_names,
+            trans_ids_by_object_name=trans_ids_by_object_name,
+        )
+    except Exception as exc:
+        logger.exception("data-visual failed request_id=%s", _cid(request))
+        if is_infrastructure_error(exc):
+            raise _err(503, "DATABASE_UNAVAILABLE", safe_upload_error(exc), request) from exc
+        raise
+
+    if not result.get("ok") and is_infrastructure_error_message(result.get("error")):
+        raise _err(503, "DATABASE_UNAVAILABLE", str(result.get("error") or ""), request)
 
     files_out = []
     for f in result.get("files", []):
@@ -779,6 +782,71 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
         max_file_bytes=_max_file_bytes(),
         request_id=_cid(request),
     )
+
+
+@router.post("/resumable/init-bulk", response_model=ResumableInitBulkResponse)
+@limiter.limit(_RL_RESUMABLE_INIT)
+async def init_resumable_upload_bulk(request: Request, body: ResumableInitBulkBody) -> ResumableInitBulkResponse:
+    """Open many GCS resumable sessions in one request (fewer browser→API round trips)."""
+    t0 = time.perf_counter()
+    bucket_name = settings.gcs_bucket_name
+    prefix = body.destination_prefix.strip().strip("/")
+    if prefix and unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    origin = body.upload_origin
+    max_file_bytes = _max_file_bytes()
+
+    def _open_one(item: ResumableInitBulkItem) -> ResumableInitResponse:
+        name = item.object_name or ""
+        if unsafe_relative_path(name):
+            raise ValueError("Invalid object path.")
+        if item.size_bytes > max_file_bytes:
+            raise ValueError(f"File exceeds max size of {settings.upload_max_file_mb} MB.")
+        blob_name = blob_name_for_upload(prefix, name)
+        if unsafe_relative_path(blob_name):
+            raise ValueError("Invalid resulting object name.")
+        content_type = item.content_type or "application/octet-stream"
+        ensure_bucket_exists(bucket_name, for_bt_upload=True)
+        upload_url = create_resumable_upload_session_url(
+            bucket_name,
+            blob_name,
+            content_type=content_type,
+            size=item.size_bytes,
+            origin=origin,
+            for_bt_upload=True,
+        )
+        return ResumableInitResponse(
+            upload_url=upload_url,
+            bucket=bucket_name,
+            object_name=name,
+            gcs_uri=f"gs://{bucket_name}/{blob_name}",
+            max_file_bytes=max_file_bytes,
+            request_id=_cid(request),
+        )
+
+    bulk_sem = asyncio.Semaphore(max(1, min(16, int(settings.upload_max_concurrent_resumable))))
+
+    async def _open_one_async(item: ResumableInitBulkItem) -> ResumableInitResponse:
+        async with bulk_sem:
+            return await asyncio.to_thread(_open_one, item)
+
+    try:
+        sessions = list(await asyncio.gather(*(_open_one_async(item) for item in body.items)))
+    except ValueError as exc:
+        raise _err(400, "INVALID_BULK_ITEM", str(exc), request) from exc
+    except Exception as exc:
+        logger.exception("resumable_init_bulk_failed")
+        raise _err(502, "GCS_SESSION_FAILED", "Could not start resumable upload with GCS.", request) from exc
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    _log_event(
+        request,
+        "resumable_init_bulk_ok",
+        count=len(sessions),
+        duration_ms=elapsed_ms,
+    )
+    return ResumableInitBulkResponse(sessions=sessions, request_id=_cid(request))
 
 
 @router.post("", response_model=UploadResponse)

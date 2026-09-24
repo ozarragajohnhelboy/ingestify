@@ -130,28 +130,21 @@ export async function withTransientStatusRetry(attemptFn, options = {}) {
 }
 
 /**
- * Detects network/service interruption conditions where the current upload run
- * should be stopped and surfaced as incomplete.
+ * Transport-level failure during an upload/API request (no HTTP response).
+ * Server 5xx responses are not treated as the user's network being down.
  * @param {unknown} err
  * @returns {boolean}
  */
-export function isNetworkInterruptionError(err) {
-  if (!err) return false;
-  const code = String(err?.code || "").toUpperCase();
-  const status = Number(err?.response?.status || 0);
-  const message = String(err?.message || "").toLowerCase();
+export function isUploadTransportFailure(err) {
+  if (!err || err?.name === "AbortError") return false;
+  if (err?.response?.status) return false;
 
-  if (
-    code === "NETWORK_INTERRUPTED"
-    || code === "NETWORK_CONNECTION_LOST"
-    || code === "JOB_CONNECTION_LOST"
-    || code === "ERR_NETWORK"
-    || code === "ECONNABORTED"
-    || code === "ERR_CANCELED"
-  ) {
-    return true;
-  }
-  if (err instanceof TypeError && !err?.response) return true;
+  const code = String(err?.code || "").toUpperCase();
+  if (code === "ERR_NETWORK" || code === "ECONNABORTED") return true;
+
+  if (err instanceof TypeError) return true;
+
+  const message = String(err?.message || "").toLowerCase();
   return (
     message.includes("network error")
     || message.includes("failed to fetch")
@@ -161,8 +154,21 @@ export function isNetworkInterruptionError(err) {
     || message.includes("connection reset")
     || message.includes("network is unreachable")
     || message.includes("could not connect to server")
-    || message.includes("upload interrupted")
+    || message.includes("no network connection")
   );
+}
+
+/**
+ * Detects network interruption conditions where the current upload run
+ * should be stopped and surfaced as incomplete.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isNetworkInterruptionError(err) {
+  if (!err) return false;
+  const code = String(err?.code || "").toUpperCase();
+  if (code === "NETWORK_INTERRUPTED") return true;
+  return isUploadTransportFailure(err);
 }
 
 /**
@@ -191,11 +197,8 @@ export function isRetryableNetworkError(err) {
 
 export function isRawUploadNetworkFailure(err) {
   if (!err) return false;
-  if (err?.code === "NETWORK_RETRY_TIMEOUT") return true;
-  if (isNetworkInterruptionError(err)) return true;
-  // Transport-level failures only — transient 502/503 responses retry in-place.
-  if (!err?.response && isRetryableNetworkError(err)) return true;
-  return false;
+  if (err?.code === "NETWORK_INTERRUPTED") return true;
+  return isUploadTransportFailure(err);
 }
 
 export function isRawUploadNetworkBanner(alert) {
