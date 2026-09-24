@@ -171,7 +171,9 @@ export function startBtCatalogSeriesHydration({
   const catalog = Array.isArray(catalogFiles) ? catalogFiles : [];
   const project_code = String(projectCode || "").trim();
   const prefix = String(destinationPrefix || "").trim();
-  const objectNames = catalog.map((f) => f.object_name).filter(Boolean);
+  const objectNames = [
+    ...new Set(catalog.map((f) => String(f?.object_name || "").trim()).filter(Boolean)),
+  ];
   const missing = objectNamesMissingSeries(catalog, objectNames);
   if (!missing.length || !prefix || !project_code) {
     return { promise: Promise.resolve(catalog), gen: genRef?.current ?? 0 };

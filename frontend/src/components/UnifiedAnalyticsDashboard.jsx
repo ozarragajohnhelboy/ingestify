@@ -321,8 +321,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
       setBtSeriesLoadingPercent(0);
       return undefined;
     }
-    const destinationPrefix = buildBtDestinationPrefix(parseProjectInput(result.project_id));
+    const projectSegments = parseProjectInput(result.project_id);
+    const destinationPrefix = buildBtDestinationPrefix(projectSegments);
     if (!destinationPrefix) return undefined;
+    const projectCode =
+      projectSegments?.length > 0
+        ? projectSegments.join("-")
+        : String(result.project_id || "").trim();
 
     setBtSeriesLoading(true);
     setBtSeriesLoadingPercent(0);
@@ -330,7 +335,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
 
     const { promise, gen } = startBtCatalogSeriesHydration({
       catalogFiles: catalog,
-      projectCode: result.project_id,
+      projectCode,
       destinationPrefix,
       genRef: btSeriesGenRef,
       requestIdPrefix: "explorer",
