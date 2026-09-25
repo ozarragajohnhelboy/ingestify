@@ -3,7 +3,7 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { writeBtProjectLocationsCache } from "../lib/btDataVisualLoad.js";
 import { hasLocationsListStreetData, hasKmzPinCoords } from "../lib/flowCompareCore.js";
 import { openBtFlowCompareStandaloneTab, prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
-import { readBtAllFlowFilesCache, writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
+import { writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
 import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
@@ -49,13 +49,11 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   }, []);
 
   const openAllFlow = useCallback(() => {
-    const cached = readBtAllFlowFilesCache(projectId);
-    const handoffFiles = cached?.length ? cached : files;
-    if (handoffFiles.length) writeBtAllFlowFilesCache(projectId, handoffFiles);
+    if (files?.length) writeBtAllFlowFilesCache(projectId, files);
     // Synchronous — must not await before window.open (popup blockers).
     openBtFlowCompareStandaloneTab({
       projectId,
-      files: handoffFiles,
+      files: [],
       loadAllLocations: true,
     });
   }, [projectId, files]);

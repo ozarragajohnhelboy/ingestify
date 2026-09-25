@@ -274,10 +274,12 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     const data = consumeBtFlowCompareStandaloneData(token);
     expect(data).toEqual({
       projectId: "26-450017",
-      files: [{ file_name: "26-450017 Cars-001.csv" }],
+      files: [],
       loadAllLocations: true,
       authToken: "test-jwt-token",
     });
+    const stored = JSON.parse(sessionStorage.getItem(`btFlowCompare:${token}`) || "{}");
+    expect(stored.files).toEqual([]);
     expect(applyBtFlowCompareAuth(data.authToken)).toBe(true);
     expect(sessionStorage.getItem("bt_jwt")).toBe("test-jwt-token");
     // localStorage is one-shot; sessionStorage keeps a sticky copy for refresh/remount
