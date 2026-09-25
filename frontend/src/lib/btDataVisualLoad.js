@@ -126,6 +126,86 @@ export function dataVisualFileHasSeries(file) {
   return Boolean(series && typeof series === "object" && Object.keys(series).length > 0);
 }
 
+/** Metadata-only row for All Flow localStorage (no interval/series payloads). */
+export function stripAllFlowFileForCache(file) {
+  const object_name = String(file?.object_name || file?.filename || "").trim();
+  if (!object_name) return null;
+  const file_name =
+    String(file?.file_name || "").trim() || object_name.replace(/\\/g, "/").split("/").pop() || object_name;
+  const row = {
+    object_name,
+    file_name,
+    movements: Array.isArray(file?.movements) ? file.movements : [],
+    intervals: [],
+    series: {},
+    _stub: true,
+  };
+  if (file?.trans_id) row.trans_id = String(file.trans_id);
+  if (file?.created_at) row.created_at = file.created_at;
+  return row;
+}
+
+export function stripAllFlowFilesForCache(files) {
+  const list = Array.isArray(files) ? files : [];
+  return list.map(stripAllFlowFileForCache).filter(Boolean);
+}
+
+export function allFlowFilesCacheHasSeries(files) {
+  return (Array.isArray(files) ? files : []).some(dataVisualFileHasSeries);
+}
+
+export function allFlowFilesCacheHasCatalog(files) {
+  return (Array.isArray(files) ? files : []).some((f) => String(f?.object_name || "").trim());
+}
+
+/** Batch-load chart series for explorer / All Flow catalog stubs. */
+export function startBtCatalogSeriesHydration({
+  catalogFiles,
+  projectCode,
+  destinationPrefix,
+  genRef,
+  requestIdPrefix = "bt-hydrate",
+  onProgress,
+  onBatch,
+}) {
+  const catalog = Array.isArray(catalogFiles) ? catalogFiles : [];
+  const project_code = String(projectCode || "").trim();
+  const prefix = String(destinationPrefix || "").trim();
+  const objectNames = [
+    ...new Set(catalog.map((f) => String(f?.object_name || "").trim()).filter(Boolean)),
+  ];
+  const missing = objectNamesMissingSeries(catalog, objectNames);
+  if (!missing.length || !prefix || !project_code) {
+    return { promise: Promise.resolve(catalog), gen: genRef?.current ?? 0 };
+  }
+
+  const gen = ++genRef.current;
+  let merged = catalog;
+  const transIdsByObjectName = {};
+  for (const file of catalog) {
+    if (file?.object_name && file?.trans_id) {
+      transIdsByObjectName[file.object_name] = file.trans_id;
+    }
+  }
+
+  const promise = fetchDataVisualInBatches({
+    gen,
+    dataVisualGenRef: genRef,
+    projectCode: project_code,
+    destinationPrefix: prefix,
+    objectNames: missing,
+    transIdsByObjectName,
+    requestId: `${requestIdPrefix}-${gen}`,
+    onProgress,
+    onBatch: (data) => {
+      merged = mergeDataVisualFileRows(merged, data?.files || []);
+      onBatch?.(merged);
+    },
+  }).then(() => merged);
+
+  return { promise, gen };
+}
+
 export function objectNamesMissingSeries(stubOrFullFiles, objectNames) {
   const names = Array.isArray(objectNames) ? objectNames : [];
   const byObject = new Map();
@@ -217,7 +297,9 @@ export function readBtAllFlowFilesCache(projectId) {
 export function writeBtAllFlowFilesCache(projectId, files) {
   const pid = String(projectId || "").trim();
   if (!pid || !Array.isArray(files) || !files.length) return;
-  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), files });
+  const stripped = stripAllFlowFilesForCache(files);
+  if (!stripped.length) return;
+  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), files: stripped });
 }
 
 export function readBtAllFlowStateCache(projectId) {

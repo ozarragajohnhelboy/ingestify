@@ -80,7 +80,7 @@ describe("BtFlowCompareLauncher", () => {
     fireEvent.click(screen.getByRole("button", { name: "All Flow" }));
     expect(openBtFlowCompareStandaloneTab).toHaveBeenCalledWith({
       projectId: "26-450017",
-      files: [{ file_name: "a.csv" }],
+      files: [],
       loadAllLocations: true,
     });
   });

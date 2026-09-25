@@ -15,6 +15,7 @@ import {
   mergeTrjValidationWithAnalytics,
 } from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
+import { startBtCatalogSeriesHydration } from "../lib/btDataVisualLoad.js";
 import {
   buildUploadSnapshots,
   filterFilesAsOfSnapshot,
@@ -82,6 +83,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
   const [locationOptionsLoading, setLocationOptionsLoading] = useState(false);
   const [locationOptionsProjectId, setLocationOptionsProjectId] = useState("");
   const searchAbortRef = useRef(null);
+  const btSeriesGenRef = useRef(0);
+  const [btHydratedFiles, setBtHydratedFiles] = useState(null);
+  const [btSeriesLoading, setBtSeriesLoading] = useState(false);
+  const [btSeriesLoadingPercent, setBtSeriesLoadingPercent] = useState(0);
 
   const metrocountRows = useMemo(() => {
     const files = (Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [])
@@ -149,10 +154,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
     });
   }, [metrocountRows, mcSnapshots, mcSelectedUploadedAt]);
 
-  const btFiles = useMemo(
-    () => (Array.isArray(result?.bt?.files) ? result.bt.files : []),
-    [result],
-  );
+  const btFiles = useMemo(() => {
+    const base = Array.isArray(result?.bt?.files) ? result.bt.files : [];
+    if (btHydratedFiles?.length) return btHydratedFiles;
+    return base;
+  }, [result, btHydratedFiles]);
   const btSnapshots = useMemo(
     () => buildUploadSnapshots(btFiles.map((file) => file.created_at)),
     [btFiles],
@@ -307,6 +313,56 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
     };
   }, []);
 
+  useEffect(() => {
+    const catalog = result?.bt?.files;
+    if (!result?.project_id || !Array.isArray(catalog) || !catalog.length) {
+      setBtHydratedFiles(null);
+      setBtSeriesLoading(false);
+      setBtSeriesLoadingPercent(0);
+      return undefined;
+    }
+    const projectSegments = parseProjectInput(result.project_id);
+    const destinationPrefix = buildBtDestinationPrefix(projectSegments);
+    if (!destinationPrefix) return undefined;
+    const projectCode =
+      projectSegments?.length > 0
+        ? projectSegments.join("-")
+        : String(result.project_id || "").trim();
+
+    setBtSeriesLoading(true);
+    setBtSeriesLoadingPercent(0);
+    setBtHydratedFiles(catalog);
+
+    const { promise, gen } = startBtCatalogSeriesHydration({
+      catalogFiles: catalog,
+      projectCode,
+      destinationPrefix,
+      genRef: btSeriesGenRef,
+      requestIdPrefix: "explorer",
+      onProgress: (progress) => {
+        if (gen !== btSeriesGenRef.current) return;
+        setBtSeriesLoadingPercent(Math.max(0, Math.min(100, Number(progress?.percent) || 0)));
+      },
+      onBatch: (merged) => {
+        if (gen !== btSeriesGenRef.current) return;
+        setBtHydratedFiles([...merged]);
+      },
+    });
+
+    void promise
+      .catch(() => {})
+      .finally(() => {
+        if (gen === btSeriesGenRef.current) {
+          setBtSeriesLoading(false);
+          setBtSeriesLoadingPercent(100);
+        }
+      });
+
+    return () => {
+      btSeriesGenRef.current += 1;
+    };
+  }, [result?.project_id, result?.location_id, result?.bt?.files]);
+
   function onProjectIdInput(value) {
     const sanitized = sanitizeTrjIdInput(value);
     setProjectId(sanitized);
@@ -348,6 +404,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
 
   function onClear() {
     searchAbortRef.current?.abort();
+    btSeriesGenRef.current += 1;
+    setBtHydratedFiles(null);
+    setBtSeriesLoading(false);
+    setBtSeriesLoadingPercent(0);
     setProjectId("");
     setProjectIdNotApplicable(false);
     setLocationId("");
@@ -378,6 +438,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
     }
 
     searchAbortRef.current?.abort();
+    btSeriesGenRef.current += 1;
+    setBtHydratedFiles(null);
+    setBtSeriesLoading(false);
+    setBtSeriesLoadingPercent(0);
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
@@ -613,7 +677,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
               projectId={result.project_id}
               destinationPrefix={buildBtDestinationPrefix(parseProjectInput(result.project_id))}
               result={btVisibleResult}
-              loading={false}
+              loading={btSeriesLoading}
+              loadingPercent={btSeriesLoadingPercent}
               error={result.bt?.error || null}
               onRecheck={onSearch}
               theme={theme}

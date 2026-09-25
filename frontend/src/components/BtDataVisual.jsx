@@ -26,7 +26,13 @@ import {
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
 import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED, BT_DB_CHECK_ENABLED, BT_DATA_VISUAL_ENABLED } from "../lib/featureFlags.js";
-import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
+import { fetchCsvExportGroups, exportBtCsvBundle, fetchDataVisual, formatApiError } from "../api/upload.js";
+import {
+  dataVisualFileHasSeries,
+  mergeDataVisualFileRows,
+  normalizeDataVisualObjectName,
+} from "../lib/btDataVisualLoad.js";
+import { parseProjectInput } from "../lib/uploadClassification.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
 import { BtDataQualityContent } from "./BtDbValidation.jsx";
 import {
@@ -1048,6 +1054,32 @@ export function BtDataVisualPanel({
     const days = selectedUploadDays == null ? dayScope.days : selectedUploadDays;
     return filterFilesByUploadDays(allFiles, days, { showPicker: true });
   }, [allFiles, dayScope, selectedUploadDays]);
+
+  const projectCode = useMemo(() => {
+    const segments = parseProjectInput(String(projectId || result?.project_code || "").trim());
+    if (segments?.length) return segments.join("-");
+    return String(result?.project_code || projectId || "").trim();
+  }, [projectId, result?.project_code]);
+
+  const [seriesPatches, setSeriesPatches] = useState({});
+  const [selectedFileHydrating, setSelectedFileHydrating] = useState(false);
+  const [selectedFileHydrateError, setSelectedFileHydrateError] = useState("");
+  const selectedFileHydrateGenRef = useRef(0);
+
+  useEffect(() => {
+    setSeriesPatches({});
+    setSelectedFileHydrateError("");
+    setSelectedFileHydrating(false);
+  }, [result]);
+
+  const filesWithSeries = useMemo(() => {
+    return files.map((row) => {
+      const key = normalizeDataVisualObjectName(row?.object_name);
+      const patch = key ? seriesPatches[key] : null;
+      if (!patch) return row;
+      return mergeDataVisualFileRows([row], [patch])[0];
+    });
+  }, [files, seriesPatches]);
   const defaultFileIndex = firstBtFileTreeIndex(allFiles, { projectId: treeProjectId });
   const [selectedFile, setSelectedFile] = useState(defaultFileIndex);
   const [selectedMovement, setSelectedMovement] = useState(null);
@@ -1137,14 +1169,14 @@ export function BtDataVisualPanel({
       clearFileSidebar();
       return;
     }
-    if (!files.length && !loading) {
+    if (!filesWithSeries.length && !loading) {
       clearFileSidebar();
       return;
     }
     publishFileSidebar({
       loading: Boolean(loading),
       loadingPercent: Math.max(0, Math.min(100, Number(loadingPercent) || 0)),
-      files,
+      files: filesWithSeries,
       selectedIndex: selectedFile,
       onSelect: selectFile,
       open: sidebarOpen,
@@ -1155,7 +1187,7 @@ export function BtDataVisualPanel({
     loading,
     loadingPercent,
     error,
-    files,
+    filesWithSeries,
     selectedFile,
     selectFile,
     sidebarOpen,
@@ -1173,7 +1205,70 @@ export function BtDataVisualPanel({
     setToIdx(null);
   }, [selectedFile, selectedMovement, dateFilter, selectedDays, timeInterval]);
 
-  const file = files[selectedFile] ?? null;
+  const file = filesWithSeries[selectedFile] ?? null;
+
+  useEffect(() => {
+    if (!active || !dataVisualEnabled || !destinationPrefix || !projectCode) return undefined;
+    const row = filesWithSeries[selectedFile];
+    if (!row?.object_name) return undefined;
+    if (dataVisualFileHasSeries(row)) return undefined;
+
+    const key = normalizeDataVisualObjectName(row.object_name);
+
+    const gen = ++selectedFileHydrateGenRef.current;
+    setSelectedFileHydrating(true);
+    setSelectedFileHydrateError("");
+
+    const transIdsByObjectName = row.trans_id
+      ? { [row.object_name]: String(row.trans_id) }
+      : undefined;
+
+    void fetchDataVisual(
+      {
+        project_code: projectCode,
+        destination_prefix: destinationPrefix,
+        object_names: [row.object_name],
+        trans_ids_by_object_name: transIdsByObjectName,
+      },
+      `bt-panel-${gen}`,
+    )
+      .then((data) => {
+        if (gen !== selectedFileHydrateGenRef.current) return;
+        const match =
+          (data?.files || []).find(
+            (f) => normalizeDataVisualObjectName(f?.object_name) === key,
+          ) || data?.files?.[0];
+        if (match && dataVisualFileHasSeries(match)) {
+          setSeriesPatches((prev) => ({ ...prev, [key]: match }));
+          setSelectedFileHydrateError("");
+          return;
+        }
+        setSelectedFileHydrateError(
+          data?.error || "No chart data returned for this file yet.",
+        );
+      })
+      .catch((err) => {
+        if (gen !== selectedFileHydrateGenRef.current) return;
+        setSelectedFileHydrateError(formatApiError(err));
+      })
+      .finally(() => {
+        if (gen === selectedFileHydrateGenRef.current) {
+          setSelectedFileHydrating(false);
+        }
+      });
+
+    return () => {
+      selectedFileHydrateGenRef.current += 1;
+    };
+  }, [
+    active,
+    dataVisualEnabled,
+    destinationPrefix,
+    projectCode,
+    selectedFile,
+    filesWithSeries,
+    result,
+  ]);
   const nativeIntervalMinutes = Math.max(1, Number(file?.interval_minutes) || 15);
   const intervalMinutes = Math.max(
     parseIntervalMinutes(timeInterval, nativeIntervalMinutes),
@@ -1325,9 +1420,12 @@ export function BtDataVisualPanel({
     nativeIntervalMinutes,
   );
 
-  const hasFiles = !error && files.length > 0;
+  const hasFiles = !error && filesWithSeries.length > 0;
   const initialLoad = loading && !hasFiles;
-  const fileSeriesPending = Boolean(file?._stub || (loading && file && !orderedMovements.length));
+  const fileNeedsSeries = Boolean(file && !dataVisualFileHasSeries(file));
+  const fileSeriesPending = Boolean(
+    fileNeedsSeries && (loading || selectedFileHydrating) && !selectedFileHydrateError,
+  );
   const showChartWorkspace = !isQualityView && dataVisualEnabled;
   const showQualityWorkspace = isQualityView && dbCheckEnabled;
 
@@ -1507,7 +1605,19 @@ export function BtDataVisualPanel({
             </div>
           ) : null}
 
-          {showChartWorkspace && hasFiles && !fileSeriesPending ? (
+          {showChartWorkspace && hasFiles && fileNeedsSeries && selectedFileHydrateError && !fileSeriesPending ? (
+            <div
+              className={`text-sm px-3 py-2.5 rounded-lg border ${
+                d
+                  ? "bg-red-950/30 border-red-800/40 text-red-300"
+                  : "bg-red-50 border-red-300 text-red-700"
+              }`}
+            >
+              {formatPanelError(selectedFileHydrateError)}
+            </div>
+          ) : null}
+
+          {showChartWorkspace && hasFiles && !fileNeedsSeries ? (
         <>
           <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}
