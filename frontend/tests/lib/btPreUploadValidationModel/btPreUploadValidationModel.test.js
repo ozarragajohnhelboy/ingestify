@@ -147,4 +147,23 @@ describe("buildBtPreUploadLocationReport", () => {
       title: "Empty or missing count values",
     });
   });
+
+  it("lists every distinct data quality issue for the same file and location", () => {
+    const fileName = "26-120066 Bikes-001.csv";
+    const report = buildBtPreUploadLocationReport({
+      dataQualityCategories: [{
+        name: "Empty or missing count values",
+        items: [
+          `Location 001 · ${fileName} (row 11, column EU: Empty)`,
+          `Location 001 · ${fileName} (row 12, column EV: Empty)`,
+          `Location 001 · ${fileName} (row 13, column EU: Empty)`,
+        ],
+      }, {
+        name: "Non-numeric count cells",
+        items: [`Location 001 · ${fileName} (row 14, column ET: ##)`],
+      }],
+    });
+    expect(report?.locations[0].issues).toHaveLength(4);
+    expect(report?.locations[0].reviewCount).toBe(4);
+  });
 });

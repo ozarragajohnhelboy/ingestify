@@ -11,6 +11,8 @@ import {
   mergeDataVisualFileRows,
   objectNamesMissingSeries,
   allFlowFilesCacheHasSeries,
+  keepHydratedSeries,
+  sameFileRows,
   readBtAllFlowFilesCache,
   readBtProjectLocationsCache,
   stripAllFlowFilesForCache,
@@ -77,6 +79,26 @@ describe("btDataVisualLoad", () => {
       { object_name: "b.csv", _stub: true, series: {} },
     ];
     expect(objectNamesMissingSeries(files, ["a.csv", "b.csv", "c.csv"])).toEqual(["b.csv", "c.csv"]);
+  });
+
+  it("keepHydratedSeries keeps loaded series when a stub catalog refresh arrives", () => {
+    const loaded = { object_name: "a.csv", trans_id: "t1", series: { NB: { values: [5] } } };
+    const current = [loaded, { object_name: "gone.csv", series: { NB: { values: [1] } } }];
+    const catalog = [
+      { object_name: "a.csv", trans_id: "t1", series: {}, _stub: true },
+      { object_name: "new.csv", series: {}, _stub: true },
+    ];
+    const next = keepHydratedSeries(current, catalog);
+    expect(next).toHaveLength(2);
+    expect(next[0]).toBe(loaded);
+    expect(next[1]).toBe(catalog[1]);
+    expect(sameFileRows(keepHydratedSeries([loaded], [catalog[0]]), [loaded])).toBe(true);
+  });
+
+  it("keepHydratedSeries drops old series when the file was re-uploaded", () => {
+    const current = [{ object_name: "a.csv", trans_id: "t1", series: { NB: { values: [5] } } }];
+    const catalog = [{ object_name: "a.csv", trans_id: "t2", series: {}, _stub: true }];
+    expect(keepHydratedSeries(current, catalog)[0]).toBe(catalog[0]);
   });
 
   it("stores metadata-only rows in All Flow cache (no chart series)", () => {

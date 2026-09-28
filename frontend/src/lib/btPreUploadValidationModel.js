@@ -33,6 +33,17 @@ function pushIssue(byDay, sourceFolder, loc, issue) {
   });
 }
 
+function dataQualityIssueDedupeKey(issue) {
+  return `${issue.kind}|${issue.fileName}|${issue.title}|${issue.tag}|${issue.detail || ""}`;
+}
+
+function issueDedupeKey(issue) {
+  if (issue.kind === "data_quality") {
+    return dataQualityIssueDedupeKey(issue);
+  }
+  return `${issue.kind}|${issue.fileName}|${issue.title}|${issue.tag}`;
+}
+
 function pushUniqueIssue(byDay, sourceFolder, loc, issue) {
   const dayKey = sourceFolder || "";
   if (!byDay.has(dayKey)) byDay.set(dayKey, new Map());
@@ -40,8 +51,8 @@ function pushUniqueIssue(byDay, sourceFolder, loc, issue) {
   const locKey = loc || "unknown";
   if (!byLoc.has(locKey)) byLoc.set(locKey, []);
   const list = byLoc.get(locKey);
-  const dedupeKey = `${issue.kind}|${issue.fileName}|${issue.title}|${issue.tag}`;
-  if (list.some((row) => `${row.kind}|${row.fileName}|${row.title}|${row.tag}` === dedupeKey)) return;
+  const dedupeKey = issueDedupeKey(issue);
+  if (list.some((row) => issueDedupeKey(row) === dedupeKey)) return;
   list.push({
     ...issue,
     sourceFolder: sourceFolder || null,

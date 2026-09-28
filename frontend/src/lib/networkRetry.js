@@ -243,6 +243,25 @@ export function shouldShowRawUploadBannerAlert(u) {
   return !isRawUploadNetworkBanner(u.bannerAlert);
 }
 
+/** BT structured pre-upload panel — only after CSV/content validation finishes. */
+export function shouldShowBtPreUploadValidationLoading(u) {
+  return Boolean(
+    u?.isBtUpload
+    && u?.csvValidating
+    && (u?.fileItems?.length ?? 0) > 0
+    && u?.btFolderValid
+    && (u?.btFolderValidation?.plottableCsv ?? 0) > 0,
+  );
+}
+
+export function shouldShowBtPreUploadValidationReport(u) {
+  return Boolean(
+    u?.isBtUpload
+    && u?.bannerAlert?.locationReport
+    && !u?.csvValidating,
+  );
+}
+
 /**
  * Retry `attemptFn` while the network is down, up to `windowMs` per outage.
  * Resumes immediately when the browser fires `online` during the wait.

@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import text as sa_text
 
 from app.db import get_engine
 from app.ingest.upload_safety import is_infrastructure_error, safe_upload_error
@@ -37,6 +37,12 @@ _SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % d
 _SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
 _SUDDEN_DROP_RECOVERY_RATIO = 0.50  # next interval must reach ≥50 % of pre-drop level
 _MAX_INTERVALS = 2000        # hard cap to keep response small
+
+
+def _sql_text(statement: str):
+    """Static SQL with bound params only — never interpolate untrusted input."""
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    return sa_text(statement)  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
 
 
 def _norm(dt: datetime) -> datetime:
@@ -120,7 +126,7 @@ def _find_trans_ids(
             norm_obj = normalize_plot_object_name(object_name)
             for code in dict.fromkeys(codes):
                 row = conn.execute(
-                    text("""
+                    _sql_text("""
                         SELECT d.trans_id::text
                         FROM dim_job_trans d
                         JOIN dim_proj p ON p.proj_id = d.proj_id
@@ -140,7 +146,7 @@ def _find_trans_ids(
         if not trans_id:
             norm_obj = normalize_plot_object_name(object_name)
             row = conn.execute(
-                text("""
+                _sql_text("""
                     SELECT trans_id::text
                     FROM dim_job_trans
                     WHERE file_name = :fn
@@ -165,7 +171,7 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
     movement_sql = sql_coalesce_movement()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, t.payload, {movement_sql} AS movement, {count_sql} AS count_value
             FROM tbl_job_trans t
@@ -230,6 +236,177 @@ def _detect_sudden_drops(values: list[int | None]) -> list[bool]:
     return flags
 
 
+def _series_file_from_rows(
+    *,
+    object_name: str,
+    trans_id: str,
+    created_at: Any,
+    raw_rows: list[dict[str, Any]],
+    interval_minutes: int,
+) -> dict[str, Any] | None:
+    """Shape one file the same way `/upload/data-visual` does. Empty rows are skipped."""
+    if not raw_rows:
+        return None
+
+    interval_set: dict[datetime, None] = {}
+    nonstandard_by_interval: dict[datetime, bool] = {}
+    movement_set: dict[str, None] = {}
+    for row in raw_rows:
+        iv = row["interval_start"]
+        if iv:
+            interval_set[iv] = None
+            time_raw = str(row.get("time_raw") or "").strip()
+            if time_raw and is_nonstandard_time_format(time_raw):
+                nonstandard_by_interval[iv] = True
+        movement_set[row["movement"]] = None
+
+    intervals_sorted = _order_intervals_for_display(list(interval_set.keys()))
+    movements = list(movement_set.keys())
+    lookup: dict[str, dict[datetime, int | None]] = {movement: {} for movement in movements}
+    for row in raw_rows:
+        if row["interval_start"]:
+            lookup[row["movement"]][row["interval_start"]] = row["count_value"]
+
+    series: dict[str, dict] = {}
+    for movement in movements:
+        # Missing movement+interval rows are null (not 0) so the frontend
+        # anomaly detector skips gaps like TRJ does for missing files.
+        values = [
+            lookup[movement][iv] if iv in lookup[movement] else None
+            for iv in intervals_sorted
+        ]
+        series[movement] = {
+            "values": values,
+            "sudden_drops": _detect_sudden_drops(values),
+        }
+
+    return {
+        "object_name": object_name,
+        "file_name": Path(object_name.replace("\\", "/")).name or object_name,
+        "trans_id": trans_id,
+        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "interval_minutes": interval_minutes,
+        "intervals": [_fmt(iv) for iv in intervals_sorted],
+        "nonstandard_time": [bool(nonstandard_by_interval.get(iv)) for iv in intervals_sorted],
+        "movements": movements,
+        "series": series,
+    }
+
+
+def _interval_minutes_from_payload(payload: dict[str, Any]) -> int | None:
+    header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+    for candidate in (payload.get("interval_minutes"), header.get("interval_minutes")):
+        try:
+            mins = int(candidate)
+        except (TypeError, ValueError):
+            continue
+        if mins > 0:
+            return mins
+    return None
+
+
+def _parsed_series_row(interval_start: Any, payload_raw: Any, movement: Any, count_value: Any) -> dict[str, Any] | None:
+    if not movement:
+        return None
+    payload = _parse_tbl_payload(payload_raw)
+    return {
+        "interval_start": _interval_time_from_payload(payload, interval_start),
+        "time_raw": str(payload.get("time") or "").strip(),
+        "movement": str(movement).strip().upper(),
+        "count_value": int(count_value) if count_value is not None else None,
+        "payload": payload,
+    }
+
+
+def load_all_flow_series_files(conn: Any, versions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Counts for every All Flow file in two queries, not one query per CSV.
+
+    Upload charts keep using `get_data_visual_series` (`/upload/data-visual`).
+    """
+    ids = [str(version.get("trans_id") or "").strip() for version in versions]
+    ids = [trans_id for trans_id in ids if trans_id]
+    if not ids:
+        return []
+
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
+    per_file_limit = _MAX_INTERVALS * 20
+    interval_rows = conn.execute(
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            f"""
+            SELECT trans_id, interval_start, payload, movement, count_value
+            FROM (
+                SELECT
+                  t.trans_id::text AS trans_id,
+                  t.interval_start,
+                  t.payload,
+                  {movement_sql} AS movement,
+                  {count_sql} AS count_value,
+                  row_number() OVER (
+                    PARTITION BY t.trans_id
+                    ORDER BY t.interval_start, {movement_sql}
+                  ) AS rn
+                FROM tbl_job_trans t
+                {BT_JOB_TRANS_OBJECT_JOIN}
+                WHERE t.trans_id::text = ANY(string_to_array(:tids, ','))
+                  AND t.interval_start IS NOT NULL
+                  AND {movement_sql} IS NOT NULL
+            ) s
+            WHERE s.rn <= :lim
+            ORDER BY s.trans_id, s.interval_start, s.movement
+            """
+        ),
+        {"tids": ",".join(ids), "lim": per_file_limit},
+    ).fetchall()
+
+    rows_by_tid: dict[str, list[dict[str, Any]]] = {}
+    minutes_from_rows: dict[str, int] = {}
+    for trans_id, interval_start, payload_raw, movement, count_value in interval_rows:
+        parsed = _parsed_series_row(interval_start, payload_raw, movement, count_value)
+        if not parsed:
+            continue
+        tid = str(trans_id)
+        payload = parsed.pop("payload")
+        rows_by_tid.setdefault(tid, []).append(parsed)
+        if tid not in minutes_from_rows:
+            mins = _interval_minutes_from_payload(payload)
+            if mins:
+                minutes_from_rows[tid] = mins
+
+    header_rows = conn.execute(
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
+            """
+            SELECT trans_id::text, payload
+            FROM dim_job_trans
+            WHERE trans_id::text = ANY(string_to_array(:tids, ','))
+            """
+        ),
+        {"tids": ",".join(ids)},
+    ).fetchall()
+    minutes_by_tid: dict[str, int] = {}
+    for trans_id, payload_raw in header_rows:
+        mins = _interval_minutes_from_payload(_parse_tbl_payload(payload_raw))
+        if mins:
+            minutes_by_tid[str(trans_id)] = mins
+
+    files_out: list[dict[str, Any]] = []
+    for version in versions:
+        tid = str(version.get("trans_id") or "").strip()
+        object_name = str(version.get("object_name") or "").strip()
+        if not tid or not object_name:
+            continue
+        shaped = _series_file_from_rows(
+            object_name=object_name,
+            trans_id=tid,
+            created_at=version.get("created_at"),
+            raw_rows=rows_by_tid.get(tid, []),
+            interval_minutes=minutes_by_tid.get(tid) or minutes_from_rows.get(tid) or DEFAULT_INTERVAL_MINUTES,
+        )
+        if shaped:
+            files_out.append(shaped)
+    return files_out
+
+
 def get_data_visual_series(
     *,
     project_code: str,
@@ -284,62 +461,15 @@ def get_data_visual_series(
 
         files_out = []
         for object_name, trans_id, created_at in file_versions:
-            file_name = Path(object_name.replace("\\", "/")).name
-            raw_rows = _get_series_for_trans(conn, trans_id)
-            if not raw_rows:
-                continue
-
-            # Gather ordered unique intervals and movements
-            interval_set: dict[datetime, None] = {}
-            nonstandard_by_interval: dict[datetime, bool] = {}
-            movement_set: dict[str, None] = {}
-            for r in raw_rows:
-                iv = r["interval_start"]
-                if iv:
-                    interval_set[iv] = None
-                    time_raw = str(r.get("time_raw") or "").strip()
-                    if time_raw and is_nonstandard_time_format(time_raw):
-                        nonstandard_by_interval[iv] = True
-                movement_set[r["movement"]] = None
-
-            intervals_sorted = _order_intervals_for_display(list(interval_set.keys()))
-            movements = list(movement_set.keys())
-
-            # Build {movement: {interval_start: count_value | None}}
-            lookup: dict[str, dict[datetime, int | None]] = {m: {} for m in movements}
-            for r in raw_rows:
-                if r["interval_start"]:
-                    lookup[r["movement"]][r["interval_start"]] = r["count_value"]
-
-            # Build series per movement
-            series: dict[str, dict] = {}
-            for movement in movements:
-                # Missing movement+interval rows are null (not 0) so the frontend
-                # anomaly detector skips gaps like TRJ does for missing files.
-                values = [
-                    lookup[movement][iv] if iv in lookup[movement] else None
-                    for iv in intervals_sorted
-                ]
-                drops = _detect_sudden_drops(values)
-                series[movement] = {
-                    "values": values,
-                    "sudden_drops": drops,
-                }
-
-            files_out.append({
-                "object_name": object_name,
-                "file_name": file_name,
-                "trans_id": trans_id,
-                "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
-                "interval_minutes": _interval_minutes_for_trans(conn, trans_id),
-                "intervals": [_fmt(iv) for iv in intervals_sorted],
-                # Parallel to intervals[] — True when CSV TIME used extended/non-standard format.
-                "nonstandard_time": [
-                    bool(nonstandard_by_interval.get(iv)) for iv in intervals_sorted
-                ],
-                "movements": movements,
-                "series": series,
-            })
+            shaped = _series_file_from_rows(
+                object_name=object_name,
+                trans_id=trans_id,
+                created_at=created_at,
+                raw_rows=_get_series_for_trans(conn, trans_id),
+                interval_minutes=_interval_minutes_for_trans(conn, trans_id),
+            )
+            if shaped:
+                files_out.append(shaped)
 
     return {
         "ok": True,

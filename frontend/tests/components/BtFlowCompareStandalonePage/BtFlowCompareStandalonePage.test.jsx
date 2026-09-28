@@ -10,9 +10,15 @@ vi.mock("@/lib/btFlowCompareLaunch.js", () => ({
 }));
 
 vi.mock("@/components/BtFlowCompare.jsx", () => ({
-  BtFlowCompareModal: ({ onLayoutReady }) => {
+  BtFlowCompareModal: ({ onLayoutReady, result }) => {
     queueMicrotask(() => onLayoutReady?.());
-    return <div data-testid="all-flow-modal">All Flow ready</div>;
+    const count = result?.files?.[0]?.series?.NB?.values?.[0];
+    return (
+      <div data-testid="all-flow-modal">
+        All Flow ready
+        <span data-testid="first-count">{count ?? "none"}</span>
+      </div>
+    );
   },
 }));
 
@@ -20,6 +26,38 @@ describe("BtFlowCompareStandalonePage", () => {
   afterEach(() => {
     cleanup();
     loadBtAllFlowFiles.mockReset();
+  });
+
+  it("keeps loaded counts when a focus refresh returns a stub list", async () => {
+    const withCounts = [{
+      object_name: "26-450017/Cars-001.csv",
+      file_name: "Cars-001.csv",
+      series: { NB: { values: [7] } },
+    }];
+    const stub = [{
+      object_name: "26-450017/Cars-001.csv",
+      file_name: "Cars-001.csv",
+      series: {},
+      _stub: true,
+    }];
+    loadBtAllFlowFiles.mockResolvedValueOnce(withCounts);
+    render(
+      <BtFlowCompareStandalonePage projectId="26-450017" files={[]} loadAllLocations />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("first-count").textContent).toBe("7");
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    loadBtAllFlowFiles.mockResolvedValue(stub);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(loadBtAllFlowFiles).toHaveBeenCalledTimes(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.getByTestId("first-count").textContent).toBe("7");
   });
 
   it("shows a progress bar while project files are loading", () => {

@@ -34,8 +34,13 @@ import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountR
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
-import { rawUploadNetworkPanelActive, shouldShowRawUploadBannerAlert } from "../lib/networkRetry.js";
-import { BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
+import {
+  rawUploadNetworkPanelActive,
+  shouldShowBtPreUploadValidationLoading,
+  shouldShowBtPreUploadValidationReport,
+  shouldShowRawUploadBannerAlert,
+} from "../lib/networkRetry.js";
+import { BtPreUploadValidationLoading, BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
 import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
 function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
@@ -1779,7 +1784,11 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {shouldShowRawUploadBannerAlert(u) && (
+            {shouldShowBtPreUploadValidationLoading(u) ? (
+              <BtPreUploadValidationLoading isDark={u.d} />
+            ) : null}
+
+            {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
               <div
                 className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
                   u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
@@ -1802,7 +1811,7 @@ export default function RawUploadWorkspace({
                     !
                   </span>
                   <div className="min-w-0 flex-1 space-y-2">
-                    {u.isBtUpload && u.bannerAlert.locationReport ? (
+                    {shouldShowBtPreUploadValidationReport(u) ? (
                       <BtPreUploadValidationPanel
                         report={u.bannerAlert.locationReport}
                         isDark={u.d}

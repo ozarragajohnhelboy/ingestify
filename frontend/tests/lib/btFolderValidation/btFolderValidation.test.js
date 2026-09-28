@@ -33,6 +33,20 @@ import {
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
 
+import { validateUploadCsvs } from "@/api/upload.js";
+
+vi.mock("@/api/upload.js", () => ({
+  validateUploadCsvs: vi.fn(async (items) => ({
+    results: (items || []).map((item) => ({
+      object_name: item.object_name,
+      ok: true,
+      errors: [],
+      issues: {},
+      issue_counts: {},
+    })),
+  })),
+}));
+
 describe("blockedMediaKind", () => {
   it("flags video extension", () => {
     expect(blockedMediaKind({ relativePath: "clip.mp4" })).toBe("video");
@@ -867,6 +881,114 @@ describe("validateAllPlottableCsvs", () => {
     expect(results[0].ok).toBe(false);
     expect(results[0].errors[0]).toMatch(/No project ID/i);
   });
+
+  it("batches API validation calls for path-valid plottable CSVs", async () => {
+    await validateAllPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        },
+      ],
+      "req-batch",
+      { projectCode: "26-430064", typedProjectId: "26-999999" },
+    );
+    expect(validateUploadCsvs).toHaveBeenCalledWith(
+      expect.any(Array),
+      "req-batch",
+      undefined,
+      { project_code: "26-430064" },
+    );
+  });
+
+  it("uses a default incomplete message when the API error has no text", async () => {
+    validateUploadCsvs.mockRejectedValueOnce(new Error(""));
+    try {
+      const { results } = await validateAllPlottableCsvs(
+        [{
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        }],
+        "req-fail-empty",
+      );
+      expect(results[0].issues.validation_incomplete[0].detail).toMatch(/Validation request failed/i);
+    } finally {
+      validateUploadCsvs.mockImplementation(async (items) => ({
+        results: (items || []).map((item) => ({
+          object_name: item.object_name,
+          ok: true,
+          errors: [],
+          issues: {},
+          issue_counts: {},
+        })),
+      }));
+    }
+  });
+
+  it("marks batch rows validation_incomplete when the API request fails", async () => {
+    validateUploadCsvs.mockRejectedValueOnce(new Error("timeout"));
+    try {
+      const { results } = await validateAllPlottableCsvs(
+        [{
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        }],
+        "req-fail",
+      );
+      expect(results).toHaveLength(1);
+      expect(results[0].issue_counts?.validation_incomplete).toBe(1);
+    } finally {
+      validateUploadCsvs.mockImplementation(async (items) => ({
+        results: (items || []).map((item) => ({
+          object_name: item.object_name,
+          ok: true,
+          errors: [],
+          issues: {},
+          issue_counts: {},
+        })),
+      }));
+    }
+  });
+
+  it("validates plottable CSVs in multiple API batches when the selection exceeds 30 files", async () => {
+    validateUploadCsvs.mockClear();
+    const items = Array.from({ length: 31 }, (_, index) => {
+      const loc = String(index + 1).padStart(3, "0");
+      const name = `26-430064 Cars-${loc}.csv`;
+      return {
+        relativePath: `26-430064/Flowed/csv/Cars/${name}`,
+        file: new File(["TIME,a\n1,2"], name, { type: "text/csv" }),
+      };
+    });
+    const { results } = await validateAllPlottableCsvs(items, "req-multi");
+    expect(results).toHaveLength(31);
+    expect(validateUploadCsvs.mock.calls.length).toBe(2);
+  });
+
+  it("rethrows cancelled API requests as AbortError", async () => {
+    validateUploadCsvs.mockRejectedValueOnce(Object.assign(new Error("cancelled"), { code: "ERR_CANCELED" }));
+    try {
+      await expect(
+        validateAllPlottableCsvs(
+          [{
+            relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+            file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+          }],
+          "req-cancel",
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      validateUploadCsvs.mockImplementation(async (items) => ({
+        results: (items || []).map((item) => ({
+          object_name: item.object_name,
+          ok: true,
+          errors: [],
+          issues: {},
+          issue_counts: {},
+        })),
+      }));
+    }
+  });
 });
 
 describe("pre-upload data quality parity", () => {
@@ -1069,6 +1191,36 @@ describe("pre-upload data quality parity", () => {
     expect(alert?.technical).toMatch(/26-430064 Cars-001\.csv:/);
   });
 
+  it("dedupes identical structured rows in pre-upload categories", () => {
+    const issue = { time: "2/3/2026 7:00", column: "EU", line: 11 };
+    const alert = formatBtPreUploadDataQualityAlert({
+      results: [{
+        object_name: "Cars/26-430064 Cars-001.csv",
+        ok: true,
+        issues: { empty_cells: [issue, { ...issue }] },
+        issue_counts: { empty_cells: 2 },
+      }],
+    });
+    expect(alert?.categories?.[0]?.items).toHaveLength(1);
+  });
+
+  it("lists every structured issue in categories for the pre-upload panel", () => {
+    const emptyIssues = Array.from({ length: 12 }, (_, index) => ({
+      time: `2/3/2026 7:${index}`,
+      column: "EU",
+      line: index + 11,
+    }));
+    const alert = formatBtPreUploadDataQualityAlert({
+      results: [{
+        object_name: "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Bikes-001.csv",
+        ok: true,
+        issues: { empty_cells: emptyIssues },
+        issue_counts: { empty_cells: 12 },
+      }],
+    });
+    expect(alert?.categories?.[0]?.items).toHaveLength(12);
+  });
+
   it("uses singular wording for a single structured issue", () => {
     const payload = {
       results: [{
@@ -1082,6 +1234,7 @@ describe("pre-upload data quality parity", () => {
     };
     const alert = formatBtPreUploadDataQualityAlert(payload);
     expect(alert?.summary).toMatch(/1 data quality issue across 1 file/i);
+    expect(alert?.categories?.[0]?.name).toMatch(/Empty or missing count values/i);
   });
 
   it("returns false when structured issue counts are all zero", () => {

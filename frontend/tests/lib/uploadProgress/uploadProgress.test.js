@@ -62,6 +62,8 @@ describe("uploadProgress", () => {
     reportFree({ reading: 100, parsing: 80, writing: 0 });
     reportFree({ reading: 10, parsing: 0, writing: 0 });
     expect(nonMono.at(-1).phases).toEqual({ reading: 10, parsing: 0, writing: 0 });
+    reportFree(null);
+    expect(nonMono.at(-1).phases).toEqual({ reading: 0, parsing: 0, writing: 0 });
   });
 
   it("maps job progress phases", () => {
@@ -95,9 +97,24 @@ describe("uploadProgress", () => {
       parsing: 0,
       writing: 0,
     });
+    expect(phasesFromJobProgress({ phase: "read", percent: 120 })).toEqual({
+      reading: 100,
+      parsing: 0,
+      writing: 0,
+    });
+    expect(phasesFromJobProgress(null)).toEqual({
+      reading: 100,
+      parsing: 0,
+      writing: 0,
+    });
   });
 
   it("builds phased upload progress payload and labels", () => {
+    expect(buildPhasedUploadProgress(100, null).phases).toEqual({
+      reading: 0,
+      parsing: 0,
+      writing: 0,
+    });
     const payload = buildPhasedUploadProgress(1000, { reading: 100, parsing: 50, writing: 0 });
     expect(payload.total).toBe(1000);
     expect(payload.activePhase).toBe("parsing");

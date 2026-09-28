@@ -11,6 +11,7 @@ import {
   assignGlobalViewCode,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
+  omitConnectsOnTakenSlots,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
   dropGlobalViewGroup,
@@ -132,6 +133,39 @@ function resolveGlobalViewDataEntry(entry, adjRow) {
     diff: cmp.diff,
     status: globalViewStatusForCmp(cmp),
   };
+}
+
+/** Period view counts one row per movement. Interval view counts each interval row. */
+function displayedReviewCount(connection, {
+  showIntervals,
+  pinFileMap,
+  periodWindow,
+  dataTabAdjByKey,
+}) {
+  if (!showIntervals) return connection.reviewCount || 0;
+  let count = 0;
+  for (const row of connection.comparisons || []) {
+    const intervals = globalViewIntervalRows(
+      pinFileMap?.[connection.aPinId],
+      pinFileMap?.[connection.bPinId],
+      row.aSlot,
+      row.bSlot,
+      periodWindow?.from,
+      periodWindow?.to,
+    );
+    if (!intervals.length) {
+      if (row.status !== GLOBAL_VIEW_GOOD) count += 1;
+      continue;
+    }
+    for (const entry of intervals) {
+      const resolved = resolveGlobalViewDataEntry(
+        entry,
+        dataTabAdjByKey?.[globalViewDataCellKey(connection.key, row.id, entry.key)],
+      );
+      if (resolved.status !== GLOBAL_VIEW_GOOD) count += 1;
+    }
+  }
+  return count;
 }
 
 function globalViewDataTotals(resolvedBody) {
@@ -391,7 +425,16 @@ const ConnectionCard = memo(function ConnectionCard({
 }) {
   const aHead = locHeading(connection.aCode);
   const bHead = locHeading(connection.bCode);
-  const flagged = connection.status !== GLOBAL_VIEW_GOOD;
+  const reviewCount = displayedReviewCount(connection, {
+    showIntervals,
+    pinFileMap,
+    periodWindow,
+    dataTabAdjByKey,
+  });
+  // The card follows the period total. Interval rows can still say Review
+  // without turning a green total into Needs review.
+  const flagged = connection.comparisons.length === 0
+    || connection.status !== GLOBAL_VIEW_GOOD;
   const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
     d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
   }`;
@@ -418,7 +461,7 @@ const ConnectionCard = memo(function ConnectionCard({
           className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusChipCls(connection.status, d)}`}
         >
           {flagged
-            ? `Needs review${connection.reviewCount ? ` (${connection.reviewCount})` : ""}`
+            ? `Needs review${reviewCount ? ` (${reviewCount})` : ""}`
             : "Good"}
         </span>
       </div>
@@ -568,7 +611,7 @@ export function BtFlowGlobalViewModal({
   /** Keep the Data tab mounted after the first visit so toggling back is cheap. */
   const [dataReady, setDataReady] = useState(false);
   const [showIntervals, setShowIntervals] = useState(false);
-  const [period, setPeriod] = useState("WHOLE_DAY");
+  const [period, setPeriod] = useState("AM");
   /** null = not picked yet (every day). [] = the user cleared every day. */
   const [selectedDays, setSelectedDays] = useState(null);
   /** Slot → location corrections typed on the blocks. */
@@ -754,13 +797,16 @@ export function BtFlowGlobalViewModal({
     return globalViewConnectCandidatesForKeys(displayCells, editedLayout.links, keys);
   }, [dragGroupKeys, blockDrag, connectFromKey, displayCells, editedLayout.links]);
   const connectPlacements = useMemo(
-    () => placeGlobalViewLinkChips(displayCells, connectCandidates, {
-      tileW: tile.width,
-      tileH: tile.height,
-      pitchX,
-      pitchY,
-    }),
-    [displayCells, connectCandidates, tile.width, tile.height, pitchX, pitchY],
+    () => omitConnectsOnTakenSlots(
+      linkPlacements,
+      placeGlobalViewLinkChips(displayCells, connectCandidates, {
+        tileW: tile.width,
+        tileH: tile.height,
+        pitchX,
+        pitchY,
+      }),
+    ),
+    [linkPlacements, displayCells, connectCandidates, tile.width, tile.height, pitchX, pitchY],
   );
 
   useEffect(() => {
@@ -1198,7 +1244,7 @@ export function BtFlowGlobalViewModal({
                 </button>
               </div>
               <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
-                Right-click a percentage to unconnect. Drag a location — connected ones move together. Connect stays available on every open side.
+                Right-click a percentage to unconnect. Drag a location — connected ones move together. Connect shows only for the nearest location that is not connected yet.
               </p>
               <div
                 ref={viewportRef}

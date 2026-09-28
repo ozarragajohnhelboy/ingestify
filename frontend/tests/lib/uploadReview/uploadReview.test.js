@@ -39,6 +39,15 @@ describe("uploadDiffRequestSignature", () => {
     expect(a).toBe(b);
   });
 
+  it("treats missing payload fields as empty", () => {
+    const emptySig = `${String.fromCharCode(0)}0${String.fromCharCode(0)}`;
+    expect(uploadDiffRequestSignature(null)).toBe(emptySig);
+    expect(uploadDiffRequestSignature({ destination_prefix: null, planned_paths: null })).toBe(emptySig);
+    expect(uploadDiffRequestSignature({ destination_prefix: "pfx/", planned_paths: ["", "  ", "a.csv"] })).toBe(
+      uploadDiffRequestSignature({ destination_prefix: "pfx", planned_paths: ["a.csv"] }),
+    );
+  });
+
   it("changes when planned paths change", () => {
     const base = uploadDiffRequestSignature({
       destination_prefix: "pfx",
