@@ -12,6 +12,7 @@ import {
   legsFromExits,
   loadRoadGraphForPins,
   pinExits,
+  ROAD_FETCH_BATCH,
   roadNetworkCacheKey,
   sideForBearing,
 } from "../../../src/lib/roadNetwork.js";
@@ -379,5 +380,59 @@ describe("roadNetwork fetch", () => {
       .rejects.toThrow(/no elements/);
     await expect(fetchOverpassElements("q", { fetchImpl: null, endpoints: [] }))
       .rejects.toThrow();
+  });
+
+  it("splits many pins into concurrent batches instead of one huge request", async () => {
+    const elements = elMonte();
+    let peak = 0;
+    let live = 0;
+    const fetchImpl = vi.fn(async () => {
+      live += 1;
+      peak = Math.max(peak, live);
+      await Promise.resolve();
+      live -= 1;
+      return { ok: true, json: async () => ({ elements }) };
+    });
+    const many = range(34.06, 34.075, 0.001).map((lat, i) => ({ id: `m${i}`, lat, lng: -118.03 }));
+    await loadRoadGraphForPins(many, { fetchImpl });
+    expect(many.length).toBeGreaterThan(ROAD_FETCH_BATCH);
+    expect(fetchImpl).toHaveBeenCalledTimes(Math.ceil(many.length / ROAD_FETCH_BATCH));
+    expect(peak).toBeGreaterThan(1);
+    const coordsPerCall = decodeURIComponent(fetchImpl.mock.calls[0][1].body).match(/34\.0/g) || [];
+    expect(coordsPerCall.length).toBeLessThanOrEqual(ROAD_FETCH_BATCH);
+  });
+
+  it("keeps the roads that arrived when one batch fails, and retries that batch", async () => {
+    const elements = elMonte();
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 2) throw new Error("mirror down");
+      return { ok: true, json: async () => ({ elements }) };
+    });
+    const many = range(34.06, 34.075, 0.001).map((lat, i) => ({ id: `m${i}`, lat, lng: -118.03 }));
+    const graph = await loadRoadGraphForPins(many, { fetchImpl, endpoints: ["a"] });
+    expect(graph.nodes.size).toBeGreaterThan(0);
+    const before = fetchImpl.mock.calls.length;
+    await loadRoadGraphForPins(many, { fetchImpl, endpoints: ["a"] });
+    expect(fetchImpl.mock.calls.length).toBe(before + 1);
+  });
+
+  it("gives up on a mirror that never answers rather than loading forever", async () => {
+    const fetchImpl = vi.fn((url, init) => new Promise((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await expect(
+      fetchOverpassElements("q", { fetchImpl, endpoints: ["a"], timeoutMs: 5 }),
+    ).rejects.toThrow(/abort/i);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses the built graph until new roads arrive", async () => {
+    const elements = elMonte();
+    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({ elements }) }));
+    const g1 = await loadRoadGraphForPins([P1], { fetchImpl });
+    const g2 = await loadRoadGraphForPins([P1], { fetchImpl });
+    expect(g2).toBe(g1);
   });
 });

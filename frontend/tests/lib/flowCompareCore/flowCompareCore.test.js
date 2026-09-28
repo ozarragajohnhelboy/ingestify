@@ -39,6 +39,7 @@ import {
   resolveAllFilesForPin,
   isFlowCompareSkipType,
   resolvePinLocDisplay,
+  slotValuesByMinute,
   startSlotValues,
   takeNextPinCode,
   comparisonBadgeBoundLabel,
@@ -445,6 +446,27 @@ describe("flowCompareCore", () => {
     const values = startSlotValues(file, 7 * 60, 8 * 60 + 45);
     expect(values.NT).toBe("15");
     expect(values.ST).not.toBe("null");
+  });
+
+  it("reads every interval's slots in one pass, matching the per-interval call", () => {
+    const file = {
+      movements: ["NL", "NT", "SL", "ST"],
+      intervals: ["01/01/2024 07:00", "01/01/2024 07:15", "01/01/2024 07:15"],
+      series: {
+        NL: { values: [10, 1, 2] },
+        NT: { values: [5, 3, 4] },
+        SL: { values: [8, null, 1] },
+        ST: { values: [4, 6, 7] },
+      },
+    };
+    const byMinute = slotValuesByMinute(file);
+    expect([...byMinute.keys()]).toEqual([7 * 60, 7 * 60 + 15]);
+    for (const [mins, values] of byMinute) {
+      expect(values).toEqual(startSlotValues(file, mins, mins));
+    }
+    // Repeated labels add together, same as asking for that single minute.
+    expect(byMinute.get(7 * 60 + 15).NT).toBe("7");
+    expect(slotValuesByMinute(null).size).toBe(0);
   });
 
   it("marks all-flow slots null when a contributing movement is blank", () => {
@@ -870,6 +892,26 @@ describe("flowCompareCore", () => {
       expect(vertical).toHaveLength(1);
       expect(vertical[0].north.id).toBe("p12");
       expect(vertical[0].south.id).toBe("p20");
+    });
+
+    it("reads the axis off the leg the corridor leaves, so bound labels match", () => {
+      const top = { id: "007", lat: 34.08, lng: -118.02 };
+      const bottom = { id: "011", lat: 34.07, lng: -118.02 };
+      const southbound = findCardinalNeighborPairs([top, bottom], {
+        pairs: [{ a: top, b: bottom, key: "007|011", approachA: "south", approachB: "north" }],
+      });
+      expect(southbound.horizontal).toEqual([]);
+      expect(southbound.vertical[0].north.id).toBe("007");
+      expect(southbound.vertical[0].south.id).toBe("011");
+
+      // A dash that leaves the east leg compares ET/WT, so it is a WB/EB pair
+      // even though the two pins are stacked on the map.
+      const eastbound = findCardinalNeighborPairs([top, bottom], {
+        pairs: [{ a: top, b: bottom, key: "007|011", approachA: "east", approachB: "west" }],
+      });
+      expect(eastbound.vertical).toEqual([]);
+      expect(eastbound.horizontal[0].west.id).toBe("007");
+      expect(eastbound.horizontal[0].east.id).toBe("011");
     });
 
     it("emits NB/SB badges for a dash-linked pair when locByIndex is supplied", () => {
