@@ -1206,14 +1206,61 @@ function flowThroughValueForSlot(totals, slotKey) {
     : getThroughOutFlow(totals, spec.dir);
 }
 
-export function startSlotValues(file, fromMin, toMin) {
-  const totals = movementTotals(file, fromMin, toMin);
+function slotValuesFromTotals(totals) {
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
     const v = flowValueForSlot(totals, slotKey);
     values[slotKey] = v === null ? "null" : String(v);
   }
   return values;
+}
+
+export function startSlotValues(file, fromMin, toMin) {
+  return slotValuesFromTotals(movementTotals(file, fromMin, toMin));
+}
+
+/**
+ * Slot values for every interval of a file, in one pass.
+ *
+ * Asking for a single interval at a time re-walks the whole interval list per
+ * movement, so a per-interval table used to cost O(intervals²). Callers that
+ * need many intervals should take the whole map from here instead.
+ *
+ * @returns {Map<number, object>} interval start minute → slot values
+ */
+export function slotValuesByMinute(file) {
+  const intervals = file?.intervals || [];
+  const movements = [...(file?.movements || [])];
+  const totalsByMinute = new Map();
+  const order = [];
+  intervals.forEach((iv, i) => {
+    const mins = intervalMinutes(iv);
+    if (mins == null) return;
+    let totals = totalsByMinute.get(mins);
+    if (!totals) {
+      totals = {};
+      for (const mv of movements) {
+        const key = String(mv || "").trim().toUpperCase();
+        if (key) totals[key] = 0;
+      }
+      totalsByMinute.set(mins, totals);
+      order.push(mins);
+    }
+    for (const mv of movements) {
+      const key = String(mv || "").trim().toUpperCase();
+      if (!key) continue;
+      const v = file?.series?.[mv]?.values?.[i];
+      if (v === undefined) continue;
+      if (v === null) {
+        totals[key] = null;
+        continue;
+      }
+      if (totals[key] !== null) totals[key] += Number(v);
+    }
+  });
+  const out = new Map();
+  for (const mins of order) out.set(mins, slotValuesFromTotals(totalsByMinute.get(mins)));
+  return out;
 }
 
 /**
@@ -1886,31 +1933,24 @@ export function findCardinalNeighborPairs(pins, options = {}) {
     : findCorridorNeighborPairs(pins, options);
 
   for (const { a, b, key, approachA } of source) {
-    let horizontalPair;
-    if (approachA === "east" || approachA === "west") {
-      horizontalPair = true;
-    } else if (approachA === "north" || approachA === "south") {
-      horizontalPair = false;
-    } else {
-      // No named approach (plain proximity edge): fall back to raw bearing.
-      const br = bearingDeg(a, b);
-      const eastish = br >= 45 && br < 135;
-      const westish = br >= 225 && br < 315;
-      const southish = br >= 135 && br < 225;
-      horizontalPair = eastish || westish
-        || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
-    }
-    if (horizontalPair) {
+    // The leg the corridor leaves decides which slots face each other, so it
+    // also decides the axis: an east/west leg compares ET/WT (a WB/EB pair) and
+    // a north/south leg compares NT/ST (an NB/SB pair). Raw lng/lat ordering
+    // disagrees once a schematic is rotated and would flip the bound labels.
+    const side = CARDINAL_OPPOSITE[approachA]
+      ? approachA
+      : bearingToCardinal(bearingDeg(a, b));
+    if (side === "east" || side === "west") {
       if (seenH.has(key)) continue;
       seenH.add(key);
-      const west = a.lng <= b.lng ? a : b;
-      const east = a.lng <= b.lng ? b : a;
+      const west = side === "east" ? a : b;
+      const east = side === "east" ? b : a;
       horizontal.push({ west, east });
     } else {
       if (seenV.has(key)) continue;
-        seenV.add(key);
-      const north = a.lat >= b.lat ? a : b;
-      const south = a.lat >= b.lat ? b : a;
+      seenV.add(key);
+      const north = side === "south" ? a : b;
+      const south = side === "south" ? b : a;
       vertical.push({ north, south });
     }
   }

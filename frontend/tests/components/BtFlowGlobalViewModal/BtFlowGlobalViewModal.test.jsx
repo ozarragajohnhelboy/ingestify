@@ -83,20 +83,42 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
     // 100 vs 120 on the shared EB legs of Loc 002 and Loc 003.
     expect(screen.getAllByText("20% | +20 | -17%").length).toBeGreaterThan(0);
+    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    fireEvent.contextMenu(screen.getByText("Loc 001 ↔ Loc 002"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unconnect" }));
+    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    // Side padding lives on a wrapper, not the grid, so chip pixels stay in the gutter.
+    const grid = screen.getByTestId("global-view-sheet").querySelector(".relative.grid");
+    expect(grid.style.paddingLeft).toBe("");
+    expect(grid.style.paddingRight).toBe("");
   });
 
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
+  });
+
+  it("searches a location on the schematic and highlights the match", () => {
+    renderModal();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "002" } });
+    const matches = document.querySelectorAll("[data-loc-match]");
+    expect(matches.length).toBe(3);
+    const on = [...matches].filter((node) => node.getAttribute("data-loc-match") === "true");
+    const off = [...matches].filter((node) => node.getAttribute("data-loc-match") === "false");
+    expect(on).toHaveLength(1);
+    expect(off).toHaveLength(2);
+    expect(on[0].textContent).toContain("002");
   });
 
   it("flags the connection whose counts do not match on the data tab", () => {
     renderModal();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
-    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
-    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    expect(screen.getAllByText("Loc 001 ↔ Loc 002").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
     expect(screen.getByText("Needs review (1)")).toBeTruthy();
     // Iterate-panel shape with a Status flag instead of the percentages.
     expect(screen.getAllByRole("columnheader", { name: "Dif" }).length).toBeGreaterThan(0);
@@ -115,11 +137,12 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "review" } });
     expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
-    expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
     fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "all" } });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "001" } });
-    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(screen.getAllByText("Loc 001 ↔ Loc 002").length).toBeGreaterThan(0);
     expect(screen.queryByText("Loc 002 ↔ Loc 003")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show intervals" })).toBeNull();
   });
 
   it("swaps the location on a block and recomputes the percentages", () => {
@@ -141,8 +164,8 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.change(input, { target: { value: "003" } });
     fireEvent.blur(input);
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
-    expect(screen.getByText("Loc 002 ↔ Loc 001")).toBeTruthy();
-    expect(screen.getByText("Loc 003 ↔ Loc 002")).toBeTruthy();
+    expect(screen.getAllByText("Loc 002 ↔ Loc 001").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Loc 003 ↔ Loc 002").length).toBeGreaterThan(0);
   });
 
   it("ignores an unknown loc code", () => {
@@ -171,6 +194,9 @@ describe("BtFlowGlobalViewModal", () => {
 
   it("zooms the schematic in and out and fits it back", () => {
     renderModal();
+    const zoomBar = screen.getByTestId("global-view-zoom");
+    const viewport = screen.getByTestId("global-view-viewport");
+    expect(viewport.contains(zoomBar)).toBe(false);
     const level = () => screen.getByLabelText("Zoom level").textContent;
     const fitButton = screen.getByRole("button", { name: "Fit" });
     expect(fitButton.disabled).toBe(true);
@@ -249,6 +275,43 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByText(/Date of collection: 9\/12\/2024/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "PM" }));
     expect(screen.getByRole("button", { name: "PM" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
+    expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
+  });
+
+  it("filters schematic and data counts from the Days dropdown", () => {
+    const dayFile = (day, loc, et) => ({
+      file_name: `26-020098 Cars-${loc}.csv`,
+      object_name: `${day}/26-020098 Cars-${loc}.csv`,
+      intervals: ["9/12/2024 7:00"],
+      movements: ["ET", "WT"],
+      series: { ET: { values: [et] }, WT: { values: [et] } },
+    });
+    renderModal({
+      files: [
+        dayFile("Day 1 CSV", "001", 100),
+        dayFile("Day 2 CSV", "001", 20),
+        dayFile("Day 1 CSV", "002", 100),
+        dayFile("Day 2 CSV", "002", 20),
+        dayFile("Day 1 CSV", "003", 100),
+        dayFile("Day 2 CSV", "003", 20),
+      ],
+      selectedTypes: ["Cars"],
+    });
+    const days = screen.getByRole("button", { name: "Days" });
+    expect(days.textContent).toMatch(/All/i);
+    fireEvent.click(days);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Day 2" }));
+    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/Day 1/);
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    expect(screen.getByRole("button", { name: "Days" })).toBeTruthy();
+
+    // "Clear all" used to look like "nothing picked yet" and snap back to All.
+    fireEvent.click(screen.getByRole("button", { name: /Clear all/i }));
+    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/None/i);
+    fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
+    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/All/i);
   });
 
   it("explains an empty project instead of drawing an empty grid", () => {

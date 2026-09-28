@@ -2249,6 +2249,8 @@ export function BtFlowCompareModal({
             sidebarFilters={sidebarFilters}
             pinFileMap={pinFileMap}
             pinGeometryFileMap={pinGeometryFileMap}
+            files={files}
+            selectedTypes={selectedTypes}
             flowTypeSelected={selectedTypes.length > 0}
             fromMin={fromMin}
             toMin={toMin}

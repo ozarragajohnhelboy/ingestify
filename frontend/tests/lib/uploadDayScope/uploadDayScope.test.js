@@ -26,6 +26,10 @@ describe("uploadDayScope", () => {
       file_name: "26-020098 Cars-001.csv",
     })).toBe("Day 2");
     expect(fileUploadDayFolder({
+      object_name: "26-020098/Day 1/CSV/counted/26-020098 Cars-001.csv",
+      file_name: "26-020098 Cars-001.csv",
+    })).toBe("Day 1");
+    expect(fileUploadDayFolder({
       object_name: "Flowed/CSV/26-020098 Cars-001.csv",
       file_name: "26-020098 Cars-001.csv",
     })).toBe("");
@@ -79,9 +83,14 @@ describe("uploadDayScope", () => {
       dayFile("Day 2 CSV", "26-020098 Cars-001.csv"),
       { file_name: "notes.csv", object_name: "Flowed/CSV/notes.csv" },
     ];
-    expect(filterFilesByUploadDays(files, ["Day 1 CSV"]).map((f) => f.object_name)).toEqual([
+    const nested = {
+      file_name: "26-020098 Cars-002.csv",
+      object_name: "Project/Day 1 CSV/CSV/26-020098 Cars-002.csv",
+    };
+    expect(filterFilesByUploadDays([...files, nested], ["Day 1 CSV"]).map((f) => f.object_name)).toEqual([
       "Day 1 CSV/26-020098 Cars-001.csv",
       "Flowed/CSV/notes.csv",
+      "Project/Day 1 CSV/CSV/26-020098 Cars-002.csv",
     ]);
     expect(filterFilesByUploadDays(files, [])).toEqual([]);
     expect(filterFilesByUploadDays(
