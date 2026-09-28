@@ -16,7 +16,6 @@ import { hasKmzPinCoords } from "./flowCompareCore.js";
 import { dropSupersededMisspelledAllFlowFiles } from "./btFolderValidation.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
-  allFlowFilesCacheHasCatalog,
   allFlowFilesCacheHasSeries,
   readBtAllFlowFilesCache,
   readBtAllFlowStateCache,
@@ -313,13 +312,25 @@ export async function fetchAllFlowStateCached(projectId, signal) {
 }
 
 const prefetchInFlightByProject = new Map();
+const btAllFlowFetchInFlight = new Map();
 
-/** Warm All Flow file list + saved layout while the user is on Analytics. */
-export function prefetchBtAllFlowSession(projectId, fallbackFiles = []) {
+/** One in-flight GET /ops/bt-all-flow per project, shared by prefetch and the All Flow tab. */
+function fetchBtAllFlowShared(projectId) {
+  const pid = String(projectId || "").trim();
+  const existing = btAllFlowFetchInFlight.get(pid);
+  if (existing) return existing;
+  const job = fetchBtAllFlow(pid).finally(() => {
+    if (btAllFlowFetchInFlight.get(pid) === job) btAllFlowFetchInFlight.delete(pid);
+  });
+  btAllFlowFetchInFlight.set(pid, job);
+  return job;
+}
+
+/** Warm saved layout and locations while the user is on Analytics. Counts load in the All Flow tab. */
+export function prefetchBtAllFlowSession(projectId, _fallbackFiles = []) {
   const pid = String(projectId || "").trim();
   if (!pid || prefetchInFlightByProject.has(pid)) return;
   const job = (async () => {
-    await loadBtAllFlowFiles(pid, fallbackFiles, { allowCache: true }).catch(() => {});
     await fetchAllFlowState(pid)
       .then((res) => {
         if (res?.state) writeBtAllFlowStateCache(pid, res.state);
@@ -354,17 +365,10 @@ export async function loadBtAllFlowFiles(
       }).catch(() => {});
       return cached;
     }
-    if (cached.length && allFlowFilesCacheHasCatalog(cached)) {
-      void loadBtAllFlowFiles(projectId, fallbackFiles, {
-        allowCache: false,
-        backgroundRefresh: true,
-      }).catch(() => {});
-      return cached;
-    }
   }
 
   try {
-    const payload = await fetchBtAllFlow(pid);
+    const payload = await fetchBtAllFlowShared(pid);
     if (payload?.ok === false && !Array.isArray(payload?.files)) {
       return backgroundRefresh ? null : fallback;
     }

@@ -273,11 +273,60 @@ describe("BtFlowGlobalViewModal", () => {
       pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
     });
     expect(screen.getByText(/Date of collection: 9\/12\/2024/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "AM" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "PM" }));
     expect(screen.getByRole("button", { name: "PM" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
     expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
+  });
+
+  it("counts each interval that needs review when intervals are shown", () => {
+    const fileA = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
+      movements: ["ET"],
+      series: { ET: { values: [100, 100] } },
+    };
+    const fileB = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
+      movements: ["WT"],
+      series: { WT: { values: [150, 180] } },
+    };
+    renderModal({
+      pins: [pinA, pinB],
+      corridorPairs: [corridorPairs[0]],
+      pinFileMap: { "pin-a": fileA, "pin-b": fileB },
+      nodeSlots: { "pin-a": ["ET"], "pin-b": ["WT"] },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    expect(screen.getByText("Needs review (1)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
+    expect(screen.getByText("Needs review (2)")).toBeTruthy();
+    expect(screen.queryByText("Needs review (1)")).toBeNull();
+  });
+
+  it("keeps Good when the total is within 5% even if one interval is not", () => {
+    const fileA = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 7:30"],
+      movements: ["ET"],
+      series: { ET: { values: [100, 1000, 1000] } },
+    };
+    const fileB = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 7:30"],
+      movements: ["ET"],
+      series: { ET: { values: [130, 1000, 1000] } },
+    };
+    renderModal({
+      pins: [pinA, pinB],
+      corridorPairs: [corridorPairs[0]],
+      pinFileMap: { "pin-a": fileA, "pin-b": fileB },
+      nodeSlots: { "pin-a": ["ET"], "pin-b": ["WT"] },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
+    expect(screen.queryByText(/Needs review \(/)).toBeNull();
+    expect(screen.getAllByText("Good").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
   });
 
   it("filters schematic and data counts from the Days dropdown", () => {

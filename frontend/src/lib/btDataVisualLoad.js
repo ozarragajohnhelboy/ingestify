@@ -167,6 +167,8 @@ export function startBtCatalogSeriesHydration({
   requestIdPrefix = "bt-hydrate",
   onProgress,
   onBatch,
+  batchSize = DATA_VISUAL_BATCH_SIZE,
+  concurrency = DATA_VISUAL_BATCH_CONCURRENCY,
 }) {
   const catalog = Array.isArray(catalogFiles) ? catalogFiles : [];
   const project_code = String(projectCode || "").trim();
@@ -197,6 +199,8 @@ export function startBtCatalogSeriesHydration({
     transIdsByObjectName,
     requestId: `${requestIdPrefix}-${gen}`,
     onProgress,
+    batchSize,
+    concurrency,
     onBatch: (data) => {
       merged = mergeDataVisualFileRows(merged, data?.files || []);
       onBatch?.(merged);
@@ -213,6 +217,35 @@ export function objectNamesMissingSeries(stubOrFullFiles, objectNames) {
     if (file?.object_name) byObject.set(file.object_name, file);
   }
   return names.filter((name) => !dataVisualFileHasSeries(byObject.get(name)));
+}
+
+/**
+ * Catalog rows with already-loaded series carried over from `current`, so a
+ * catalog refresh (stubs only) never blanks counts that are on screen. A row
+ * whose trans_id changed is a re-upload and keeps the fresh catalog stub.
+ */
+export function keepHydratedSeries(current, catalog) {
+  const hydrated = new Map();
+  for (const file of current || []) {
+    if (!dataVisualFileHasSeries(file)) continue;
+    const key = normalizeDataVisualObjectName(file.object_name);
+    if (key) hydrated.set(key, file);
+  }
+  return (catalog || []).map((file) => {
+    if (dataVisualFileHasSeries(file)) return file;
+    const prev = hydrated.get(normalizeDataVisualObjectName(file?.object_name));
+    if (!prev) return file;
+    if (file?.trans_id && prev.trans_id && String(file.trans_id) !== String(prev.trans_id)) {
+      return file;
+    }
+    return prev;
+  });
+}
+
+export function sameFileRows(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((file, i) => file === b[i]);
 }
 
 /**

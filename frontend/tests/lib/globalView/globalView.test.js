@@ -22,6 +22,7 @@ import {
   globalViewSummary,
   layoutGlobalViewCells,
   makeGlobalViewLink,
+  omitConnectsOnTakenSlots,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
 } from "../../../src/lib/globalView.js";
@@ -418,6 +419,25 @@ describe("schematic edits", () => {
     expect(already.map((item) => item.partnerKey)).toEqual(["c"]);
   });
 
+  it("does not offer Connect across a neighbor that is already connected", () => {
+    const cells = [
+      { key: "a", pinId: "a", code: "006", row: 0, col: 0 },
+      { key: "b", pinId: "b", code: "005", row: 0, col: 1 },
+      { key: "c", pinId: "c", code: "004", row: 0, col: 2 },
+    ];
+    const links = [{
+      key: "h-a-b",
+      direction: "h",
+      aCellKey: "a",
+      bCellKey: "b",
+      adjacent: true,
+      street: "",
+    }];
+    expect(globalViewConnectCandidates(cells, links, "a", 0, 0)).toEqual([]);
+    expect(globalViewConnectCandidates(cells, links, "b", 0, 1).map((item) => item.partnerKey))
+      .toEqual(["c"]);
+  });
+
   it("still offers the other side after a middle location connects once", () => {
     const mid = { key: "m", pinId: "m", code: "010", row: 0, col: 1 };
     const left = { key: "l", pinId: "l", code: "008", row: 0, col: 0 };
@@ -536,7 +556,28 @@ describe("placeGlobalViewLinkChips", () => {
     );
     expect(placed).toHaveLength(2);
     expect(placed[0].top).not.toBe(placed[1].top);
+    expect(placed[0].slotKey).toBe(placed[1].slotKey);
     expect(placed.every((point) => !onTile(point, cells))).toBe(true);
+  });
+
+  it("drops a Connect that would cover an existing percentage", () => {
+    const cells = [
+      { key: "a", row: 0, col: 0 },
+      { key: "b", row: 0, col: 1 },
+      { key: "c", row: 0, col: 2 },
+    ];
+    const percentages = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "h-a-b", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true }],
+      tile,
+    );
+    const connects = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "h-a-c", direction: "h", aCellKey: "a", bCellKey: "c", adjacent: false }],
+      tile,
+    );
+    expect(connects[0].slotKey).toBe(percentages[0].slotKey);
+    expect(omitConnectsOnTakenSlots(percentages, connects)).toEqual([]);
   });
 });
 

@@ -691,19 +691,39 @@ export function makeGlobalViewLink(cells = [], aKey, bKey) {
   };
 }
 
-/** Unconnected partners that share a row or column with this block. */
+function nearestCell(cells, self) {
+  const dist = (item) => Math.abs(item.row - self.row) + Math.abs(item.col - self.col);
+  return (cells || []).reduce((best, cell) => {
+    if (!best || dist(cell) < dist(best)) return cell;
+    return best;
+  }, null);
+}
+
+/**
+ * Connect targets: the nearest block in each direction (left, right, up, down)
+ * that is not already linked. A farther location on that side is not offered,
+ * so the button never sits on top of an existing percentage.
+ */
 export function globalViewConnectCandidates(cells = [], links = [], cellKey, row, col) {
   const preview = (cells || []).map((cell) => (
     cell.key === cellKey ? { ...cell, row, col } : cell
   ));
+  const self = preview.find((cell) => cell.key === cellKey);
+  if (!self) return [];
   const taken = new Set();
   for (const link of links || []) {
     taken.add(pairEndsKey(link.aCellKey, link.bCellKey));
   }
+  const others = preview.filter((cell) => cell.key !== cellKey);
+  const nearest = [
+    nearestCell(others.filter((cell) => cell.row === self.row && cell.col > self.col), self),
+    nearestCell(others.filter((cell) => cell.row === self.row && cell.col < self.col), self),
+    nearestCell(others.filter((cell) => cell.col === self.col && cell.row > self.row), self),
+    nearestCell(others.filter((cell) => cell.col === self.col && cell.row < self.row), self),
+  ];
   const out = [];
-  for (const cell of preview) {
-    if (cell.key === cellKey) continue;
-    if (taken.has(pairEndsKey(cellKey, cell.key))) continue;
+  for (const cell of nearest) {
+    if (!cell || taken.has(pairEndsKey(cellKey, cell.key))) continue;
     const link = makeGlobalViewLink(preview, cellKey, cell.key);
     if (link) out.push({ ...link, partnerKey: cell.key, partnerCode: cell.code });
   }
@@ -953,10 +973,19 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
         top,
         arrow: item.arrow,
         link: item.link,
+        slotKey: `${item.slot.kind}|${item.slot.row}|${item.slot.col}`,
       });
     }
   }
   return out;
+}
+
+/** A Connect button must not sit in a gutter that already shows a percentage. */
+export function omitConnectsOnTakenSlots(linkPlacements = [], connectPlacements = []) {
+  const used = new Set(
+    (linkPlacements || []).map((item) => item.slotKey).filter(Boolean),
+  );
+  return (connectPlacements || []).filter((item) => !used.has(item.slotKey));
 }
 
 /** Every slot starts out holding the location the app put there. */

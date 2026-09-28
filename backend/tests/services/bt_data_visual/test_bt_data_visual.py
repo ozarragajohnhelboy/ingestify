@@ -4,6 +4,49 @@ from app.bt.bt_data_visual import _detect_sudden_drops
 from app.bt.bt_validate import _interval_time_from_payload
 
 
+def test_all_flow_series_uses_two_queries_for_every_file() -> None:
+    from app.bt.bt_data_visual import load_all_flow_series_files
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def __init__(self):
+            self.statements: list[str] = []
+
+        def execute(self, statement, _params=None):
+            sql = str(statement)
+            self.statements.append(sql)
+            if "dim_job_trans" in sql:
+                return _Result([
+                    ("tid-1", {"header": {"interval_minutes": 15}}),
+                    ("tid-2", {"interval_minutes": 60}),
+                ])
+            return _Result([
+                ("tid-1", datetime(2026, 1, 21, 7, 0), {"time": "1/21/2026 7:00"}, "NB", 4),
+                ("tid-1", datetime(2026, 1, 21, 7, 15), {"time": "1/21/2026 7:15"}, "NB", 9),
+                ("tid-2", datetime(2026, 1, 21, 8, 0), {"time": "1/21/2026 8:00"}, "SB", 2),
+            ])
+
+    conn = _Conn()
+    files = load_all_flow_series_files(conn, [
+        {"object_name": "proj/Cars-001.csv", "trans_id": "tid-1", "created_at": None},
+        {"object_name": "proj/Cars-002.csv", "trans_id": "tid-2", "created_at": None},
+        {"object_name": "proj/empty.csv", "trans_id": "tid-3", "created_at": None},
+    ])
+    assert len(conn.statements) == 2
+    assert len(files) == 2
+    by_name = {row["file_name"]: row for row in files}
+    assert by_name["Cars-001.csv"]["series"]["NB"]["values"] == [4, 9]
+    assert by_name["Cars-001.csv"]["interval_minutes"] == 15
+    assert by_name["Cars-002.csv"]["series"]["SB"]["values"] == [2]
+    assert by_name["Cars-002.csv"]["interval_minutes"] == 60
+
+
 def test_sudden_drop_flags_v_shaped_spike() -> None:
     # Sharp dip then bounce back to normal
     assert _detect_sudden_drops([102, 10, 105]) == [False, True, False]
