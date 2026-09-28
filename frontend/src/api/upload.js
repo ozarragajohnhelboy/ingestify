@@ -36,7 +36,7 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
- * Validate manual-count CSV paths (project ID + folder scope only; no file bytes).
+ * Validate manual-count CSVs (path, project ID, and file contents when bytes are sent).
  * @param {{ object_name: string; content_b64?: string | null; truncated?: boolean }[]} items
  * @param {string | undefined} requestId
  * @param {AbortSignal | undefined} signal
@@ -46,7 +46,7 @@ export async function validateUploadCsvs(items, requestId, signal, options = {})
   const { data } = await api.post(
     "/upload/validate-csvs",
     { items, project_code: options.project_code || null },
-    { headers: correlationHeaders(requestId), timeout: 30000, signal }
+    { headers: correlationHeaders(requestId), timeout: 120000, signal }
   );
   return data;
 }

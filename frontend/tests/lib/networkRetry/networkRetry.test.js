@@ -19,6 +19,8 @@ import {
   isTransientHttpStatus,
   rawUploadNetworkPanelActive,
   retryDelayMsFromError,
+  shouldShowBtPreUploadValidationLoading,
+  shouldShowBtPreUploadValidationReport,
   shouldShowRawUploadBannerAlert,
   withNetworkRetryWindow,
   withTransientStatusRetry,
@@ -292,5 +294,71 @@ describe("networkRetry", () => {
       bannerAlert: { summary: "CSV validation failed" },
     })).toBe(true);
     expect(shouldShowRawUploadBannerAlert({ bannerAlert: null })).toBe(false);
+
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
+      fileItems: [{}],
+      btFolderValid: true,
+      btFolderValidation: { plottableCsv: 2 },
+    })).toBe(true);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
+      fileItems: [{}],
+      btFolderValid: true,
+      btFolderValidation: { plottableCsv: 0 },
+    })).toBe(false);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: false,
+      fileItems: [{}],
+      btFolderValid: true,
+      btFolderValidation: { plottableCsv: 2 },
+    })).toBe(false);
+
+    expect(shouldShowBtPreUploadValidationReport({
+      isBtUpload: true,
+      csvValidating: false,
+      bannerAlert: { locationReport: { locations: [] } },
+    })).toBe(true);
+    expect(shouldShowBtPreUploadValidationReport({
+      isBtUpload: true,
+      csvValidating: true,
+      bannerAlert: { locationReport: { locations: [] } },
+    })).toBe(false);
+    expect(shouldShowBtPreUploadValidationReport({
+      isBtUpload: false,
+      csvValidating: false,
+      bannerAlert: { locationReport: { locations: [] } },
+    })).toBe(false);
+
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
+      fileItems: [],
+      btFolderValid: true,
+      btFolderValidation: { plottableCsv: 2 },
+    })).toBe(false);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
+      fileItems: [{}],
+      btFolderValid: false,
+      btFolderValidation: { plottableCsv: 2 },
+    })).toBe(false);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
+      fileItems: [{}],
+      btFolderValid: true,
+    })).toBe(false);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: false,
+      csvValidating: true,
+      fileItems: [{}],
+      btFolderValid: true,
+      btFolderValidation: { plottableCsv: 2 },
+    })).toBe(false);
   });
 });

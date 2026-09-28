@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Spinner } from "./icons.jsx";
 
 /** @param {boolean} isDark */
 function panelTone(isDark) {
@@ -177,6 +178,27 @@ function DaySection({ day, tone, expanded, onToggle }) {
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+export function BtPreUploadValidationLoading({ isDark = true }) {
+  const tone = panelTone(isDark);
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-lg border px-3 py-4 sm:px-4 ${tone.introBox}`}
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+    >
+      <Spinner size={20} />
+      <div className="min-w-0">
+        <p className={`text-sm font-semibold ${tone.introLead}`}>Checking files before upload…</p>
+        <p className={`mt-1 text-xs leading-relaxed ${tone.introSub}`}>
+          Scanning manual-count CSVs for path, classification, and data quality issues. Results appear when every file
+          in this batch has been checked.
+        </p>
+      </div>
     </div>
   );
 }

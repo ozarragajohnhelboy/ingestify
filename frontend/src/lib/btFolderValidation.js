@@ -22,6 +22,7 @@ import {
   parseVehicleTypeTokenFromFileName,
   preferredClassificationDisplayName,
 } from "./flowCompareCore.js";
+import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 import {
   buildBtDataQualityModel,
@@ -321,6 +322,19 @@ export function interleaveRowsBySourceFolder(rows) {
     }
   }
   return out;
+}
+
+function incompleteValidationResult(objectName, message) {
+  const detail = String(message || "Could not pre-check this file.").trim();
+  return {
+    object_name: objectName,
+    ok: true,
+    errors: [],
+    issues: {
+      validation_incomplete: [{ detail }],
+    },
+    issue_counts: { validation_incomplete: 1 },
+  };
 }
 
 /** Every .csv in the selection (including files outside Flowed/csv plot scope). */
@@ -968,15 +982,76 @@ export function validatePlottableCsvPathNames(fileItems, options = {}) {
 }
 
 /**
- * Validate every plottable manual-count CSV (path/filename + project ID only).
+ * Validate every plottable manual-count CSV (path checks + batched content API).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
- * @param {string | undefined} _requestId
+ * @param {string | undefined} requestId
  * @param {{ filePickMode?: "folder" | "files"; projectCode?: string | null; typedProjectId?: string | null; signal?: AbortSignal }} [options]
  */
-export async function validateAllPlottableCsvs(fileItems, _requestId, options = {}) {
-  const { signal } = options;
+export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
+  const { signal, filePickMode, projectCode, typedProjectId } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  return validatePlottableCsvPathNames(fileItems, options);
+
+  const pathData = validatePlottableCsvPathNames(fileItems, options);
+  const pathByName = new Map(
+    pathData.results.map((row) => [String(row.object_name || "").replace(/\\/g, "/"), row]),
+  );
+
+  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode }));
+  if (!rows.length) return { results: [] };
+
+  const apiRows = rows.filter((row) => {
+    const name = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    return pathByName.get(name)?.ok === true;
+  });
+
+  const apiResultsByName = new Map();
+  if (apiRows.length) {
+    const batchSlices = [];
+    for (let offset = 0; offset < apiRows.length; offset += MAX_VALIDATE_FILES) {
+      batchSlices.push(apiRows.slice(offset, offset + MAX_VALIDATE_FILES));
+    }
+
+    const batchResultLists = await mapWithConcurrency(
+      batchSlices,
+      CSV_VALIDATE_BATCH_CONCURRENCY,
+      async (batch) => {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        try {
+          const items = await buildCsvValidationPayloadFromRows(batch, { signal });
+          if (!items.length) return [];
+          const data = await validateUploadCsvs(items, requestId, signal, {
+            project_code: projectCode || typedProjectId || null,
+          });
+          return data?.results || [];
+        } catch (err) {
+          if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          const message =
+            err?.message ||
+            "Validation request failed for this batch; other folders were still checked.";
+          return batch.map((row) =>
+            incompleteValidationResult(row.generatedPath, message),
+          );
+        }
+      },
+      signal,
+    );
+
+    for (const row of batchResultLists.flat()) {
+      const name = String(row.object_name || "").replace(/\\/g, "/");
+      apiResultsByName.set(name, row);
+    }
+  }
+
+  const results = rows.map((row) => {
+    const name = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const pathResult = pathByName.get(name);
+    if (pathResult && !pathResult.ok) return pathResult;
+    return apiResultsByName.get(name) || pathResult;
+  });
+
+  return { results };
 }
 
 /**
@@ -1031,6 +1106,29 @@ export function preUploadHasDataQualityIssues(data) {
 function issueSampleLine(row) {
   const detail = row.detail && row.detail !== "—" ? row.detail : `${row.time} · ${row.column}`;
   return `${row.fileName}: ${detail}`;
+}
+
+function dataQualityCategoriesFromModel(model) {
+  const categories = [];
+  for (const item of model.issueBreakdown.filter((row) => row.count > 0)) {
+    const rows = model.detailRowsByKey[item.key] || [];
+    const seen = new Set();
+    const items = [];
+    for (const row of rows) {
+      const fileName = row.fileName;
+      const loc = locFromFileName(getBaseName(fileName), fileName);
+      const detail =
+        row.detail && row.detail !== "—"
+          ? row.detail
+          : row.badge?.label || null;
+      const dedupeKey = `${item.key}|${fileName}|${detail || ""}|${row.time || ""}|${row.column || ""}|${row.line || ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      items.push(formatLocFileItem(loc, fileName, detail));
+    }
+    if (items.length) categories.push({ name: item.label, items });
+  }
+  return categories;
 }
 
 function pickFolderDiverseSamples(rows, maxTotal = 8) {
@@ -1101,10 +1199,13 @@ export function formatBtPreUploadDataQualityAlert(data) {
   const folderSummary =
     folderLines.length > 1 ? ` in ${folderLines.length} folders` : "";
 
+  const categories = dataQualityCategoriesFromModel(model);
+
   return {
     severity: "warning",
     summary: `${model.totalIssues.toLocaleString()} data quality issue${model.totalIssues === 1 ? "" : "s"} across ${filesWithIssues} file${filesWithIssues === 1 ? "" : "s"}${folderSummary}. You can still upload — the same checks appear in Data Quality after upload.`,
     findings: [...categoryLines.slice(0, 6), ...(folderLines.length > 1 ? folderLines.slice(0, 6) : [])],
+    categories,
     technical: `${categoryLines.slice(0, 6).join("\n")}${moreCategories}${folderNote}${sampleRows.length ? `\n\n${sampleRows.join("\n")}${moreSamples}` : ""}`,
   };
 }
@@ -1179,7 +1280,7 @@ export function formatCsvValidationAlert(data) {
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
-    summary: `${bad.length} manual-count CSV file(s) have a project ID or folder path problem.${more}`,
+    summary: `${bad.length} manual-count CSV file(s) are empty, corrupted, or have a path/project ID problem.${more}`,
     technical: lines.join("\n"),
   };
 }

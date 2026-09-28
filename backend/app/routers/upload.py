@@ -24,8 +24,17 @@ from app.bt.bt_paths import (
     is_plottable_csv_object_path,
     normalize_plottable_object_path,
 )
-from app.bt.bt_upload_validate import validate_plottable_csv_path_name
-from app.bt.bt_validate import validate_job_trans_batch
+from app.bt.bt_upload_validate import (
+    decode_validation_b64,
+    upload_content_warnings,
+    validate_manual_count_csv_bytes,
+    validate_plottable_csv_path_name,
+)
+from app.bt.bt_validate import (
+    bt_db_check_issue_counts,
+    source_file_issues_from_bytes,
+    validate_job_trans_batch,
+)
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
     EXPORT_ALL_TYPE_CODE,
@@ -255,7 +264,7 @@ class ValidateCsvItem(BaseModel):
     object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
     content_b64: str | None = Field(
         None,
-        description="Deprecated; ignored. Pre-upload validation uses path/filename only.",
+        description="Base64 file bytes (may be truncated for large files). Required for content checks.",
     )
     truncated: bool = False
 
@@ -469,7 +478,7 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
 @router.post("/validate-csvs", response_model=ValidateCsvsResponse)
 @limiter.limit(_RL_LIMITS)
 async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest) -> ValidateCsvsResponse:
-    """Pre-upload manual-count CSV check: folder scope + project ID in path/filename only."""
+    """Parse manual-count CSVs with the same logic as DB plot (pre-upload check)."""
     selection_names = [
         (item.object_name or "").replace("\\", "/").strip() for item in body.items
     ]
@@ -491,15 +500,59 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 )
             )
             continue
-        ok, errors = validate_plottable_csv_path_name(
+        ok_path, path_errors = validate_plottable_csv_path_name(
             name,
             expected_project_code=expected_project,
         )
+        if not ok_path:
+            results.append(
+                ValidateCsvResult(object_name=name, ok=False, errors=path_errors)
+            )
+            continue
+        if not item.content_b64:
+            results.append(
+                ValidateCsvResult(object_name=name, ok=True, errors=[])
+            )
+            continue
+        try:
+            raw = decode_validation_b64(item.content_b64)
+        except ValueError as exc:
+            results.append(
+                ValidateCsvResult(object_name=name, ok=False, errors=[str(exc)], truncated=item.truncated)
+            )
+            continue
+        ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
+        issues_raw: dict[str, list] = {}
+        if ok:
+            issues_raw = source_file_issues_from_bytes(raw, object_name=name)
+            if item.truncated:
+                issues_raw = {
+                    **issues_raw,
+                    "validation_incomplete": [
+                        *(issues_raw.get("validation_incomplete") or []),
+                        {
+                            "detail": (
+                                "Only the first 5 MB was pre-checked; run Data Quality "
+                                "again after upload to validate the full file."
+                            )
+                        },
+                    ],
+                }
+        issues = JobTransFileIssues(**{
+            key: issues_raw.get(key, [])
+            for key in JobTransFileIssues.model_fields.keys()
+        })
+        issue_counts = bt_db_check_issue_counts(issues_raw) if ok else {}
         results.append(
             ValidateCsvResult(
                 object_name=name,
                 ok=ok,
                 errors=errors,
+                warnings=upload_content_warnings(raw) if ok else [],
+                issues=issues,
+                issue_counts=issue_counts,
+                row_count=row_count,
+                truncated=item.truncated,
             )
         )
     return ValidateCsvsResponse(results=results, request_id=_cid(request))
