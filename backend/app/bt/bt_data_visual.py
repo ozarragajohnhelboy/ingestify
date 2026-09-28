@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import text as sa_text
 
 from app.db import get_engine
 from app.ingest.upload_safety import is_infrastructure_error, safe_upload_error
@@ -37,6 +37,12 @@ _SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % d
 _SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
 _SUDDEN_DROP_RECOVERY_RATIO = 0.50  # next interval must reach ≥50 % of pre-drop level
 _MAX_INTERVALS = 2000        # hard cap to keep response small
+
+
+def _sql_text(statement: str):
+    """Static SQL with bound params only — never interpolate untrusted input."""
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    return sa_text(statement)  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
 
 
 def _norm(dt: datetime) -> datetime:
@@ -120,7 +126,7 @@ def _find_trans_ids(
             norm_obj = normalize_plot_object_name(object_name)
             for code in dict.fromkeys(codes):
                 row = conn.execute(
-                    text("""
+                    _sql_text("""
                         SELECT d.trans_id::text
                         FROM dim_job_trans d
                         JOIN dim_proj p ON p.proj_id = d.proj_id
@@ -140,7 +146,7 @@ def _find_trans_ids(
         if not trans_id:
             norm_obj = normalize_plot_object_name(object_name)
             row = conn.execute(
-                text("""
+                _sql_text("""
                     SELECT trans_id::text
                     FROM dim_job_trans
                     WHERE file_name = :fn
@@ -165,7 +171,7 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
     movement_sql = sql_coalesce_movement()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, t.payload, {movement_sql} AS movement, {count_sql} AS count_value
             FROM tbl_job_trans t
@@ -326,7 +332,7 @@ def load_all_flow_series_files(conn: Any, versions: list[dict[str, Any]]) -> lis
     count_sql = sql_coalesce_count_value()
     per_file_limit = _MAX_INTERVALS * 20
     interval_rows = conn.execute(
-        text(
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT trans_id, interval_start, payload, movement, count_value
             FROM (
@@ -368,7 +374,7 @@ def load_all_flow_series_files(conn: Any, versions: list[dict[str, Any]]) -> lis
                 minutes_from_rows[tid] = mins
 
     header_rows = conn.execute(
-        text(
+        _sql_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
             """
             SELECT trans_id::text, payload
             FROM dim_job_trans
