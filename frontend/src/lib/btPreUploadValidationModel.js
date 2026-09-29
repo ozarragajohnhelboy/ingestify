@@ -2,8 +2,9 @@
 
 import { extractLocIndexForTree } from "./btFileTree.js";
 import { getBaseName } from "./uploadClassification.js";
+import { btClassificationScopeFromUploadPath } from "./btFolderValidation.js";
 import { displayBtValidationFileLabel } from "./btDbValidationModel.js";
-import { fileUploadDayFolder, inspectUploadDayScope } from "./uploadDayScope.js";
+import { inspectUploadDayScope } from "./uploadDayScope.js";
 
 const INTRO = {
   lead: "Items to review before upload:",
@@ -60,7 +61,8 @@ function pushUniqueIssue(byDay, sourceFolder, loc, issue) {
 }
 
 function dayScopeFromPath(path) {
-  return fileUploadDayFolder({ object_name: path }) || null;
+  const scope = btClassificationScopeFromUploadPath(path);
+  return scope || null;
 }
 
 function parseLocFileAlertItem(item) {
