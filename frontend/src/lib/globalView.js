@@ -980,12 +980,21 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   return out;
 }
 
-/** A Connect button must not sit in a gutter that already shows a percentage. */
+/**
+ * Hide a Connect that would cover a percentage on the same axis.
+ * A crossing percentage can share the empty box, so that Connect stays.
+ */
 export function omitConnectsOnTakenSlots(linkPlacements = [], connectPlacements = []) {
-  const used = new Set(
-    (linkPlacements || []).map((item) => item.slotKey).filter(Boolean),
-  );
-  return (connectPlacements || []).filter((item) => !used.has(item.slotKey));
+  const usedDirections = new Map();
+  for (const item of linkPlacements || []) {
+    if (!item?.slotKey) continue;
+    if (!usedDirections.has(item.slotKey)) usedDirections.set(item.slotKey, new Set());
+    if (item.link?.direction) usedDirections.get(item.slotKey).add(item.link.direction);
+  }
+  return (connectPlacements || []).filter((item) => {
+    const directions = usedDirections.get(item.slotKey);
+    return !directions?.has(item.link?.direction);
+  });
 }
 
 /** Every slot starts out holding the location the app put there. */

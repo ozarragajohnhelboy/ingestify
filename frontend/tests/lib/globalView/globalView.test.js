@@ -579,6 +579,29 @@ describe("placeGlobalViewLinkChips", () => {
     expect(connects[0].slotKey).toBe(percentages[0].slotKey);
     expect(omitConnectsOnTakenSlots(percentages, connects)).toEqual([]);
   });
+
+  it("keeps a Connect across a gap when the other percentage only crosses it", () => {
+    const cells = [
+      { key: "005", row: 0, col: 1 },
+      { key: "008", row: 1, col: 0 },
+      { key: "007", row: 1, col: 2 },
+      { key: "012", row: 2, col: 1 },
+    ];
+    const percentages = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "v-005-012", direction: "v", aCellKey: "005", bCellKey: "012", adjacent: false }],
+      tile,
+    );
+    const connects = placeGlobalViewLinkChips(
+      cells,
+      [{ key: "h-008-007", direction: "h", aCellKey: "008", bCellKey: "007", adjacent: false }],
+      tile,
+    );
+    expect(connects[0].slotKey).toBe(percentages[0].slotKey);
+    expect(omitConnectsOnTakenSlots(percentages, connects)).toEqual(connects);
+    expect(globalViewConnectCandidates(cells, [], "008", 1, 0).map((item) => item.partnerKey))
+      .toEqual(["007"]);
+  });
 });
 
 describe("buildGlobalViewPinFileMap", () => {

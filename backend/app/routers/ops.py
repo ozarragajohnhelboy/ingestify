@@ -13,7 +13,6 @@ from sqlalchemy.engine import make_url
 from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
-from app.bt.bt_data_visual import load_all_flow_series_files
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index
 from app.services.location_index import (
@@ -715,19 +714,11 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
                 "row_limit": _ANALYTICS_EXPLORER_FILE_LIMIT,
             },
         ).fetchall()
-        source_file_versions = _bt_plottable_source_file_versions(rows)
-        if not source_file_versions:
-            return {"ok": False, "files": [], "error": "No matching BT uploads found."}
-        with_series = {
-            str(file.get("trans_id") or ""): file
-            for file in load_all_flow_series_files(conn, source_file_versions)
-        }
+    source_file_versions = _bt_plottable_source_file_versions(rows)
+    if not source_file_versions:
+        return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     files_out: list[dict[str, Any]] = []
     for version in source_file_versions:
-        shaped = with_series.get(str(version["trans_id"] or ""))
-        if shaped:
-            files_out.append(shaped)
-            continue
         object_name = str(version["object_name"] or "")
         created_at = version.get("created_at")
         files_out.append(
@@ -1086,10 +1077,10 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
 
 @router.get("/bt-all-flow")
 def get_bt_all_flow(project_id: str) -> dict[str, Any]:
-    """Project-wide BT Data Visual series for All Flow (every location index).
+    """Project-wide BT file list for All Flow (every location index).
 
-    Independent of Analytics Explorer's location_id filter — pin 002/003/… keep
-    their series even when the explorer search was scoped to 001.
+    Returns catalog stubs only. Counts load later in batches from
+    /upload/data-visual. Independent of Analytics Explorer's location_id filter.
     """
     project_code = str(project_id or "").strip()
     if not project_code:

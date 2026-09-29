@@ -3,6 +3,8 @@ import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { AllFlowVehicleClassAlert } from "./AllFlowVehicleClassAlert.jsx";
 import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
+import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
+import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { saveAllFlowState } from "../api/ops.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
@@ -634,9 +636,11 @@ export function BtFlowCompareModal({
   d,
   variant = "modal",
   onLayoutReady = null,
+  onToggleTheme = null,
 }) {
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
+  const canvasTheme = useMemo(() => getUploadTheme(true), []);
   const files = useMemo(() => result?.files || [], [result]);
   const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
@@ -2091,17 +2095,14 @@ export function BtFlowCompareModal({
           }}
           aria-hidden
         />
-        <div className="flex min-w-0 items-center gap-3">
-          <span
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base font-bold shadow-sm ${
-              d ? "bg-blue-500/15 text-blue-300 ring-1 ring-inset ring-blue-500/30" : "bg-blue-50 text-blue-600 ring-1 ring-inset ring-blue-200"
-            }`}
-            aria-hidden
-          >
-            ⇄
-          </span>
+        <div className="relative z-30 flex min-w-0 items-center gap-3">
           <div className="min-w-0">
-            <h2 className={`text-base font-bold tracking-tight ${theme.text}`}>Flow Comparison</h2>
+            <div className="flex items-center gap-2">
+              <h2 className={`text-base font-bold tracking-tight ${theme.text}`}>Flow Comparison</h2>
+              {onToggleTheme ? (
+                <ThemeModeToggle d={d} onToggle={onToggleTheme} compact />
+              ) : null}
+            </div>
             <p className={`mt-0.5 text-xs ${theme.textSub}`}>
               Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
             </p>
@@ -2267,8 +2268,10 @@ export function BtFlowCompareModal({
             globalViewOpen={globalViewOpen}
             onCloseGlobalView={() => setGlobalViewOpen(false)}
             skipAutoPinAll={hydratedFromDb}
-            theme={theme}
-            d={d}
+            theme={isPage ? canvasTheme : theme}
+            d={isPage ? true : d}
+            shellTheme={theme}
+            shellD={d}
           />
         )}
       </div>
