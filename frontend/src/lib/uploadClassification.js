@@ -360,16 +360,15 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
 }
 
 const PROJECT_WRAPPER_RE = /^\d{2}-\d{6}\b/i;
-/** Parents of the CSV directory allowed to supply BT count data. */
+/** "CSV", "Day 1 CSV", "Day 2 CSV" — not a substring inside an unrelated word. */
+const CSV_IN_FOLDER_RE = /\bcsv\b/i;
+/** Parents allowed directly above a folder named exactly CSV. */
 const ALLOWED_CSV_PARENT_KEYS = new Set(["", "flowed", "data archive bt/flowed"]);
 
 /**
- * CSV whose count directory is exactly one of:
- *   CSV/
- *   Flowed/CSV/
- *   Data Archive BT/Flowed/CSV/
- * A leading project folder (YY-NNNNNN…) may wrap that directory.
- * Type/location folders under CSV/ are allowed. Other trees are not.
+ * Count-data CSV directory.
+ * Allowed: CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, Day 1 CSV/, Day 3/CSV/.
+ * A leading project folder may wrap those. Processed/CSV/ and Export/ do not match.
  *
  * @param {string} generatedPath
  */
@@ -378,6 +377,15 @@ export function isBtStrictCountCsvFolderPath(generatedPath) {
   if (getExtension(getBaseName(norm)) !== ".csv") return false;
   const folders = norm.split("/").filter(Boolean);
   folders.pop();
+  // "Day 1 CSV" — CSV is part of the folder name, not a nested CSV/ directory.
+  if (
+    folders.some((part) => {
+      const text = String(part || "").trim();
+      return CSV_IN_FOLDER_RE.test(text) && text.toLowerCase() !== "csv";
+    })
+  ) {
+    return true;
+  }
   for (let i = 0; i < folders.length; i += 1) {
     if (String(folders[i] || "").toLowerCase() !== "csv") continue;
     const before = folders.slice(0, i);
@@ -386,13 +394,14 @@ export function isBtStrictCountCsvFolderPath(generatedPath) {
     }
     const key = before.map((part) => String(part || "").toLowerCase()).join("/");
     if (ALLOWED_CSV_PARENT_KEYS.has(key)) return true;
+    if (before.length === 1 && isDayFolderSegment(before[0])) return true;
   }
   return false;
 }
 
 /**
- * CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/.
- * Other folders (Export/, Flow Notes/, Day N/Type/, Synchro at the Flowed root) are not plottable.
+ * CSV under CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, or a Day N CSV folder.
+ * Processed/CSV/, Export/, and type folders without CSV in the name are not plottable.
  */
 export function isBtFlowedCsvPath(generatedPath) {
   return isBtStrictCountCsvFolderPath(generatedPath);
@@ -406,7 +415,7 @@ export function isBtAnyCsvPath(generatedPath) {
 
 /**
  * Strict count-folder scope for a folder/file selection.
- * - "flowed" → at least one CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/
+ * - "flowed" → at least one CSV under a folder whose name contains CSV
  * - "none"   → no such CSV; nothing in the selection is plotted to the DB
  *
  * @param {string[]} generatedPaths
@@ -419,7 +428,7 @@ export function resolveBtManualCountCsvScope(generatedPaths) {
 }
 
 /**
- * Data-count CSV (YY-NNNNNN Type-loc.csv) inside a strict count folder.
+ * Data-count CSV (26-120066 Cars-002.csv) inside a folder whose name contains CSV.
  * `scope` is retained for callers and does not widen the folder rule.
  *
  * @param {string} generatedPath
@@ -866,7 +875,7 @@ export function buildGeneratedUploadPlan(items) {
 
 /** @returns {"excel" | "csv" | null} */
 export function dbPlotType(generatedPath) {
-  // Strict count folders only: CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/.
+  // Data-count CSVs under a folder whose name contains CSV (CSV, Flowed/CSV, Day 1 CSV, …).
   return btDbPlotType(generatedPath);
 }
 

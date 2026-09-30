@@ -120,12 +120,17 @@ def test_strict_count_folders_are_plotted_and_siblings_are_not() -> None:
         "Flowed/CSV/26-120066 Cars-002.csv",
         "Data Archive BT/Flowed/CSV/Bikes/26-120066 Bikes-003.csv",
         "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+        "Day 1 CSV/26-120066 Cars-002.csv",
+        "Day 2 CSV/Cars/26-120066 Bikes-001.csv",
+        "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
     ]
     rejected = [
-        "NorthGate/Flowed/CSV/26-120066 Cars-001.csv",
-        "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+        "Day 1/Cars/25-480042 Cars-001.csv",
         "Data Archive BT/Export/26-120066 Bikes-001.csv",
         "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv",
+        "Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv",
+        "Processed/CSV/26-120066 Cars-002.csv",
+        "Data Archive BT/Processed Original/Bikes/26-120066 Bikes-001.csv",
         "CSV/notes.csv",
     ]
     assert resolve_bt_manual_count_csv_scope(counted + rejected) == "flowed"

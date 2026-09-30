@@ -32,6 +32,8 @@ const SKIP_FOLDER_NAMES = new Set([
 const STRUCTURAL_SIDEBAR_BRANCHES = new Set([
   ...SKIP_FOLDER_NAMES,
   "data archive bt",
+  "processed",
+  "processed original",
 ]);
 
 function sidebarCollisionBranch(branch) {

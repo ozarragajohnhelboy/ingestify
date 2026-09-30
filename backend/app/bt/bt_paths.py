@@ -11,9 +11,12 @@ _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_FOLDER_RE = re.compile(r"(^|/)flowed/csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
-# Leading project folder (26-430064, 26-120066 - Issues) may wrap the count directory.
+# Leading project folder (26-120066, 26-120066 - Issues) may wrap the count directory.
 _PROJECT_WRAPPER_RE = re.compile(r"^\d{2}-\d{6}\b", re.IGNORECASE)
-# Parents of the CSV directory that are allowed to supply BT count data.
+# "CSV", "Day 1 CSV", "Day 2 CSV" — not a substring inside an unrelated word.
+_CSV_IN_FOLDER_RE = re.compile(r"\bcsv\b", re.IGNORECASE)
+_DAY_FOLDER_RE = re.compile(r"\bday\s*\d+\b|^day\d+\b", re.IGNORECASE)
+# Parents allowed directly above a folder named exactly CSV.
 _ALLOWED_CSV_PARENTS = (
     (),
     ("flowed",),
@@ -43,26 +46,43 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
     return manual_count_folder_from_object_name(file_name)
 
 
+def _is_day_count_folder(segment: str) -> bool:
+    return bool(_DAY_FOLDER_RE.search(segment or ""))
+
+
 def is_bt_strict_count_csv_folder_path(path: str) -> bool:
     """
-    CSV whose count directory is exactly one of:
+    Count-data CSV directory.
+
+    Allowed:
       CSV/
       Flowed/CSV/
       Data Archive BT/Flowed/CSV/
-    A leading project folder (YY-NNNNNN…) may wrap that directory.
-    Type/location folders under CSV/ are allowed. Other trees are not.
+      Day 1 CSV/          (CSV is part of the folder name)
+      Day 3/CSV/          (a day folder directly above CSV/)
+    A leading project folder (26-120066, 26-120066 - Issues) may wrap those.
+    Processed/CSV/, Export/, and Flowed/Bikes/ are not count folders.
     """
     norm = normalize_object_path(path)
     if not norm.lower().endswith(".csv"):
         return False
     folders = [part for part in norm.split("/")[:-1] if part]
+    # "Day 1 CSV" / "Day 2 CSV" — the folder name itself contains CSV.
+    if any(
+        _CSV_IN_FOLDER_RE.search(part) and part.lower() != "csv"
+        for part in folders
+    ):
+        return True
     for index, segment in enumerate(folders):
         if segment.lower() != "csv":
             continue
         before = folders[:index]
         while before and _PROJECT_WRAPPER_RE.match(before[0].strip()):
             before = before[1:]
-        if tuple(part.lower() for part in before) in _ALLOWED_CSV_PARENTS:
+        key = tuple(part.lower() for part in before)
+        if key in _ALLOWED_CSV_PARENTS:
+            return True
+        if len(before) == 1 and _is_day_count_folder(before[0]):
             return True
     return False
 
@@ -75,7 +95,7 @@ def is_bt_data_count_csv_path(path: str) -> bool:
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
-    """CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/ (project wrapper allowed)."""
+    """CSV under CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, or a Day N CSV folder."""
     return is_bt_strict_count_csv_folder_path(path)
 
 
@@ -87,7 +107,7 @@ def is_bt_any_csv_path(path: str) -> bool:
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
     Strict count-folder scope for a batch of uploaded paths.
-    - flowed: at least one CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/
+    - flowed: at least one CSV under a folder whose name contains CSV
     - none: no such CSV → nothing in the batch is plotted to the DB
     """
     norms = [normalize_object_path(p) for p in object_names if p]
@@ -203,7 +223,9 @@ def classify_bt_plot_path(
 ) -> str | None:
     """Return 'excel' / 'kmz' / 'csv' for plottable BT paths, or None.
 
-    CSV rows are plotted only from CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/.
+    CSV rows are plotted only from CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/,
+    or a day folder such as Day 1 CSV/, and only when the basename is a
+    data-count file (26-120066 Cars-002.csv). Processed/CSV/ is not plotted.
     ``selection_object_names`` is kept for callers and does not widen that set.
     """
     _ = selection_object_names

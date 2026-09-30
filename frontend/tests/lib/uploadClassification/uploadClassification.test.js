@@ -562,10 +562,13 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(false);
   });
 
-  it("does not plot CSVs outside the strict count folders", () => {
+  it("does not plot CSVs outside folders whose names contain CSV", () => {
     expect(resolveBtManualCountCsvScope(["26-430064/Manual-counts/Cars/a.csv"])).toBe("none");
-    expect(isBtFlowedCsvPath("NorthGate/Flowed/CSV/26-120066 Cars-001.csv")).toBe(false);
-    expect(isBtFlowedCsvPath("Day 1/CSV/26-120066 Cars-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Day 1 CSV/26-120066 Cars-002.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Day 1/Cars/26-120066 Cars-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Processed/CSV/26-120066 Cars-002.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Data Archive BT/Export/26-120066 Bikes-001.csv")).toBe(false);
   });
 });
@@ -584,18 +587,23 @@ describe("isBtManualCountCsvInScope strict folders", () => {
     }
   });
 
-  it("plots data-count CSVs only from CSV, Flowed/CSV, and Data Archive BT/Flowed/CSV", () => {
+  it("plots data-count CSVs from CSV folders, including Day 1 CSV", () => {
     const allowed = [
       "CSV/26-120066 Bikes-001.csv",
       "Flowed/CSV/26-120066 Cars-002.csv",
       "Data Archive BT/Flowed/CSV/Bikes/26-120066 Bikes-003.csv",
       "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+      "Day 1 CSV/26-120066 Cars-002.csv",
+      "Day 2 CSV/Cars/26-120066 Bikes-001.csv",
     ];
     expect(resolveBtManualCountCsvScope(allowed)).toBe("flowed");
     for (const p of allowed) {
       expect(isBtManualCountCsvInScope(p, "flowed")).toBe(true);
     }
     expect(isBtManualCountCsvInScope("CSV/notes.csv", "flowed")).toBe(false);
+    expect(
+      isBtManualCountCsvInScope("Data Archive BT/Processed/CSV/26-120066 Cars-002.csv", "flowed"),
+    ).toBe(false);
     expect(isBtManualCountCsvInScope("Data Archive BT/Export/26-120066 Bikes-001.csv", "flowed")).toBe(
       false,
     );

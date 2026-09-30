@@ -232,7 +232,7 @@ export function validateBtFolderStructure(fileItems, options = {}) {
         : "No manual-count CSV files were found in this folder.";
     return {
       ok: false,
-      summary: `${csvHint} Add at least one data-count CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/ before uploading.`,
+      summary: `${csvHint} Add at least one data-count CSV (for example 26-120066 Cars-002.csv) under a folder whose name contains CSV, such as CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, or Day 1 CSV/.`,
       plottableCsv: 0,
       plottableExcel,
       csvFiles,
