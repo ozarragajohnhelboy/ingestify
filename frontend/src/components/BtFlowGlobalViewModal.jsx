@@ -14,13 +14,12 @@ import {
   omitConnectsOnTakenSlots,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
-  dropGlobalViewGroup,
+  dropGlobalViewCell,
   formatCollectionDateLabel,
   globalViewCellsForPeriod,
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
   globalViewDropRect,
-  globalViewGroupKeys,
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
@@ -82,6 +81,70 @@ function locMatchesQuery(code, displayName, query) {
   const loc = String(code || "").toLowerCase();
   const name = String(displayName || "").toLowerCase();
   return loc.includes(q) || name.includes(q) || `loc ${loc}`.includes(q);
+}
+
+/** "006", "6", and "Loc 6" all mean location 6. A bare "0" is not a number yet. */
+function locationNumberKey(value) {
+  return String(value || "").replace(/\D/g, "").replace(/^0+/, "");
+}
+
+function locSearchRank(code, displayName, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 0;
+  const loc = String(code || "").toLowerCase();
+  const name = String(displayName || "").toLowerCase();
+  const queryKey = locationNumberKey(q);
+  const locKey = locationNumberKey(loc);
+  if (queryKey && locKey && queryKey === locKey) return 3;
+  if (loc === q || name === q || `loc ${loc}` === q) return 3;
+  if (!locMatchesQuery(code, displayName, q)) return 0;
+  return 1;
+}
+
+/** Exact number wins. A partial query zooms only when one location matches. */
+function schematicSearchTarget(cells, query, resolveCell) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return null;
+  let bestRank = 0;
+  const top = [];
+  for (const cell of cells || []) {
+    const { code, displayName } = resolveCell(cell);
+    const rank = locSearchRank(code, displayName, q);
+    if (rank > bestRank) {
+      bestRank = rank;
+      top.length = 0;
+      top.push(cell);
+    } else if (rank === bestRank && rank > 0) {
+      top.push(cell);
+    }
+  }
+  if (!top.length) return null;
+  if (bestRank >= 3 || top.length === 1) return top[0];
+  return null;
+}
+
+/** Search zoom: close enough to read the block, still showing the neighbor. */
+const SEARCH_FOCUS_MAX = 1.2;
+
+function schematicFocusZoom(viewW, viewH, tileW, tileH, fitZoom) {
+  if (!viewW || !viewH || !tileW || !tileH) return fitZoom;
+  const zoom = Math.min((viewW * 0.18) / tileW, (viewH * 0.22) / tileH);
+  return Math.min(SEARCH_FOCUS_MAX, Math.max(fitZoom, zoom));
+}
+
+function schematicCellCenterOffset(cell, {
+  viewZoom,
+  pitchX,
+  pitchY,
+  tileWidth,
+  tileHeight,
+  viewW,
+  viewH,
+}) {
+  return {
+    left: SHEET_PAD_X * viewZoom + cell.col * pitchX * viewZoom + (tileWidth * viewZoom) / 2 - viewW / 2,
+    top: cell.row * pitchY * viewZoom + (tileHeight * viewZoom) / 2 - viewH / 2,
+  };
 }
 
 function LocationSearchField({ value, onChange, d, className = "" }) {
@@ -328,12 +391,13 @@ function LinkChips({ links, d, onUnconnect }) {
     <div
       key={link.key}
       data-link-chips="true"
-      className="flex flex-col items-center gap-0.5"
-      onContextMenu={(event) => {
+      title={onUnconnect ? "Click to unconnect" : undefined}
+      className={`flex flex-col items-center gap-0.5 ${onUnconnect ? "cursor-pointer" : ""}`}
+      onClick={onUnconnect ? (event) => {
         event.preventDefault();
         event.stopPropagation();
-        onUnconnect?.(event, link);
-      }}
+        onUnconnect(event, link);
+      } : undefined}
     >
       <span className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
         {linkPairLabel(link)}
@@ -622,8 +686,8 @@ export function BtFlowGlobalViewModal({
   const [addedPairs, setAddedPairs] = useState([]);
   const [blockDrag, setBlockDrag] = useState(null);
   const blockDragRef = useRef(null);
-  const [connectFromKey, setConnectFromKey] = useState("");
-  const [chipMenu, setChipMenu] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [connectHoverKeys, setConnectHoverKeys] = useState(null);
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
@@ -633,6 +697,9 @@ export function BtFlowGlobalViewModal({
   const zoomRef = useRef(1);
   const fitZoomRef = useRef(1);
   const zoomAnchor = useRef(null);
+  /** Cell to center after a search zoom. The layout effect consumes it once. */
+  const searchFocusRef = useRef(null);
+  const searchFocusedKeyRef = useRef("");
   const hideMinimapTimer = useRef(null);
   const minimapHeld = useRef(false);
   const [minimapOn, setMinimapOn] = useState(false);
@@ -644,20 +711,12 @@ export function BtFlowGlobalViewModal({
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
-    if (chipMenu) {
-      setChipMenu(null);
-      return;
-    }
-    if (connectFromKey) {
-      setConnectFromKey("");
-      return;
-    }
     if (expanded) {
       setExpanded(false);
       return;
     }
     onClose?.();
-  }, [chipMenu, connectFromKey, expanded, onClose]);
+  }, [expanded, onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -683,8 +742,8 @@ export function BtFlowGlobalViewModal({
     setRemovedLinkKeys([]);
     setAddedPairs([]);
     setBlockDrag(null);
-    setConnectFromKey("");
-    setChipMenu(null);
+    setEditing(false);
+    setConnectHoverKeys(null);
     setDraft(null);
     setDataTabAdjByKey({});
   }, [open]);
@@ -769,33 +828,30 @@ export function BtFlowGlobalViewModal({
     }),
     [editedLayout.cells, links, tile.width, tile.height, pitchX, pitchY],
   );
-  const dragGroupKeys = useMemo(
-    () => globalViewGroupKeys(editedLayout.cells, editedLayout.links, blockDrag?.key || connectFromKey),
-    [editedLayout.cells, editedLayout.links, blockDrag?.key, connectFromKey],
-  );
   const displayCells = useMemo(() => {
     if (!blockDrag) return editedLayout.cells;
     const from = editedLayout.cells.find((cell) => cell.key === blockDrag.key);
     if (!from) return editedLayout.cells;
     const moved = shiftGlobalViewGroup(
       editedLayout.cells,
-      dragGroupKeys.length ? dragGroupKeys : [blockDrag.key],
+      [blockDrag.key],
       blockDrag.row - from.row,
       blockDrag.col - from.col,
     );
     return moved || editedLayout.cells;
-  }, [editedLayout.cells, blockDrag, dragGroupKeys]);
+  }, [editedLayout.cells, blockDrag]);
   const dropRect = useMemo(
     () => globalViewDropRect(displayCells, 1),
     [displayCells],
   );
   const connectCandidates = useMemo(() => {
-    const keys = dragGroupKeys.length
-      ? dragGroupKeys
-      : (blockDrag?.key || connectFromKey ? [blockDrag?.key || connectFromKey] : []);
-    if (!keys.length) return [];
-    return globalViewConnectCandidatesForKeys(displayCells, editedLayout.links, keys);
-  }, [dragGroupKeys, blockDrag, connectFromKey, displayCells, editedLayout.links]);
+    if (!editing) return [];
+    return globalViewConnectCandidatesForKeys(
+      displayCells,
+      editedLayout.links,
+      displayCells.map((cell) => cell.key),
+    );
+  }, [editing, displayCells, editedLayout.links]);
   const connectPlacements = useMemo(
     () => omitConnectsOnTakenSlots(
       linkPlacements,
@@ -879,6 +935,22 @@ export function BtFlowGlobalViewModal({
     const previous = zoomRef.current;
     zoomRef.current = viewZoom;
     const place = (next) => clampPan(next, viewW, viewH, sheetW, sheetH, sidePad);
+    const focus = searchFocusRef.current;
+    if (focus) {
+      searchFocusRef.current = null;
+      const { left, top } = schematicCellCenterOffset(focus, {
+        viewZoom,
+        pitchX,
+        pitchY,
+        tileWidth: tile.width,
+        tileHeight: tile.height,
+        viewW,
+        viewH,
+      });
+      const centered = place({ x: -left, y: -top });
+      setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
+      return;
+    }
     if (zoom == null) {
       const centered = place({ x: (viewW - sheetW) / 2, y: (viewH - sheetH) / 2 });
       setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
@@ -939,30 +1011,51 @@ export function BtFlowGlobalViewModal({
     ));
   };
 
-  const locQueryRef = useRef("");
   useEffect(() => {
-    const query = locQuery.trim().toLowerCase();
     if (!open || tab !== "schematic") return;
+    const query = locQuery.trim().toLowerCase();
     if (!query) {
-      locQueryRef.current = "";
+      searchFocusedKeyRef.current = "";
+      searchFocusRef.current = null;
       return;
     }
-    if (query === locQueryRef.current) return;
-    locQueryRef.current = query;
-    const match = editedLayout.cells.find((cell) => {
+    if (!viewportSize.width || !viewportSize.height) return;
+    const match = schematicSearchTarget(editedLayout.cells, query, (cell) => {
       const pinId = assignments[cell.key] || cell.pinId;
-      return locMatchesQuery(
-        editedLayout.codeByPinId?.[pinId] || cell.code,
-        pinDisplayNames?.[pinId],
-        query,
-      );
+      return {
+        code: editedLayout.codeByPinId?.[pinId] || cell.code,
+        displayName: pinDisplayNames?.[pinId],
+      };
     });
-    if (!match || !viewportSize.width) return;
-    jumpTo(
-      SHEET_PAD_X * viewZoom + match.col * pitchX * viewZoom + (tile.width * viewZoom) / 2 - viewportSize.width / 2,
-      match.row * pitchY * viewZoom + (tile.height * viewZoom) / 2 - viewportSize.height / 2,
+    if (!match) return;
+    const focusKey = `${query}@${match.col},${match.row}`;
+    if (searchFocusedKeyRef.current === focusKey) return;
+    searchFocusedKeyRef.current = focusKey;
+    const nextZoom = schematicFocusZoom(
+      viewportSize.width,
+      viewportSize.height,
+      tile.width,
+      tile.height,
+      fitZoom,
     );
-  }, [open, tab, locQuery, editedLayout, assignments, pinDisplayNames, pitchX, pitchY, viewZoom, tile.width, tile.height, viewportSize.width, viewportSize.height]);
+    const alreadyThere = zoom != null && Math.abs(nextZoom - viewZoom) < 0.01;
+    if (alreadyThere) {
+      const { left, top } = schematicCellCenterOffset(match, {
+        viewZoom,
+        pitchX,
+        pitchY,
+        tileWidth: tile.width,
+        tileHeight: tile.height,
+        viewW: viewportSize.width,
+        viewH: viewportSize.height,
+      });
+      jumpTo(left, top);
+      return;
+    }
+    searchFocusRef.current = { col: match.col, row: match.row };
+    zoomAnchor.current = null;
+    setZoom(nextZoom);
+  }, [open, tab, locQuery, editedLayout, assignments, pinDisplayNames, pitchX, pitchY, viewZoom, zoom, fitZoom, tile.width, tile.height, viewportSize.width, viewportSize.height]);
 
   const clientToSlot = (clientX, clientY) => {
     const el = viewportRef.current;
@@ -976,11 +1069,10 @@ export function BtFlowGlobalViewModal({
   };
 
   const beginBlockDrag = (event, cell) => {
+    if (!editing) return;
     if (typeof event.button === "number" && event.button > 0) return;
     if (event.target?.closest?.("input, textarea, select, button, a")) return;
     event.stopPropagation();
-    setChipMenu(null);
-    setConnectFromKey("");
     const next = {
       key: cell.key,
       row: cell.row,
@@ -1017,14 +1109,12 @@ export function BtFlowGlobalViewModal({
     blockDragRef.current = null;
     setBlockDrag(null);
     if (!drag.live) return;
-    setSchematicCells(dropGlobalViewGroup(
+    setSchematicCells(dropGlobalViewCell(
       editedLayout.cells,
-      globalViewGroupKeys(editedLayout.cells, editedLayout.links, drag.key),
       drag.key,
       drag.row,
       drag.col,
     ));
-    setConnectFromKey(drag.key);
   };
 
   const unconnectLink = (link) => {
@@ -1033,7 +1123,6 @@ export function BtFlowGlobalViewModal({
       (pair.aCellKey === link.aCellKey && pair.bCellKey === link.bCellKey)
       || (pair.aCellKey === link.bCellKey && pair.bCellKey === link.aCellKey)
     )));
-    setChipMenu(null);
   };
 
   const connectPair = (link) => {
@@ -1043,9 +1132,8 @@ export function BtFlowGlobalViewModal({
 
   const beginPan = (event) => {
     if (typeof event.button === "number" && event.button > 0) return;
-    if (event.target?.closest?.("input, textarea, select, button, a, [data-schematic-block], [data-link-chips]")) return;
-    setChipMenu(null);
-    setConnectFromKey("");
+    if (event.target?.closest?.("input, textarea, select, button, a, [data-link-chips]")) return;
+    if (editing && event.target?.closest?.("[data-schematic-block]")) return;
     if (zoom == null) setZoom(viewZoom);
     dragRef.current = {
       id: event.pointerId,
@@ -1202,9 +1290,10 @@ export function BtFlowGlobalViewModal({
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${tab === "schematic" ? "" : "hidden"}`}>
+              <div className="mx-3 mt-2 flex w-fit items-center gap-2">
               <div
                 data-testid="global-view-zoom"
-                className={`mx-3 mt-2 flex w-fit items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-sm ${
+                className={`flex w-fit items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-sm ${
                   d ? "border-[#1e3052] bg-[#0b1730] text-slate-200" : "border-slate-300 bg-white text-slate-700"
                 }`}
               >
@@ -1243,8 +1332,29 @@ export function BtFlowGlobalViewModal({
                   Fit
                 </button>
               </div>
+              <button
+                type="button"
+                aria-pressed={editing}
+                title={editing ? "Leave edit mode" : "Move one location, or connect an open side"}
+                onClick={() => {
+                  setEditing((on) => !on);
+                  blockDragRef.current = null;
+                  setBlockDrag(null);
+                  setConnectHoverKeys(null);
+                }}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
+                  editing
+                    ? (d ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-100" : "border-emerald-500 bg-emerald-50 text-emerald-800")
+                    : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-white/10" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100")
+                }`}
+              >
+                Edit mode
+              </button>
+              </div>
               <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
-                Right-click a percentage to unconnect. Drag a location — connected ones move together. Connect shows only for the nearest location that is not connected yet.
+                {editing
+                  ? "Drag one location. Click a percentage to unconnect. Connect shows on the nearest open side."
+                  : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
               </p>
               <div
                 ref={viewportRef}
@@ -1311,14 +1421,15 @@ export function BtFlowGlobalViewModal({
                     const pinId = assignments[cell.key] || cell.pinId;
                     const code = editedLayout.codeByPinId?.[pinId] || "";
                     const matched = locMatchesQuery(code, pinDisplayNames?.[pinId], query);
-                    const dragging = Boolean(blockDrag?.live && dragGroupKeys.includes(cell.key));
-                    const linedUp = connectCandidates.some((item) => item.partnerKey === cell.key);
+                    const dragging = Boolean(blockDrag?.live && blockDrag.key === cell.key);
+                    const connectHover = connectHoverKeys?.includes(cell.key);
                     return (
                       <div
                         key={cell.key}
                         data-schematic-block="true"
                         data-loc-match={matched ? "true" : "false"}
-                        className={`relative cursor-grab active:cursor-grabbing ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${linedUp ? "ring-2 ring-emerald-400 ring-offset-1" : ""}`}
+                        data-connect-hover={connectHover ? "true" : "false"}
+                        className={`relative ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
                         style={{
                           gridRow: cell.row + 1,
                           gridColumn: cell.col + 1,
@@ -1358,11 +1469,7 @@ export function BtFlowGlobalViewModal({
                         <LinkChips
                           links={[placed.link]}
                           d={d}
-                          onUnconnect={(event, link) => setChipMenu({
-                            x: event.clientX,
-                            y: event.clientY,
-                            link,
-                          })}
+                          onUnconnect={editing ? (_event, link) => unconnectLink(link) : undefined}
                         />
                       </div>
                     ))}
@@ -1380,7 +1487,12 @@ export function BtFlowGlobalViewModal({
                               : "border-emerald-500 bg-emerald-50 text-emerald-800"
                           }`}
                           aria-label={`Connect ${locHeading(editedLayout.codeByPinId?.[placed.link.aCellKey])} and ${locHeading(editedLayout.codeByPinId?.[placed.link.bCellKey])}`}
-                          onClick={() => connectPair(placed.link)}
+                          onMouseEnter={() => setConnectHoverKeys([placed.link.aCellKey, placed.link.bCellKey])}
+                          onMouseLeave={() => setConnectHoverKeys(null)}
+                          onClick={() => {
+                            setConnectHoverKeys(null);
+                            connectPair(placed.link);
+                          }}
                         >
                           Connect
                         </button>
@@ -1494,24 +1606,6 @@ export function BtFlowGlobalViewModal({
           </div>
         )}
       </div>
-      {chipMenu ? (
-        <div
-          role="menu"
-          className={`fixed z-[90] min-w-[8rem] overflow-hidden rounded-md border py-1 text-xs font-semibold shadow-lg ${
-            d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-200 bg-white text-slate-800"
-          }`}
-          style={{ left: chipMenu.x, top: chipMenu.y }}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            className={`block w-full px-3 py-1.5 text-left ${d ? "hover:bg-white/10" : "hover:bg-slate-100"}`}
-            onClick={() => unconnectLink(chipMenu.link)}
-          >
-            Unconnect
-          </button>
-        </div>
-      ) : null}
     </div>,
     document.body,
   );

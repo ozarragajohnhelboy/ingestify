@@ -2,11 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
+import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
+  allFlowFilesCacheHasCatalog,
   allFlowFilesCacheHasSeries,
   keepHydratedSeries,
   readBtAllFlowFilesCache,
   sameFileRows,
+  startBtCatalogSeriesHydration,
 } from "../lib/btDataVisualLoad.js";
 import {
   allFlowLoadStageMeta,
@@ -23,17 +26,19 @@ function readInitialFiles(projectId, fallbackFiles, loadAllLocations) {
   if (!loadAllLocations) return fallbackFiles;
   const cached = readBtAllFlowFilesCache(projectId);
   if (allFlowFilesCacheHasSeries(cached)) return cached;
+  if (allFlowFilesCacheHasCatalog(cached)) return cached;
   if (allFlowFilesCacheHasSeries(fallbackFiles)) return fallbackFiles;
+  if (allFlowFilesCacheHasCatalog(fallbackFiles)) return fallbackFiles;
   return [];
 }
 
 /**
- * Standalone "All Flow" page — opened in its own browser tab via
- * BtFlowCompareLauncher. When loadAllLocations is set, one `/ops/bt-all-flow`
- * response includes the counts. Upload charts stay on `/upload/data-visual`.
+ * Standalone "All Flow" page. The file list comes from `/ops/bt-all-flow`.
+ * Counts load afterward in batches, the same way Analytics does, so a large
+ * project can open before every interval row is in memory.
  */
 export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations = false }) {
-  const [isDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkMode] = useState(true);
   const d = isDarkMode;
   const theme = useMemo(() => getUploadTheme(d), [d]);
   const fallbackFiles = useMemo(() => (Array.isArray(files) ? files : []), [files]);
@@ -42,11 +47,16 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     [projectId, fallbackFiles, loadAllLocations],
   );
   const initialHadFilesRef = useRef(initialFiles.length > 0);
+  const [catalogFiles, setCatalogFiles] = useState(() =>
+    loadAllLocations ? initialFiles : fallbackFiles,
+  );
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
   const resolvedFilesRef = useRef(resolvedFiles);
   resolvedFilesRef.current = resolvedFiles;
+  const catalogFilesRef = useRef(catalogFiles);
+  catalogFilesRef.current = catalogFiles;
   const [error, setError] = useState("");
   const [loadStage, setLoadStage] = useState(() => {
     if (!loadAllLocations) return "layout";
@@ -58,11 +68,18 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const refreshInFlightRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
   const overlayDoneRef = useRef(false);
+  const hydrateGenRef = useRef(0);
   const catalogGenRef = useRef(0);
 
   const setLoadStageMonotonic = useCallback((next) => {
     setLoadStage((prev) => nextAllFlowLoadStage(prev, next));
   }, []);
+
+  const destinationPrefix = useMemo(() => {
+    const pid = String(projectId || "").trim();
+    if (!pid) return "";
+    return buildBtDestinationPrefix(parseProjectInput(pid));
+  }, [projectId]);
 
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
@@ -110,6 +127,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       if (catalogGen !== catalogGenRef.current) return;
       if (allFiles?.length) {
         const next = keepHydratedSeries(resolvedFilesRef.current, allFiles);
+        setCatalogFiles((prev) => (sameFileRows(next, prev) ? prev : next));
         if (!sameFileRows(next, resolvedFilesRef.current)) setResolvedFiles(next);
         setLoadStageMonotonic("layout");
       } else {
@@ -158,6 +176,40 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     };
   }, [loadAllLocations, refreshFiles]);
 
+  const catalogHydrateKey = useMemo(() => {
+    if (!catalogFiles.length) return "";
+    return catalogFiles
+      .map((file) => {
+        const name = String(file?.object_name || "").trim();
+        if (!name) return "";
+        return `${name}#${file?.trans_id || ""}`;
+      })
+      .filter(Boolean)
+      .sort()
+      .join("|");
+  }, [catalogFiles]);
+
+  useEffect(() => {
+    const files = catalogFilesRef.current;
+    if (!loadAllLocations || !files.length || !destinationPrefix || !catalogHydrateKey) {
+      return undefined;
+    }
+    const { promise } = startBtCatalogSeriesHydration({
+      catalogFiles: files,
+      projectCode: projectId,
+      destinationPrefix,
+      genRef: hydrateGenRef,
+      requestIdPrefix: "all-flow",
+      onBatch: (merged) => {
+        setResolvedFiles(keepHydratedSeries(resolvedFilesRef.current, merged));
+      },
+    });
+    void promise.catch(() => {});
+    return () => {
+      hydrateGenRef.current += 1;
+    };
+  }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey]);
+
   const handleLayoutReady = useCallback(() => {
     overlayDoneRef.current = true;
     setLoadStage("ready");
@@ -191,6 +243,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
             theme={theme}
             d={d}
             variant="page"
+            onToggleTheme={() => setIsDarkMode((value) => !value)}
             onLayoutReady={handleLayoutReady}
           />
         </Suspense>

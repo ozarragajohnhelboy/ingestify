@@ -405,7 +405,8 @@ function persistBtFlowCompareHandoff(token, payload) {
  * browsers will block the popup.
  *
  * When `loadAllLocations` is true the handoff stays small (project id + JWT only);
- * the standalone tab loads series from `/ops/bt-all-flow`.
+ * the standalone tab loads the file list from `/ops/bt-all-flow`, then counts
+ * in batches from `/upload/data-visual`.
  *
  * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
  * @returns {boolean}

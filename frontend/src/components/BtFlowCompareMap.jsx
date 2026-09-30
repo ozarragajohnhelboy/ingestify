@@ -3113,7 +3113,11 @@ export default function BtFlowCompareMap({
   skipAutoPinAll = false,
   theme,
   d,
+  shellTheme = null,
+  shellD = null,
 }) {
+  const pageTheme = shellTheme || theme;
+  const pageD = shellD == null ? d : shellD;
   const mapRef = useRef(null);
   const [map, setMap] = useState(null);
   const [center, setCenter] = useState(() => ({ ...DEFAULT_MAP_CENTER }));
@@ -4317,8 +4321,8 @@ export default function BtFlowCompareMap({
   return (
     <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
       <FlowCompareMapSidebar
-        theme={theme}
-        d={d}
+        theme={pageTheme}
+        d={pageD}
         projectId={projectId}
         projectLocations={projectLocations}
         selectedLocationKey={selectedLocationKey}
@@ -4699,8 +4703,8 @@ export default function BtFlowCompareMap({
           selectedTypes={selectedTypes}
           corridorPairs={corridorPairs}
           projectId={projectId}
-          theme={theme}
-          d={d}
+          theme={pageTheme}
+          d={pageD}
         />
       ) : null}
 

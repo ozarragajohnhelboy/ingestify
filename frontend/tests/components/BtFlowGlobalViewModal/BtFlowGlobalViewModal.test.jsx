@@ -85,8 +85,10 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByText("20% | +20 | -17%").length).toBeGreaterThan(0);
     expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
     expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
-    fireEvent.contextMenu(screen.getByText("Loc 001 ↔ Loc 002"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unconnect" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
     expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
     expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
     // Side padding lives on a wrapper, not the grid, so chip pixels stay in the gutter.
@@ -112,6 +114,37 @@ describe("BtFlowGlobalViewModal", () => {
     expect(on).toHaveLength(1);
     expect(off).toHaveLength(2);
     expect(on[0].textContent).toContain("002");
+  });
+
+  it("zooms the schematic onto the location number typed in search", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    try {
+      renderModal();
+      const level = () => parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+      const fit = screen.getByRole("button", { name: "Fit" });
+      const start = level();
+      expect(fit.disabled).toBe(true);
+
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "0" } });
+      expect(level()).toBe(start);
+      expect(fit.disabled).toBe(true);
+
+      const before = screen.getByTestId("global-view-sheet").style.transform;
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "2" } });
+      expect(level()).toBeGreaterThan(start);
+      expect(level()).toBeLessThanOrEqual(120);
+      expect(fit.disabled).toBe(false);
+      expect(screen.getByTestId("global-view-sheet").style.transform).not.toBe(before);
+      const on = [...document.querySelectorAll("[data-loc-match]")].filter(
+        (node) => node.getAttribute("data-loc-match") === "true",
+      );
+      expect(on).toHaveLength(1);
+      expect(on[0].textContent).toContain("002");
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 
   it("flags the connection whose counts do not match on the data tab", () => {
@@ -213,6 +246,24 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(fitButton);
     expect(parseInt(level(), 10)).toBe(start);
     expect(screen.getByTestId("global-view-sheet").style.width).not.toBe("");
+  });
+
+  it("shows Connect only while Edit is on", () => {
+    renderModal({
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      ],
+    });
+    expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    const connects = screen.getAllByRole("button", { name: /^Connect / });
+    expect(connects.length).toBeGreaterThan(0);
+    fireEvent.mouseEnter(connects[0]);
+    expect(document.querySelectorAll('[data-connect-hover="true"]')).toHaveLength(2);
+    fireEvent.mouseLeave(connects[0]);
+    expect(document.querySelectorAll('[data-connect-hover="true"]')).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
   });
 
   it("zooms with the scroll wheel and pans by dragging the canvas", () => {
