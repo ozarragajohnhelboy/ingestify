@@ -641,6 +641,26 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures).toEqual([]);
   });
 
+  it("skips Synchro CSVs at Flowed root when CSV/ manual counts exist", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-120066 Bikes-001.csv",
+      { type: "text/csv" },
+    );
+    const synchro = new File(
+      ["INTID,NBL,NBT\n1,2,3\n"],
+      "26-120066Synchro_AM.csv",
+      { type: "text/csv" },
+    );
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "CSV/26-120066 Bikes-001.csv", file: good },
+      { relativePath: "26-120066Synchro_AM.csv", file: synchro },
+      { relativePath: "26-120066Synchro_NOON.csv", file: synchro },
+      { relativePath: "26-120066Synchro_PM.csv", file: synchro },
+    ]);
+    expect(failures).toEqual([]);
+  });
+
   it("does not require TIME on out-of-scope csv when Flowed plot scope exists", async () => {
     const good = new File(
       ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],

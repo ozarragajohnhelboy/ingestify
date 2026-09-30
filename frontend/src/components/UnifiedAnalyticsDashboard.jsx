@@ -605,7 +605,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
                   onChange={(event) => uploadHistory.onChange(event.target.value)}
                   disabled={uploadHistory.busy}
                   className={`rounded-lg border px-2 py-1.5 text-xs font-medium outline-none transition-colors ${
-                    d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
+                    d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-[#f4f7fb] border-[#c5d0de] text-slate-800 focus:border-blue-500"
                   } ${uploadHistory.busy ? "opacity-60" : ""}`}
                 >
                   {uploadHistory.options.map((option, index) => (

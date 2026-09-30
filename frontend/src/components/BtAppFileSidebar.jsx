@@ -56,7 +56,7 @@ function FileExplorerBurger({ open, onToggle, d }) {
       className={`fixed left-[calc(var(--bt-tools-nav-w,0px)+0.75rem)] top-3 z-[60] flex h-8 w-8 items-center justify-center rounded-lg border shadow-md transition-[left] duration-200 ${
         d
           ? "border-[#1e3052] bg-[#081020] text-slate-300 hover:bg-[#1e3052]/80 hover:text-white"
-          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          : "border-[#c5d0de] bg-[#f4f7fb] text-slate-600 hover:bg-[#e8eef5] hover:text-slate-900"
       }`}
     >
       <BurgerIcon className="h-4 w-4" />
