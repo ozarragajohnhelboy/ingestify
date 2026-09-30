@@ -14,7 +14,11 @@ import {
   normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
-import { extractLocIndexForTree } from "./btFileTree.js";
+import {
+  extractCollisionBranchFolder,
+  extractLocIndexForClassification,
+  extractLocIndexForTree,
+} from "./btFileTree.js";
 import { buildUploadTokenGuardKey, resolveBtClassificationToken } from "./btClassificationKeywords.js";
 import {
   isFlowCompareFile,
@@ -545,28 +549,61 @@ export function formatDuplicateContentAlert(groups) {
   });
 }
 
-function classificationDayScopeFromPath(path) {
-  return fileUploadDayFolder({ object_name: path }) || "";
+/**
+ * Scope for comparing missing/misspelled classes across locations.
+ * Day folders (Day 1 CSV, …) take precedence; otherwise use the same collision
+ * branch as the BT file tree (NorthGate, wednesday, Data Archive BT, …).
+ */
+/** @param {string} path Upload relative or generated object path */
+export function btClassificationScopeFromUploadPath(path) {
+  return classificationScopeFromPath(path);
 }
 
-function matchesClassificationDayScope(dayScope, filter) {
+/** Type token when basename has project + class only (loc lives in a parent folder). */
+function parsePlainClassificationTypeFromFileName(fileName) {
+  const base = getBaseName(String(fileName || ""));
+  const stem = base.replace(/\.[^.]+$/i, "").replace(/\(\d+\)$/i, "").trim();
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)$/i);
+  const token = match ? String(match[2] || "").trim() : "";
+  return token || null;
+}
+
+function classificationScopeFromPath(path) {
+  const normalized = String(path || "").replace(/\\/g, "/");
+  const fileName = getBaseName(normalized);
+  const dayFolder = fileUploadDayFolder({ object_name: normalized });
+  if (dayFolder) return dayFolder;
+  // Branch scopes (NorthGate, wednesday, Data Archive BT, …) apply under …/CSV/…
+  // only — not project/001/file layouts where the folder is a location index.
+  if (!/\/csv(?:\/|$)/i.test(normalized)) return "";
+  const branch = extractCollisionBranchFolder({
+    object_name: normalized,
+    file_name: fileName,
+  });
+  // …/CSV/001/file — the folder is a location index, not a day/site branch.
+  if (/^\d{1,3}$/.test(String(branch || "").trim())) return "";
+  return branch || "";
+}
+
+function matchesClassificationScope(scope, filter) {
   if (filter === undefined) return true;
-  return (dayScope || "") === (filter || "");
+  return (scope || "") === (filter || "");
 }
 
 /** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
 function forEachClassificationCsvType(fileItems, options, fn) {
   // Filename classification applies to every manual-count CSV in the selection,
   // not only Flowed/csv plot scope (Day 1–3 folders must still be checked).
-  const dayScopeFilter = options.sourceFolder;
+  const scopeFilter = options.sourceFolder;
   for (const row of allCsvUploadRows(fileItems)) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
-    const loc = extractLocIndexForTree({ object_name: generatedPath, file_name: fileName });
-    const type = parseVehicleTypeTokenFromFileName(fileName);
+    const loc = extractLocIndexForClassification({ object_name: generatedPath, file_name: fileName });
+    const type = parseVehicleTypeTokenFromFileName(fileName)
+      || parsePlainClassificationTypeFromFileName(fileName);
     if (!loc || loc === "unknown" || !type) continue;
-    const sourceFolder = classificationDayScopeFromPath(generatedPath);
-    if (!matchesClassificationDayScope(sourceFolder, dayScopeFilter)) continue;
+    const sourceFolder = classificationScopeFromPath(generatedPath);
+    if (!matchesClassificationScope(sourceFolder, scopeFilter)) continue;
     fn({
       loc,
       fileName,
@@ -577,14 +614,21 @@ function forEachClassificationCsvType(fileItems, options, fn) {
   }
 }
 
-/** Distinct day folders among classification CSVs; one "" scope when no day folders exist. */
+/**
+ * Distinct classification scopes among manual-count CSVs (day folder, collision branch, or "").
+ * When any CSV is outside named scopes (e.g. Data Archive BT/Flowed/CSV), include "" so
+ * missing-class checks still run alongside Day 1 / Day 2 folders in the same pick.
+ */
 export function collectClassificationSourceFolders(fileItems, options = {}) {
   const folders = new Set();
+  let includesDefaultScope = false;
   forEachClassificationCsvType(fileItems, options, ({ sourceFolder }) => {
     if (sourceFolder) folders.add(sourceFolder);
+    else includesDefaultScope = true;
   });
   if (!folders.size) return [""];
-  return sortUploadDayFolders([...folders]);
+  const sorted = sortUploadDayFolders([...folders]);
+  return includesDefaultScope ? ["", ...sorted] : sorted;
 }
 
 /** @returns {{ byLoc: Map, misspellings: object[], locs: Set<string> }} */

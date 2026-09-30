@@ -641,6 +641,26 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures).toEqual([]);
   });
 
+  it("skips Synchro CSVs at Flowed root when CSV/ manual counts exist", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-120066 Bikes-001.csv",
+      { type: "text/csv" },
+    );
+    const synchro = new File(
+      ["INTID,NBL,NBT\n1,2,3\n"],
+      "26-120066Synchro_AM.csv",
+      { type: "text/csv" },
+    );
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "CSV/26-120066 Bikes-001.csv", file: good },
+      { relativePath: "26-120066Synchro_AM.csv", file: synchro },
+      { relativePath: "26-120066Synchro_NOON.csv", file: synchro },
+      { relativePath: "26-120066Synchro_PM.csv", file: synchro },
+    ]);
+    expect(failures).toEqual([]);
+  });
+
   it("does not require TIME on out-of-scope csv when Flowed plot scope exists", async () => {
     const good = new File(
       ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
@@ -1266,6 +1286,26 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(gaps).toEqual([]);
   });
 
+  it("detects missing classes when location is only in the folder path", () => {
+    const folderLoc = (folder, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `Data Archive BT/Flowed/CSV/${folder}/${project} ${type}.csv`,
+      ...csvFile(`${project} ${type}.csv`),
+    }));
+    const items = [
+      ...folderLoc("001", ["Bikes", "Cars", "Buses"]),
+      ...folderLoc("002", ["Bikes", "Cars"]),
+      ...folderLoc("003", ["Bikes", "Cars", "Buses"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        loc: "002",
+        type: "Buses",
+        exampleFileName: "25-010051 Buses-002.csv",
+      }),
+    ]);
+  });
+
   it("flags missing classification at one location", () => {
     const items = [
       ...locFiles("001", ["Bikes", "Buses", "Cars", "HT", "Peds_Peds"]),
@@ -1325,6 +1365,58 @@ describe("findMissingClassificationsAcrossLocations", () => {
     const gaps = findMissingClassificationsAcrossLocations(items);
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ loc: "003", type: "Bike" });
+  });
+
+  it("checks Data Archive BT/Flowed/CSV when day folders exist elsewhere in the pick", () => {
+    const flowed = (loc, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `25-010051/Data Archive BT/Flowed/CSV/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const dayNote = (folder) => ({
+      relativePath: `${folder}/field-notes.csv`,
+      ...csvFile("field-notes.csv"),
+    });
+    const items = [
+      ...flowed("001", ["Bikes", "Cars", "Buses"]),
+      ...flowed("002", ["Bikes", "Cars"]),
+      ...flowed("003", ["Bikes", "Cars", "Buses"]),
+      dayNote("Day 1 CSV"),
+      dayNote("Day 2 CSV"),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        loc: "002",
+        type: "Buses",
+        sourceFolder: "Data Archive BT",
+        exampleFileName: "25-010051 Buses-002.csv",
+      }),
+    ]);
+  });
+
+  it("checks flat Flowed/CSV picks when day-folder manual counts are in the same selection", () => {
+    const flowed = (loc, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const dayFiles = (folder, loc, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `${folder}/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const items = [
+      ...flowed("001", ["Bikes", "Cars", "Buses"]),
+      ...flowed("002", ["Bikes", "Cars"]),
+      ...dayFiles("Day 1 CSV", "001", ["Peds_Peds"]),
+      ...dayFiles("Day 2 CSV", "002", ["Peds_Peds"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items);
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        loc: "002",
+        type: "Buses",
+        exampleFileName: "25-010051 Buses-002.csv",
+      }),
+    ]);
   });
 
   it("evaluates missing classes separately for each day folder", () => {

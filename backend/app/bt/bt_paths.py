@@ -10,6 +10,8 @@ from app.text_chars import to_searchable_token
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_FOLDER_RE = re.compile(r"(^|/)flowed/csv/", re.IGNORECASE)
+# Flowed/ selected as upload root (paths like CSV/26-120066 Bikes-001.csv).
+_ROOT_CSV_FOLDER_RE = re.compile(r"(^|/)csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
 
 
@@ -36,9 +38,13 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
-    """CSV under any …/Flowed/csv/… segment (not other Flowed subfolders)."""
+    """CSV under …/Flowed/csv/… or CSV/ when Flowed is the folder-pick root."""
     norm = normalize_object_path(path)
-    return bool(_FLOWED_CSV_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
+    if not norm.lower().endswith(".csv"):
+        return False
+    if _FLOWED_CSV_FOLDER_RE.search(norm):
+        return True
+    return bool(_ROOT_CSV_FOLDER_RE.search(norm))
 
 
 def is_bt_any_csv_path(path: str) -> bool:

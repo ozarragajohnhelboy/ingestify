@@ -111,6 +111,10 @@ export function btGeneratedObjectPath(relativePath) {
   ) {
     return parts.join("/");
   }
+  // Flowed/ pick root: webkitRelativePath is CSV/26-120066 Bikes-001.csv — keep CSV/ for scope + GCS.
+  if (String(root || "").trim().toLowerCase() === "csv") {
+    return parts.join("/");
+  }
   return rest.join("/");
 }
 
@@ -355,10 +359,16 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
   return isBtManualCountCsvFileName(getBaseName(norm));
 }
 
-/** CSV under …/Flowed/csv/… only (other Flowed subfolders are GCS-only). */
+/**
+ * CSV under …/Flowed/csv/… (or CSV/ when Flowed is the selected folder root).
+ * Other Flowed subfolders (Bikes/, Export/, Synchro exports at Flowed root) are not plottable.
+ */
 export function isBtFlowedCsvPath(generatedPath) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
-  return /(^|\/)flowed\/csv\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
+  if (getExtension(getBaseName(norm)) !== ".csv") return false;
+  if (/(^|\/)flowed\/csv\//i.test(norm)) return true;
+  // Folder pick root = …/Flowed → webkitRelativePath is CSV/26-120066 Bikes-001.csv
+  return /(^|\/)csv\//i.test(norm);
 }
 
 /** Any .csv in the upload (fallback when no Flowed/ CSV is present). */

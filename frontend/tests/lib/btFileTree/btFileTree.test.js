@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildBtFileTree,
   extractCollisionBranchFolder,
+  extractLocIndexForClassification,
   extractLocIndexForTree,
   extractUploadBranchFolder,
   extractVehicleTypeForTree,
@@ -23,6 +24,15 @@ describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
   it("returns unknown when the basename has no loc index token", () => {
     expect(extractLocIndexForTree({ file_name: "summary.csv" })).toBe("unknown");
     expect(extractVehicleTypeForTree({ file_name: "summary.csv" })).toBe("Other");
+  });
+
+  it("extractLocIndexForClassification falls back to a numeric parent folder", () => {
+    const file = {
+      file_name: "26-120066 Bikes.csv",
+      object_name: "Data Archive BT/Flowed/CSV/002/26-120066 Bikes.csv",
+    };
+    expect(extractLocIndexForClassification(file)).toBe("002");
+    expect(extractLocIndexForTree(file)).toBe("unknown");
   });
 });
 

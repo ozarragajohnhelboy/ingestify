@@ -523,6 +523,21 @@ describe("folder upload without embedded project codes", () => {
   });
 });
 
+describe("isBtFlowedCsvPath", () => {
+  it("recognizes Flowed/csv and pick-root CSV/ manual-count paths", () => {
+    expect(isBtFlowedCsvPath("Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Flowed/CSV/26-120066 Cars-002.csv")).toBe(true);
+  });
+
+  it("rejects non-csv extensions and Flowed folders outside CSV/", () => {
+    expect(isBtFlowedCsvPath("CSV/notes.txt")).toBe(false);
+    expect(isBtFlowedCsvPath("Flowed/Bikes/26-120066 Bikes-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("26-120066Synchro_AM.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("")).toBe(false);
+  });
+});
+
 describe("resolveBtManualCountCsvScope", () => {
   it("prefers flowed scope when Flowed/csv present", () => {
     expect(
@@ -531,6 +546,20 @@ describe("resolveBtManualCountCsvScope", () => {
         "26-430064/other.csv",
       ])
     ).toBe("flowed");
+  });
+
+  it("prefers flowed scope when Flowed is the pick root (CSV/ subfolder only)", () => {
+    expect(
+      resolveBtManualCountCsvScope([
+        "26-120066Synchro_AM.csv",
+        "CSV/26-120066 Bikes-001.csv",
+      ]),
+    ).toBe("flowed");
+    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("26-120066Synchro_AM.csv")).toBe(false);
+    expect(
+      isBtManualCountCsvInScope("26-120066Synchro_AM.csv", "flowed"),
+    ).toBe(false);
   });
 
   it("falls back to all-csv", () => {
@@ -607,6 +636,9 @@ describe("path and id helpers", () => {
     expect(btGeneratedObjectPath("Cars/26-020098 Cars-001.csv")).toBe("26-020098 Cars-001.csv");
     expect(btGeneratedObjectPath("Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv")).toBe(
       "Flowed/CSV/26-430064 Cars-001.csv",
+    );
+    expect(btGeneratedObjectPath("CSV/26-120066 Bikes-001.csv")).toBe(
+      "CSV/26-120066 Bikes-001.csv",
     );
     expect(btGeneratedObjectPath("26-430064 Cars-001.csv")).toBe("26-430064 Cars-001.csv");
   });

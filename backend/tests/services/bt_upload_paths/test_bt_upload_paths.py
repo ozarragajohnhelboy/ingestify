@@ -48,6 +48,18 @@ def test_non_manual_count_csv_not_plottable() -> None:
     assert classify_bt_plot_path(path) is None
 
 
+def test_flowed_pick_root_csv_subfolder_excludes_synchro_siblings() -> None:
+    synchro = "26-120066Synchro_AM.csv"
+    manual = "CSV/26-120066 Bikes-001.csv"
+    bikes_copy = "Bikes/26-120066 Bikes-001.csv"
+    selection = [synchro, manual, bikes_copy]
+    assert resolve_bt_manual_count_csv_scope(selection) == "flowed"
+    assert classify_bt_plot_path(manual, selection_object_names=selection) == "csv"
+    assert classify_bt_plot_path(synchro, selection_object_names=selection) is None
+    assert classify_bt_plot_path(bikes_copy, selection_object_names=selection) is None
+    assert filter_bt_scoped_csv_paths(selection) == [manual]
+
+
 def test_flowed_csv_scope_excludes_export_and_flow_notes() -> None:
     export_path = "Data Archive BT/Export/26-120066 Bikes-001.csv"
     flowed_csv = "Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-002.csv"

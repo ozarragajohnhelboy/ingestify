@@ -226,16 +226,16 @@ export function BtFileExplorerTree({
         isApp
           ? d
             ? "border-r border-[#1e3052] bg-[#081020]"
-            : "border-r border-slate-200 bg-slate-50"
+            : "border-r border-[#c5d0de] bg-[#eef2f8]"
           : d
             ? "w-[260px] shrink-0 border-r border-[#1e3052] bg-[#081020]"
-            : "w-[260px] shrink-0 border-r border-slate-200 bg-slate-50"
+            : "w-[260px] shrink-0 border-r border-[#c5d0de] bg-[#eef2f8]"
       }`}
     >
       <div
         className={`flex h-14 shrink-0 items-center gap-2 border-b px-2.5 ${
           hideBurger ? "pl-12" : ""
-        } ${d ? "border-[#1e3052]" : "border-slate-200"}`}
+        } ${d ? "border-[#1e3052]" : "border-[#c5d0de]"}`}
       >
         {!hideBurger ? (
           <button
@@ -280,7 +280,11 @@ export function BtFileExplorerTree({
           </button>
         ) : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 pt-1">
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-2 pt-1 themed-scroll ${
+          d ? "themed-scroll--dark" : "themed-scroll--light"
+        }`}
+      >
         {loading ? (
           <div
             className={`flex flex-col items-center justify-center gap-2 px-3 py-10 text-center ${

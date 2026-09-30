@@ -100,9 +100,12 @@ export default function App() {
   }, [btUpload.activeUploadTab, btUpload.onSwitchUploadTab]);
   // Keep the page chrome (body) in sync with theme so nav expand gaps never flash dark.
   useEffect(() => {
-    const bg = u.d ? "#070d1a" : "#e8eef5";
+    const bg = u.d ? "#070d1a" : "#e2e9f2";
+    document.documentElement.classList.toggle("app-dark", u.d);
+    document.documentElement.classList.toggle("app-light", !u.d);
     document.documentElement.style.setProperty("--bg-base", bg);
     document.body.style.backgroundColor = bg;
+    document.body.style.color = u.d ? "#c8dff8" : "#1e293b";
   }, [u.d]);
   // Deliverable + Analytics live in the left tools nav (feature-flagged).
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
