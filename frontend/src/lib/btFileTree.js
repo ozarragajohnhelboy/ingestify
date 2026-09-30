@@ -55,6 +55,24 @@ export function extractLocIndexForTree(file, fallbackIndex = 0) {
   return "unknown";
 }
 
+/**
+ * Loc index for upload validation: basename first, then …/002/… parent folders
+ * (common when Flowed/CSV uses per-location directories).
+ */
+export function extractLocIndexForClassification(file, fallbackIndex = 0) {
+  const fromName = extractLocIndexForTree(file, fallbackIndex);
+  if (fromName && fromName !== "unknown") return fromName;
+  const parts = normalizePathParts(file, fallbackIndex);
+  if (parts.length < 2) return fromName;
+  for (let i = parts.length - 2; i >= 0; i -= 1) {
+    const seg = String(parts[i] || "").trim();
+    if (/^\d{1,3}$/.test(seg)) return normalizeLocIndex(seg);
+    if (SKIP_FOLDER_NAMES.has(seg.toLowerCase())) continue;
+    if (/^\d{2}-\d{6}/i.test(seg)) break;
+  }
+  return fromName;
+}
+
 export { parseVehicleTypeTokenFromFileName };
 
 function normalizeFolderKey(value) {

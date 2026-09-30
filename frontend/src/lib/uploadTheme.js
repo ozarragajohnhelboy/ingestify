@@ -2,9 +2,9 @@
 export function getUploadTheme(d) {
   return {
     // Light: soft cool blue-gray (avoids harsh pure white / flat slate-50)
-    bg: d ? "bg-[#070d1a]" : "bg-[#e8eef5]",
-    card: d ? "bg-[#0e1829] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]",
-    cardInner: d ? "bg-[#081020] border-[#1e3052]" : "bg-[#eef2f8] border-[#c5d0de]",
+    bg: d ? "bg-[#070d1a]" : "bg-[#e2e9f2]",
+    card: d ? "bg-[#0e1829] border-[#1e3052]" : "bg-[#eef2f8] border-[#c5d0de]",
+    cardInner: d ? "bg-[#081020] border-[#1e3052]" : "bg-[#e8eef5] border-[#c5d0de]",
     text: d ? "text-slate-100" : "text-slate-800",
     textSub: d ? "text-slate-400" : "text-slate-600",
     textMuted: d ? "text-slate-500" : "text-slate-500",

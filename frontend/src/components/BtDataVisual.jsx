@@ -126,10 +126,10 @@ function ScrollableSelect({
 
   const triggerCls = d
     ? "bg-[#0a1525] border-[#1e3052] text-slate-200"
-    : "bg-white border-slate-300 text-slate-900";
+    : "bg-[#f4f7fb] border-[#c5d0de] text-slate-800";
   const menuCls = d
     ? "bg-[#0a1525] border-[#1e3052] shadow-lg shadow-black/40"
-    : "bg-white border-slate-300 shadow-lg";
+    : "bg-[#f4f7fb] border-[#c5d0de] shadow-lg shadow-slate-300/40";
 
   const maxHeightPx = maxVisible * 32;
   const headerCls = d
@@ -311,9 +311,9 @@ function PeakStatsTable({
     );
   }
 
-  const border = d ? "border-[#1e3052]" : "border-slate-300";
-  const headBg = d ? "bg-[#0d2847] text-slate-100" : "bg-sky-100 text-slate-900";
-  const subHeadBg = d ? "bg-[#122d52] text-slate-200" : "bg-sky-50 text-slate-800";
+  const border = d ? "border-[#1e3052]" : "border-[#c5d0de]";
+  const headBg = d ? "bg-[#0d2847] text-slate-100" : "bg-[#d4e4f2] text-slate-800";
+  const subHeadBg = d ? "bg-[#122d52] text-slate-200" : "bg-[#e4edf5] text-slate-700";
   const dataText = d ? "text-blue-300" : "text-blue-700";
   const nbCols = table.groups.reduce((n, g) => n + g.movements.length, 0);
   const cellPad = "px-1 py-1";
@@ -358,7 +358,7 @@ function PeakStatsTable({
         </thead>
         <tbody>
           {table.intervalRows.map((row) => (
-            <tr key={row.index} className={d ? "bg-[#081020]" : "bg-white"}>
+            <tr key={row.index} className={d ? "bg-[#081020]" : "bg-[#f4f7fb]"}>
               <td className={`${cellBase} ${timeCell} text-center font-mono ${theme.textSub}`}>
                 {formatIntervalClock12(row.label)}
               </td>
@@ -382,7 +382,7 @@ function PeakStatsTable({
               </td>
             </tr>
           ))}
-          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+          <tr className={d ? "bg-[#0a1525]" : "bg-[#eef2f8]"}>
             <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold leading-tight`}>
               TOTAL
             </td>
@@ -405,7 +405,7 @@ function PeakStatsTable({
               {table.grandTotal}
             </td>
           </tr>
-          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+          <tr className={d ? "bg-[#0a1525]" : "bg-[#eef2f8]"}>
             <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold leading-tight`}>
               APPROACH %&apos;s
             </td>
@@ -422,7 +422,7 @@ function PeakStatsTable({
             ))}
             <td className={`${cellBase} ${totalCell}`} />
           </tr>
-          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+          <tr className={d ? "bg-[#0a1525]" : "bg-[#eef2f8]"}>
             <td className={`${headBase} ${timeCell} text-left text-[10px] font-bold`}>PEAK HR</td>
             <td
               className={`${headBase} font-semibold text-[11px]`}
@@ -529,8 +529,8 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
     );
   }
 
-  const headerBg = d ? "#0a1525" : "#f8fafc";
-  const borderClr = d ? "#1e3052" : "#e2e8f0";
+  const headerBg = d ? "#0a1525" : "#eef2f8";
+  const borderClr = d ? "#1e3052" : "#c5d0de";
   const stickyText = d ? "text-slate-200" : "text-slate-700";
   const stickyHeaderStyle = {
     backgroundColor: headerBg,
@@ -909,7 +909,7 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
       {open ? (
         <div
           className={`absolute right-0 top-full mt-1.5 z-20 w-56 rounded-xl border shadow-lg p-2 ${
-            d ? "bg-[#0a1525] border-[#1e3052]" : "bg-white border-slate-200"
+            d ? "bg-[#0a1525] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"
           }`}
         >
           <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
@@ -1508,7 +1508,7 @@ export function BtDataVisualPanel({
       {/* Meta */}
       <div
         className={`text-xs px-3 py-2.5 rounded-lg border ${
-          d ? "bg-[#081020] border-[#1e3052]" : "bg-slate-50 border-slate-200"
+          d ? "bg-[#081020] border-[#1e3052]" : "bg-[#eef2f8] border-[#c5d0de]"
         }`}
       >
         <span className={theme.textSub}>
@@ -1737,7 +1737,7 @@ export function BtDataVisualPanel({
           {visualType === "line" && activeMovement && allIntervals.length > 0 && (
             <div
               className={`w-full rounded-xl border p-3 pt-4 ${
-                d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
+                d ? "bg-[#081020] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"
               }`}
             >
               {showAllDirections ? (
@@ -1769,7 +1769,7 @@ export function BtDataVisualPanel({
           {visualType === "heatmap" && orderedMovements.length > 0 && intervals.length > 0 && (
             <div
               className={`w-full overflow-hidden rounded-xl border ${
-                d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
+                d ? "bg-[#081020] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"
               }`}
             >
               <HeatMapGrid
@@ -1787,7 +1787,7 @@ export function BtDataVisualPanel({
           {visualType === "peak" && file && (
             <div
               className={`w-full overflow-hidden rounded-xl border ${
-                d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
+                d ? "bg-[#081020] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"
               }`}
             >
               <PeakStatsTable
