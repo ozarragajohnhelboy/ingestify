@@ -10,9 +10,15 @@ from app.text_chars import to_searchable_token
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_FOLDER_RE = re.compile(r"(^|/)flowed/csv/", re.IGNORECASE)
-# Flowed/ selected as upload root (paths like CSV/26-120066 Bikes-001.csv).
-_ROOT_CSV_FOLDER_RE = re.compile(r"(^|/)csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
+# Leading project folder (26-430064, 26-120066 - Issues) may wrap the count directory.
+_PROJECT_WRAPPER_RE = re.compile(r"^\d{2}-\d{6}\b", re.IGNORECASE)
+# Parents of the CSV directory that are allowed to supply BT count data.
+_ALLOWED_CSV_PARENTS = (
+    (),
+    ("flowed",),
+    ("data archive bt", "flowed"),
+)
 
 
 def normalize_object_path(object_name: str) -> str:
@@ -37,14 +43,40 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
     return manual_count_folder_from_object_name(file_name)
 
 
-def is_bt_flowed_csv_path(path: str) -> bool:
-    """CSV under …/Flowed/csv/… or CSV/ when Flowed is the folder-pick root."""
+def is_bt_strict_count_csv_folder_path(path: str) -> bool:
+    """
+    CSV whose count directory is exactly one of:
+      CSV/
+      Flowed/CSV/
+      Data Archive BT/Flowed/CSV/
+    A leading project folder (YY-NNNNNN…) may wrap that directory.
+    Type/location folders under CSV/ are allowed. Other trees are not.
+    """
     norm = normalize_object_path(path)
     if not norm.lower().endswith(".csv"):
         return False
-    if _FLOWED_CSV_FOLDER_RE.search(norm):
-        return True
-    return bool(_ROOT_CSV_FOLDER_RE.search(norm))
+    folders = [part for part in norm.split("/")[:-1] if part]
+    for index, segment in enumerate(folders):
+        if segment.lower() != "csv":
+            continue
+        before = folders[:index]
+        while before and _PROJECT_WRAPPER_RE.match(before[0].strip()):
+            before = before[1:]
+        if tuple(part.lower() for part in before) in _ALLOWED_CSV_PARENTS:
+            return True
+    return False
+
+
+def is_bt_data_count_csv_path(path: str) -> bool:
+    """Data-count CSV (YY-NNNNNN Type-loc.csv) that lives in a strict count folder."""
+    if not is_bt_strict_count_csv_folder_path(path):
+        return False
+    return manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
+
+
+def is_bt_flowed_csv_path(path: str) -> bool:
+    """CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/ (project wrapper allowed)."""
+    return is_bt_strict_count_csv_folder_path(path)
 
 
 def is_bt_any_csv_path(path: str) -> bool:
@@ -54,20 +86,20 @@ def is_bt_any_csv_path(path: str) -> bool:
 
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
-    Flowed/csv-first scope for a batch of uploaded paths.
-    - flowed: at least one CSV under Flowed/csv/ → only those CSVs
-    - all_csv: no Flowed/csv/ CSV → every .csv in the batch
+    Strict count-folder scope for a batch of uploaded paths.
+    - flowed: at least one CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/
+    - none: no such CSV → nothing in the batch is plotted to the DB
     """
     norms = [normalize_object_path(p) for p in object_names if p]
     if any(is_bt_flowed_csv_path(n) for n in norms):
         return "flowed"
-    return "all_csv"
+    return "none"
 
 
 def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
-    if scope == "flowed":
-        return is_bt_flowed_csv_path(path)
-    return is_bt_any_csv_path(path)
+    if scope != "flowed":
+        return False
+    return is_bt_data_count_csv_path(path)
 
 
 def filter_bt_scoped_csv_paths(object_names: list[str]) -> list[str]:
@@ -169,18 +201,18 @@ def classify_bt_plot_path(
     *,
     selection_object_names: list[str] | None = None,
 ) -> str | None:
-    """Return 'excel' / 'kmz' / 'csv' for plottable BT paths, or None."""
+    """Return 'excel' / 'kmz' / 'csv' for plottable BT paths, or None.
+
+    CSV rows are plotted only from CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/.
+    ``selection_object_names`` is kept for callers and does not widen that set.
+    """
+    _ = selection_object_names
     path = normalize_object_path(object_name)
     if is_bt_locations_list_path(path) or is_legacy_locations_list_path(path):
         return "excel"
     if is_bt_kmz_path(path):
         return "kmz"
-    if selection_object_names is not None:
-        scope = resolve_bt_manual_count_csv_scope(selection_object_names)
-        if is_bt_scoped_csv_path(path, scope):
-            return "csv"
-        return None
-    if is_bt_manual_count_csv_path(path):
+    if is_bt_data_count_csv_path(path):
         return "csv"
     return None
 

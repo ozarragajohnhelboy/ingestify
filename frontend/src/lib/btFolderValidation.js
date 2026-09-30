@@ -199,7 +199,7 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
-  // Always block malformed YY-NNNNNN tokens, even when all-csv scope marks every .csv plottable.
+  // Always block malformed YY-NNNNNN tokens, even when the CSV is outside the count folders.
   const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems);
   if (malformedProjectIds.length > 0) {
     const alert = formatMalformedProjectIdAlert(malformedProjectIds);
@@ -232,7 +232,7 @@ export function validateBtFolderStructure(fileItems, options = {}) {
         : "No manual-count CSV files were found in this folder.";
     return {
       ok: false,
-      summary: `${csvHint} Add at least one valid manual-count CSV (e.g. under Manual-counts/ or Flowed/csv/) before uploading.`,
+      summary: `${csvHint} Add at least one data-count CSV under CSV/, Flowed/CSV/, or Data Archive BT/Flowed/CSV/ before uploading.`,
       plottableCsv: 0,
       plottableExcel,
       csvFiles,
