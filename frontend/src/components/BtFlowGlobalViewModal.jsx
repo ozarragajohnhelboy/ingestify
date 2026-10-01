@@ -19,6 +19,7 @@ import {
   globalViewCellsForPeriod,
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
+  globalViewLinkSegments,
   globalViewDropRect,
   globalViewIntervalRows,
   globalViewPeriodWindow,
@@ -250,28 +251,6 @@ function globalViewDataTotals(resolvedBody) {
   };
 }
 
-function pctText(value) {
-  return value == null ? "—" : `${value}%`;
-}
-
-const ComparisonChip = memo(function ComparisonChip({ entry, aCode, bCode, d }) {
-  const title = `${entry.bound || "Compare"}: ${entry.aSlot} @ ${locHeading(aCode)} → ${entry.bSlot} @ ${locHeading(bCode)}`
-    + `\n${locHeading(aCode)} = ${countText(entry.valA)} · ${locHeading(bCode)} = ${countText(entry.valB)}`
-    + `\nDiff = ${locHeading(bCode)} − ${locHeading(aCode)} = ${signedText(entry.diff)}`
-    + `\n${entry.status === GLOBAL_VIEW_GOOD ? "Good — within ±5%" : "Needs review — outside ±5%"}`;
-  return (
-    <span
-      title={title}
-      className={`flex max-w-full flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono font-semibold leading-tight tabular-nums shadow-sm break-words ${statusChipCls(entry.status, d)}`}
-    >
-      {entry.bound ? (
-        <span className="font-sans text-[9px] font-bold opacity-80">{entry.bound}</span>
-      ) : null}
-      <span>{entry.text}</span>
-    </span>
-  );
-});
-
 function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, onRelease }) {
   const mapRef = useRef(null);
   const dragRef = useRef(null);
@@ -381,6 +360,24 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, on
     </div>
   );
 }
+
+const ComparisonChip = memo(function ComparisonChip({ entry, aCode, bCode, d }) {
+  const title = `${entry.bound || "Compare"}: ${entry.aSlot} @ ${locHeading(aCode)} → ${entry.bSlot} @ ${locHeading(bCode)}`
+    + `\n${locHeading(aCode)} = ${countText(entry.valA)} · ${locHeading(bCode)} = ${countText(entry.valB)}`
+    + `\nDiff = ${locHeading(bCode)} − ${locHeading(aCode)} = ${signedText(entry.diff)}`
+    + `\n${entry.status === GLOBAL_VIEW_GOOD ? "Good — within ±5%" : "Needs review — outside ±5%"}`;
+  return (
+    <span
+      title={title}
+      className={`flex max-w-full flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono font-extrabold leading-tight tabular-nums shadow-sm break-words ${statusChipCls(entry.status, d)}`}
+    >
+      {entry.bound ? (
+        <span className="font-sans text-[11px] font-extrabold opacity-80">{entry.bound}</span>
+      ) : null}
+      <span className="text-[13px]">{entry.text}</span>
+    </span>
+  );
+});
 
 function linkPairLabel(link) {
   return `${locHeading(link.aCode)} ↔ ${locHeading(link.bCode)}`;
@@ -840,6 +837,15 @@ export function BtFlowGlobalViewModal({
     );
     return moved || editedLayout.cells;
   }, [editedLayout.cells, blockDrag]);
+  const linkLines = useMemo(
+    () => globalViewLinkSegments(displayCells, links, {
+      tileW: tile.width,
+      tileH: tile.height,
+      pitchX,
+      pitchY,
+    }),
+    [displayCells, links, tile.width, tile.height, pitchX, pitchY],
+  );
   const dropRect = useMemo(
     () => globalViewDropRect(displayCells, 1),
     [displayCells],
@@ -1353,7 +1359,7 @@ export function BtFlowGlobalViewModal({
               </div>
               <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
                 {editing
-                  ? "Drag one location. Click a percentage to unconnect. Connect shows on the nearest open side."
+                  ? "Drag one location. Click a percentage to unconnect. Connect shows only when the next location on that side is close."
                   : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
               </p>
               <div
@@ -1395,6 +1401,26 @@ export function BtFlowGlobalViewModal({
                     gridAutoRows: `${tile.height + GUTTER_Y}px`,
                   }}
                 >
+                  <svg
+                    className="pointer-events-none absolute inset-0"
+                    width={colCount * pitchX}
+                    height={contentHeight}
+                    aria-hidden="true"
+                  >
+                    {linkLines.map((line) => (
+                      <line
+                        key={line.key}
+                        x1={line.x1}
+                        y1={line.y1}
+                        x2={line.x2}
+                        y2={line.y2}
+                        stroke={line.status === GLOBAL_VIEW_GOOD ? "#34d399" : "#fbbf24"}
+                        strokeWidth="1.25"
+                        strokeOpacity="0.45"
+                        strokeLinecap="round"
+                      />
+                    ))}
+                  </svg>
                   {blockDrag?.live
                     ? Array.from({ length: (dropRect.maxRow - dropRect.minRow + 1) * (dropRect.maxCol - dropRect.minCol + 1) }, (_, i) => {
                       const width = dropRect.maxCol - dropRect.minCol + 1;

@@ -265,6 +265,148 @@ function resolveLatticeIndices(members, rowMeans, colMeans, cellY, cellX) {
 }
 
 /**
+ * A vertical connection follows the map: the northern pin sits above the
+ * southern one. A street's average can drag the whole row the other way when
+ * one end is far from this crossing — 038 north-tied to a distant block was
+ * landing above 033, and 020 was landing between 019 and 035. Order the
+ * streets from those north/south pairs. Horizontal partners stay on the row.
+ */
+function enforceGeographicNorthSouth(members, rowIndex, edges, located) {
+  const groupOf = new Map(members.map((member) => [member.id, member.rowGroup]));
+  const groups = [...rowIndex.keys()];
+  const directed = new Map();
+  for (const edge of edges || []) {
+    if (edge.dir !== "v") continue;
+    const a = located.get(edge.a);
+    const b = located.get(edge.b);
+    if (!Number.isFinite(a?.y) || !Number.isFinite(b?.y) || a.y === b.y) continue;
+    const northId = a.y < b.y ? edge.a : edge.b;
+    const southId = northId === edge.a ? edge.b : edge.a;
+    const above = groupOf.get(northId);
+    const below = groupOf.get(southId);
+    if (!above || !below || above === below) continue;
+    const key = `${above}\0${below}`;
+    directed.set(key, (directed.get(key) || 0) + Math.abs(a.y - b.y));
+  }
+
+  const arcs = [];
+  const seen = new Set();
+  for (const [key, weight] of directed) {
+    const cut = key.indexOf("\0");
+    const above = key.slice(0, cut);
+    const below = key.slice(cut + 1);
+    const rev = `${below}\0${above}`;
+    if (seen.has(key) || seen.has(rev)) continue;
+    seen.add(key);
+    seen.add(rev);
+    const back = directed.get(rev) || 0;
+    if (weight > back) arcs.push({ above, below, weight });
+    else if (back > weight) arcs.push({ above: below, below: above, weight: back });
+    else if ((rowIndex.get(above) ?? 0) <= (rowIndex.get(below) ?? 0)) arcs.push({ above, below, weight });
+    else arcs.push({ above: below, below: above, weight: back });
+  }
+
+  const findCycle = (list) => {
+    const next = new Map(groups.map((group) => [group, []]));
+    for (const arc of list) {
+      if (next.has(arc.above)) next.get(arc.above).push(arc.below);
+    }
+    const color = new Map();
+    const stack = [];
+    let cycle = null;
+    const visit = (group) => {
+      if (cycle) return;
+      color.set(group, 1);
+      stack.push(group);
+      for (const child of next.get(group) || []) {
+        const state = color.get(child) || 0;
+        if (state === 1) {
+          cycle = stack.slice(stack.indexOf(child));
+          return;
+        }
+        if (state === 0) visit(child);
+        if (cycle) return;
+      }
+      stack.pop();
+      color.set(group, 2);
+    };
+    for (const group of groups) {
+      if (!color.get(group)) visit(group);
+    }
+    return cycle;
+  };
+
+  const kept = [...arcs];
+  let cycle = findCycle(kept);
+  while (cycle) {
+    const onCycle = new Set();
+    for (let i = 0; i < cycle.length; i += 1) {
+      onCycle.add(`${cycle[i]}\0${cycle[(i + 1) % cycle.length]}`);
+    }
+    let dropAt = -1;
+    kept.forEach((arc, index) => {
+      if (!onCycle.has(`${arc.above}\0${arc.below}`)) return;
+      if (dropAt < 0 || arc.weight < kept[dropAt].weight) dropAt = index;
+    });
+    if (dropAt < 0) break;
+    kept.splice(dropAt, 1);
+    cycle = findCycle(kept);
+  }
+
+  const outgoing = new Map(groups.map((group) => [group, []]));
+  const indegree = new Map(groups.map((group) => [group, 0]));
+  for (const arc of kept) {
+    if (!outgoing.has(arc.above) || !indegree.has(arc.below)) continue;
+    outgoing.get(arc.above).push(arc.below);
+    indegree.set(arc.below, indegree.get(arc.below) + 1);
+  }
+  const ready = groups.filter((group) => indegree.get(group) === 0);
+  const byOriginal = (a, b) => (rowIndex.get(a) ?? 0) - (rowIndex.get(b) ?? 0) || String(a).localeCompare(String(b));
+  ready.sort(byOriginal);
+  const order = [];
+  while (ready.length) {
+    const group = ready.shift();
+    order.push(group);
+    for (const child of outgoing.get(group) || []) {
+      indegree.set(child, indegree.get(child) - 1);
+      if (indegree.get(child) === 0) {
+        ready.push(child);
+        ready.sort(byOriginal);
+      }
+    }
+  }
+  for (const group of groups) {
+    if (!order.includes(group)) order.push(group);
+  }
+
+  const pool = groups.map((group) => rowIndex.get(group)).sort((a, b) => a - b);
+  const index = new Map();
+  order.forEach((group, i) => index.set(group, pool[i]));
+  for (let pass = 0; pass < groups.length + kept.length + 1; pass += 1) {
+    let moved = false;
+    for (const arc of kept) {
+      const aboveRow = index.get(arc.above);
+      const belowRow = index.get(arc.below);
+      if (aboveRow == null || belowRow == null || aboveRow < belowRow) continue;
+      const entries = [...index.entries()];
+      if (aboveRow > belowRow) {
+        index.set(arc.above, belowRow);
+        for (const [group, row] of entries) {
+          if (group !== arc.above && row >= belowRow) index.set(group, row + 1);
+        }
+      } else {
+        for (const [group, row] of entries) {
+          if (group !== arc.above && row >= aboveRow) index.set(group, row + 1);
+        }
+      }
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return index;
+}
+
+/**
  * One connected group of locations on its own upright lattice.
  *
  * Each group is measured and de-rotated on its own: a project can cover several
@@ -341,13 +483,14 @@ function latticeForCluster(ids, edges, located) {
   const members = ids
     .filter((id) => upright.has(id))
     .map((id) => ({ id, rowGroup: rowOf.find(id), colGroup: colOf.find(id) }));
-  const { rowIndex, colIndex } = resolveLatticeIndices(
+  const { rowIndex: averagedRows, colIndex } = resolveLatticeIndices(
     members,
     groupMean(rowOf, (point) => point.y),
     groupMean(colOf, (point) => point.x),
     cellY,
     cellX,
   );
+  const rowIndex = enforceGeographicNorthSouth(members, averagedRows, edges, located);
 
   const ordered = [...members].sort((a, b) => {
     const rowA = rowIndex.get(a.rowGroup) ?? Infinity;
@@ -549,16 +692,65 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
  * Links are slot to slot, so a corrected slot keeps its connections and only
  * the compared counts change.
  */
+/**
+ * A north/south leg whose two locations are actually far apart east/west.
+ * 056 sits well west of the close pair 057–058; filing that leg as NB/SB
+ * dropped 056 onto their column. A rotated street, where the two axes are
+ * similar, is left on the leg the corridor leaves.
+ */
+function geographicSide(a, b) {
+  const lat1 = Number(a?.lat);
+  const lng1 = Number(a?.lng);
+  const lat2 = Number(b?.lat);
+  const lng2 = Number(b?.lng);
+  if (![lat1, lng1, lat2, lng2].every((value) => Number.isFinite(value))) return null;
+  const dx = (lng2 - lng1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+  const dy = lat2 - lat1;
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (adx >= ady * 2 && adx > 0) return dx > 0 ? "east" : "west";
+  if (ady >= adx * 2 && ady > 0) return dy > 0 ? "north" : "south";
+  return null;
+}
+
+function refileCrossAxisPairs(horizontal = [], vertical = []) {
+  const nextH = [...horizontal];
+  const nextV = [];
+  for (const pair of vertical) {
+    const side = geographicSide(pair.north, pair.south);
+    if (side === "east" || side === "west") {
+      const west = side === "east" ? pair.north : pair.south;
+      const east = side === "east" ? pair.south : pair.north;
+      nextH.push({ west, east });
+    } else {
+      nextV.push(pair);
+    }
+  }
+  const keptH = [];
+  for (const pair of nextH) {
+    const side = geographicSide(pair.west, pair.east);
+    if (side === "north" || side === "south") {
+      const north = side === "south" ? pair.west : pair.east;
+      const south = side === "south" ? pair.east : pair.west;
+      nextV.push({ north, south });
+    } else {
+      keptH.push(pair);
+    }
+  }
+  return { horizontal: keptH, vertical: nextV };
+}
+
 export function buildGlobalViewLayout({
   pins = [],
   labels = {},
   corridorPairs = null,
 } = {}) {
   const list = (pins || []).filter((pin) => pin?.id != null);
-  const { horizontal, vertical } = findCardinalNeighborPairs(
+  const filed = findCardinalNeighborPairs(
     list,
     Array.isArray(corridorPairs) ? { pairs: corridorPairs } : {},
   );
+  const { horizontal, vertical } = refileCrossAxisPairs(filed.horizontal, filed.vertical);
   const cells = layoutGlobalViewCells(list, labels, horizontal, vertical);
   const cellKeys = new Set(cells.map((cell) => cell.key));
   const codeByPinId = {};
@@ -588,11 +780,9 @@ export function buildGlobalViewLayout({
       direction,
       aCellKey: a,
       bCellKey: b,
-      // False when the pair could not be seated side by side, so the schematic
-      // can name the partner instead of pointing at whichever block is next to it.
-      adjacent: direction === "h"
-        ? cellA.row === cellB.row && cellB.col === cellA.col + 1
-        : cellA.col === cellB.col && cellB.row === cellA.row + 1,
+      // False when a blank cell sits between them. Order on the sheet does not
+      // matter: a north/south pair can end up with the "north" end lower.
+      adjacent: cellsShareSide(direction, cellA, cellB),
       street: streets.get(pairKeyOf(a, b)) || "",
     });
   };
@@ -624,6 +814,12 @@ function normalizeSchematicCells(cells = []) {
   }));
 }
 
+function cellsShareSide(direction, a, b) {
+  if (!a || !b) return false;
+  if (direction === "h") return a.row === b.row && Math.abs(a.col - b.col) === 1;
+  return a.col === b.col && Math.abs(a.row - b.row) === 1;
+}
+
 function refreshLinkAdjacent(cells, links = []) {
   const at = new Map(cells.map((cell) => [cell.key, cell]));
   return (links || []).map((link) => {
@@ -632,9 +828,7 @@ function refreshLinkAdjacent(cells, links = []) {
     if (!a || !b) return link;
     return {
       ...link,
-      adjacent: link.direction === "h"
-        ? a.row === b.row && b.col === a.col + 1
-        : a.col === b.col && b.row === a.row + 1,
+      adjacent: cellsShareSide(link.direction, a, b),
     };
   });
 }
@@ -701,9 +895,14 @@ function nearestCell(cells, self) {
 
 /**
  * Connect targets: the nearest block in each direction (left, right, up, down)
- * that is not already linked. A farther location on that side is not offered,
- * so the button never sits on top of an existing percentage.
+ * that is not already linked. A partner more than GLOBAL_VIEW_MAX_GAP blank
+ * cells away is too far — the button would sit in empty space.
  */
+function withinConnectReach(self, cell) {
+  const span = Math.max(Math.abs(cell.row - self.row), Math.abs(cell.col - self.col));
+  return span > 0 && span <= GLOBAL_VIEW_MAX_GAP + 1;
+}
+
 export function globalViewConnectCandidates(cells = [], links = [], cellKey, row, col) {
   const preview = (cells || []).map((cell) => (
     cell.key === cellKey ? { ...cell, row, col } : cell
@@ -723,7 +922,7 @@ export function globalViewConnectCandidates(cells = [], links = [], cellKey, row
   ];
   const out = [];
   for (const cell of nearest) {
-    if (!cell || taken.has(pairEndsKey(cellKey, cell.key))) continue;
+    if (!cell || !withinConnectReach(self, cell) || taken.has(pairEndsKey(cellKey, cell.key))) continue;
     const link = makeGlobalViewLink(preview, cellKey, cell.key);
     if (link) out.push({ ...link, partnerKey: cell.key, partnerCode: cell.code });
   }
@@ -948,8 +1147,12 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       const pixel = pixelFor(item.slot);
       const stack = i - mid;
       const verticalLink = item.link.direction === "v";
-      let left = verticalLink ? pixel.left + stack * 22 : pixel.left;
-      let top = verticalLink ? pixel.top : pixel.top + stack * 20;
+      // One step has to clear the whole chip. A bound row is ~22px under a
+      // 16px pair label; a sideways stack has to clear the pair label width.
+      const rows = Math.max(1, Array.isArray(item.link.comparisons) ? item.link.comparisons.length : 1);
+      const step = verticalLink ? 136 : 16 + rows * 22;
+      let left = verticalLink ? pixel.left + stack * step : pixel.left;
+      let top = verticalLink ? pixel.top : pixel.top + stack * step;
       if (hitsTile(left, top)) {
         // Last-resort nudge into the nearest gutter so a stack never covers a block.
         if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
@@ -976,6 +1179,35 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
         slotKey: `${item.slot.kind}|${item.slot.row}|${item.slot.col}`,
       });
     }
+  }
+  return out;
+}
+
+/**
+ * A straight segment between two connected blocks. The percentage chip sits
+ * in the gap, but on a big project that chip shrinks to a speck, so the line
+ * is what still shows the Grid View connection when the sheet is fit to the screen.
+ */
+export function globalViewLinkSegments(cells = [], links = [], {
+  tileW = 172,
+  tileH = 156,
+  pitchX = 320,
+  pitchY = 244,
+} = {}) {
+  const at = new Map((cells || []).map((cell) => [cell.key, cell]));
+  const out = [];
+  for (const link of links || []) {
+    const a = at.get(link.aCellKey);
+    const b = at.get(link.bCellKey);
+    if (!a || !b) continue;
+    out.push({
+      key: link.key,
+      x1: a.col * pitchX + tileW / 2,
+      y1: a.row * pitchY + tileH / 2,
+      x2: b.col * pitchX + tileW / 2,
+      y2: b.row * pitchY + tileH / 2,
+      status: link.status || "",
+    });
   }
   return out;
 }
