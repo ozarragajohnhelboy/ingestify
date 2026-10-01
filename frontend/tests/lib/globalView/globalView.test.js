@@ -190,8 +190,9 @@ describe("layoutGlobalViewCells", () => {
   });
 
   it("keeps a far west location off the column of a close north-south pair", () => {
-    // 057 and 058 are the close pair. 056 is well to the west, so a north/south
-    // leg label must not drop it between them. 055 stays under 056.
+    // 057 and 058 are the close pair. 056 is well to the west, so it must not
+    // sit on their column. The corridor leg stays north/south: bound labels
+    // are not flipped to east/west. 055 stays under 056.
     const loc057 = { id: "057", lat: 34.078, lng: -118.027 };
     const loc058 = { id: "058", lat: 34.07, lng: -118.025 };
     const loc056 = { id: "056", lat: 34.074, lng: -118.055 };
@@ -213,7 +214,7 @@ describe("layoutGlobalViewCells", () => {
     expect(at("055").col).toBe(at("056").col);
     expect(at("055").row).toBeGreaterThan(at("056").row);
     const between = placed.links.find((link) => link.key.includes("057") && link.key.includes("056"));
-    expect(between?.direction).toBe("h");
+    expect(between?.direction).toBe("v");
   });
 
   it("keeps each south connection below its north partner", () => {

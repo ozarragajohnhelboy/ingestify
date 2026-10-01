@@ -264,12 +264,26 @@ function resolveLatticeIndices(members, rowMeans, colMeans, cellY, cellX) {
   return { rowIndex: rows.indexByGroup, colIndex: cols.indexByGroup };
 }
 
+/** Spread duplicate lattice rows so each street group keeps its own index. */
+function strictlyIncreasing(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  let previous = null;
+  return sorted.map((value) => {
+    const next = previous == null ? value : Math.max(value, previous + 1);
+    previous = next;
+    return next;
+  });
+}
+
 /**
  * A vertical connection follows the map: the northern pin sits above the
  * southern one. A street's average can drag the whole row the other way when
  * one end is far from this crossing — 038 north-tied to a distant block was
  * landing above 033, and 020 was landing between 019 and 035. Order the
  * streets from those north/south pairs. Horizontal partners stay on the row.
+ *
+ * Row numbers are assigned once, after the streets are ordered. Each group
+ * receives a distinct index. The map is never edited while it is being read.
  */
 function enforceGeographicNorthSouth(members, rowIndex, edges, located) {
   const groupOf = new Map(members.map((member) => [member.id, member.rowGroup]));
@@ -379,31 +393,20 @@ function enforceGeographicNorthSouth(members, rowIndex, edges, located) {
     if (!order.includes(group)) order.push(group);
   }
 
-  const pool = groups.map((group) => rowIndex.get(group)).sort((a, b) => a - b);
-  const index = new Map();
-  order.forEach((group, i) => index.set(group, pool[i]));
-  for (let pass = 0; pass < groups.length + kept.length + 1; pass += 1) {
-    let moved = false;
-    for (const arc of kept) {
-      const aboveRow = index.get(arc.above);
-      const belowRow = index.get(arc.below);
-      if (aboveRow == null || belowRow == null || aboveRow < belowRow) continue;
-      const entries = [...index.entries()];
-      if (aboveRow > belowRow) {
-        index.set(arc.above, belowRow);
-        for (const [group, row] of entries) {
-          if (group !== arc.above && row >= belowRow) index.set(group, row + 1);
-        }
-      } else {
-        for (const [group, row] of entries) {
-          if (group !== arc.above && row >= aboveRow) index.set(group, row + 1);
-        }
-      }
-      moved = true;
-    }
-    if (!moved) break;
-  }
-  return index;
+  const assigned = new Map();
+  const pool = strictlyIncreasing(order.map((group) => rowIndex.get(group) ?? 0));
+  order.forEach((group, i) => assigned.set(group, pool[i]));
+  const rows = new Set(assigned.values());
+  const unique = rows.size === assigned.size;
+  const northAboveSouth = kept.every((arc) => {
+    const aboveRow = assigned.get(arc.above);
+    const belowRow = assigned.get(arc.below);
+    return aboveRow != null && belowRow != null && aboveRow < belowRow;
+  });
+  if (unique && northAboveSouth) return assigned;
+  const fallback = new Map();
+  order.forEach((group, i) => fallback.set(group, i));
+  return fallback;
 }
 
 /**
@@ -417,8 +420,36 @@ function enforceGeographicNorthSouth(members, rowIndex, edges, located) {
  *
  * @returns {{ positions: Map<string, {row: number, col: number}>, width: number, height: number }}
  */
+/**
+ * East/west vs north/south from the layout frame (x east, y south).
+ * Returns null when neither axis is at least twice the other, so a rotated
+ * street stays on the corridor leg.
+ */
+function locatedSide(a, b) {
+  if (![a?.x, a?.y, b?.x, b?.y].every((value) => Number.isFinite(value))) return null;
+  const dx = b.x - a.x;
+  const dy = a.y - b.y;
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (adx >= ady * 2 && adx > 0) return dx > 0 ? "east" : "west";
+  if (ady >= adx * 2 && ady > 0) return dy > 0 ? "north" : "south";
+  return null;
+}
+
+/**
+ * A north/south leg whose pins are actually far apart east/west must not share
+ * that column. 056 would otherwise land between the close pair 057–058.
+ * The corridor approach is still the link axis, so bound labels do not flip.
+ */
+function verticalButFarEastWest(edge, located) {
+  if (edge.dir !== "v") return false;
+  const side = locatedSide(located.get(edge.a), located.get(edge.b));
+  return side === "east" || side === "west";
+}
+
 function latticeForCluster(ids, edges, located) {
-  const alpha = -latticeAngle(edges, located);
+  const axisEdges = edges.filter((edge) => !verticalButFarEastWest(edge, located));
+  const alpha = -latticeAngle(axisEdges.length ? axisEdges : edges, located);
   const cosA = Math.cos(alpha);
   const sinA = Math.sin(alpha);
   const upright = new Map();
@@ -440,6 +471,7 @@ function latticeForCluster(ids, edges, located) {
     colOf.find(id);
   }
   for (const edge of edges) {
+    if (verticalButFarEastWest(edge, located)) continue;
     if (edge.dir === "h") {
       rowOf.join(edge.a, edge.b);
       linkedAcross.add(edge.a);
@@ -457,6 +489,7 @@ function latticeForCluster(ids, edges, located) {
     const from = upright.get(edge.a);
     const to = upright.get(edge.b);
     if (!from || !to) continue;
+    if (verticalButFarEastWest(edge, located)) continue;
     if (edge.dir === "h") acrossSpans.push(Math.abs(to.x - from.x));
     else alongSpans.push(Math.abs(to.y - from.y));
   }
@@ -692,65 +725,16 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
  * Links are slot to slot, so a corrected slot keeps its connections and only
  * the compared counts change.
  */
-/**
- * A north/south leg whose two locations are actually far apart east/west.
- * 056 sits well west of the close pair 057–058; filing that leg as NB/SB
- * dropped 056 onto their column. A rotated street, where the two axes are
- * similar, is left on the leg the corridor leaves.
- */
-function geographicSide(a, b) {
-  const lat1 = Number(a?.lat);
-  const lng1 = Number(a?.lng);
-  const lat2 = Number(b?.lat);
-  const lng2 = Number(b?.lng);
-  if (![lat1, lng1, lat2, lng2].every((value) => Number.isFinite(value))) return null;
-  const dx = (lng2 - lng1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
-  const dy = lat2 - lat1;
-  const adx = Math.abs(dx);
-  const ady = Math.abs(dy);
-  if (adx >= ady * 2 && adx > 0) return dx > 0 ? "east" : "west";
-  if (ady >= adx * 2 && ady > 0) return dy > 0 ? "north" : "south";
-  return null;
-}
-
-function refileCrossAxisPairs(horizontal = [], vertical = []) {
-  const nextH = [...horizontal];
-  const nextV = [];
-  for (const pair of vertical) {
-    const side = geographicSide(pair.north, pair.south);
-    if (side === "east" || side === "west") {
-      const west = side === "east" ? pair.north : pair.south;
-      const east = side === "east" ? pair.south : pair.north;
-      nextH.push({ west, east });
-    } else {
-      nextV.push(pair);
-    }
-  }
-  const keptH = [];
-  for (const pair of nextH) {
-    const side = geographicSide(pair.west, pair.east);
-    if (side === "north" || side === "south") {
-      const north = side === "south" ? pair.west : pair.east;
-      const south = side === "south" ? pair.east : pair.west;
-      nextV.push({ north, south });
-    } else {
-      keptH.push(pair);
-    }
-  }
-  return { horizontal: keptH, vertical: nextV };
-}
-
 export function buildGlobalViewLayout({
   pins = [],
   labels = {},
   corridorPairs = null,
 } = {}) {
   const list = (pins || []).filter((pin) => pin?.id != null);
-  const filed = findCardinalNeighborPairs(
+  const { horizontal, vertical } = findCardinalNeighborPairs(
     list,
     Array.isArray(corridorPairs) ? { pairs: corridorPairs } : {},
   );
-  const { horizontal, vertical } = refileCrossAxisPairs(filed.horizontal, filed.vertical);
   const cells = layoutGlobalViewCells(list, labels, horizontal, vertical);
   const cellKeys = new Set(cells.map((cell) => cell.key));
   const codeByPinId = {};
