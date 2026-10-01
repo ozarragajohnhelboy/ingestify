@@ -27,6 +27,7 @@ import {
   boundsFromCoords,
   isPointInBounds,
   inferPeriodFromRange,
+  coerceFlowTimeWindow,
   intervalMinutes,
   iterateAdjDif,
   iterateLocHeader,
@@ -243,6 +244,19 @@ describe("flowCompareCore", () => {
     expect(inferPeriodFromRange(11 * 60, 13 * 60, times)).toBe("NOON");
     expect(inferPeriodFromRange(16 * 60, 18 * 60, times)).toBe("PM");
     expect(inferPeriodFromRange(times[0], times[times.length - 1], times)).toBe("WHOLE_DAY");
+  });
+
+  it("snaps a saved From/To that is not in the file onto a time the dropdown can show", () => {
+    const times = [6 * 60 + 15, 7 * 60, 8 * 60, 9 * 60];
+    expect(coerceFlowTimeWindow(6 * 60, 9 * 60, times, "AM")).toEqual({
+      from: 6 * 60 + 15,
+      to: 9 * 60,
+    });
+    expect(coerceFlowTimeWindow(7 * 60, 8 * 60, times, "AM")).toEqual({
+      from: 7 * 60,
+      to: 8 * 60,
+    });
+    expect(coerceFlowTimeWindow(null, null, [], "AM")).toEqual({ from: null, to: null });
   });
 
   it("highlights multiple periods when a manual range spans them", () => {
