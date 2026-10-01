@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import logging
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import get_engine
 from app.ingest.upload_safety import is_infrastructure_error, safe_upload_error
@@ -37,6 +39,16 @@ _SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % d
 _SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
 _SUDDEN_DROP_RECOVERY_RATIO = 0.50  # next interval must reach ≥50 % of pre-drop level
 _MAX_INTERVALS = 2000        # hard cap to keep response small
+_SERIES_STATEMENT_TIMEOUT_MS = 20000
+
+logger = logging.getLogger(__name__)
+
+
+def _set_statement_timeout(conn: Any, timeout_ms: int) -> None:
+    conn.execute(
+        _sql_text("SELECT set_config('statement_timeout', :timeout, false)"),
+        {"timeout": f"{int(timeout_ms)}ms" if timeout_ms else "0"},
+    )
 
 
 def _sql_text(statement: str):
@@ -460,16 +472,28 @@ def get_data_visual_series(
             }
 
         files_out = []
-        for object_name, trans_id, created_at in file_versions:
-            shaped = _series_file_from_rows(
-                object_name=object_name,
-                trans_id=trans_id,
-                created_at=created_at,
-                raw_rows=_get_series_for_trans(conn, trans_id),
-                interval_minutes=_interval_minutes_for_trans(conn, trans_id),
-            )
-            if shaped:
-                files_out.append(shaped)
+        try:
+            _set_statement_timeout(conn, _SERIES_STATEMENT_TIMEOUT_MS)
+            for object_name, trans_id, created_at in file_versions:
+                try:
+                    shaped = _series_file_from_rows(
+                        object_name=object_name,
+                        trans_id=trans_id,
+                        created_at=created_at,
+                        raw_rows=_get_series_for_trans(conn, trans_id),
+                        interval_minutes=_interval_minutes_for_trans(conn, trans_id),
+                    )
+                except SQLAlchemyError:
+                    logger.warning("data-visual skipped file %s after a database error", object_name)
+                    conn.rollback()
+                    continue
+                if shaped:
+                    files_out.append(shaped)
+        finally:
+            try:
+                _set_statement_timeout(conn, 0)
+            except SQLAlchemyError:
+                conn.rollback()
 
     return {
         "ok": True,
