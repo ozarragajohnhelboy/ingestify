@@ -224,6 +224,63 @@ describe("buildBtFileTree", () => {
     expect(folderNames).not.toContain("CSV");
   });
 
+  it("does not render Data Archive BT when the same count file also sits under Flowed/CSV", () => {
+    const files = [
+      {
+        file_name: "25-150018 Cars-001.csv",
+        object_name: "Data Archive BT/Flowed/CSV/25-150018 Cars-001.csv",
+      },
+      {
+        file_name: "25-150018 Cars-001.csv",
+        object_name: "Flowed/CSV/25-150018 Cars-001.csv",
+      },
+    ];
+    const tree = buildBtFileTree(files, { projectId: "25-150018" });
+    const folderNames = [];
+    const walk = (nodes) => {
+      for (const node of nodes || []) {
+        if (node.type !== "folder") continue;
+        folderNames.push(node.name);
+        walk(node.children);
+      }
+    };
+    walk(tree.children);
+    expect(folderNames).toEqual(["25-150018", "001"]);
+    expect(folderNames).not.toContain("Data Archive BT");
+    expect(folderNames).not.toContain("Flowed");
+    expect(folderNames).not.toContain("CSV");
+  });
+
+  it("does not nest Processed when Flowed/CSV is the count copy", () => {
+    const files = [
+      {
+        file_name: "26-120066 Bikes-001.csv",
+        object_name: "Data Archive BT/Flowed/CSV/26-120066 Bikes-001.csv",
+      },
+      {
+        file_name: "26-120066 Bikes-001.csv",
+        object_name: "Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv",
+      },
+      {
+        file_name: "26-120066 HTttt-002.csv",
+        object_name: "Flowed/CSV/26-120066 HTttt-002.csv",
+      },
+    ];
+    const tree = buildBtFileTree(files, { projectId: "26-120066" });
+    const folderNames = [];
+    const walk = (nodes) => {
+      for (const node of nodes || []) {
+        if (node.type !== "folder") continue;
+        folderNames.push(node.name);
+        walk(node.children);
+      }
+    };
+    walk(tree.children);
+    expect(folderNames).not.toContain("Processed");
+    expect(folderNames).not.toContain("Data Archive BT");
+    expect(folderNames).toEqual(["26-120066", "001", "002"]);
+  });
+
   it("on gate collision, uses each file's own placement folder", () => {
     const files = [
       {

@@ -28,6 +28,20 @@ const SKIP_FOLDER_NAMES = new Set([
   "exports",
 ]);
 
+/** Archive wrappers that must not appear as sidebar folders after upload. */
+const STRUCTURAL_SIDEBAR_BRANCHES = new Set([
+  ...SKIP_FOLDER_NAMES,
+  "data archive bt",
+  "processed",
+  "processed original",
+]);
+
+function sidebarCollisionBranch(branch) {
+  const name = String(branch || "").trim();
+  if (!name || STRUCTURAL_SIDEBAR_BRANCHES.has(name.toLowerCase())) return "";
+  return name;
+}
+
 function normalizePathParts(file, fallbackIndex) {
   const raw = String(file?.object_name || file?.file_name || "")
     .replace(/\\/g, "/")
@@ -211,7 +225,7 @@ export function buildBtFileTree(files, options = {}) {
   const entries = list.map((file, index) => {
     const fileName = displayFileBaseName(file, index);
     const locIndex = extractLocIndexForTree(file, index);
-    const branch = extractCollisionBranchFolder(file, index);
+    const branch = sidebarCollisionBranch(extractCollisionBranchFolder(file, index));
     return { file, index, fileName, locIndex, branch };
   });
 

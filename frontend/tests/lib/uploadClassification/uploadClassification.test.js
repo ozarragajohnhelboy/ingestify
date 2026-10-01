@@ -562,23 +562,51 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(false);
   });
 
-  it("falls back to all-csv", () => {
-    expect(resolveBtManualCountCsvScope(["26-430064/Manual-counts/Cars/a.csv"])).toBe("all-csv");
+  it("does not plot CSVs outside folders whose names contain CSV", () => {
+    expect(resolveBtManualCountCsvScope(["26-430064/Manual-counts/Cars/a.csv"])).toBe("none");
+    expect(isBtFlowedCsvPath("Day 1 CSV/26-120066 Cars-002.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Day 1/Cars/26-120066 Cars-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Processed/CSV/26-120066 Cars-002.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Data Archive BT/Export/26-120066 Bikes-001.csv")).toBe(false);
   });
 });
 
-describe("isBtManualCountCsvInScope all-csv", () => {
-  it("plots unstructured Day-folder types outside the legacy whitelist (SUV, Bobtail)", () => {
+describe("isBtManualCountCsvInScope strict folders", () => {
+  it("does not plot Day-folder or loose CSVs", () => {
     const paths = [
       "Day 1/SUV/25-480042 SUV-001.csv",
       "Day 1/Bobtail/25-480042 Bobtail-001.csv",
       "Day 2/Fork lift/25-480042 Fork lift-003.csv",
       "Day 1/Cars/25-480042 Cars-001.csv",
     ];
-    expect(resolveBtManualCountCsvScope(paths)).toBe("all-csv");
+    expect(resolveBtManualCountCsvScope(paths)).toBe("none");
     for (const p of paths) {
-      expect(isBtManualCountCsvInScope(p, "all-csv")).toBe(true);
+      expect(isBtManualCountCsvInScope(p, "none")).toBe(false);
     }
+  });
+
+  it("plots data-count CSVs from CSV folders, including Day 1 CSV", () => {
+    const allowed = [
+      "CSV/26-120066 Bikes-001.csv",
+      "Flowed/CSV/26-120066 Cars-002.csv",
+      "Data Archive BT/Flowed/CSV/Bikes/26-120066 Bikes-003.csv",
+      "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+      "Day 1 CSV/26-120066 Cars-002.csv",
+      "Day 2 CSV/Cars/26-120066 Bikes-001.csv",
+    ];
+    expect(resolveBtManualCountCsvScope(allowed)).toBe("flowed");
+    for (const p of allowed) {
+      expect(isBtManualCountCsvInScope(p, "flowed")).toBe(true);
+    }
+    expect(isBtManualCountCsvInScope("CSV/notes.csv", "flowed")).toBe(false);
+    expect(
+      isBtManualCountCsvInScope("Data Archive BT/Processed/CSV/26-120066 Cars-002.csv", "flowed"),
+    ).toBe(false);
+    expect(isBtManualCountCsvInScope("Data Archive BT/Export/26-120066 Bikes-001.csv", "flowed")).toBe(
+      false,
+    );
   });
 
   it("still plots only Flowed/csv when flowed scope applies", () => {
@@ -693,9 +721,10 @@ describe("locations list and plot helpers", () => {
     expect(isBtPlottableManualCountCsvPath("Day 1/SUV/25-480042 SUV-001.csv")).toBe(true);
     expect(isBtPlottableManualCountCsvPath("Day 1/notes.txt")).toBe(false);
     expect(isBtAnyCsvPath("other/file.csv")).toBe(true);
-    expect(dbPlotType("Day 1/Cars/a.csv")).toBe("csv");
+    expect(dbPlotType("Day 1/Cars/a.csv")).toBeNull();
     expect(btDbPlotType("Manual-counts/Locations List.xlsx")).toBe("excel");
-    expect(btDbPlotType("Day 1/Cars/a.csv")).toBe("csv");
+    expect(btDbPlotType("Day 1/Cars/a.csv")).toBeNull();
+    expect(btDbPlotType("CSV/26-120066 Bikes-001.csv")).toBe("csv");
     expect(btDbPlotType("notes.txt")).toBeNull();
 
     const plotFn = createBtDbPlotTypeFn([
@@ -708,9 +737,10 @@ describe("locations list and plot helpers", () => {
     expect(
       filterBtPlottableCsvUploads([
         { filename: "Day 1/Cars/a.csv" },
+        { filename: "Flowed/CSV/26-120066 Cars-002.csv" },
         { filename: "notes.txt" },
       ])
-    ).toEqual([{ filename: "Day 1/Cars/a.csv" }]);
+    ).toEqual([{ filename: "Flowed/CSV/26-120066 Cars-002.csv" }]);
     expect(filterBtPlottableCsvUploads([])).toEqual([]);
   });
 });
