@@ -240,12 +240,13 @@ describe("validateBtFolderStructure", () => {
     }
   });
 
-  it("accepts unstructured csv when no Flowed/csv scope exists (all-csv)", () => {
+  it("rejects csvs that are outside CSV, Flowed/CSV, and Data Archive BT/Flowed/CSV", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
     ]);
-    expect(result.ok).toBe(true);
-    expect(result.plottableCsv).toBe(1);
+    expect(result.ok).toBe(false);
+    expect(result.plottableCsv).toBe(0);
+    expect(result.summary).toMatch(/none are valid manual-count/i);
   });
 
   it("rejects folder when csv filenames use invalid project id format", () => {
@@ -305,14 +306,14 @@ describe("duplicate content among plottable CSVs", () => {
         file: new File([bytes], "25-140415 Bikes-001.csv", { type: "text/csv" }),
       },
       {
-        relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001_Copyy.csv",
-        file: new File([bytes], "25-140415 Bikes-001_Copyy.csv", { type: "text/csv" }),
+        relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-002.csv",
+        file: new File([bytes], "25-140415 Bikes-002.csv", { type: "text/csv" }),
       },
     ]);
     expect(groups).toHaveLength(1);
     expect(groups[0].files).toHaveLength(2);
     expect(groups[0].files).toContain("Flowed/csv/Bikes/25-140415 Bikes-001.csv");
-    expect(groups[0].files).toContain("Flowed/csv/Bikes/25-140415 Bikes-001_Copyy.csv");
+    expect(groups[0].files).toContain("Flowed/csv/Bikes/25-140415 Bikes-002.csv");
     expect(groups[0].content_hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
@@ -883,23 +884,22 @@ describe("validateAllPlottableCsvs", () => {
   it("flags malformed project IDs in plottable paths", async () => {
     const { results } = await validateAllPlottableCsvs([
       {
-        relativePath: "26-430064/Flowed/csv/Cars/26-30014 Cars-001.csv",
-        file: new File(["x"], "26-30014 Cars-001.csv", { type: "text/csv" }),
+        relativePath: "26-430064/Flowed/csv/26-30014/26-430064 Cars-001.csv",
+        file: new File(["x"], "26-430064 Cars-001.csv", { type: "text/csv" }),
       },
     ]);
     expect(results[0].ok).toBe(false);
     expect(results[0].errors[0]).toMatch(/Invalid Project ID/i);
   });
 
-  it("flags plottable CSVs with no project ID in path", async () => {
+  it("does not treat non-count CSVs outside the strict folders as plottable", async () => {
     const { results } = await validateAllPlottableCsvs([
       {
         relativePath: "Manual-counts/Cars/counts.csv",
         file: new File(["x"], "counts.csv", { type: "text/csv" }),
       },
     ]);
-    expect(results[0].ok).toBe(false);
-    expect(results[0].errors[0]).toMatch(/No project ID/i);
+    expect(results).toEqual([]);
   });
 
   it("batches API validation calls for path-valid plottable CSVs", async () => {

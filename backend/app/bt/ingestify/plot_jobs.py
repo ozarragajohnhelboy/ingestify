@@ -186,8 +186,6 @@ async def execute_bt_plot_bulk_async(
 
         plot_type = classify_bt_plot_path(object_name, selection_object_names=selection_names)
         if plot_type is None:
-            plot_type = classify_bt_plot_path(object_name)
-        if plot_type is None:
             file_results.append(
                 {
                     "object_name": object_name,

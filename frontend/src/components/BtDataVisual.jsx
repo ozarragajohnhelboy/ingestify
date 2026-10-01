@@ -32,7 +32,7 @@ import {
   mergeDataVisualFileRows,
   normalizeDataVisualObjectName,
 } from "../lib/btDataVisualLoad.js";
-import { parseProjectInput } from "../lib/uploadClassification.js";
+import { isBtManualCountCsvInScope, parseProjectInput } from "../lib/uploadClassification.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
 import { BtDataQualityContent } from "./BtDbValidation.jsx";
 import {
@@ -1031,7 +1031,13 @@ export function BtDataVisualPanel({
 }) {
   const dataVisualEnabled = BT_DATA_VISUAL_ENABLED;
   const dbCheckEnabled = BT_DB_CHECK_ENABLED;
-  const allFiles = result?.files || [];
+  const allFiles = useMemo(
+    () =>
+      (result?.files || []).filter((file) =>
+        isBtManualCountCsvInScope(file?.object_name || file?.file_name || "", "flowed"),
+      ),
+    [result],
+  );
   const treeProjectId = projectId || result?.project_code || "";
   const dayScope = useMemo(() => inspectUploadDayScope(allFiles), [allFiles]);
   const [selectedUploadDays, setSelectedUploadDays] = useState(null);
