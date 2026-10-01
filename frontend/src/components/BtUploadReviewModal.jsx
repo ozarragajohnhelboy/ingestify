@@ -135,7 +135,9 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme, appen
                       <li key={row.planned_path} className={`font-mono break-all ${theme.text}`}>
                         {row.planned_path}
                         <span className={`mx-1 ${theme.textMuted}`}>→</span>
-                        <span className="text-emerald-400/90">{row.upload_path}</span>
+                        <span className={d ? "text-emerald-400/90" : "text-emerald-500"}>
+                          {row.upload_path}
+                        </span>
                       </li>
                     ))}
                   </ul>
