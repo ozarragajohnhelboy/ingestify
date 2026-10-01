@@ -84,6 +84,8 @@ import {
   resolveAllFilesForPin,
   resolveFilesForPin,
   snapPeriodToAvailableTimes,
+  coerceFlowTimeWindow,
+  flowFileAwaitingSeries,
   takeNextPinCode,
   extractLocIndexesFromFiles,
   movementInFlowAllowlist,
@@ -914,6 +916,8 @@ export function BtFlowCompareModal({
     }
     if (fromMin == null || toMin == null) return;
     const file = fileForPinName(name);
+    // A catalog stub has no intervals yet. Leave the pin alone until its counts arrive.
+    if (flowFileAwaitingSeries(file)) return;
     if (!file) {
       setNodeSlots((prev) => {
         const next = { ...prev };
@@ -1255,15 +1259,14 @@ export function BtFlowCompareModal({
     setToMin(snapped.to);
   }, [availableTimes]);
 
-  // Initial time window only — do not clear skipApplyPinDataRef (hydrate may be in flight).
+  // Fill From/To once interval times exist, and again if a saved minute is not in that list.
   useEffect(() => {
-    if (!availableTimes.length || fromMin != null) return;
-    setActivePeriods((prev) => (prev?.length ? prev : ["AM"]));
-    const want = PERIOD_DEFAULTS.AM;
-    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
-    setFromMin(snapped.from);
-    setToMin(snapped.to);
-  }, [availableTimes, fromMin]);
+    if (!availableTimes.length) return;
+    const periodId = activePeriods.includes("WHOLE_DAY") ? "WHOLE_DAY" : (activePeriods[0] || "AM");
+    const next = coerceFlowTimeWindow(fromMin, toMin, availableTimes, periodId);
+    if (next.from !== fromMin) setFromMin(next.from);
+    if (next.to !== toMin) setToMin(next.to);
+  }, [availableTimes, fromMin, toMin, activePeriods]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
@@ -1306,7 +1309,7 @@ export function BtFlowCompareModal({
 
   useEffect(() => {
     setVehicleClassAlertDismissed(false);
-  }, [projectId, files]);
+  }, [projectId]);
 
   const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
 

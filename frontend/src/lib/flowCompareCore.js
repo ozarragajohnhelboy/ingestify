@@ -138,6 +138,39 @@ export function snapPeriodToAvailableTimes(wantFrom, wantTo, availableTimes) {
   return { from, to };
 }
 
+/**
+ * Keep From/To on a time the dropdown can show.
+ * A saved minute that is not in the CSV list leaves the select blank.
+ */
+export function coerceFlowTimeWindow(fromMin, toMin, availableTimes, periodId = "AM") {
+  if (!availableTimes?.length) {
+    return { from: fromMin ?? null, to: toMin ?? null };
+  }
+  const has = (value) => Number.isFinite(value) && availableTimes.includes(value);
+  if (has(fromMin) && has(toMin)) {
+    return { from: fromMin, to: toMin };
+  }
+  const period = periodId === "WHOLE_DAY" || PERIOD_DEFAULTS[periodId] ? periodId : "AM";
+  const want = period === "WHOLE_DAY"
+    ? { from: availableTimes[0], to: availableTimes[availableTimes.length - 1] }
+    : PERIOD_DEFAULTS[period];
+  const snapped = snapPeriodToAvailableTimes(
+    has(fromMin) ? fromMin : want.from,
+    has(toMin) ? toMin : want.to,
+    availableTimes,
+  );
+  return { from: snapped.from, to: snapped.to };
+}
+
+/** Catalog stub: counts are still on the way. Do not paint zeros over the pin. */
+export function flowFileAwaitingSeries(file) {
+  if (!file || file._stub) return Boolean(file);
+  const hasIntervals = Array.isArray(file.intervals) && file.intervals.length > 0;
+  const series = file.series;
+  const hasSeries = Boolean(series && typeof series === "object" && Object.keys(series).length > 0);
+  return !hasIntervals && !hasSeries;
+}
+
 /** Period preset windows overlapped by a user From–To range (manual time pick). */
 export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
   if (!Number.isFinite(fromMin) || !Number.isFinite(toMin)) return ["AM"];

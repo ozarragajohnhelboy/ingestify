@@ -203,6 +203,10 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       onBatch: (merged) => {
         setResolvedFiles(keepHydratedSeries(resolvedFilesRef.current, merged));
       },
+      // One small batch at a time. A 60-file burst was still heavy enough to
+      // stall the database, flash pin counts, and come back with no From/To.
+      batchSize: 8,
+      concurrency: 1,
     });
     void promise.catch(() => {});
     return () => {
