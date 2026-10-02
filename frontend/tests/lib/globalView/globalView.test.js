@@ -23,6 +23,7 @@ import {
   layoutGlobalViewCells,
   makeGlobalViewLink,
   omitConnectsOnTakenSlots,
+  globalViewLinkSegments,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
 } from "../../../src/lib/globalView.js";
@@ -126,6 +127,94 @@ describe("layoutGlobalViewCells", () => {
     expect(byCode["004"].col).toBe(byCode["002"].col);
     expect(byCode["004"].row).toBeGreaterThan(byCode["002"].row);
     expect(byCode["051"].col).not.toBe(byCode["002"].col);
+  });
+
+  it("puts the northern pin above its southern neighbor when the street average would not", () => {
+    // 019's east/west partner sits well north of 020, so the shared row's
+    // average used to land above 020 and leave 020 between 019 and 035.
+    // On the map 020 is north of 019, and 035 is south of 019.
+    const loc018 = { id: "018", lat: 34.09, lng: -118.06 };
+    const loc019 = { id: "019", lat: 34.054, lng: -118.047 };
+    const loc020 = { id: "020", lat: 34.061, lng: -118.045 };
+    const loc035 = { id: "035", lat: 34.042, lng: -118.046 };
+    const loc036 = { id: "036", lat: 34.041, lng: -118.038 };
+    const placed = layoutGlobalViewCells(
+      [loc018, loc019, loc020, loc035, loc036],
+      { "018": "018", "019": "019", "020": "020", "035": "035", "036": "036" },
+      [
+        { west: loc018, east: loc019 },
+        { west: loc035, east: loc036 },
+      ],
+      [
+        { north: loc020, south: loc019 },
+        { north: loc019, south: loc035 },
+      ],
+    );
+    const at = (code) => placed.find((cell) => cell.code === code);
+    expect(at("020").row).toBeLessThan(at("019").row);
+    expect(at("019").row).toBeLessThan(at("035").row);
+    expect(at("018").row).toBe(at("019").row);
+    expect(at("036").row).toBe(at("035").row);
+    expect(at("020").col).toBe(at("019").col);
+    expect(at("019").col).toBe(at("035").col);
+    expect(at("036").col).toBeGreaterThan(at("035").col);
+  });
+
+  it("keeps 033 above 038 above 037 when 038 shares a street with a block far to the north", () => {
+    // 038's east/west partner sits well north of 033. The shared row used to
+    // jump above 033, and the chain fix then threw 037 to the top.
+    const loc033 = { id: "033", lat: 34.036, lng: -118.026 };
+    const loc034 = { id: "034", lat: 34.042, lng: -118.018 };
+    const loc038 = { id: "038", lat: 34.028, lng: -118.03 };
+    const loc037 = { id: "037", lat: 34.008, lng: -118.048 };
+    const farNorth = { id: "099", lat: 34.08, lng: -118.01 };
+    const placed = layoutGlobalViewCells(
+      [loc033, loc034, loc038, loc037, farNorth],
+      { "033": "033", "034": "034", "038": "038", "037": "037", "099": "099" },
+      [
+        { west: loc033, east: loc034 },
+        { west: loc038, east: farNorth },
+      ],
+      [
+        { north: loc033, south: loc038 },
+        { north: loc038, south: loc037 },
+      ],
+    );
+    const at = (code) => placed.find((cell) => cell.code === code);
+    expect(at("033").row).toBeLessThan(at("038").row);
+    expect(at("038").row).toBeLessThan(at("037").row);
+    expect(at("034").row).toBe(at("033").row);
+    expect(at("099").row).toBe(at("038").row);
+    expect(at("033").col).toBe(at("038").col);
+    expect(at("038").col).toBe(at("037").col);
+  });
+
+  it("keeps a far west location off the column of a close north-south pair", () => {
+    // 057 and 058 are the close pair. 056 is well to the west, so it must not
+    // sit on their column. The corridor leg stays north/south: bound labels
+    // are not flipped to east/west. 055 stays under 056.
+    const loc057 = { id: "057", lat: 34.078, lng: -118.027 };
+    const loc058 = { id: "058", lat: 34.07, lng: -118.025 };
+    const loc056 = { id: "056", lat: 34.074, lng: -118.055 };
+    const loc055 = { id: "055", lat: 34.06, lng: -118.056 };
+    const placed = buildGlobalViewLayout({
+      pins: [loc057, loc058, loc056, loc055],
+      labels: { "057": "057", "058": "058", "056": "056", "055": "055" },
+      corridorPairs: [
+        { a: loc057, b: loc056, key: "057|056", approachA: "south", approachB: "north" },
+        { a: loc057, b: loc058, key: "057|058", approachA: "south", approachB: "north" },
+        { a: loc056, b: loc055, key: "056|055", approachA: "south", approachB: "north" },
+      ],
+    });
+    const at = (code) => placed.cells.find((cell) => cell.code === code);
+    expect(at("058").col).toBe(at("057").col);
+    expect(at("058").row).toBeGreaterThan(at("057").row);
+    expect(at("056").col).toBeLessThan(at("057").col);
+    expect(at("056").col).not.toBe(at("058").col);
+    expect(at("055").col).toBe(at("056").col);
+    expect(at("055").row).toBeGreaterThan(at("056").row);
+    const between = placed.links.find((link) => link.key.includes("057") && link.key.includes("056"));
+    expect(between?.direction).toBe("v");
   });
 
   it("keeps each south connection below its north partner", () => {
@@ -438,6 +527,20 @@ describe("schematic edits", () => {
       .toEqual(["c"]);
   });
 
+  it("does not offer Connect when the next location is more than two blank cells away", () => {
+    const far = [
+      { key: "032", pinId: "032", code: "032", row: 15, col: 2 },
+      { key: "059", pinId: "059", code: "059", row: 7, col: 2 },
+    ];
+    expect(globalViewConnectCandidates(far, [], "032", 15, 2)).toEqual([]);
+    const close = [
+      { key: "008", pinId: "008", code: "008", row: 1, col: 0 },
+      { key: "007", pinId: "007", code: "007", row: 1, col: 2 },
+    ];
+    expect(globalViewConnectCandidates(close, [], "008", 1, 0).map((item) => item.partnerKey))
+      .toEqual(["007"]);
+  });
+
   it("still offers the other side after a middle location connects once", () => {
     const mid = { key: "m", pinId: "m", code: "010", row: 0, col: 1 };
     const left = { key: "l", pinId: "l", code: "008", row: 0, col: 0 };
@@ -555,9 +658,43 @@ describe("placeGlobalViewLinkChips", () => {
       tile,
     );
     expect(placed).toHaveLength(2);
-    expect(placed[0].top).not.toBe(placed[1].top);
+    expect(Math.abs(placed[0].top - placed[1].top)).toBeGreaterThanOrEqual(16 + 22);
     expect(placed[0].slotKey).toBe(placed[1].slotKey);
     expect(placed.every((point) => !onTile(point, cells))).toBe(true);
+  });
+
+  it("separates a shared gutter by the full comparison block, not a 20px nudge", () => {
+    const cells = [
+      { key: "a", row: 0, col: 0 },
+      { key: "b", row: 0, col: 1 },
+    ];
+    const comparisons = [{ id: "eb" }, { id: "wb" }, { id: "eb2" }, { id: "wb2" }];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [
+        { key: "h-a-b", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true, comparisons },
+        { key: "h-a-b-2", direction: "h", aCellKey: "a", bCellKey: "b", adjacent: true, comparisons },
+      ],
+      tile,
+    );
+    expect(Math.abs(placed[0].top - placed[1].top)).toBeGreaterThanOrEqual(16 + comparisons.length * 22);
+  });
+
+  it("draws a line between the centers of a pair that has a gap", () => {
+    const cells = [
+      { key: "032", row: 15, col: 2 },
+      { key: "033", row: 15, col: 5 },
+    ];
+    const [line] = globalViewLinkSegments(
+      cells,
+      [{ key: "h-032-033", direction: "h", aCellKey: "032", bCellKey: "033", status: "review" }],
+      tile,
+    );
+    expect(line.x1).toBe(2 * tile.pitchX + tile.tileW / 2);
+    expect(line.x2).toBe(5 * tile.pitchX + tile.tileW / 2);
+    expect(line.y1).toBe(15 * tile.pitchY + tile.tileH / 2);
+    expect(line.y2).toBe(line.y1);
+    expect(line.status).toBe("review");
   });
 
   it("drops a Connect that would cover an existing percentage", () => {
