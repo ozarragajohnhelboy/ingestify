@@ -65,6 +65,46 @@ def _fmt(dt: datetime) -> str:
     return _norm(dt).strftime("%m/%d/%Y %H:%M")
 
 
+def catalog_interval_labels(conn: Any, trans_id: str) -> list[str]:
+    """Clock times for one file, so All Flow can fill From/To before series load.
+
+    One indexed lookup. A failure leaves the dropdown empty until counts arrive.
+    """
+    tid = str(trans_id or "").strip()
+    if not tid:
+        return []
+    try:
+        with conn.begin():
+            conn.execute(_sql_text("SET LOCAL statement_timeout = '5s'"))
+            rows = conn.execute(
+                _sql_text(
+                    """
+                    SELECT DISTINCT t.interval_start
+                    FROM tbl_job_trans t
+                    WHERE t.trans_id = CAST(:tid AS uuid)
+                      AND t.interval_start IS NOT NULL
+                    ORDER BY t.interval_start
+                    LIMIT :lim
+                    """
+                ),
+                {"tid": tid, "lim": _MAX_INTERVALS},
+            ).fetchall()
+    except Exception:
+        return []
+    labels: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        interval_start = row[0] if row else None
+        if not isinstance(interval_start, datetime):
+            continue
+        label = _fmt(interval_start)
+        if label in seen:
+            continue
+        seen.add(label)
+        labels.append(label)
+    return labels
+
+
 def _order_intervals_for_display(intervals: list[datetime]) -> list[datetime]:
     """Sort intervals chronologically, clock-aligning single-date outliers.
 
