@@ -126,7 +126,7 @@ export function dataVisualFileHasSeries(file) {
   return Boolean(series && typeof series === "object" && Object.keys(series).length > 0);
 }
 
-/** Metadata-only row for All Flow localStorage (no interval/series payloads). */
+/** Metadata-only row for All Flow localStorage. Keeps interval labels so From/To can reopen without the series payload. */
 export function stripAllFlowFileForCache(file) {
   const object_name = String(file?.object_name || file?.filename || "").trim();
   if (!object_name) return null;
@@ -136,7 +136,7 @@ export function stripAllFlowFileForCache(file) {
     object_name,
     file_name,
     movements: Array.isArray(file?.movements) ? file.movements : [],
-    intervals: [],
+    intervals: Array.isArray(file?.intervals) ? file.intervals : [],
     series: {},
     _stub: true,
   };
