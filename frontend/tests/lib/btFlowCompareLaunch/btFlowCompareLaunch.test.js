@@ -119,7 +119,7 @@ describe("latestBtAllFlowFiles", () => {
     ]);
   });
 
-  it("drops a misspelled class file when a corrected sibling exists at the same loc", () => {
+  it("keeps a misspelled class file beside its corrected sibling", () => {
     const files = [
       {
         file_name: "26-450017 Crs-002.csv",
@@ -142,6 +142,7 @@ describe("latestBtAllFlowFiles", () => {
     ];
     const latest = latestBtAllFlowFiles(files);
     expect(latest.map((f) => f.file_name)).toEqual([
+      "26-450017 Crs-002.csv",
       "26-450017 Cars-002.csv",
       "26-450017 Biks-003.csv",
     ]);
