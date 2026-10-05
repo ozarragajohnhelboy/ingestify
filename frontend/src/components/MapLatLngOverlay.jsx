@@ -30,6 +30,7 @@ export function MapLatLngOverlay({
   offsetRef.current = getPixelPositionOffset;
   const paneRef = useRef(mapPaneName);
   paneRef.current = mapPaneName;
+  const positionRetryRef = useRef(0);
 
   useEffect(() => {
     container.style.zIndex = zIndex == null ? "" : String(zIndex);
@@ -40,15 +41,34 @@ export function MapLatLngOverlay({
 
     const overlay = new window.google.maps.OverlayView();
     overlayRef.current = overlay;
+    let retryTimer = null;
+
+    const scheduleRetry = () => {
+      // First draw often runs before projection exists, or while fitBounds
+      // still has a CSS pan on the pane. One shot never comes back, so the
+      // pin stays unpositioned until a later resize (grid → map).
+      if (positionRetryRef.current >= 12 || retryTimer != null) return;
+      positionRetryRef.current += 1;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        applyPosition();
+      }, 80);
+    };
 
     const applyPosition = () => {
       const pane = overlay.getPanes()?.[paneRef.current] || container.parentElement;
-      // Short pans keep a CSS translate on the pane — do not write left/top.
-      // Long pans clear that translate and call draw() so we can rebase.
-      if (overlayPaneHasPanTransform(pane)) return;
       const projection = overlay.getProjection?.();
       const pos = positionRef.current;
-      if (!projection || !pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lng)) return;
+      const projectionReady = Boolean(
+        projection && pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng),
+      );
+      // Short pans keep a CSS translate on the pane — do not write left/top.
+      // Long pans clear that translate and call draw() so we can rebase.
+      if (!projectionReady || overlayPaneHasPanTransform(pane)) {
+        scheduleRetry();
+        return;
+      }
+      positionRetryRef.current = 0;
       const point = projection.fromLatLngToDivPixel(
         new window.google.maps.LatLng(pos.lat, pos.lng),
       );
@@ -69,6 +89,10 @@ export function MapLatLngOverlay({
     };
     overlay.draw = applyPosition;
     overlay.onRemove = () => {
+      if (retryTimer != null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       overlayRef.current = null;
       if (container.parentNode) container.parentNode.removeChild(container);
       setReady(false);
@@ -76,11 +100,13 @@ export function MapLatLngOverlay({
 
     overlay.setMap(map);
     return () => {
+      if (retryTimer != null) window.clearTimeout(retryTimer);
       overlay.setMap(null);
     };
   }, [map, container]);
 
   useEffect(() => {
+    positionRetryRef.current = 0;
     overlayRef.current?.draw?.();
   }, [position?.lat, position?.lng]);
 
