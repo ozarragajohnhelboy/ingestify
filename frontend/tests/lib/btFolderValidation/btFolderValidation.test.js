@@ -1517,19 +1517,17 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
     expect(alert?.technical).toMatch(/Expected Bikes/);
   });
 
-  it("clears the misspelling once a corrected sibling exists at the same loc", () => {
+  it("still warns when a corrected sibling exists at the same loc", () => {
     const files = [
       flowFile("002", "Crs"),
       flowFile("002", "Cars"),
       flowFile("003", "Biks"),
     ];
     const rows = findMisspelledClassificationsInAllFlowFiles(files);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      loc: "003",
-      token: "Biks",
-      expected: "Bikes",
-    });
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ loc: "002", token: "Crs", expected: "Cars" }),
+      expect.objectContaining({ loc: "003", token: "Biks", expected: "Bikes" }),
+    ]));
   });
 });
 
