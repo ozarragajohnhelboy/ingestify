@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import {
+  coordFocusPlan,
+  mapBoundsContain,
+  mapViewportIsReady,
+} from "../../../src/lib/mapCameraFit.js";
+
+describe("mapCameraFit", () => {
+  it("treats a zero-size map container as not ready to fit", () => {
+    expect(mapViewportIsReady(0, 400)).toBe(false);
+    expect(mapViewportIsReady(800, 600)).toBe(true);
+  });
+
+  it("places one site directly instead of flying fitBounds", () => {
+    const plan = coordFocusPlan([{ lat: 25.70130229602486, lng: -80.2932904844638 }]);
+    expect(plan.direct).toBe(true);
+    expect(plan.lat).toBeCloseTo(25.70130229602486, 6);
+    expect(plan.lng).toBeCloseTo(-80.2932904844638, 6);
+  });
+
+  it("places a tight cluster directly so every pin stays in frame", () => {
+    const plan = coordFocusPlan([
+      { lat: 29.33258091587559, lng: -81.12654757535005 },
+      { lat: 29.33330462208462, lng: -81.12588219497405 },
+      { lat: 29.3326327250222, lng: -81.12496621642302 },
+      { lat: 29.33198575557241, lng: -81.12562811264469 },
+    ]);
+    expect(plan.direct).toBe(true);
+    expect(plan.lat).toBeGreaterThan(29.33);
+    expect(plan.lat).toBeLessThan(29.334);
+    expect(plan.lng).toBeLessThan(-81.12);
+  });
+
+  it("fits a wide project from its center instead of a direct zoom", () => {
+    const plan = coordFocusPlan([
+      { lat: 25.76, lng: -80.19 },
+      { lat: 29.76, lng: -95.36 },
+    ]);
+    expect(plan.direct).toBe(false);
+    expect(plan.lat).toBeCloseTo(27.76, 2);
+  });
+
+  it("requires every pin inside the bounds", () => {
+    const points = [{ lat: 29.33, lng: -81.12 }, { lat: 29.34, lng: -81.13 }];
+    const bounds = {
+      contains: (point) => point.lat > 29 && point.lat < 30 && point.lng < -81 && point.lng > -82,
+    };
+    expect(mapBoundsContain(bounds, points)).toBe(true);
+    expect(mapBoundsContain(bounds, [...points, { lat: 40, lng: -81.12 }])).toBe(false);
+    expect(mapBoundsContain(null, points)).toBe(false);
+  });
+});
