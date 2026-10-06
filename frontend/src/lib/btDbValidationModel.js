@@ -126,7 +126,7 @@ export const BT_ISSUE_SECTIONS = [
   },
   {
     key: "duplicate_time_rows",
-    label: "Duplicate TIME rows",
+    label: "Duplicate Time rows",
     detail: (item) =>
       `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`,
   },
@@ -169,6 +169,16 @@ export const BT_ISSUE_SECTIONS = [
     detail: (item) =>
       item.detail || "File was uploaded but not plotted to the database.",
   },
+  {
+    key: "missing_class_files",
+    label: "Missing Class File",
+    detail: (item) => item.detail || "Expected manual-count CSV is not in the upload.",
+  },
+  {
+    key: "misspelled_classifications",
+    label: "Misspelled Classification",
+    detail: (item) => item.detail || "Unknown or misspelled vehicle class in filename.",
+  },
 ];
 
 export const BT_CATEGORY_COLORS = {
@@ -185,7 +195,67 @@ export const BT_CATEGORY_COLORS = {
   blank_column_headers: { light: "#9333ea", dark: "#c084fc" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
   not_plotted_to_db: { light: "#dc2626", dark: "#f87171" },
+  missing_class_files: { light: "#475569", dark: "#cbd5e1" },
+  misspelled_classifications: { light: "#b45309", dark: "#fbbf24" },
 };
+
+function missingClassFilePath(gap) {
+  const name = String(gap?.exampleFileName || "").trim();
+  const folder = String(gap?.sourceFolder || "").trim();
+  if (!name) return folder || "—";
+  return folder ? `${folder}/${name}` : name;
+}
+
+/** @param {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }} gap */
+export function missingClassFileToTableRow(gap) {
+  const fileName = missingClassFilePath(gap);
+  const location = gap?.loc ? String(gap.loc) : "—";
+  const classLabel = gap?.type ? String(gap.type) : "—";
+  return { fileName, classLabel, location };
+}
+
+/** @param {{ loc: string; fileName: string; token: string; expected: string; generatedPath?: string; displayLabel?: string }} row */
+export function misspelledClassificationToTableRow(row) {
+  const fileName =
+    row.displayLabel || displayBtValidationFileLabel(row.generatedPath, row.fileName);
+  const location = row?.loc ? String(row.loc) : "—";
+  const token = row?.token ? String(row.token) : "—";
+  const expected = row?.expected ? String(row.expected) : "—";
+  const classLabel = expected !== "—" ? expected : token;
+  return { fileName, classLabel, location };
+}
+
+function applyClassificationIssuesToModel(model, classificationIssues) {
+  const misspellings = classificationIssues?.misspellings || [];
+  const gaps = classificationIssues?.gaps || [];
+  const misspelledRows = misspellings.map(misspelledClassificationToTableRow);
+  const missingRows = gaps.map(missingClassFileToTableRow);
+
+  model.detailRowsByKey.misspelled_classifications = misspelledRows;
+  model.detailRowsByKey.missing_class_files = missingRows;
+
+  for (const item of model.issueBreakdown) {
+    if (item.key === "misspelled_classifications") item.count = misspelledRows.length;
+    if (item.key === "missing_class_files") item.count = missingRows.length;
+  }
+
+  const extraIssues = misspelledRows.length + missingRows.length;
+  model.totalIssues += extraIssues;
+  model.categoriesAffected = model.issueBreakdown.filter((item) => item.count > 0).length;
+
+  const affectedPaths = new Set(model._filesWithIssueLabels || []);
+  for (const row of misspelledRows) affectedPaths.add(row.fileName);
+  for (const row of missingRows) affectedPaths.add(row.fileName);
+  model.filesWithIssues = affectedPaths.size;
+
+  if (model.totalIssues > 0) {
+    model.validationStatus = "WARNING";
+    model.qualityScore = Math.max(0, 100 - Math.min(99, Math.round(model.totalIssues * 2)));
+  }
+
+  delete model._filesWithIssueLabels;
+  return model;
+}
 
 function issueCellKey(item) {
   const time = String(item?.time || item?.interval || "").trim();
@@ -453,13 +523,17 @@ export function buildBtDataQualityModel(result) {
     });
   }
 
-  const totalIssues = issueBreakdown.reduce((sum, item) => sum + item.count, 0);
-  const categoriesAffected = issueBreakdown.filter((item) => item.count > 0).length;
-  const validationStatus = totalIssues === 0 && filesChecked > 0 ? "PASSED" : totalIssues > 0 ? "WARNING" : "PASSED";
-  const qualityScore =
+  let totalIssues = issueBreakdown.reduce((sum, item) => sum + item.count, 0);
+  let categoriesAffected = issueBreakdown.filter((item) => item.count > 0).length;
+  let validationStatus = totalIssues === 0 && filesChecked > 0 ? "PASSED" : totalIssues > 0 ? "WARNING" : "PASSED";
+  let qualityScore =
     totalIssues === 0 ? 100 : Math.max(0, 100 - Math.min(99, Math.round(totalIssues * 2)));
 
-  return {
+  const issueLabels = files
+    .filter((f) => countBtDisplayedIssues(f) > 0)
+    .map((f) => displayBtValidationFileLabel(f.object_name, f.file_name));
+
+  const baseModel = {
     filesChecked,
     filesWithIssues,
     totalIssues,
@@ -468,5 +542,13 @@ export function buildBtDataQualityModel(result) {
     qualityScore,
     issueBreakdown,
     detailRowsByKey,
+    _filesWithIssueLabels: issueLabels,
   };
+
+  if (result?.classification_issues) {
+    return applyClassificationIssuesToModel(baseModel, result.classification_issues);
+  }
+
+  const { _filesWithIssueLabels, ...model } = baseModel;
+  return model;
 }

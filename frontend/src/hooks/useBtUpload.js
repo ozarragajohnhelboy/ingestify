@@ -121,7 +121,11 @@ import {
   buildBtPreUploadLocationReport,
   uploadDayFoldersFromFileItems,
 } from "../lib/btPreUploadValidationModel.js";
-import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
+import {
+  buildBtDataQualityModel,
+  countBtDisplayedIssues,
+  enrichBtValidationWithPlotFailures,
+} from "../lib/btDbValidationModel.js";
 
 function withBtLocationReport(alert, reportInput, fileItems = []) {
   if (!alert) return null;
@@ -758,47 +762,58 @@ export function useBtUpload(shell = {}) {
 
   const dbValidationIssueCount = useMemo(() => {
     if (!dbValidationResult) return 0;
-    const files = dbValidationResult.results || [];
-    return files.reduce((sum, file) => {
-      if (file?.ok) return sum;
-      return (
-        sum +
-        Object.values(file.issue_counts || {}).reduce(
-          (acc, n) => acc + (typeof n === "number" ? n : 0),
-          0
-        )
-      );
-    }, 0);
+    return buildBtDataQualityModel(dbValidationResult).totalIssues;
   }, [dbValidationResult]);
 
   const dbValidationHasIssues = useMemo(() => {
     if (!dbValidationResult) return null;
     const files = dbValidationResult.results || [];
-    const filesWithIssues = files.filter(
-      (f) => !f.ok || countBtDisplayedIssues(f) > 0,
-    ).length;
+    const quality = buildBtDataQualityModel(dbValidationResult);
     return !dbValidationLoading &&
       ((dbValidationResult.files_checked || 0) > 0 ||
         dbValidationResult.run_trans_id ||
-        files.length > 0)
-      ? filesWithIssues > 0
+        files.length > 0 ||
+        quality.totalIssues > 0)
+      ? quality.totalIssues > 0
       : null;
   }, [dbValidationResult, dbValidationLoading]);
 
-  const buildDbValidationSummary = (fileResults, totalFiles) => {
+  const buildBtClassificationIssuesForPostUpload = (uploadedCsvs = []) => {
+    const items =
+      btUploadFileItems.length > 0
+        ? btUploadFileItems
+        : (uploadedCsvs || []).map((item) => {
+            const path = String(item.filename || "").replace(/\\/g, "/");
+            return { relativePath: path, generatedPath: path };
+          });
+    if (!items.length) return { misspellings: [], gaps: [] };
+    return {
+      misspellings: findMisspelledClassificationsInUpload(items, { filePickMode }),
+      gaps: findMissingClassificationsAcrossLocations(items, { filePickMode }),
+    };
+  };
+
+  const buildDbValidationSummary = (fileResults, totalFiles, uploadedCsvs = []) => {
     const checked = fileResults.filter(
       (file) => !file.skipped || countBtDisplayedIssues(file) > 0,
     );
     const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0 || !file.ok).length;
     const totalIssues = checked.reduce((sum, file) => sum + countBtDisplayedIssues(file), 0);
+    const classification_issues = buildBtClassificationIssuesForPostUpload(uploadedCsvs);
+    const qualityTotals = buildBtDataQualityModel({
+      files_checked: checked.length,
+      results: checked,
+      classification_issues,
+    });
     return {
-      ok: checked.length > 0 && filesWithIssues === 0,
+      ok: checked.length > 0 && qualityTotals.totalIssues === 0,
       project_code: projectPathSegments?.join("-") || "",
       files_checked: checked.length,
-      files_with_issues: filesWithIssues,
-      total_issues: totalIssues,
+      files_with_issues: qualityTotals.filesWithIssues,
+      total_issues: qualityTotals.totalIssues,
       total_files: totalFiles,
       results: checked,
+      classification_issues,
     };
   };
 
@@ -838,16 +853,16 @@ export function useBtUpload(shell = {}) {
     setDbValidationError(null);
     if (hasSeed) {
       const enrichedSeed = enrichBtValidationWithPlotFailures(seedRows, plotFailures);
-      setDbValidationResult(buildDbValidationSummary(enrichedSeed, objectNames.length));
+      setDbValidationResult(buildDbValidationSummary(enrichedSeed, objectNames.length, csvFiles));
     } else {
-      setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+      setDbValidationResult(buildDbValidationSummary([], objectNames.length, csvFiles));
     }
     setDbValidationLoading(true);
 
     const publish = (fileResults) => {
       if (gen !== dbValidationGen.current) return;
       const enriched = enrichBtValidationWithPlotFailures(fileResults, plotFailures);
-      setDbValidationResult(buildDbValidationSummary(enriched, objectNames.length));
+      setDbValidationResult(buildDbValidationSummary(enriched, objectNames.length, csvFiles));
     };
 
     try {

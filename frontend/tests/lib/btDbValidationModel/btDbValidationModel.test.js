@@ -83,6 +83,36 @@ describe("buildBtDataQualityModel", () => {
     expect(model.categoriesAffected).toBe(0);
   });
 
+  it("adds missing class file and misspelled classification categories", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 2,
+      results: [{ ok: true, file_name: "26-020098 Cars-001.csv", issues: {} }],
+      classification_issues: {
+        misspellings: [{
+          loc: "002",
+          fileName: "26-020098 Crs-002.csv",
+          generatedPath: "day1/26-020098 Crs-002.csv",
+          token: "Crs",
+          expected: "Cars",
+        }],
+        gaps: [{
+          loc: "003",
+          type: "Buses",
+          exampleFileName: "26-020098 Buses-003.csv",
+          sourceFolder: "day1",
+        }],
+      },
+    });
+
+    expect(model.totalIssues).toBe(2);
+    expect(model.categoriesAffected).toBe(2);
+    expect(model.issueBreakdown.find((item) => item.key === "misspelled_classifications")?.count).toBe(1);
+    expect(model.issueBreakdown.find((item) => item.key === "missing_class_files")?.count).toBe(1);
+    expect(model.detailRowsByKey.misspelled_classifications[0].fileName).toBe("day1/26-020098 Crs-002.csv");
+    expect(model.detailRowsByKey.missing_class_files[0].fileName).toBe("day1/26-020098 Buses-003.csv");
+    expect(model.validationStatus).toBe("WARNING");
+  });
+
   it("ignores hidden backend-only issue buckets in totals", () => {
     const model = buildBtDataQualityModel({
       files_checked: 1,
@@ -215,6 +245,19 @@ describe("buildBtDataQualityModel", () => {
     };
     const model = buildBtDataQualityModel({
       results: [{ ok: false, file_name: "all.csv", issues }],
+      classification_issues: {
+        misspellings: [{
+          loc: "001",
+          fileName: "26-020098 Crs-001.csv",
+          token: "Crs",
+          expected: "Cars",
+        }],
+        gaps: [{
+          loc: "002",
+          type: "Bikes",
+          exampleFileName: "26-020098 Bikes-002.csv",
+        }],
+      },
     });
     expect(model.categoriesAffected).toBe(BT_ISSUE_SECTIONS.length);
     expect(model.detailRowsByKey.empty_cells[0].badge.label).toBe("Empty");
