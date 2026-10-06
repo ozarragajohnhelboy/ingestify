@@ -50,6 +50,11 @@ import {
 } from "../lib/flowViewSync.js";
 import { refreshGoogleMapOverlays } from "../lib/mapOverlayRefresh.js";
 import {
+  centerMatches,
+  mapViewportIsReady,
+  zoomAfterLocationsFit,
+} from "../lib/mapCameraFit.js";
+import {
   effectiveCorridorNeighborPairs,
   occupiedSidesByLocCode,
 } from "../lib/corridorOverrides.js";
@@ -3207,6 +3212,9 @@ export default function BtFlowCompareMap({
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
+  /** Bumps so an older fitBounds idle cannot lock a stale camera. */
+  const cameraLockRef = useRef(0);
+  const cameraLockListenerRef = useRef(null);
   /** Location key whose pin should open its info box once the pin exists. */
   const pendingAutoPinKeyRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
@@ -3641,6 +3649,76 @@ export default function BtFlowCompareMap({
     mapRef.current?.setZoom(nextZoom);
   }, []);
 
+  const mapHasViewport = useCallback((mapInstance) => {
+    const el = mapInstance?.getDiv?.() || mapContainerRef.current;
+    if (!el || typeof el.clientWidth !== "number") return true;
+    return mapViewportIsReady(el.clientWidth, el.clientHeight);
+  }, []);
+
+  // Copy the camera into React only after fitBounds has settled. Reading it
+  // in the same turn returns the previous view (often the default center),
+  // and GoogleMap then pans back there — pins stay off-screen until a
+  // grid round-trip fits again.
+  const lockCameraWhenIdle = useCallback((mapInstance, { minZoom = null, recenter = null } = {}) => {
+    if (!mapInstance?.addListener) return;
+    cameraLockListenerRef.current?.remove?.();
+    const token = ++cameraLockRef.current;
+    const before = mapInstance.getCenter?.();
+    const beforeLat = typeof before?.lat === "function" ? before.lat() : null;
+    const beforeLng = typeof before?.lng === "function" ? before.lng() : null;
+    const beforeZoom = mapInstance.getZoom?.();
+    let finished = false;
+
+    const finish = () => {
+      if (finished || token !== cameraLockRef.current) return;
+      finished = true;
+      listener.remove();
+      if (cameraLockListenerRef.current === listener) cameraLockListenerRef.current = null;
+      const currentZoom = mapInstance.getZoom?.();
+      const nextZoom = zoomAfterLocationsFit(currentZoom, minZoom);
+      let lat = null;
+      let lng = null;
+      const mc = mapInstance.getCenter?.();
+      if (mc && typeof mc.lat === "function") {
+        lat = mc.lat();
+        lng = mc.lng();
+      }
+      if (nextZoom != null && currentZoom != null && nextZoom !== currentZoom) {
+        mapInstance.setZoom(nextZoom);
+        if (recenter && Number.isFinite(recenter.lat) && Number.isFinite(recenter.lng)) {
+          mapInstance.panTo(recenter);
+          lat = recenter.lat;
+          lng = recenter.lng;
+        }
+      }
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        setCenter((prev) => (centerMatches(prev, lat, lng) ? prev : { lat, lng }));
+      }
+      if (nextZoom != null) setZoom((prev) => (prev === nextZoom ? prev : nextZoom));
+      refreshGoogleMapOverlays(mapInstance, { gestureActive: mapGestureRef.current });
+    };
+
+    const listener = mapInstance.addListener("idle", () => {
+      if (token !== cameraLockRef.current) {
+        listener.remove();
+        return;
+      }
+      const mc = mapInstance.getCenter?.();
+      const lat = typeof mc?.lat === "function" ? mc.lat() : null;
+      const lng = typeof mc?.lng === "function" ? mc.lng() : null;
+      const zoom = mapInstance.getZoom?.();
+      const moved = !centerMatches({ lat: beforeLat, lng: beforeLng }, lat, lng)
+        || zoom !== beforeZoom;
+      if (!moved) return;
+      finish();
+    });
+    cameraLockListenerRef.current = listener;
+    window.setTimeout(() => {
+      if (token !== cameraLockRef.current) return;
+      finish();
+    }, 400);
+  }, []);
+
   const fitMapToCoords = useCallback((coords) => {
     const points = Array.isArray(coords) ? coords.filter(Boolean) : [];
     if (!points.length) return;
@@ -3648,48 +3726,45 @@ export default function BtFlowCompareMap({
       pendingFitCoordsRef.current = points;
       return;
     }
+    if (!mapHasViewport(mapRef.current)) {
+      pendingFitCoordsRef.current = points;
+      return;
+    }
     pendingFitCoordsRef.current = null;
     if (points.length === 1) {
       navigateMapTo(points[0].lat, points[0].lng, INTERSECTION_ZOOM);
+      lockCameraWhenIdle(mapRef.current);
       return;
     }
     const bounds = new window.google.maps.LatLngBounds();
     points.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
     mapRef.current.fitBounds(bounds, FIT_BOUNDS_PADDING);
-    let mz = mapRef.current.getZoom();
-    if (mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
-      mz = ALL_LOCATIONS_MIN_ZOOM;
-      mapRef.current.setZoom(mz);
-      const lat = points.reduce((sum, c) => sum + c.lat, 0) / points.length;
-      const lng = points.reduce((sum, c) => sum + c.lng, 0) / points.length;
-      mapRef.current.panTo({ lat, lng });
-    }
-    const mc = mapRef.current.getCenter();
-    if (mc) setCenter({ lat: mc.lat(), lng: mc.lng() });
-    if (mz != null) setZoom(mz);
-  }, [navigateMapTo]);
+    const lat = points.reduce((sum, c) => sum + c.lat, 0) / points.length;
+    const lng = points.reduce((sum, c) => sum + c.lng, 0) / points.length;
+    lockCameraWhenIdle(mapRef.current, {
+      minZoom: ALL_LOCATIONS_MIN_ZOOM,
+      recenter: { lat, lng },
+    });
+  }, [lockCameraWhenIdle, mapHasViewport, navigateMapTo]);
 
   const fitMapToLatLngBounds = useCallback((box, { fromViewSync = false } = {}) => {
     const bounds = normalizeLatLngBounds(box);
     if (!bounds) return;
     if (!mapRef.current || !window.google?.maps) return;
+    if (!mapHasViewport(mapRef.current)) return;
     const latLngBounds = new window.google.maps.LatLngBounds(
       { lat: bounds.south, lng: bounds.west },
       { lat: bounds.north, lng: bounds.east },
     );
     mapRef.current.fitBounds(latLngBounds, FIT_BOUNDS_PADDING);
-    let mz = mapRef.current.getZoom();
-    if (!fromViewSync && mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
-      mz = ALL_LOCATIONS_MIN_ZOOM;
-      mapRef.current.setZoom(mz);
-      const lat = (bounds.north + bounds.south) / 2;
-      const lng = (bounds.east + bounds.west) / 2;
-      mapRef.current.panTo({ lat, lng });
-    }
-    const mc = mapRef.current.getCenter();
-    if (mc) setCenter({ lat: mc.lat(), lng: mc.lng() });
-    if (mz != null) setZoom(mz);
-  }, []);
+    lockCameraWhenIdle(mapRef.current, {
+      minZoom: fromViewSync ? null : ALL_LOCATIONS_MIN_ZOOM,
+      recenter: {
+        lat: (bounds.north + bounds.south) / 2,
+        lng: (bounds.east + bounds.west) / 2,
+      },
+    });
+  }, [lockCameraWhenIdle, mapHasViewport]);
 
   useEffect(() => {
     fitMapToCoordsRef.current = fitMapToCoords;
@@ -4139,7 +4214,14 @@ export default function BtFlowCompareMap({
 
   useEffect(() => {
     if (!map || !mapContainerRef.current) return undefined;
-    const runResize = () => triggerMapResize(map);
+    const runResize = () => {
+      triggerMapResize(map);
+      const pending = pendingFitCoordsRef.current;
+      if (!pending?.length) return;
+      const el = map.getDiv?.() || mapContainerRef.current;
+      if (!mapViewportIsReady(el?.clientWidth, el?.clientHeight)) return;
+      fitMapToCoordsRef.current?.(pending);
+    };
     runResize();
     const observer = new ResizeObserver(() => runResize());
     observer.observe(mapContainerRef.current);
@@ -4148,6 +4230,12 @@ export default function BtFlowCompareMap({
     window.setTimeout(runResize, 400);
     return () => observer.disconnect();
   }, [map, triggerMapResize]);
+
+  useEffect(() => () => {
+    cameraLockRef.current += 1;
+    cameraLockListenerRef.current?.remove?.();
+    cameraLockListenerRef.current = null;
+  }, []);
 
   useEffect(() => {
     const validIds = new Set(pins.map((p) => p.id));
