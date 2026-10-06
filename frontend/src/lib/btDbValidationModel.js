@@ -113,7 +113,7 @@ export const BT_ISSUE_SECTIONS = [
   },
   {
     key: "invalid_time_rows",
-    label: "Invalid TIME / date format (skipped rows)",
+    label: "Invalid Time / Date format",
     detail: invalidTimeRowDetail,
   },
   {
