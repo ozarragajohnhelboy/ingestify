@@ -164,6 +164,15 @@ describe("flowCompareCore", () => {
     expect(collectFlowCompareTypes(files)).toEqual(["Bikes", "Cars", "Total"]);
   });
 
+  it("keeps a misspelled Flow Type beside the corrected spelling", () => {
+    const files = [
+      { file_name: "26-450017 Crs-002.csv", movements: ["NL"] },
+      { file_name: "26-450017 Cars-002.csv", movements: ["NL"] },
+      { file_name: "26-450017 Biks-003.csv", movements: ["NL"] },
+    ];
+    expect(collectFlowCompareTypes(files)).toEqual(["Biks", "Cars", "Crs"]);
+  });
+
   it("remaps selected Flow Types onto preferred display names by key", () => {
     expect(remapSelectedFlowTypes(["Car", "Bikes"], ["Cars", "Bikes"])).toEqual(["Cars", "Bikes"]);
     expect(remapSelectedFlowTypes(["car"], ["Cars"])).toEqual(["Cars"]);
