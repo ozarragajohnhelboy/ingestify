@@ -130,3 +130,42 @@ def test_order_intervals_keeps_real_multi_day_absolute_order() -> None:
     ]
     ordered = _order_intervals_for_display(intervals)
     assert ordered == sorted(intervals)
+
+
+def test_catalog_interval_labels_reads_one_file() -> None:
+    from app.bt.bt_data_visual import catalog_interval_labels
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def __init__(self):
+            self.statements: list[str] = []
+
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, _params=None):
+            sql = str(statement)
+            self.statements.append(sql)
+            if sql.startswith("SET"):
+                return _Result([])
+            return _Result([
+                (datetime(2026, 1, 21, 6, 0),),
+                (datetime(2026, 1, 21, 6, 15),),
+            ])
+
+    conn = _Conn()
+    assert catalog_interval_labels(conn, "tid-1") == ["01/21/2026 06:00", "01/21/2026 06:15"]
+    assert any("DISTINCT t.interval_start" in sql for sql in conn.statements)
+    assert catalog_interval_labels(conn, "") == []

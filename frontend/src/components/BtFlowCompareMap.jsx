@@ -3707,6 +3707,7 @@ export default function BtFlowCompareMap({
       if (cameraLockListenerRef.current === listener) cameraLockListenerRef.current = null;
       syncSettledCamera(mapInstance);
     };
+
     const listener = mapInstance.addListener("idle", () => {
       if (token !== cameraLockRef.current) {
         listener.remove();

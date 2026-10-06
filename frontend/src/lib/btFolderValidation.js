@@ -708,72 +708,12 @@ export function findMisspelledClassificationsInUpload(fileItems, options = {}) {
  * @param {object[]} btFiles API file records ({ file_name, object_name, movements? })
  */
 export function findMisspelledClassificationsInAllFlowFiles(btFiles) {
-  const items = dropSupersededMisspelledAllFlowFiles(btFiles || [])
+  const items = (Array.isArray(btFiles) ? btFiles : [])
     .filter(isFlowCompareFile)
     .map((file) => ({
       relativePath: String(file.object_name || file.file_name || "").replace(/\\/g, "/"),
     }));
   return findMisspelledClassificationsInUpload(items);
-}
-
-/**
- * When a location already has a correctly spelled class file (e.g. Cars-002),
- * drop older misspelled siblings (Crs-002) so All Flow warnings and Flow Type
- * lists sync after the user re-uploads a corrected filename.
- * Misspellings with no corrected sibling are kept so the banner still warns.
- *
- * @param {object[]} btFiles
- * @returns {object[]}
- */
-export function dropSupersededMisspelledAllFlowFiles(btFiles) {
-  const list = Array.isArray(btFiles) ? btFiles : [];
-  if (!list.length) return [];
-
-  /** @type {Set<string>} loc|canonicalKey with a known/custom file */
-  const correctedKeys = new Set();
-  /** @type {{ file: object; dropIfCorrected: boolean; loc?: string; canonicalKey?: string }[]} */
-  const rows = [];
-
-  for (const file of list) {
-    if (!isFlowCompareFile(file)) {
-      rows.push({ file, dropIfCorrected: false });
-      continue;
-    }
-    const objectName = String(file.object_name || file.file_name || "").replace(/\\/g, "/");
-    const fileName = getBaseName(objectName);
-    const loc = extractLocIndexForTree({ object_name: objectName, file_name: fileName });
-    const type = parseVehicleTypeTokenFromFileName(fileName);
-    if (!loc || loc === "unknown" || !type) {
-      rows.push({ file, dropIfCorrected: false });
-      continue;
-    }
-    const resolution = resolveBtClassificationToken(type);
-    if (
-      (resolution.status === "known" || resolution.status === "custom")
-      && resolution.canonicalKey
-    ) {
-      correctedKeys.add(`${loc}|${resolution.canonicalKey}`);
-      rows.push({ file, dropIfCorrected: false });
-      continue;
-    }
-    if (resolution.status === "misspelled" && resolution.canonicalKey) {
-      rows.push({
-        file,
-        dropIfCorrected: true,
-        loc,
-        canonicalKey: resolution.canonicalKey,
-      });
-      continue;
-    }
-    rows.push({ file, dropIfCorrected: false });
-  }
-
-  return rows
-    .filter((row) => {
-      if (!row.dropIfCorrected) return true;
-      return !correctedKeys.has(`${row.loc}|${row.canonicalKey}`);
-    })
-    .map((row) => row.file);
 }
 
 /**

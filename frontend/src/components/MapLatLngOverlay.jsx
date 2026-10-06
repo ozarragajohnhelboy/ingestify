@@ -44,8 +44,9 @@ export function MapLatLngOverlay({
     let retryTimer = null;
 
     const scheduleRetry = () => {
-      // The first draw often runs before the projection exists. One miss
-      // leaves the pin blank until a later resize.
+      // The first draw often runs before the projection exists, or while a
+      // pan is still on the pane. One miss leaves the pin blank until a
+      // later resize.
       if (positionRetryRef.current >= 12 || retryTimer != null) return;
       positionRetryRef.current += 1;
       retryTimer = window.setTimeout(() => {

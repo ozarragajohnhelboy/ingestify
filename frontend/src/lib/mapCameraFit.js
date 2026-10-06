@@ -1,8 +1,9 @@
 /**
- * Opening All Flow starts the map far from most projects. fitBounds then
- * animates across that distance, and a camera read during the flight locks
- * the view before the pins are on screen. A tight cluster or a single site
- * is placed directly. A wider set is jumped to its center first, then fitted.
+ * Opening All Flow starts the map far from most projects. fitBounds does not
+ * move the camera in the same turn, and a read during that flight locks the
+ * view before the pins are on screen. A tight cluster or a single site is
+ * placed directly. A wider set is jumped to its center first, then fitted
+ * once — a second zoom in and back out is what lags when there are many pins.
  */
 
 /** About 200m. Closer than this, fitBounds zooms into a flight instead of a frame. */
@@ -12,6 +13,7 @@ export function mapViewportIsReady(width, height) {
   return Number(width) >= 2 && Number(height) >= 2;
 }
 
+/** True when the controlled center already matches the settled camera. */
 export function centerMatches(prev, lat, lng) {
   if (!prev || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
   return Math.abs(prev.lat - lat) < 1e-8 && Math.abs(prev.lng - lng) < 1e-8;

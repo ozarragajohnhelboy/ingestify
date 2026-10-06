@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  centerMatches,
   coordFocusPlan,
   mapBoundsContain,
   mapViewportIsReady,
@@ -7,8 +8,15 @@ import {
 
 describe("mapCameraFit", () => {
   it("treats a zero-size map container as not ready to fit", () => {
+    expect(mapViewportIsReady(0, 0)).toBe(false);
     expect(mapViewportIsReady(0, 400)).toBe(false);
+    expect(mapViewportIsReady(1, 400)).toBe(false);
     expect(mapViewportIsReady(800, 600)).toBe(true);
+  });
+
+  it("matches a center that is already the settled camera", () => {
+    expect(centerMatches({ lat: 1, lng: 2 }, 1, 2)).toBe(true);
+    expect(centerMatches({ lat: 1, lng: 2 }, 1.01, 2)).toBe(false);
   });
 
   it("places one site directly instead of flying fitBounds", () => {
