@@ -1,9 +1,8 @@
 /**
  * Opening All Flow starts the map far from most projects. fitBounds does not
- * move the camera in the same turn, and a read during that flight locks the
- * view before the pins are on screen. A tight cluster or a single site is
- * placed directly. A wider set is jumped to its center first, then fitted
- * once — a second zoom in and back out is what lags when there are many pins.
+ * move the camera in the same turn, and its animation zooms in, then back
+ * out. A tight cluster or a single site is placed directly. A wider set is
+ * jumped once to the zoom that still shows every pin.
  */
 
 /** About 200m. Closer than this, fitBounds zooms into a flight instead of a frame. */
@@ -52,6 +51,68 @@ export function coordFocusPlan(coords) {
     direct: points.length === 1 || (latSpan < DIRECT_FIT_SPAN_DEG && lngSpan < DIRECT_FIT_SPAN_DEG),
     points,
   };
+}
+
+/**
+ * Zoom to keep once a fit has been chosen.
+ * A null minimum leaves the fitted zoom alone (grid ↔ map sync).
+ * This only raises a zoom that landed further out than the minimum.
+ */
+export function zoomAfterLocationsFit(zoom, minZoom) {
+  if (minZoom == null || !Number.isFinite(minZoom)) {
+    return Number.isFinite(zoom) ? zoom : null;
+  }
+  if (!Number.isFinite(zoom)) return minZoom;
+  return zoom < minZoom ? minZoom : zoom;
+}
+
+/**
+ * Zoom for a wide set of pins, applied in the same camera move as the center.
+ * The minimum is a floor, not a second zoom. Raising past the zoom that
+ * already frames every pin crops the outer ones, and the next fit zooms
+ * back out — that is the jitter.
+ */
+export function frameLocationsZoom(fitZoom, minZoom) {
+  const floored = zoomAfterLocationsFit(fitZoom, minZoom);
+  if (!Number.isFinite(fitZoom)) return floored;
+  if (floored == null) return fitZoom;
+  return Math.min(floored, fitZoom);
+}
+
+function latMercator(lat) {
+  const sin = Math.sin((lat * Math.PI) / 180);
+  const rad = Math.log((1 + sin) / (1 - sin)) / 2;
+  return Math.max(Math.min(rad, Math.PI), -Math.PI) / 2;
+}
+
+/**
+ * Integer zoom that frames a lat/lng span in the viewport, padding included.
+ * One level out (floor) so the edge pins stay inside without a follow-up fit.
+ * @returns {number | null}
+ */
+export function fittedZoom({
+  latSpan,
+  lngSpan,
+  centerLat,
+  width,
+  height,
+  padding = 0,
+  maxZoom = 21,
+}) {
+  const mapWidth = Number(width) - padding * 2;
+  const mapHeight = Number(height) - padding * 2;
+  if (!(mapWidth >= 1) || !(mapHeight >= 1)) return null;
+  const halfLat = Math.max(Number(latSpan) || 0, 0) / 2;
+  const latFraction = Math.abs(
+    latMercator(Number(centerLat) + halfLat) - latMercator(Number(centerLat) - halfLat),
+  ) / Math.PI;
+  const lngFraction = Math.max(Number(lngSpan) || 0, 0) / 360;
+  const zoomFor = (pixels, fraction) => (
+    fraction > 0 ? Math.log2(pixels / 256 / fraction) : maxZoom
+  );
+  const zoom = Math.min(zoomFor(mapHeight, latFraction), zoomFor(mapWidth, lngFraction), maxZoom);
+  if (!Number.isFinite(zoom)) return null;
+  return Math.max(0, Math.min(Math.floor(zoom), maxZoom));
 }
 
 /** True when every pin is inside the map bounds. A missing bounds is not a fit. */

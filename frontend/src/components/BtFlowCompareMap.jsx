@@ -52,6 +52,8 @@ import { refreshGoogleMapOverlays } from "../lib/mapOverlayRefresh.js";
 import {
   centerMatches,
   coordFocusPlan,
+  fittedZoom,
+  frameLocationsZoom,
   mapBoundsContain,
   mapViewportIsReady,
 } from "../lib/mapCameraFit.js";
@@ -1896,7 +1898,7 @@ const ALL_LOCATIONS_KEY = "all";
 const PICK_LOCATION_KEY = "";
 /** Map viewport only — tighter than before; pin data scope uses the adjustable radius circle separately. */
 const FIT_BOUNDS_PADDING = 24;
-/** After fitBounds, don't zoom out past this (restores closer All locations view). */
+/** Closest all-locations zoom when every pin still fits. A wider project stays zoomed out enough to show them all. */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
 
 function ProjectLocationSelect({
@@ -3216,6 +3218,7 @@ export default function BtFlowCompareMap({
   /** Bumps so an older fit cannot lock the camera after a newer one starts. */
   const cameraLockRef = useRef(0);
   const cameraLockListenerRef = useRef(null);
+  const cameraLockKeyRef = useRef("");
   /** Location key whose pin should open its info box once the pin exists. */
   const pendingAutoPinKeyRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
@@ -3673,8 +3676,8 @@ export default function BtFlowCompareMap({
     window.google?.maps?.event?.trigger(mapInstance, "resize");
   }, []);
 
-  // One move onto the pins. A second zoom (in, then back out) is what lags
-  // when there are many locations.
+  // One move onto the pins. fitBounds zooms in and then back out, and a
+  // later setZoom(minZoom) does that again when many locations are spread out.
   const placeAndWatch = useCallback((mapInstance, coords, { minZoom = null } = {}) => {
     const plan = coordFocusPlan(coords);
     if (!plan || !mapInstance?.addListener) return;
@@ -3682,21 +3685,52 @@ export default function BtFlowCompareMap({
       if (!cameraLockListenerRef.current) syncSettledCamera(mapInstance);
       return;
     }
+    const viewport = mapInstance.getDiv?.() || mapContainerRef.current;
+    const focusKey = `${plan.points.map((p) => `${Math.round(p.lat * 1e5)},${Math.round(p.lng * 1e5)}`).join(";")}@${viewport?.clientWidth}x${viewport?.clientHeight}`;
+    // The open path fits twice (frame + a short timeout). Restarting the
+    // same fit is the zoom-in then zoom-out.
+    if (cameraLockListenerRef.current && cameraLockKeyRef.current === focusKey) return;
+    cameraLockKeyRef.current = focusKey;
     cameraLockListenerRef.current?.remove?.();
     const token = ++cameraLockRef.current;
 
-    const place = () => {
-      mapInstance.setCenter({ lat: plan.lat, lng: plan.lng });
+    const jump = (center, zoom) => {
+      if (typeof mapInstance.moveCamera === "function") {
+        mapInstance.moveCamera({ center, zoom });
+        return;
+      }
+      mapInstance.setCenter(center);
+      mapInstance.setZoom(zoom);
+    };
+
+    const place = (zoomNudge = 0) => {
+      const center = { lat: plan.lat, lng: plan.lng };
       if (plan.direct) {
         const zoom = plan.points.length === 1
           ? INTERSECTION_ZOOM
           : (minZoom ?? ALL_LOCATIONS_MIN_ZOOM);
-        mapInstance.setZoom(zoom);
+        jump(center, zoom);
         return;
       }
-      const bounds = new window.google.maps.LatLngBounds();
-      plan.points.forEach((point) => bounds.extend({ lat: point.lat, lng: point.lng }));
-      mapInstance.fitBounds(bounds, FIT_BOUNDS_PADDING);
+      const fitZoom = fittedZoom({
+        latSpan: plan.latSpan,
+        lngSpan: plan.lngSpan,
+        centerLat: plan.lat,
+        width: viewport?.clientWidth ?? 0,
+        height: viewport?.clientHeight ?? 0,
+        padding: FIT_BOUNDS_PADDING,
+      });
+      // Floor and frame in this same jump. A post-fit setZoom would crop
+      // the outer pins, then the next fit would zoom back out.
+      const framed = frameLocationsZoom(fitZoom, minZoom);
+      if (framed == null) {
+        const bounds = new window.google.maps.LatLngBounds();
+        plan.points.forEach((point) => bounds.extend({ lat: point.lat, lng: point.lng }));
+        mapInstance.setCenter(center);
+        mapInstance.fitBounds(bounds, FIT_BOUNDS_PADDING);
+        return;
+      }
+      jump(center, Math.max(0, framed + zoomNudge));
     };
 
     place();
@@ -3718,15 +3752,14 @@ export default function BtFlowCompareMap({
         finish();
         return;
       }
-      // The first idle can be the jump, before fitBounds lands. Wait for it.
-      // Restarting here is the zoom-in then zoom-out.
+      // The first idle can be the jump, before the new zoom is in bounds.
       if (!refit && tries < 3) return;
       if (refit || tries >= 5) {
         finish();
         return;
       }
       refit = true;
-      place();
+      place(-1);
     });
     cameraLockListenerRef.current = listener;
   }, [syncSettledCamera]);
