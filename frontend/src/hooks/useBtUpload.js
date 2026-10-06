@@ -123,7 +123,7 @@ import {
 } from "../lib/btPreUploadValidationModel.js";
 import {
   buildBtDataQualityModel,
-  countBtDisplayedIssues,
+  buildBtDbValidationResult,
   enrichBtValidationWithPlotFailures,
 } from "../lib/btDbValidationModel.js";
 
@@ -793,29 +793,13 @@ export function useBtUpload(shell = {}) {
     };
   };
 
-  const buildDbValidationSummary = (fileResults, totalFiles, uploadedCsvs = []) => {
-    const checked = fileResults.filter(
-      (file) => !file.skipped || countBtDisplayedIssues(file) > 0,
-    );
-    const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0 || !file.ok).length;
-    const totalIssues = checked.reduce((sum, file) => sum + countBtDisplayedIssues(file), 0);
-    const classification_issues = buildBtClassificationIssuesForPostUpload(uploadedCsvs);
-    const qualityTotals = buildBtDataQualityModel({
-      files_checked: checked.length,
-      results: checked,
-      classification_issues,
-    });
-    return {
-      ok: checked.length > 0 && qualityTotals.totalIssues === 0,
+  const buildDbValidationSummary = (fileResults, totalFiles, uploadedCsvs = []) =>
+    buildBtDbValidationResult({
+      fileResults,
+      totalFiles,
+      classification_issues: buildBtClassificationIssuesForPostUpload(uploadedCsvs),
       project_code: projectPathSegments?.join("-") || "",
-      files_checked: checked.length,
-      files_with_issues: qualityTotals.filesWithIssues,
-      total_issues: qualityTotals.totalIssues,
-      total_files: totalFiles,
-      results: checked,
-      classification_issues,
-    };
-  };
+    });
 
   const resetDbValidation = () => {
     dbValidationGen.current += 1;

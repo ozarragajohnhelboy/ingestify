@@ -402,13 +402,51 @@ function issueToTableRow(fileName, sectionKey, item) {
   return { fileName, line, time, column, detail, badge, badgeTone };
 }
 
+/** Issue buckets populated from upload-level classification checks, not per-file API rows. */
+const BT_UPLOAD_CLASSIFICATION_ISSUE_KEYS = new Set([
+  "missing_class_files",
+  "misspelled_classifications",
+]);
+
 export function countBtDisplayedIssues(file) {
   const issues = foldNullCountsIntoEmptyCells(file.issues || {});
   let total = 0;
   for (const section of BT_ISSUE_SECTIONS) {
+    if (BT_UPLOAD_CLASSIFICATION_ISSUE_KEYS.has(section.key)) continue;
     total += (issues[section.key] || []).length;
   }
   return total;
+}
+
+export function shouldIncludeBtValidationFile(file) {
+  return !file?.skipped || countBtDisplayedIssues(file) > 0;
+}
+
+/**
+ * API-shaped validate-job-trans summary; totals come only from buildBtDataQualityModel.
+ */
+export function buildBtDbValidationResult({
+  fileResults = [],
+  totalFiles = 0,
+  classification_issues = null,
+  project_code = "",
+} = {}) {
+  const checked = (fileResults || []).filter(shouldIncludeBtValidationFile);
+  const qualityTotals = buildBtDataQualityModel({
+    files_checked: checked.length,
+    results: checked,
+    ...(classification_issues ? { classification_issues } : {}),
+  });
+  return {
+    ok: checked.length > 0 && qualityTotals.totalIssues === 0,
+    project_code,
+    files_checked: checked.length,
+    files_with_issues: qualityTotals.filesWithIssues,
+    total_issues: qualityTotals.totalIssues,
+    total_files: totalFiles,
+    results: checked,
+    ...(classification_issues ? { classification_issues } : {}),
+  };
 }
 
 /**
