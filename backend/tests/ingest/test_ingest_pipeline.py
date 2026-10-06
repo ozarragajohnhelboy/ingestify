@@ -905,11 +905,10 @@ def test_detect_strict_rejects_unparsed_without_fallback(monkeypatch) -> None:
     assert rows[0]["error"] == UNKNOWN_DELIVERABLE_PARSE_ERROR
 
 
-def test_detect_strict_rejects_standalone_pdf(monkeypatch) -> None:
+def test_detect_strict_rejects_standalone_pdf() -> None:
     from unittest.mock import MagicMock
 
     from app.services import deliverable_store
-    from app.services.deliverable_store import UNKNOWN_DELIVERABLE_PARSE_ERROR
 
     rows = deliverable_store.detect_deliverable_files(
         MagicMock(),
@@ -918,7 +917,7 @@ def test_detect_strict_rejects_standalone_pdf(monkeypatch) -> None:
         fallback_as_supporting_file=False,
     )
     assert rows[0]["ok"] is False
-    assert rows[0]["error"] == UNKNOWN_DELIVERABLE_PARSE_ERROR
+    assert "not allowed" in (rows[0].get("error") or "").lower()
 
 
 def test_detect_rejects_disallowed_extension() -> None:

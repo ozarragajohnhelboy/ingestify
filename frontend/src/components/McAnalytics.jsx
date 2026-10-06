@@ -6,6 +6,7 @@ import McFilterBar from "./mcAnalytics/McFilterBar.jsx";
 import McOverviewTab from "./mcAnalytics/McOverviewTab.jsx";
 import McDistributionTab from "./mcAnalytics/McDistributionTab.jsx";
 import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
+import McDeliverableDataTab from "./mcAnalytics/McDeliverableDataTab.jsx";
 import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
@@ -38,7 +39,8 @@ class McAnalyticsErrorBoundary extends Component {
   }
 }
 
-function McAnalyticsBody({ analyticsRows, d }) {
+function McAnalyticsBody({ analyticsRows, d, variant = "metrocount" }) {
+  const isDeliverableAnalytics = variant === "deliverable";
   const files = Array.isArray(analyticsRows) ? analyticsRows : [];
   const data = useMcAnalyticsData(files, {
     chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
@@ -94,10 +96,10 @@ function McAnalyticsBody({ analyticsRows, d }) {
   });
 
   useEffect(() => {
-    if (chartTab === "comparison" && kind !== "class") {
+    if (chartTab === "comparison" && (kind !== "class" || isDeliverableAnalytics)) {
       setChartTab("overview");
     }
-  }, [chartTab, kind, setChartTab]);
+  }, [chartTab, kind, setChartTab, isDeliverableAnalytics]);
 
   if (!files.length) {
     return (
@@ -112,7 +114,10 @@ function McAnalyticsBody({ analyticsRows, d }) {
   const tabs = [
     { id: "overview", label: "Overview" },
     { id: "breakdown", label: "Breakdown" },
-    ...(kind === "class" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
+    ...(!isDeliverableAnalytics && kind === "class"
+      ? [{ id: "comparison", label: "Dir Comparison" }]
+      : []),
+    ...(isDeliverableAnalytics ? [{ id: "datatable", label: "Data Table" }] : []),
     { id: "peakhours", label: "Peak Hours" },
     { id: "quality", label: "Data Quality", badge: dataQuality?.totalIssues > 0 ? dataQuality.totalIssues : null },
   ];
@@ -220,7 +225,7 @@ function McAnalyticsBody({ analyticsRows, d }) {
             />
           )}
 
-          {chartTab === "comparison" && kind === "class" && (
+          {chartTab === "comparison" && kind === "class" && !isDeliverableAnalytics && (
             <McComparisonTab
               d={d}
               theme={theme}
@@ -230,6 +235,15 @@ function McAnalyticsBody({ analyticsRows, d }) {
               showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               directionComparisonData={directionComparisonData}
               renderMultiSeries={renderMultiSeries}
+            />
+          )}
+
+          {chartTab === "datatable" && isDeliverableAnalytics && (
+            <McDeliverableDataTab
+              rows={rows}
+              dateFilter={dateFilter}
+              selectedDays={selectedDays}
+              d={d}
             />
           )}
 
@@ -264,10 +278,10 @@ function McAnalyticsBody({ analyticsRows, d }) {
   );
 }
 
-export default function McAnalytics({ analyticsRows, d }) {
+export default function McAnalytics({ analyticsRows, d, variant = "metrocount" }) {
   return (
     <McAnalyticsErrorBoundary d={d}>
-      <McAnalyticsBody analyticsRows={analyticsRows} d={d} />
+      <McAnalyticsBody analyticsRows={analyticsRows} d={d} variant={variant} />
     </McAnalyticsErrorBoundary>
   );
 }

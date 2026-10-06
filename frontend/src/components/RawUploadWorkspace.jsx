@@ -1043,20 +1043,16 @@ export default function RawUploadWorkspace({
                                         disabled={u.loading}
                                       >
                                         <option value="">Select movement</option>
-                                        {DELIVERABLE_PRN_MOVEMENT_OPTIONS.map((group) => (
-                                          <optgroup key={group.group} label={group.group}>
-                                            {group.options.map((opt) => (
-                                              <option key={opt.value} value={opt.value}>
-                                                {opt.label}
-                                              </option>
-                                            ))}
-                                          </optgroup>
+                                        {DELIVERABLE_PRN_MOVEMENT_OPTIONS.map((opt) => (
+                                          <option key={opt.value} value={opt.value}>
+                                            {opt.label}
+                                          </option>
                                         ))}
                                       </select>
                                       {!u.autoDetectStudyType ? (
                                       <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                        No direction/TMC code in the PRN filename — choose left / through / right /
-                                        U-turn for plotting.
+                                        No direction in the PRN filename — choose the through movement for the
+                                        primary tube (the opposite bound is plotted automatically).
                                       </p>
                                       ) : null}
                                     </>

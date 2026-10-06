@@ -104,6 +104,8 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
     allow_duplicate_reingest = false,
     file_overrides = [],
     fallback_as_supporting_file = false,
+    save_worksheet_embedded_images = true,
+    embedded_image_worksheet_blacklist = [],
   } = options;
   const { onUploadProgress } = uploadOptions;
   const form = new FormData();
@@ -116,6 +118,14 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
   form.append("file_overrides", JSON.stringify(file_overrides));
   form.append("fallback_as_supporting_file", fallback_as_supporting_file ? "1" : "0");
   form.append("allow_duplicate_reingest", allow_duplicate_reingest ? "1" : "0");
+  form.append(
+    "save_worksheet_embedded_images",
+    save_worksheet_embedded_images ? "1" : "0",
+  );
+  form.append(
+    "embedded_image_worksheet_blacklist",
+    JSON.stringify(embedded_image_worksheet_blacklist ?? []),
+  );
   for (const file of files) {
     form.append("files", file, file.name);
   }

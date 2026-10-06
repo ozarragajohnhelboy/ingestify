@@ -19,6 +19,7 @@ from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
 from app.ingest.upload_safety import is_infrastructure_error_message, safe_upload_error
 from app.ingest.workbook_images import (
+    DEFAULT_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
     embedded_image_hash,
     extract_workbook_embedded_images,
     is_workbook_image_candidate,
@@ -39,6 +40,27 @@ _DETECT_FILE_TIMEOUT_MAX_SEC = 300
 _USABLE_COUNT_CONFIDENCE = 0.5
 
 UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+
+
+def _resolve_embedded_image_upload_options(
+    *,
+    save_worksheet_embedded_images: bool | None,
+    embedded_image_worksheet_blacklist: list[str] | None,
+) -> tuple[bool, list[str]]:
+    from app.config import get_settings
+
+    settings = get_settings()
+    enabled = (
+        save_worksheet_embedded_images
+        if save_worksheet_embedded_images is not None
+        else settings.deliverable_save_worksheet_embedded_images
+    )
+    blacklist = (
+        embedded_image_worksheet_blacklist
+        if embedded_image_worksheet_blacklist is not None
+        else list(DEFAULT_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST)
+    )
+    return enabled, blacklist
 
 
 def _detect_timeout_for_payload(payload: bytes) -> float:
@@ -738,6 +760,7 @@ def _extract_workbook_embedded_images_with_budget(
     payload: bytes,
     *,
     worksheet_names: list[str] | None = None,
+    skip_worksheet_names: list[str] | None = None,
 ) -> tuple[list[Any], list[str]]:
     """Extract embedded worksheet images with a hard time budget."""
     if not is_workbook_image_candidate(filename, payload):
@@ -752,6 +775,7 @@ def _extract_workbook_embedded_images_with_budget(
                 filename,
                 payload,
                 worksheet_names=worksheet_names,
+                skip_worksheet_names=skip_worksheet_names,
             )
             try:
                 return future.result(timeout=_EMBEDDED_IMAGE_BUDGET_SEC), []
@@ -762,9 +786,14 @@ def _extract_workbook_embedded_images_with_budget(
         return [], [safe_upload_error(exc)]
 
 
-def _should_persist_workbook_embedded_images(filename: str, payload: bytes) -> bool:
+def _should_persist_workbook_embedded_images(
+    filename: str,
+    payload: bytes,
+    *,
+    save_worksheet_embedded_images: bool = True,
+) -> bool:
     """True for tabular deliverable workbooks — not standalone asset/supporting uploads."""
-    return is_workbook_image_candidate(filename, payload)
+    return save_worksheet_embedded_images and is_workbook_image_candidate(filename, payload)
 
 
 def _link_embedded_assets_to_ingest(
@@ -805,16 +834,23 @@ def persist_workbook_embedded_images_before_parse(
     workbook_payload: bytes,
     created_by: str | None,
     worksheet_names: list[str] | None = None,
+    skip_worksheet_names: list[str] | None = None,
+    save_worksheet_embedded_images: bool = True,
     allow_duplicate_reingest: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Save worksheet-embedded images to tbl_deliv_assets before count parsing."""
-    if not _should_persist_workbook_embedded_images(source_filename, workbook_payload):
+    if not _should_persist_workbook_embedded_images(
+        source_filename,
+        workbook_payload,
+        save_worksheet_embedded_images=save_worksheet_embedded_images,
+    ):
         return [], []
 
     images, errors = _extract_workbook_embedded_images_with_budget(
         source_filename,
         workbook_payload,
         worksheet_names=worksheet_names,
+        skip_worksheet_names=skip_worksheet_names,
     )
     if not images:
         return [], errors
@@ -951,6 +987,8 @@ def plot_deliverable_files(
     parent_trans_id: str | None = None,
     fallback_as_supporting_file: bool | None = None,
     allow_duplicate_reingest: bool = False,
+    save_worksheet_embedded_images: bool | None = None,
+    embedded_image_worksheet_blacklist: list[str] | None = None,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
     if not files:
@@ -962,6 +1000,10 @@ def plot_deliverable_files(
         fallback_as_supporting_file
         if fallback_as_supporting_file is not None
         else get_settings().deliverable_fallback_as_supporting_file
+    )
+    save_embedded_images, embedded_image_skip_names = _resolve_embedded_image_upload_options(
+        save_worksheet_embedded_images=save_worksheet_embedded_images,
+        embedded_image_worksheet_blacklist=embedded_image_worksheet_blacklist,
     )
 
     pipeline = get_pipeline(reload=True)
@@ -1029,7 +1071,11 @@ def plot_deliverable_files(
             )
             embedded_assets: list[dict[str, Any]] = []
             embedded_errors: list[str] = []
-            if _should_persist_workbook_embedded_images(filename, payload):
+            if _should_persist_workbook_embedded_images(
+                filename,
+                payload,
+                save_worksheet_embedded_images=save_embedded_images,
+            ):
                 embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
                     db,
                     parent_trans_id=embedded_parent_id,
@@ -1037,6 +1083,8 @@ def plot_deliverable_files(
                     source_filename=filename,
                     workbook_payload=payload,
                     created_by=created_by,
+                    skip_worksheet_names=embedded_image_skip_names,
+                    save_worksheet_embedded_images=save_embedded_images,
                     allow_duplicate_reingest=allow_duplicate_reingest,
                 )
 
@@ -1158,7 +1206,11 @@ def plot_deliverable_files(
             )
             embedded_assets: list[dict[str, Any]] = []
             embedded_errors: list[str] = []
-            if _should_persist_workbook_embedded_images(filename, payload):
+            if _should_persist_workbook_embedded_images(
+                filename,
+                payload,
+                save_worksheet_embedded_images=save_embedded_images,
+            ):
                 embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
                     db,
                     parent_trans_id=parent_id,
@@ -1166,6 +1218,8 @@ def plot_deliverable_files(
                     source_filename=filename,
                     workbook_payload=payload,
                     created_by=created_by,
+                    skip_worksheet_names=embedded_image_skip_names,
+                    save_worksheet_embedded_images=save_embedded_images,
                     allow_duplicate_reingest=allow_duplicate_reingest,
                 )
             row = register_supplemental_file(

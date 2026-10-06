@@ -102,6 +102,7 @@ class Settings(BaseSettings):
     upload_max_total_mb: int = 4096
     # When false, unmatched deliverables are rejected instead of stored as supporting files.
     deliverable_fallback_as_supporting_file: bool = False
+    deliverable_save_worksheet_embedded_images: bool = True
     upload_max_concurrent_resumable: int = 32
     plot_bulk_max_items: int = 100
 

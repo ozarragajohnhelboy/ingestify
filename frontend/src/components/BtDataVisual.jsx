@@ -290,7 +290,7 @@ function formatApproachPct(value) {
 }
 
 /** Data-Totals grid for Peak Times by Stat (AM / Noon / PM). */
-function PeakStatsTable({
+export function PeakStatsTable({
   table,
   periodLabel,
   theme,

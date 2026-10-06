@@ -1333,7 +1333,15 @@ function ShareTip({ active, payload, d }) {
  * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
  * @param {object|null} validationResult  Optional TRJ DB validation result used to match File Results quality checks.
  */
-export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", validationResult = null, analyticsLoading = false }) {
+export default function TrjAnalytics({
+  analyticsRows,
+  d,
+  timeMode = "raw",
+  validationResult = null,
+  analyticsLoading = false,
+  variant = "trj",
+}) {
+  const isDeliverableAnalytics = variant === "deliverable";
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -1705,6 +1713,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     () => rows.some((r) => hasTrjSpeedValue(r.speed_value)),
     [rows],
   );
+
+  useEffect(() => {
+    if (!isDeliverableAnalytics || !hasSpeedData) return;
+    const hasVolumeCounts = rows.some((r) => Number(r.count_value) > 0 && !hasTrjSpeedValue(r.speed_value));
+    if (!hasVolumeCounts) {
+      setOverviewTab("speed");
+    }
+  }, [fileId, hasSpeedData, isDeliverableAnalytics, rows]);
 
   const speedPercentiles = useMemo(
     () => computeSpeedPercentilesFromRows(rows.filter((r) => hasTrjSpeedValue(r.speed_value))),
@@ -4015,7 +4031,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             />
           </AnalyticsFiltersMenu>
 
-          {/* Export button + checkbox dropdown */}
+          {/* Export button + checkbox dropdown (TRJ run exports only) */}
+          {!isDeliverableAnalytics ? (
           <div className="relative">
             <button
               type="button"
@@ -4132,6 +4149,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
             )}
           </div>
+          ) : null}
         </div>
         </div>
       </div>

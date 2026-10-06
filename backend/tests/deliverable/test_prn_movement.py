@@ -63,7 +63,7 @@ def test_resolve_empty_and_non_prn_apply():
     apply_deliverable_prn_movement(dataset, filename="site.csv", movement_override="NL")
 
 
-def test_apply_forces_strict_movement_on_observations():
+def test_apply_maps_through_pair_to_lane_rows():
     dataset = CanonicalDataset(
         metadata=StudyMetadata(deliverable_type="PRN", source_file="392884.PRN"),
         observations=[
@@ -77,12 +77,58 @@ def test_apply_forces_strict_movement_on_observations():
                 obs_timestamp=datetime(2025, 1, 1, hour=1, tzinfo=timezone.utc),
                 metric="Volume Count",
                 value=Decimal("5"),
-                movement="01",
+                movement="LANE_2",
             ),
         ],
         source_format="prn_fixed_width_volume",
     )
-    apply_deliverable_prn_movement(dataset, filename="392884.PRN", movement_override="NL")
+    apply_deliverable_prn_movement(dataset, filename="392884.PRN", movement_override="NT")
+    assert [obs.movement for obs in dataset.observations] == ["NT", "ST"]
+
+
+def test_apply_through_pair_for_class_direction_rows():
+    dataset = CanonicalDataset(
+        metadata=StudyMetadata(deliverable_type="PRN", source_file="392884.PRN"),
+        observations=[
+            Observation(
+                obs_timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+                metric="Class Count",
+                value=Decimal("3"),
+                movement="1",
+            ),
+            Observation(
+                obs_timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+                metric="Class Count",
+                value=Decimal("5"),
+                movement="2",
+            ),
+        ],
+        source_format="prn_fixed_width_class",
+    )
+    apply_deliverable_prn_movement(dataset, filename="392884.PRN", movement_override="ET")
+    assert [obs.movement for obs in dataset.observations] == ["ET", "WT"]
+
+
+def test_apply_non_through_filename_still_single_movement():
+    dataset = CanonicalDataset(
+        metadata=StudyMetadata(deliverable_type="PRN", source_file="120066_NL.prn"),
+        observations=[
+            Observation(
+                obs_timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+                metric="Volume Count",
+                value=Decimal("3"),
+                movement="LANE_1",
+            ),
+            Observation(
+                obs_timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+                metric="Volume Count",
+                value=Decimal("5"),
+                movement="LANE_2",
+            ),
+        ],
+        source_format="prn_fixed_width_volume",
+    )
+    apply_deliverable_prn_movement(dataset, filename="120066_NL.prn", movement_override=None)
     assert {obs.movement for obs in dataset.observations} == {"NL"}
 
 

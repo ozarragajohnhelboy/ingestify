@@ -25,13 +25,14 @@ import {
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED,
+  DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
   DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
+  DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
 import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
 import {
-  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
   deliverableMovementFromFilename,
   deliverableMovementForItem,
   deliverableProjectCodeForItem,
@@ -591,8 +592,8 @@ export function useDeliverableUpload({
         setBannerAlert({
           summary:
             rejected.length === 1
-              ? "File was skipped because its file type isn't supported for deliverable upload."
-              : `${rejected.length} files were skipped because their file types aren't supported for deliverable upload.`,
+              ? "1 file was skipped (deliverable upload accepts csv, xls, xlsx, xlsm, and prn only)."
+              : `${rejected.length} files were skipped (deliverable upload accepts csv, xls, xlsx, xlsm, and prn only).`,
           detail: rejected.slice(0, 5).join(" · "),
         });
       }
@@ -820,14 +821,6 @@ export function useDeliverableUpload({
             total_files: fileItems.length,
             request_id: requestId,
           });
-          if (priorFailures.length) {
-            setBannerAlert({
-              summary:
-                priorFailures.length === 1
-                  ? "1 file could not be identified."
-                  : `${priorFailures.length} files could not be identified.`,
-            });
-          }
           return;
         }
 
@@ -845,6 +838,8 @@ export function useDeliverableUpload({
           cachedFiles,
           {
             fallback_as_supporting_file: fallbackAsSupportingFile,
+            save_worksheet_embedded_images: DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
+            embedded_image_worksheet_blacklist: DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
             allow_duplicate_reingest: allowDuplicateReingest,
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
@@ -913,17 +908,6 @@ export function useDeliverableUpload({
           total_files: fileItems.length,
           request_id: uploadResult.request_id || requestId,
         });
-        if (parseErrors.length) {
-          setBannerAlert({
-            summary:
-              registered.length > 0
-                ? `${registered.length} uploaded · ${parseErrors.length} could not be saved.`
-                : parseErrors.length === 1
-                  ? "1 file could not be saved."
-                  : `${parseErrors.length} files could not be saved.`,
-            technical: `Reference: ${requestId}`,
-          });
-        }
       } catch (err) {
         stopServerWait?.();
         const { summary, technical } = friendlyTopLevelApiError(err, requestId);

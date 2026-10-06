@@ -144,6 +144,29 @@ def _parse_fallback_flag(value: str) -> bool:
     return settings.deliverable_fallback_as_supporting_file
 
 
+def _parse_optional_bool(value: str, *, default: bool) -> bool:
+    text = (value or "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _parse_worksheet_blacklist(value: str) -> list[str] | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    names = [str(item).strip() for item in parsed if str(item or "").strip()]
+    return names
+
+
 async def _read_upload_file(upload: UploadFile) -> tuple[str, bytes]:
     filename = (upload.filename or "").strip()
     if not filename:
@@ -343,6 +366,8 @@ async def upload_deliverable_files(
     parent_trans_id: Annotated[str, Form()] = "",
     fallback_as_supporting_file: Annotated[str, Form()] = "",
     allow_duplicate_reingest: Annotated[str, Form()] = "",
+    save_worksheet_embedded_images: Annotated[str, Form()] = "",
+    embedded_image_worksheet_blacklist: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
     """Parse deliverable files and load into count-data star schema.
@@ -407,6 +432,13 @@ async def upload_deliverable_files(
             parent_trans_id=parent_trans_id.strip() or None,
             fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
             allow_duplicate_reingest=_parse_fallback_flag(allow_duplicate_reingest),
+            save_worksheet_embedded_images=_parse_optional_bool(
+                save_worksheet_embedded_images,
+                default=settings.deliverable_save_worksheet_embedded_images,
+            ),
+            embedded_image_worksheet_blacklist=_parse_worksheet_blacklist(
+                embedded_image_worksheet_blacklist
+            ),
         )
     except HTTPException:
         db.rollback()

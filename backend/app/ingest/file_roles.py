@@ -6,7 +6,7 @@ from pathlib import Path
 
 # Tabular count files — parsed when a matching extractor exists.
 PRIMARY_EXTENSIONS: frozenset[str] = frozenset(
-    {".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".txt", ".prn"}
+    {".csv", ".xls", ".xlsx", ".xlsm", ".prn"}
 )
 
 # Project deliverable assets stored in tbl_deliv_assets (no count extraction).
@@ -31,7 +31,7 @@ ASSET_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-ALLOWED_DELIVERABLE_EXTENSIONS: frozenset[str] = PRIMARY_EXTENSIONS | ASSET_EXTENSIONS
+ALLOWED_DELIVERABLE_EXTENSIONS: frozenset[str] = PRIMARY_EXTENSIONS
 
 # Backward-compatible alias
 SUPPLEMENTAL_EXTENSIONS = ASSET_EXTENSIONS
@@ -81,7 +81,7 @@ def deliverable_extension_error(filename: str) -> str | None:
     ext = file_ext(name) or "(no extension)"
     return (
         f"{Path(name).name}: file type {ext} is not allowed. "
-        "Use csv, png, jpeg, jpg, txt, prn, xls, xlsx, xlsm, kmz, kml, doc, docx, pdf, or similar."
+        "Deliverable upload accepts csv, xls, xlsx, xlsm, and prn only."
     )
 
 
