@@ -201,6 +201,17 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(1);
   });
 
+  it("accepts File(s) pick with bare manual-count CSV basenames", () => {
+    const files = [
+      "26-120066 Cars-002.csv",
+      "26-120066 Bikes-001.csv",
+      "26-120066 Peds_Peds-002.csv",
+    ].map((name) => ({ relativePath: name, file: { name } }));
+    const result = validateBtFolderStructure(files, { filePickMode: "files" });
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(3);
+  });
+
   it("accepts excel-only with supporting files when plottable CSV is not required", () => {
     const result = validateBtFolderStructure(
       [

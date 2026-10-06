@@ -87,11 +87,23 @@ def is_bt_strict_count_csv_folder_path(path: str) -> bool:
     return False
 
 
-def is_bt_data_count_csv_path(path: str) -> bool:
-    """Data-count CSV (YY-NNNNNN Type-loc.csv) that lives in a strict count folder."""
-    if not is_bt_strict_count_csv_folder_path(path):
+def is_bt_bare_file_pick_manual_count_csv_path(path: str) -> bool:
+    """File(s) pick: object path is only a data-count basename (no CSV/ folder segment)."""
+    norm = normalize_object_path(path)
+    parts = [part for part in norm.split("/") if part]
+    if len(parts) != 1:
         return False
-    return manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
+    return manual_count_folder_from_filename(parts[0]) is not None
+
+
+def is_bt_data_count_csv_path(path: str) -> bool:
+    """Data-count CSV (YY-NNNNNN Type-loc.csv) in a strict count folder or File(s) pick."""
+    name = Path(normalize_object_path(path)).name
+    if manual_count_folder_from_filename(name) is None:
+        return False
+    if is_bt_strict_count_csv_folder_path(path):
+        return True
+    return is_bt_bare_file_pick_manual_count_csv_path(path)
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
@@ -106,20 +118,27 @@ def is_bt_any_csv_path(path: str) -> bool:
 
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
-    Strict count-folder scope for a batch of uploaded paths.
+    Scope for a batch of uploaded paths.
     - flowed: at least one CSV under a folder whose name contains CSV
-    - none: no such CSV → nothing in the batch is plotted to the DB
+    - files: File(s) pick with bare data-count basenames (no count folder in path)
+    - none: no plottable manual-count CSV scope
     """
     norms = [normalize_object_path(p) for p in object_names if p]
     if any(is_bt_flowed_csv_path(n) for n in norms):
         return "flowed"
+    if any(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
+        return "files"
     return "none"
 
 
 def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
-    if scope != "flowed":
-        return False
-    return is_bt_data_count_csv_path(path)
+    if scope == "flowed":
+        return is_bt_strict_count_csv_folder_path(path) and (
+            manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
+        )
+    if scope == "files":
+        return is_bt_bare_file_pick_manual_count_csv_path(path)
+    return False
 
 
 def filter_bt_scoped_csv_paths(object_names: list[str]) -> list[str]:
