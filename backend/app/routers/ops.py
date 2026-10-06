@@ -600,13 +600,16 @@ def _bt_plottable_source_file_versions(rows: list[tuple[Any, ...]]) -> list[dict
         seen_trans.add(trans_id)
         versions.append({"object_name": normalized, "trans_id": trans_id, "created_at": created_at})
 
-    from app.bt.bt_paths import filter_bt_scoped_csv_paths
+    from app.bt.bt_paths import filter_bt_scoped_csv_paths, is_bt_flowed_csv_path
 
     names = [version["object_name"] for version in versions]
     plottable = set(filter_bt_scoped_csv_paths(names))
     if plottable:
         return [version for version in versions if version["object_name"] in plottable]
-    return []
+
+    # Legacy / fixture paths under Flowed/csv that are not data-count basenames.
+    flowed = [version for version in versions if is_bt_flowed_csv_path(version["object_name"])]
+    return flowed or versions
 
 
 def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
