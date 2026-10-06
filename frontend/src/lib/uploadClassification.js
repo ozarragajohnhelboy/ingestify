@@ -414,29 +414,49 @@ export function isBtAnyCsvPath(generatedPath) {
 }
 
 /**
+ * File(s) pick: a single path segment whose basename is a data-count CSV (no CSV/ folder).
+ *
+ * @param {string} generatedPath
+ */
+export function isBtBareFilePickManualCountCsvPath(generatedPath) {
+  const norm = String(generatedPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const segments = norm.split("/").filter(Boolean);
+  if (segments.length !== 1) return false;
+  return isBtManualCountCsvFileName(segments[0]);
+}
+
+/**
  * Strict count-folder scope for a folder/file selection.
  * - "flowed" → at least one CSV under a folder whose name contains CSV
- * - "none"   → no such CSV; nothing in the selection is plotted to the DB
+ * - "files"  → File(s) pick with bare data-count basenames only (no count folder in path)
+ * - "none"   → no plottable manual-count CSV scope
  *
  * @param {string[]} generatedPaths
- * @returns {"flowed" | "none"}
+ * @returns {"flowed" | "files" | "none"}
  */
 export function resolveBtManualCountCsvScope(generatedPaths) {
   const paths = generatedPaths || [];
   if (paths.some((p) => isBtStrictCountCsvFolderPath(p))) return "flowed";
+  if (paths.some((p) => isBtBareFilePickManualCountCsvPath(p))) return "files";
   return "none";
 }
 
 /**
- * Data-count CSV (26-120066 Cars-002.csv) inside a folder whose name contains CSV.
- * `scope` is retained for callers and does not widen the folder rule.
+ * Data-count CSV in scope for the current selection.
+ * Folder picks: under CSV/, Flowed/CSV/, Day N CSV/, etc.
+ * File(s) pick: basename-only paths with a valid manual-count filename.
  *
  * @param {string} generatedPath
- * @param {"flowed" | "none"} [_scope]
+ * @param {"flowed" | "files" | "none"} scope
  */
-export function isBtManualCountCsvInScope(generatedPath, _scope) {
+export function isBtManualCountCsvInScope(generatedPath, scope) {
+  const fileName = getBaseName(String(generatedPath || "").replace(/\\/g, "/"));
+  if (scope === "files") {
+    return isBtBareFilePickManualCountCsvPath(generatedPath);
+  }
+  if (scope !== "flowed") return false;
   if (!isBtStrictCountCsvFolderPath(generatedPath)) return false;
-  return isBtManualCountCsvFileName(getBaseName(String(generatedPath || "").replace(/\\/g, "/")));
+  return isBtManualCountCsvFileName(fileName);
 }
 
 /**

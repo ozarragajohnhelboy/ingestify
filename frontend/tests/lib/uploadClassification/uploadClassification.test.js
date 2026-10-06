@@ -615,6 +615,22 @@ describe("isBtManualCountCsvInScope strict folders", () => {
       isBtManualCountCsvInScope("Data Archive BT/Flowed/CSV/25-150018 Cars-001.csv", "flowed")
     ).toBe(true);
   });
+
+  it("plots bare data-count basenames in File(s) pick scope", () => {
+    const bare = [
+      "26-120066 Cars-002.csv",
+      "26-120066 Bikes-001.csv",
+      "26-120066 Peds_Peds-002.csv",
+    ];
+    expect(resolveBtManualCountCsvScope(bare)).toBe("files");
+    for (const p of bare) {
+      expect(isBtManualCountCsvInScope(p, "files")).toBe(true);
+    }
+    expect(isBtManualCountCsvInScope("26-120066Synchro_AM.csv", "files")).toBe(false);
+    const plotFn = createBtDbPlotTypeFn(bare.map((generatedPath) => ({ generatedPath })));
+    expect(plotFn("26-120066 Cars-002.csv")).toBe("csv");
+    expect(plotFn("26-120066Synchro_AM.csv")).toBe(null);
+  });
 });
 
 describe("isBtManualCountCsvFileName flexible types", () => {
