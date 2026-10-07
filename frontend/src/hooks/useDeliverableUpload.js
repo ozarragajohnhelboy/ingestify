@@ -4,6 +4,7 @@ import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
   uploadDeliverableFiles,
+  uploadDeliverableFilesAsync,
 } from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { sha256HexOfFile } from "../lib/fileHash.js";
@@ -25,13 +26,15 @@ import {
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED,
+  DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
   DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
+  DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
+  DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
 import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
 import {
-  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
   deliverableMovementFromFilename,
   deliverableMovementForItem,
   deliverableProjectCodeForItem,
@@ -591,8 +594,8 @@ export function useDeliverableUpload({
         setBannerAlert({
           summary:
             rejected.length === 1
-              ? "File was skipped because its file type isn't supported for deliverable upload."
-              : `${rejected.length} files were skipped because their file types aren't supported for deliverable upload.`,
+              ? "1 file was skipped (deliverable upload accepts csv, xls, xlsx, xlsm, and prn only)."
+              : `${rejected.length} files were skipped (deliverable upload accepts csv, xls, xlsx, xlsm, and prn only).`,
           detail: rejected.slice(0, 5).join(" · "),
         });
       }
@@ -820,14 +823,6 @@ export function useDeliverableUpload({
             total_files: fileItems.length,
             request_id: requestId,
           });
-          if (priorFailures.length) {
-            setBannerAlert({
-              summary:
-                priorFailures.length === 1
-                  ? "1 file could not be identified."
-                  : `${priorFailures.length} files could not be identified.`,
-            });
-          }
           return;
         }
 
@@ -841,49 +836,64 @@ export function useDeliverableUpload({
           tasks.map((item) => getCachedDeliverableFile(item.file))
         );
 
-        const uploadResult = await uploadDeliverableFiles(
-          cachedFiles,
-          {
-            fallback_as_supporting_file: fallbackAsSupportingFile,
-            allow_duplicate_reingest: allowDuplicateReingest,
-            file_overrides: tasks.map((item) => ({
-              deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
-              project_code: deliverableProjectCodeForItem(item),
-              location_id: item.locationId.trim(),
-              movement_override: deliverableMovementForItem(item) || "",
-              extractor_id: uploadExtractorIdForItem(item),
-              store_as_asset: Boolean(
-                fallbackAsSupportingFile
-                && (
-                  studyGroupStoresAsAsset(item.studyTypeId)
-                  || item.fileRole === "asset"
-                  || item.detectedExtractorId === "project_asset"
-                )
-              ),
-              file_role:
-                fallbackAsSupportingFile
-                && (
-                  studyGroupStoresAsAsset(item.studyTypeId)
-                  || item.fileRole === "asset"
-                  || item.detectedExtractorId === "project_asset"
-                )
-                  ? "asset"
-                  : "",
-            })),
-          },
-          requestId,
-          {
-            onUploadProgress: reportProgress
-              ? ({ loaded, total }) => {
-                  const byteTotal = total || totalBytes || 1;
-                  reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
-                  if (loaded >= byteTotal && !stopServerWait) {
-                    reporter({ reading: 100, parsing: 100, writing: 0 });
-                    stopServerWait = startServerWaitProgress(reporter);
-                  }
+        const uploadOptions = {
+          fallback_as_supporting_file: fallbackAsSupportingFile,
+          save_worksheet_embedded_images: DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
+          embedded_image_worksheet_blacklist: DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
+          allow_duplicate_reingest: allowDuplicateReingest,
+          file_overrides: tasks.map((item) => ({
+            deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
+            project_code: deliverableProjectCodeForItem(item),
+            location_id: item.locationId.trim(),
+            movement_override: deliverableMovementForItem(item) || "",
+            extractor_id: uploadExtractorIdForItem(item),
+            store_as_asset: Boolean(
+              fallbackAsSupportingFile
+              && (
+                studyGroupStoresAsAsset(item.studyTypeId)
+                || item.fileRole === "asset"
+                || item.detectedExtractorId === "project_asset"
+              )
+            ),
+            file_role:
+              fallbackAsSupportingFile
+              && (
+                studyGroupStoresAsAsset(item.studyTypeId)
+                || item.fileRole === "asset"
+                || item.detectedExtractorId === "project_asset"
+              )
+                ? "asset"
+                : "",
+          })),
+        };
+        const uploadProgressHandlers = {
+          onUploadProgress: reportProgress
+            ? ({ loaded, total }) => {
+                const byteTotal = total || totalBytes || 1;
+                reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
+                if (loaded >= byteTotal && !stopServerWait) {
+                  reporter({ reading: 100, parsing: 100, writing: 0 });
+                  stopServerWait = startServerWaitProgress(reporter);
                 }
-              : undefined,
-          }
+              }
+            : undefined,
+          onJobStatus: reportProgress
+            ? (status) => {
+                if (status.status === "running" && !stopServerWait) {
+                  reporter({ reading: 100, parsing: 100, writing: 0 });
+                  stopServerWait = startServerWaitProgress(reporter);
+                }
+              }
+            : undefined,
+        };
+        const runUpload = DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED
+          ? uploadDeliverableFilesAsync
+          : uploadDeliverableFiles;
+        const uploadResult = await runUpload(
+          cachedFiles,
+          uploadOptions,
+          requestId,
+          uploadProgressHandlers,
         );
         stopServerWait?.();
 
@@ -913,17 +923,6 @@ export function useDeliverableUpload({
           total_files: fileItems.length,
           request_id: uploadResult.request_id || requestId,
         });
-        if (parseErrors.length) {
-          setBannerAlert({
-            summary:
-              registered.length > 0
-                ? `${registered.length} uploaded · ${parseErrors.length} could not be saved.`
-                : parseErrors.length === 1
-                  ? "1 file could not be saved."
-                  : `${parseErrors.length} files could not be saved.`,
-            technical: `Reference: ${requestId}`,
-          });
-        }
       } catch (err) {
         stopServerWait?.();
         const { summary, technical } = friendlyTopLevelApiError(err, requestId);

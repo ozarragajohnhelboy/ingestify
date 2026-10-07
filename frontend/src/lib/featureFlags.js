@@ -36,7 +36,16 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Final deliverable upload feature (files → dim_job_trans / tbl_deliv_*). */
-export const DELIVERABLE_UPLOAD_ENABLED = false;
+export const DELIVERABLE_UPLOAD_ENABLED = true;
+
+/**
+ * Instant deliverable upload: POST /deliverable/upload/async returns a job id;
+ * parsing runs in the background and tbl_deliv_* facts COPY via Rust when available.
+ */
+export const DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED = true;
+
+/** Route deliverable parse through ingest-worker (Rust orchestration + extractors). */
+export const DELIVERABLE_RUST_EXTRACT_ENABLED = true;
 
 /**
  * When true, deliverable upload auto-detects study type (no manual picker).
@@ -52,8 +61,22 @@ export const DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED = true;
  */
 export const DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED = false;
 
+/**
+ * When true, worksheet-embedded images in deliverable Excel uploads are saved to tbl_deliv_assets.
+ * When false, parsing/upload continues without persisting those images.
+ */
+export const DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED = true;
+
+/**
+ * Substrings matched case-insensitively against worksheet tab names; if a tab name
+ * contains any entry, its embedded images are not saved to tbl_deliv_assets.
+ */
+export const DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST = [
+  "Summary",
+];
+
 /** Deliverable tab inside Data Analytics Explorer. */
-export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
+export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = true;
 
 /** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;

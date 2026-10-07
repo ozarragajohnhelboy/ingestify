@@ -66,18 +66,33 @@ def _worksheet_name_key(name: str) -> str:
     return str(name or "").strip().casefold()
 
 
-# Worksheets whose embedded images are not stored in tbl_deliv_assets.
-ASSET_IMAGE_SKIP_WORKSHEETS: frozenset[str] = frozenset(
-    {_worksheet_name_key("Peak Summary")}
-)
+DEFAULT_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST: tuple[str, ...] = ("Peak Summary",)
 
 
-def _is_asset_image_skip_worksheet(sheet_name: str) -> bool:
-    return _worksheet_name_key(sheet_name) in ASSET_IMAGE_SKIP_WORKSHEETS
+def asset_image_skip_worksheet_terms(names: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    source = names if names is not None else DEFAULT_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST
+    return tuple(_worksheet_name_key(name) for name in source if str(name or "").strip())
 
 
-def _asset_eligible_workbook_images(images: list[EmbeddedWorkbookImage]) -> list[EmbeddedWorkbookImage]:
-    return [image for image in images if not _is_asset_image_skip_worksheet(image.sheet_name)]
+# Back-compat alias (default blacklist terms).
+ASSET_IMAGE_SKIP_WORKSHEETS = asset_image_skip_worksheet_terms(None)
+
+
+def _is_asset_image_skip_worksheet(sheet_name: str, *, skip_terms: tuple[str, ...]) -> bool:
+    sheet_key = _worksheet_name_key(sheet_name)
+    if not sheet_key or not skip_terms:
+        return False
+    return any(term in sheet_key for term in skip_terms if term)
+
+
+def _asset_eligible_workbook_images(
+    images: list[EmbeddedWorkbookImage],
+    *,
+    skip_terms: tuple[str, ...],
+) -> list[EmbeddedWorkbookImage]:
+    return [
+        image for image in images if not _is_asset_image_skip_worksheet(image.sheet_name, skip_terms=skip_terms)
+    ]
 
 
 def _normalize_worksheet_filter(worksheet_names: list[str] | None) -> set[str] | None:
@@ -492,11 +507,13 @@ def extract_workbook_embedded_images(
     payload: bytes,
     *,
     worksheet_names: list[str] | None = None,
+    skip_worksheet_names: list[str] | None = None,
 ) -> list[EmbeddedWorkbookImage]:
     """Return worksheet-embedded images from an Excel workbook payload."""
     if not payload or not is_workbook_image_candidate(filename, payload):
         return []
 
+    skip_terms = asset_image_skip_worksheet_terms(skip_worksheet_names)
     worksheet_filter = _normalize_worksheet_filter(worksheet_names)
     ext = Path(filename or "").suffix.lower()
     is_zip = payload[:4] == _ZIP_SIGNATURE
@@ -523,7 +540,7 @@ def extract_workbook_embedded_images(
                 openpyxl_images = []
         images = _merge_embedded_workbook_images(zip_images, openpyxl_images)
         if images:
-            return _asset_eligible_workbook_images(images)
+            return _asset_eligible_workbook_images(images, skip_terms=skip_terms)
 
     if is_legacy_xls or (ext == ".xls" and not is_zip):
         return _asset_eligible_workbook_images(
@@ -531,7 +548,8 @@ def extract_workbook_embedded_images(
                 payload,
                 source_filename=filename,
                 worksheet_filter=worksheet_filter,
-            )
+            ),
+            skip_terms=skip_terms,
         )
 
     return []

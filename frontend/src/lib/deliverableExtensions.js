@@ -1,28 +1,10 @@
 /** Deliverable upload extension allowlist (must match backend file_roles.py). */
 export const DELIVERABLE_ALLOWED_EXTENSIONS = [
   ".csv",
-  ".png",
-  ".jpeg",
-  ".jpg",
-  ".txt",
   ".prn",
   ".xls",
   ".xlsx",
   ".xlsm",
-  ".kmz",
-  ".kml",
-  ".doc",
-  ".docx",
-  ".pdf",
-  ".gif",
-  ".webp",
-  ".bmp",
-  ".tif",
-  ".tiff",
-  ".svg",
-  ".ppt",
-  ".pptx",
-  ".tsv",
 ];
 
 export const DELIVERABLE_FILE_ACCEPT = DELIVERABLE_ALLOWED_EXTENSIONS.join(",");

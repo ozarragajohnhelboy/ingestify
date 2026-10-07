@@ -12,6 +12,7 @@
 //! Keeping one process alive (instead of starting a new one per file) is the
 //! main speed win: DB connection + GCS client are reused across jobs.
 
+mod deliverable;
 mod gcs;
 mod job;
 mod pg_copy;
@@ -23,8 +24,11 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use gcs::GcsClient;
-use job::{IngestJob, IngestResult, RawCopyObject, RawCopyParent, RowCopyJob, TrjJob};
-use rows::{JobTransRow, TransObjectRow};
+use job::{
+    DeliverableCopyJob, IngestJob, IngestResult, RawCopyObject, RawCopyParent,
+    RawDelivJobTrans, RawDelivObject, RowCopyJob, TrjJob,
+};
+use rows::{DelivJobTransRow, DelivTransObjectRow, JobTransRow, TransObjectRow};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_postgres::Client;
@@ -128,6 +132,8 @@ async fn run_job(state: &mut WorkerState, line: &str) -> IngestResult {
     match job {
         IngestJob::Trj(job) => run_trj_job(state, job).await,
         IngestJob::RowCopy(job) => run_row_copy_job(state, job).await,
+        IngestJob::DeliverableCopy(job) => run_deliverable_copy_job(state, job).await,
+        IngestJob::DeliverableExtract(job) => deliverable::run_deliverable_extract(job).await,
     }
 }
 
@@ -244,7 +250,106 @@ async fn run_trj_job(state: &mut WorkerState, job: TrjJob) -> IngestResult {
         header_rows: 1,
         job_rows,
         object_rows,
+        confidence: None,
+        extractor_id: None,
+        dataset: None,
+        engine: None,
     }
+}
+
+async fn run_deliverable_copy_job(state: &mut WorkerState, job: DeliverableCopyJob) -> IngestResult {
+    if job.job_trans.is_empty() && job.objects.is_empty() {
+        return IngestResult::unsupported("no deliverable rows");
+    }
+
+    let mut job_rows = Vec::with_capacity(job.job_trans.len());
+    for raw in &job.job_trans {
+        match build_deliv_job_trans(raw) {
+            Ok(row) => job_rows.push(row),
+            Err(err) => return IngestResult::error(err),
+        }
+    }
+
+    let mut object_rows = Vec::with_capacity(job.objects.len());
+    for raw in &job.objects {
+        match build_deliv_object(raw) {
+            Ok(row) => object_rows.push(row),
+            Err(err) => return IngestResult::error(err),
+        }
+    }
+
+    if let Err(err) = state.pg_for(&job.database_url, &job.db_schema).await {
+        return IngestResult::error(format!("Postgres connect failed: {err:#}"));
+    }
+    let client = &mut state.pg.as_mut().expect("connection just ensured live").1;
+    if let Err(err) = pg_copy::write_deliverable_facts(client, &job.db_schema, &job_rows, &object_rows).await {
+        return IngestResult::error(format!("Postgres COPY failed: {err:#}"));
+    }
+
+    let trans_id = job
+        .job_trans
+        .first()
+        .map(|row| row.trans_id.clone())
+        .unwrap_or_else(|| "deliverable".into());
+
+    IngestResult::Ok {
+        trans_id,
+        header_rows: 0,
+        job_rows: job_rows.len() as u32,
+        object_rows: object_rows.len() as u32,
+        confidence: None,
+        extractor_id: None,
+        dataset: None,
+        engine: None,
+    }
+}
+
+fn build_deliv_job_trans(raw: &RawDelivJobTrans) -> Result<DelivJobTransRow, String> {
+    let job_txn_id =
+        Uuid::parse_str(&raw.job_txn_id).map_err(|err| format!("invalid job_txn_id '{}': {err}", raw.job_txn_id))?;
+    let trans_id =
+        Uuid::parse_str(&raw.trans_id).map_err(|err| format!("invalid trans_id '{}': {err}", raw.trans_id))?;
+    let loc_id = parse_optional_uuid(&raw.loc_id)?;
+    let interval_start = match &raw.interval_start {
+        Some(v) if !v.is_empty() => Some(parse_iso_datetime_utc(v)?),
+        _ => None,
+    };
+    Ok(DelivJobTransRow {
+        job_txn_id,
+        trans_id,
+        loc_id,
+        interval_start,
+        payload: raw.payload.clone(),
+        created_by: raw.created_by.clone(),
+    })
+}
+
+fn build_deliv_object(raw: &RawDelivObject) -> Result<DelivTransObjectRow, String> {
+    let trans_obj_id = Uuid::parse_str(&raw.trans_obj_id)
+        .map_err(|err| format!("invalid trans_obj_id '{}': {err}", raw.trans_obj_id))?;
+    let job_txn_id =
+        Uuid::parse_str(&raw.job_txn_id).map_err(|err| format!("invalid job_txn_id '{}': {err}", raw.job_txn_id))?;
+    let vehicle_type_id = parse_optional_uuid(&raw.vehicle_type_id)?;
+    Ok(DelivTransObjectRow {
+        trans_obj_id,
+        job_txn_id,
+        entry_name: raw.entry_name.clone(),
+        exit_name: raw.exit_name.clone(),
+        movement: raw.movement.clone(),
+        vehicle_type_id,
+        count_value: raw.count_value,
+        speed: raw.speed,
+    })
+}
+
+fn parse_iso_datetime_utc(value: &str) -> Result<chrono::DateTime<Utc>, String> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    let naive = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
+        .map_err(|err| format!("invalid interval_start '{value}': {err}"))?;
+    Ok(naive.and_utc())
 }
 
 async fn run_row_copy_job(state: &mut WorkerState, job: RowCopyJob) -> IngestResult {
@@ -281,6 +386,10 @@ async fn run_row_copy_job(state: &mut WorkerState, job: RowCopyJob) -> IngestRes
         header_rows: 0,
         job_rows: job_rows.len() as u32,
         object_rows: object_rows.len() as u32,
+        confidence: None,
+        extractor_id: None,
+        dataset: None,
+        engine: None,
     }
 }
 

@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import ingest_config
 from app.ingest.extractors.registry import ExtractorRegistry
 from app.ingest.loaders.star_schema import (
     _find_by_file_hash,
@@ -339,13 +340,33 @@ class IngestPipeline:
             )
 
         try:
-            workbook = self.read(name, payload)
-            dataset, confidence, extractor_id = self.extract(
-                workbook,
+            from app.services import rust_deliverable_extract
+
+            rust_out = rust_deliverable_extract.try_extract_via_rust(
+                filename=name,
+                payload=payload,
                 project_hint=project_code,
                 deliv_type_override=deliv_type_override,
                 extractor_hints=extractor_hints,
             )
+            if rust_out is not None:
+                dataset, confidence, extractor_id = rust_out
+            elif ingest_config.DELIVERABLE_RUST_EXTRACT_REQUIRED:
+                return IngestResult(
+                    ok=False,
+                    filename=name,
+                    size_bytes=size,
+                    file_hash=file_hash,
+                    error="Deliverable extract requires the Rust ingest-worker (native extractors).",
+                )
+            else:
+                workbook = self.read(name, payload)
+                dataset, confidence, extractor_id = self.extract(
+                    workbook,
+                    project_hint=project_code,
+                    deliv_type_override=deliv_type_override,
+                    extractor_hints=extractor_hints,
+                )
             from app.deliverable.prn_movement import apply_deliverable_prn_movement
 
             apply_deliverable_prn_movement(
