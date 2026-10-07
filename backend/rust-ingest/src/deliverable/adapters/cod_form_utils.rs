@@ -81,3 +81,22 @@ pub fn parse_bracket_location_id(value: &str) -> Option<String> {
         .and_then(|c| c.get(1))
         .map(|m| format!("{:03}", m.as_str().parse::<i64>().unwrap_or(0)))
 }
+
+static TMC_MOVEMENT_HEADERS: &[&str] = &[
+    "NL", "NT", "NR", "NU", "SL", "ST", "SR", "SU", "EL", "ET", "ER", "EU", "WL", "WT", "WR",
+    "WU", "NBL", "NBT", "NBR", "NBU", "SBL", "SBT", "SBR", "SBU", "EBL", "EBT", "EBR", "EBU",
+    "WBL", "WBT", "WBR", "WBU",
+];
+
+pub fn is_tmc_movement_header_row(row: &[Cell]) -> bool {
+    let tokens: std::collections::HashSet<String> = row
+        .iter()
+        .map(|c| norm_cell(c).to_uppercase())
+        .filter(|c| !c.is_empty())
+        .collect();
+    TMC_MOVEMENT_HEADERS
+        .iter()
+        .filter(|h| tokens.iter().any(|t| t == *h))
+        .count()
+        >= 6
+}

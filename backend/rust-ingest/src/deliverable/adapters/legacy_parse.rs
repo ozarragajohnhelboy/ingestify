@@ -3,7 +3,7 @@
 //!
 //! `matches()` reproduces the exact Python score tiers so the registry ranks
 //! it last. Native `extract()` handles fixed-width PRN only; other legacy
-//! layouts require Python (`RUST_DELIVERABLE_ALLOW_PYTHON=1`).
+//! layouts fall through as unsupported so the Python pipeline can parse them.
 
 use crate::deliverable::legacy_parse::{looks_like_fixed_width_prn, parse_fixed_width_prn};
 use crate::deliverable::types::{DeliverableExtractor, RawWorkbook};

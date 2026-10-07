@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use rust_decimal::Decimal;
 use serde_json::Value;
 
 use crate::deliverable::canonical::{CanonicalDataset, Observation, StudyMetadata};
 use crate::deliverable::legacy_parse::ParsedPrn;
 use crate::deliverable::lookups::sync_obs_movement;
-use crate::deliverable::numeric::parse_decimal_value as parse_decimal;
+use crate::deliverable::numeric::parse_decimal;
 use crate::deliverable::types::cell_str;
 
 static FHWA_CLASS_RE: Lazy<Regex> =
@@ -364,8 +363,7 @@ pub fn canonical_from_parsed_prn(
         ..Default::default()
     };
 
-    let mut observations =
-        observations_from_parse_summary(summary, parsed.study_date);
+    let observations = observations_from_parse_summary(summary, parsed.study_date);
     if observations.is_empty() {
         anyhow::bail!(
             "{extractor_id}: no observations produced for {source_file} \
@@ -417,15 +415,23 @@ mod tests {
     use crate::deliverable::legacy_parse::parse_fixed_width_prn;
 
     #[test]
-    fn prn_volume_expands_to_observations() {
-        let sample = b"SITE SITENAME CHA DIR LN 010226 00 15\n\
-                       3 13 1 2 3 4 5 6 7 8 9 10 11 12 13\n\
-                       01 02 1 0015 0001 0002 0003 0004\n\
-                       01 02 1 0030 0005 0006 0007 0008\n";
-        let parsed = parse_fixed_width_prn("sample.prn", sample).expect("parse");
+    fn prn_class_expands_to_observations() {
+        let sample = "\
+000000011394 000000011394 01 0100 111925 2400 111925 0060 02 1 100    24   200\n\
+0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000\n\
+'                    '                    '\n\
+02 13        0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0013\n\
+01 01        0001\n\
+00 00\n\
+01 01 1 0100 0000 0024 0002 0000 0001 0000 0000 0000 0001 0000 0000 0000 0000\n\
+01 01 1 0200 0001 0023 0002 0000 0000 0001 0000 0000 0000 0000 0000 0000 0000\n";
+        let parsed = parse_fixed_width_prn("11394E1.PRN", sample.as_bytes()).expect("parse");
         let dataset =
-            canonical_from_parsed_prn(&parsed, "sample.prn", "prn_fixed_width", None).unwrap();
+            canonical_from_parsed_prn(&parsed, "11394E1.PRN", "prn_fixed_width", None).unwrap();
         assert!(!dataset.observations.is_empty());
-        assert!(dataset.observations.iter().all(|o| o.metric == "Volume Count"));
+        assert!(dataset
+            .observations
+            .iter()
+            .all(|o| o.metric == "Class Count"));
     }
 }

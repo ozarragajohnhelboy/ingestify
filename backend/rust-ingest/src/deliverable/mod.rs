@@ -1,4 +1,4 @@
-//! Deliverable file extract — native Rust registry with optional Python fallback.
+//! Deliverable file extract — native Rust registry; unmatched files return `unsupported`.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
@@ -17,24 +17,13 @@ pub mod registry;
 pub mod types;
 pub mod upload_safety;
 
-mod python_extract;
-
 /// Run the native deliverable extractor pipeline.
 pub async fn run_deliverable_extract(job: DeliverableExtractJob) -> IngestResult {
     match try_native_extract(&job) {
         Ok(Some(result)) => result,
-        Ok(None) => {
-            if python_extract::allow_python_fallback() {
-                match python_extract::extract_via_python(&job) {
-                    Ok(result) => result,
-                    Err(reason) => IngestResult::error(reason),
-                }
-            } else {
-                IngestResult::unsupported(
-                    "no native deliverable extractor matched; enable RUST_DELIVERABLE_ALLOW_PYTHON=1 for Python parity",
-                )
-            }
-        }
+        Ok(None) => IngestResult::unsupported(
+            "no native deliverable extractor matched; use in-process Python ExtractorRegistry",
+        ),
         Err(reason) => IngestResult::error(reason),
     }
 }

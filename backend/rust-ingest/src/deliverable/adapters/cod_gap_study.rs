@@ -115,8 +115,7 @@ fn movement_layout(sheet: &TableSheet) -> bool {
         return false;
     }
     for row in &matrix {
-        let row_cells: Vec<String> = row.iter().map(|c| c.as_string()).collect();
-        if is_tmc_movement_header_row(&row_cells) {
+        if is_tmc_movement_header_row(row) {
             return true;
         }
     }

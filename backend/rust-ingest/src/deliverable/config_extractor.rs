@@ -144,7 +144,7 @@ fn cell_from_row(row: &HashMap<String, String>, col: &str) -> Cell {
 }
 
 fn dec(cell: &Cell) -> Option<rust_decimal::Decimal> {
-    super::numeric::parse_decimal(cell)
+    super::numeric::parse_decimal_cell(cell)
 }
 
 fn dec_from_row(row: &HashMap<String, String>, col: &str) -> Option<rust_decimal::Decimal> {

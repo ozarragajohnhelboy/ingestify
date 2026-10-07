@@ -5,8 +5,8 @@
 //! native. The CSV / MetroCount / XLSX branches of `parse_deliverable_file`
 //! remain in Python because they transitively depend on the deliverable
 //! loaders (`bt_parse`, `mc_parse`, `deliverable_xlsx_parse`, …) that have
-//! not been ported yet. For those, native adapters delegate to the Python
-//! parity CLI via `python_bridge::extract_with_hint`.
+//! not been ported yet. For those, the worker returns `unsupported` and the
+//! Python API runs `parse_deliverable_file` in-process.
 //!
 //! This module exists so the port is self-contained (unit-testable) and so
 //! `prn_fixed_width` + `legacy_parse_adapter` matchers can run entirely in
