@@ -116,9 +116,14 @@ import {
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
+import {
+  findDisallowedBtUploadFiles,
+  formatDisallowedBtUploadFilesAlert,
+} from "../lib/btUploadExtensions.js";
 import {
   buildBtPreUploadLocationReport,
   uploadDayFoldersFromFileItems,
@@ -688,6 +693,7 @@ export function useBtUpload(shell = {}) {
   useEffect(() => {
     if (!isBtUpload || !btUploadFileItems.length || !btFolderValid) return;
     if (btFolderValidation.plottableCsv > 0) return;
+    if ((btFolderValidation.csvFiles || 0) > 0) return;
     setCsvValidating(false);
     setCsvValidationOk(true);
     setBannerAlert((prev) => {
@@ -1536,20 +1542,30 @@ export function useBtUpload(shell = {}) {
       skipCsvCheck(true);
       return;
     }
-    const structural = validateBtFolderStructure(items, {
+    const localScanItems = btCsvLocalPreflightFileItems(allItems, items);
+    const structuralOptions = {
       filePickMode,
-      pickRoot: folderLabel,
+      pickRoot: pickRoot,
       requirePlottableCsv: btFolderRequiresPlottableCsv({
         projectIdValid: Boolean(parseProjectInput(projectId)),
         projectCode,
       }),
-    });
-    if (!structural.ok) {
-      skipCsvCheck(false, { summary: structural.summary, technical: structural.technical });
-      return;
-    }
-    if (structural.plottableCsv === 0) {
-      skipCsvCheck(true);
+    };
+    const structural = validateBtFolderStructure(items, structuralOptions);
+    const localScanStructural = validateBtFolderStructure(localScanItems, structuralOptions);
+    const structuralFallback = !structural.ok
+      ? { summary: structural.summary, technical: structural.technical || undefined }
+      : null;
+    const csvFilesInSelection = localScanStructural.csvFiles || 0;
+    const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
+    const needsLocalCsvPreflight = csvFilesInSelection > 0;
+
+    if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
+      if (!structural.ok) {
+        skipCsvCheck(false, structuralFallback);
+      } else {
+        skipCsvCheck(true);
+      }
       return;
     }
 
@@ -1609,7 +1625,7 @@ export function useBtUpload(shell = {}) {
       const classificationGaps = findMissingClassificationsAcrossLocations(items, csvValidationOptions);
       return { misspelledClassifications, classificationGaps };
     };
-    const withClassificationReport = (alert, extra = {}) => {
+    const withClassificationReport = (alert, extra = {}, reportItems = items) => {
       const { misspelledClassifications, classificationGaps } = classificationIssues();
       const merged = mergeUploadAlerts([
         alert,
@@ -1620,20 +1636,28 @@ export function useBtUpload(shell = {}) {
         misspellings: misspelledClassifications,
         gaps: classificationGaps,
         ...extra,
-      }, items);
+      }, reportItems);
     };
     const runValidationBody = async () => {
       try {
-        const localFailures = await validatePlottableCsvsLocally(items, { ...csvValidationOptions, signal });
+        const localFailures = await validatePlottableCsvsLocally(localScanItems, {
+          ...csvValidationOptions,
+          signal,
+        });
         if (isStale()) return;
         if (localFailures.length) {
           const localAlert = formatLocalCsvValidationAlert(localFailures);
           applyValidationResult(
             withClassificationReport(localAlert, {
               blockingCategories: localAlert?.categories,
-            }),
+            }, localScanItems),
             false,
           );
+          return;
+        }
+
+        if (!needsFullCsvValidation) {
+          applyValidationResult(structuralFallback, false);
           return;
         }
 
@@ -1789,6 +1813,19 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
+    if (btMode) {
+      const disallowedOnPick = findDisallowedBtUploadFiles(items);
+      if (disallowedOnPick.length > 0) {
+        setFolderLabel(rootName);
+        setFileItems(items);
+        setClientHint("");
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        setBannerAlert(formatDisallowedBtUploadFilesAlert(disallowedOnPick));
+        return;
+      }
+    }
+
     const queueItems =
       btMode && pickMode === "folder"
         ? filterBtRestrictedFolderPickItems(items, { filePickMode: pickMode, pickRoot: rootName })
@@ -1825,6 +1862,13 @@ export function useBtUpload(shell = {}) {
       pickRoot: rootName,
       requirePlottableCsv: requirePlottableOnPick,
     });
+    const fullFolderStructural = btMode
+      ? validateBtFolderStructure(items, {
+          filePickMode: pickMode,
+          pickRoot: rootName,
+          requirePlottableCsv: requirePlottableOnPick,
+        })
+      : null;
 
     if (btMode && pickMode === "files") {
       const malformedProjectIds = findCsvFilesWithMalformedProjectId(items);
@@ -1878,6 +1922,16 @@ export function useBtUpload(shell = {}) {
         setCsvValidating(false);
         return;
       }
+      if (
+        btMode
+        && ((fullFolderStructural?.csvFiles || 0) > 0 || (structural.csvFiles || 0) > 0)
+      ) {
+        setBannerAlert(null);
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        void runBtCsvContentValidation(queueItems, { pickRoot: rootName, allItems: items });
+        return;
+      }
       setBannerAlert({
         summary: structural.summary,
         technical: structural.technical || undefined,
@@ -1900,14 +1954,14 @@ export function useBtUpload(shell = {}) {
       void runBtCsvContentValidation(defaultItems, {
         projectCode: defaultCode,
         signature: defaultSignature,
-        allItems: queueItems,
+        allItems: items,
         pickRoot: rootName,
       });
       return;
     }
 
     setBtSelectedProjectCode(null);
-    void runBtCsvContentValidation(queueItems, { pickRoot: rootName });
+    void runBtCsvContentValidation(queueItems, { pickRoot: rootName, allItems: items });
   };
 
   const selectBtProjectCode = useCallback(

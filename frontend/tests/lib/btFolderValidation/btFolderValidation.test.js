@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  blockedMediaKind,
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
-  findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
   formatBtPreUploadDataQualityAlert,
@@ -23,6 +21,7 @@ import {
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
+  allCsvUploadRows,
   interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
   plottableCsvUploadRows,
@@ -32,6 +31,11 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
+import {
+  findDisallowedBtUploadFiles,
+  formatDisallowedBtUploadFilesAlert,
+  isAllowedBtUploadExtension,
+} from "@/lib/btUploadExtensions.js";
 
 import { validateUploadCsvs } from "@/api/upload.js";
 
@@ -47,40 +51,31 @@ vi.mock("@/api/upload.js", () => ({
   })),
 }));
 
-describe("blockedMediaKind", () => {
-  it("flags video extension", () => {
-    expect(blockedMediaKind({ relativePath: "clip.mp4" })).toBe("video");
+describe("BT upload extension allowlist", () => {
+  it("rejects video and audio extensions", () => {
+    expect(isAllowedBtUploadExtension("clip.mp4")).toBe(false);
+    expect(isAllowedBtUploadExtension("song.mp3")).toBe(false);
   });
 
-  it("flags audio mime", () => {
-    expect(blockedMediaKind({ relativePath: "song", file: { type: "audio/mpeg" } })).toBe("audio");
+  it("allows csv, excel, pdf, images, kmz, txt, and doc", () => {
+    expect(isAllowedBtUploadExtension("26-430064 Cars-001.csv")).toBe(true);
+    expect(isAllowedBtUploadExtension("notes.txt")).toBe(true);
+    expect(isAllowedBtUploadExtension("map.kmz")).toBe(true);
+    expect(isAllowedBtUploadExtension("report.pdf")).toBe(true);
+    expect(isAllowedBtUploadExtension("photo.jpeg")).toBe(true);
+    expect(isAllowedBtUploadExtension("photo.jpg")).toBe(true);
+    expect(isAllowedBtUploadExtension("scan.png")).toBe(true);
+    expect(isAllowedBtUploadExtension("25-010052 Loc.xlsx")).toBe(true);
+    expect(isAllowedBtUploadExtension("memo.docx")).toBe(true);
   });
 
-  it("flags audio extension", () => {
-    expect(blockedMediaKind({ relativePath: "song.mp3" })).toBe("audio");
-  });
-
-  it("flags video mime", () => {
-    expect(blockedMediaKind({ relativePath: "clip", file: { type: "video/mp4" } })).toBe("video");
-  });
-
-  it("allows csv", () => {
-    expect(blockedMediaKind({ relativePath: "26-430064 Cars-001.csv" })).toBeNull();
-  });
-});
-
-describe("findBlockedMediaInSelection", () => {
-  it("returns empty for no items", () => {
-    expect(findBlockedMediaInSelection([])).toEqual([]);
-  });
-
-  it("returns blocked items with paths", () => {
-    const out = findBlockedMediaInSelection([
+  it("findDisallowedBtUploadFiles skips allowed paths", () => {
+    const out = findDisallowedBtUploadFiles([
       { relativePath: "a.mp4" },
       { relativePath: "26-430064 Cars-001.csv" },
     ]);
     expect(out).toHaveLength(1);
-    expect(out[0].kind).toBe("video");
+    expect(out[0].fileName).toBe("a.mp4");
   });
 });
 
@@ -91,36 +86,46 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/No files/i);
   });
 
-  it("rejects video files", () => {
+  it("rejects disallowed file types such as video", () => {
     const result = validateBtFolderStructure([{ relativePath: "folder/clip.mp4", file: {} }]);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/video or audio/i);
+    expect(result.summary).toMatch(/does not allow \(\.mp4\)/i);
+    expect(result.technical).toMatch(/clip\.mp4.*\.mp4/i);
   });
 
-  it("rejects mixed video and audio in one summary", () => {
+  it("formatDisallowedBtUploadFilesAlert names disallowed extensions", () => {
+    const alert = formatDisallowedBtUploadFilesAlert([
+      { fileName: "clip.mp4", relativePath: "clip.mp4", extension: ".mp4" },
+    ]);
+    expect(alert.summary).toMatch(/\.mp4/);
+    expect(alert.technical).toContain("clip.mp4: .mp4");
+  });
+
+  it("rejects multiple disallowed files in one summary", () => {
     const result = validateBtFolderStructure([
       { relativePath: "folder/clip.mp4", file: {} },
       { relativePath: "folder/track.mp3", file: {} },
     ]);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/1 video, 1 audio/);
+    expect(result.summary).toMatch(/2 selected files/);
+    expect(result.summary).toMatch(/\.mp4, \.mp3/);
   });
 
-  it("rejects audio files and truncates technical preview", () => {
+  it("rejects disallowed files and truncates technical preview", () => {
     const files = Array.from({ length: 8 }, (_, i) => ({
       relativePath: `folder/track-${i}.mp3`,
       file: {},
     }));
     const result = validateBtFolderStructure(files);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/8 audio/);
+    expect(result.summary).toMatch(/8 selected files/);
+    expect(result.summary).toMatch(/\.mp3/);
     expect(result.technical).toMatch(/\+2 more/);
   });
 
-  it("falls back to file.name when relativePath is missing for blocked media", () => {
-    expect(blockedMediaKind({ file: { name: "clip.mov", type: "" } })).toBe("video");
+  it("falls back to file.name when relativePath is missing for disallowed types", () => {
     expect(
-      findBlockedMediaInSelection([{ file: { name: "song.wav", type: "" } }])[0].fileName,
+      findDisallowedBtUploadFiles([{ file: { name: "song.wav", type: "" } }])[0].fileName,
     ).toBe("song.wav");
   });
 
@@ -450,7 +455,7 @@ describe("formatLocalCsvValidationAlert", () => {
 
   it("summarizes failures", () => {
     const alert = formatLocalCsvValidationAlert([{ label: "a.csv", error: "File is empty." }]);
-    expect(alert.summary).toMatch(/1 manual-count CSV/);
+    expect(alert.summary).toMatch(/1 CSV file\(s\) are empty or corrupted/i);
     expect(alert.technical).toContain("a.csv");
   });
 
@@ -654,6 +659,23 @@ describe("looksLikeBinaryCsvBytes / csvTextHasTimeHeader", () => {
   });
 });
 
+describe("allCsvUploadRows", () => {
+  it("includes csv files outside the restricted Flowed upload queue", () => {
+    const good = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const rows = allCsvUploadRows(
+      [
+        { relativePath: "Flowed/CSV/Cars/26-430064 Cars-001.csv", file: good },
+        { relativePath: "Flowed/26-430064-Corrupted.csv", file: good },
+      ],
+      { filePickMode: "folder", pickRoot: "Flowed" },
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.generatedPath || r.relativePath)).toEqual(
+      expect.arrayContaining(["CSV/Cars/26-430064 Cars-001.csv", "26-430064-Corrupted.csv"]),
+    );
+  });
+});
+
 describe("validatePlottableCsvsLocally", () => {
   const csvItem = (file) => ({
     relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
@@ -695,6 +717,18 @@ describe("validatePlottableCsvsLocally", () => {
       },
     ]);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("flags non-plottable corrupted csv by filename alone (no manual-count name shape)", async () => {
+    const bad = new File([new Uint8Array([0x76, 0x2b, 0x00, 0xcb, ...new Array(200).fill(0xab)])], "24-140415-Corrupted.csv", {
+      type: "text/csv",
+    });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "24-140415-Corrupted.csv", file: bad },
+    ]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].error).toMatch(/binary content detected/i);
+    expect(failures[0].label).toBe("24-140415-Corrupted.csv");
   });
 
   it("flags root corrupted csv even when Flowed/csv plot scope exists (DEV-175)", async () => {

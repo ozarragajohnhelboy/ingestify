@@ -1847,7 +1847,7 @@ export default function RawUploadWorkspace({
                         {u.bannerAlert.technical ? (
                           <details className={`text-xs ${u.theme.textMuted}`}>
                             <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                              Technical details (for support)
+                              Details
                             </summary>
                             <pre
                               className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
@@ -2302,7 +2302,7 @@ export default function RawUploadWorkspace({
                               {item.technical ? (
                                 <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                                   <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                                    Technical details (for support)
+                                    Details
                                   </summary>
                                   <pre
                                     className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${
@@ -2759,7 +2759,7 @@ export default function RawUploadWorkspace({
                       {item.technical ? (
                         <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                           <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                            Technical details (for support)
+                            Details
                           </summary>
                           <pre
                             className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${
