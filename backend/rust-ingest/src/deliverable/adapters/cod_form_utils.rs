@@ -1,5 +1,6 @@
 //! Shared helpers for CoD / NDS form-style workbook adapters.
 
+use chrono::Datelike;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -73,6 +74,49 @@ pub fn approach_from_direction_label(value: &str) -> Option<&'static str> {
         "westbound" | "wb" => Some("WB"),
         _ => None,
     }
+}
+
+pub fn label_value(matrix: &[Vec<Cell>], labels: &[&str]) -> Option<String> {
+    let targets: Vec<String> = labels
+        .iter()
+        .map(|l| l.to_lowercase().trim_end_matches(':').to_string())
+        .collect();
+    for row in matrix {
+        if row.is_empty() {
+            continue;
+        }
+        let head = norm_cell(&row[0]).trim_end_matches(':').to_string();
+        if !targets.iter().any(|t| t == &head) {
+            continue;
+        }
+        for cell in row.iter().skip(1) {
+            let text = cell.as_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+pub fn study_date_from_matrix(matrix: &[Vec<Cell>]) -> Option<chrono::NaiveDate> {
+    use crate::deliverable::config_extractor::{parse_ts, parse_ts_str};
+
+    if let Some(raw) = label_value(matrix, &["date", "study date"]) {
+        if let Some(dt) = parse_ts_str(&raw) {
+            return Some(dt.date());
+        }
+    }
+    for row in matrix {
+        for cell in row {
+            if let Some(dt) = parse_ts(cell) {
+                if dt.year() > 1971 {
+                    return Some(dt.date());
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn parse_bracket_location_id(value: &str) -> Option<String> {

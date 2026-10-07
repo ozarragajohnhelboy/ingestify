@@ -307,6 +307,21 @@ pub fn sync_obs_movement(obs: &mut Observation) {
     }
 }
 
+/// Normalize a leg/side label (West, w, WEST) to N/S/E/W — Python `leg_cardinal_token`.
+pub fn leg_cardinal_token(value: Option<&str>) -> Option<String> {
+    let text = value?.trim().to_uppercase();
+    if text.is_empty() {
+        return None;
+    }
+    match text.as_str() {
+        "N" | "NORTH" | "NORTHBOUND" => Some("N".into()),
+        "S" | "SOUTH" | "SOUTHBOUND" => Some("S".into()),
+        "E" | "EAST" | "EASTBOUND" => Some("E".into()),
+        "W" | "WEST" | "WESTBOUND" => Some("W".into()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

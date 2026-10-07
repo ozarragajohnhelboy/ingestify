@@ -3,6 +3,7 @@
 
 pub mod cod_drone_trip_gen;
 pub mod cod_form_utils;
+pub mod extract_util;
 pub mod cod_gap_study;
 pub mod la_od_peds_bikes;
 pub mod legacy_parse;
