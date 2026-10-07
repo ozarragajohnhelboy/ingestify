@@ -48,12 +48,17 @@ async def lifespan(app: FastAPI):
         engine = get_engine()
         if engine is not None:
             try:
+                with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+                    conn.execute(text("SET lock_timeout = '30s'"))
+                    created_indexes = ensure_job_trans_indexes(conn, concurrent=True)
+                logger.info("Startup: ensured %d job_trans index(es)", created_indexes)
+            except Exception as exc:
+                logger.warning("Startup: dim_job_trans indexes skipped: %s", exc)
+            try:
                 with engine.begin() as conn:
                     conn.execute(text("SET LOCAL lock_timeout = '5s'"))
                     conn.execute(text("SET LOCAL statement_timeout = '15s'"))
-                    created_indexes = ensure_job_trans_indexes(conn)
                     seeded = ensure_vehicle_types_ready(conn)
-                logger.info("Startup: ensured %d job_trans index(es)", created_indexes)
                 if seeded:
                     logger.info("Startup: seeded %d dim_vehicle_type row(s)", seeded)
             except Exception as exc:

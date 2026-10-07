@@ -42,56 +42,94 @@ describe("iterateDirectionCompare", () => {
     expect(sanitizeIterateBound("nope", ["EB"], "NB")).toBe("EB");
   });
 
-  it("keeps same-direction Excel facing slots", () => {
-    expect(iterateSectionForBounds("EB", "EB")).toEqual({
-      title: "EB",
-      boundA: "EB",
-      boundB: "EB",
-      slotA: "ET",
-      slotB: "WT",
-    });
+  it("compares the same direction at both locations", () => {
     expect(iterateSectionForBounds("NB", "NB")).toEqual({
+      stream: "NB",
       title: "NB",
       boundA: "NB",
       boundB: "NB",
       slotA: "ST",
-      slotB: "NT",
+      slotB: "ST",
+    });
+    expect(iterateSectionForBounds("EB", "EB")).toMatchObject({
+      boundA: "EB",
+      boundB: "EB",
+      slotA: "WT",
+      slotB: "WT",
+    });
+    expect(iterateDirectionSections("NB", "NB")).toEqual([
+      iterateSectionForBounds("NB", "NB"),
+    ]);
+    expect(iterateDirectionSections("SB", "SB")).toHaveLength(1);
+    expect(iterateDirectionSections("WB", "WB")[0]).toMatchObject({
+      title: "WB",
+      boundA: "WB",
+      boundB: "WB",
+      slotA: "EL",
+      slotB: "EL",
     });
   });
 
-  it("keeps both directions when a bound is picked", () => {
-    expect(iterateDirectionSections("EB", "EB", true).map((section) => section.stream)).toEqual(["EB", "WB"]);
-    expect(iterateDirectionSections("WB", "EB", true).map((section) => section.stream)).toEqual(["EB", "WB"]);
-    expect(iterateDirectionSections("NB", "NB", false).map((section) => section.stream)).toEqual(["NB", "SB"]);
-    expect(iterateDirectionSections("SB", "NB", false).map((section) => section.stream)).toEqual(["NB", "SB"]);
-    expect(iterateDirectionSections("NB", "EB", true)).toEqual([{
-      stream: "NB\u2192EB",
+  it("puts the major opposite on top and its reverse below", () => {
+    const northSouth = [
+      {
+        stream: "NB",
+        boundA: "NB",
+        boundB: "SB",
+        title: "NB",
+        slotA: "ST",
+        slotB: "NL",
+      },
+      {
+        stream: "SB",
+        boundA: "SB",
+        boundB: "NB",
+        title: "SB",
+        slotA: "NL",
+        slotB: "ST",
+      },
+    ];
+    expect(iterateDirectionSections("NB", "SB")).toEqual(northSouth);
+    expect(iterateDirectionSections("SB", "NB")).toEqual(northSouth);
+    const eastWest = [
+      {
+        stream: "EB",
+        boundA: "EB",
+        boundB: "WB",
+        title: "EB",
+        slotA: "WT",
+        slotB: "EL",
+      },
+      {
+        stream: "WB",
+        boundA: "WB",
+        boundB: "EB",
+        title: "WB",
+        slotA: "EL",
+        slotB: "WT",
+      },
+    ];
+    expect(iterateDirectionSections("WB", "EB")).toEqual(eastWest);
+    expect(iterateDirectionSections("EB", "WB")).toEqual(eastWest);
+  });
+
+  it("keeps a mixed pair as the two selected directions", () => {
+    expect(iterateDirectionSections("NB", "EB")).toEqual([{
+      stream: "NB|EB",
       boundA: "NB",
       boundB: "EB",
-      title: "NB \u2192 EB",
+      title: "",
       slotA: "ST",
       slotB: "WT",
     }]);
-    expect(iterateDirectionSections("EB", "NB", true)[0]).toMatchObject({
-      boundA: "EB",
-      boundB: "NB",
-      slotA: "ET",
-      slotB: "NT",
-    });
-    expect(iterateDirectionSections("WB", "SB", false)[0]).toMatchObject({
-      boundA: "WB",
-      boundB: "SB",
-      slotA: "EL",
-      slotB: "NL",
-    });
-    expect(iterateDirectionSections("SB", "WB", true)[0]).toMatchObject({
+    expect(iterateDirectionSections("SB", "WB")[0]).toMatchObject({
       boundA: "SB",
       boundB: "WB",
+      slotA: "NL",
+      slotB: "EL",
     });
-  });
-
-  it("pairs NB of loc A with EB of loc B (curved corridor)", () => {
     expect(iterateSectionForBounds("NB", "EB")).toEqual({
+      stream: "NB|EB",
       title: iterateSectionTitle("NB", "EB"),
       boundA: "NB",
       boundB: "EB",

@@ -5,6 +5,18 @@
 
 export const ITER_BOUNDS = ["NB", "SB", "EB", "WB"];
 
+/**
+ * The slot that holds this direction's own volume at a location.
+ * NB is the N movements (drawn on the south edge), not the facing pair
+ * ST at one loc and NT at the other.
+ */
+export const ITER_DIRECTION_SLOT = {
+  NB: "ST",
+  SB: "NL",
+  EB: "WT",
+  WB: "EL",
+};
+
 /** Facing slots from Excel iterate_2025 (loc A = west/north of the pair). */
 export const ITER_BOUND_SLOTS = {
   NB: { slotA: "ST", slotB: "NT" },
@@ -12,6 +24,9 @@ export const ITER_BOUND_SLOTS = {
   EB: { slotA: "ET", slotB: "WT" },
   WB: { slotA: "EL", slotB: "WL" },
 };
+
+const OPPOSITE_BOUND = { NB: "SB", SB: "NB", EB: "WB", WB: "EB" };
+const MAJOR_BOUND = { NB: "NB", SB: "NB", EB: "EB", WB: "EB" };
 
 const APPROACH_TO_BOUND = {
   north: "NB",
@@ -79,72 +94,51 @@ export function iterateSectionTitle(boundA, boundB) {
   const b = normalizeIterateBound(boundB);
   if (!a) return b;
   if (!b || a === b) return a;
-  return `${a} \u2194 ${b}`;
-}
-
-function iterateFamily(bound) {
-  const value = normalizeIterateBound(bound);
-  if (value === "EB" || value === "WB") return "h";
-  if (value === "NB" || value === "SB") return "v";
+  // Different bounds stay on each location column. No "NB → SB" title.
   return "";
 }
 
-const OPPOSITE_BOUND = { EB: "WB", WB: "EB", NB: "SB", SB: "NB" };
-
-function sameAxisSection(stream) {
-  const slots = ITER_BOUND_SLOTS[stream];
-  const boundB = OPPOSITE_BOUND[stream];
+function sectionForDirections(label, boundOnA, boundOnB) {
+  const a = normalizeIterateBound(boundOnA);
+  const b = normalizeIterateBound(boundOnB);
   return {
-    stream,
-    boundA: stream,
-    boundB,
-    title: `${stream} \u2192 ${boundB}`,
-    slotA: slots.slotA,
-    slotB: slots.slotB,
+    stream: label || (a === b ? a : `${a}|${b}`),
+    boundA: a,
+    boundB: b,
+    title: label,
+    slotA: ITER_DIRECTION_SLOT[a],
+    slotB: ITER_DIRECTION_SLOT[b],
   };
 }
 
 /**
- * Same axis keeps both directions separate (EB → WB and WB → EB, or NB → SB
- * and SB → NB). A curve partners the two chosen bounds directly, so NB can
- * sit against EB or WB and the reverse.
+ * Same direction is one table of that direction at both locations (N vs N).
+ * Opposite directions (N/S or E/W) are two tables: the major direction
+ * (N or E) on top, its reverse on the bottom, in that order no matter
+ * which location was set first. Any other mix is one table of the two
+ * selected directions.
  */
-export function iterateDirectionSections(boundA, boundB, horizontal = true) {
-  const a = normalizeIterateBound(boundA);
-  const b = normalizeIterateBound(boundB);
-  const familyA = iterateFamily(a);
-  const familyB = iterateFamily(b);
-  if (familyA && familyB && familyA !== familyB) {
-    const section = iterateSectionForBounds(a, b);
-    return [{
-      stream: `${section.boundA}\u2192${section.boundB}`,
-      boundA: section.boundA,
-      boundB: section.boundB,
-      title: `${section.boundA} \u2192 ${section.boundB}`,
-      slotA: section.slotA,
-      slotB: section.slotB,
-    }];
+export function iterateDirectionSections(boundA, boundB) {
+  const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
+  const b = sanitizeIterateBound(boundB, ITER_BOUNDS, "NB");
+  if (a === b) return [sectionForDirections(a, a, a)];
+  if (OPPOSITE_BOUND[a] === b) {
+    const major = MAJOR_BOUND[a];
+    const minor = OPPOSITE_BOUND[major];
+    return [
+      sectionForDirections(major, major, minor),
+      sectionForDirections(minor, minor, major),
+    ];
   }
-  const family = familyA || familyB || (horizontal ? "h" : "v");
-  const streams = family === "h" ? ["EB", "WB"] : ["NB", "SB"];
-  return streams.map(sameAxisSection);
+  return [sectionForDirections("", a, b)];
 }
 
 /**
- * One comparison section for the two chosen bounds.
- * Same bound keeps Excel facing slots. Mixed bounds keep loc A's slot for
- * its bound and loc B's slot for its bound.
+ * One comparison of the two chosen bounds, using each bound's own volume.
+ * Same bound reads that direction at both locations.
  */
 export function iterateSectionForBounds(boundA, boundB) {
   const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
   const b = sanitizeIterateBound(boundB, ITER_BOUNDS, "NB");
-  const slotsA = ITER_BOUND_SLOTS[a];
-  const slotsB = ITER_BOUND_SLOTS[b];
-  return {
-    title: iterateSectionTitle(a, b),
-    boundA: a,
-    boundB: b,
-    slotA: slotsA.slotA,
-    slotB: slotsB.slotB,
-  };
+  return sectionForDirections(iterateSectionTitle(a, b), a, b);
 }
