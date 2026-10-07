@@ -1308,9 +1308,11 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
 
   return (
     <div className="flex shrink-0 flex-col">
-      <p className={`mb-[0.35em] shrink-0 text-[0.85em] font-bold uppercase tracking-wide ${theme.textSub}`}>
-        {title}
-      </p>
+      {title ? (
+        <p className={`mb-[0.35em] shrink-0 text-[0.85em] font-bold uppercase tracking-wide ${theme.textSub}`}>
+          {title}
+        </p>
+      ) : null}
       <div className="overflow-auto">
         <table className={`w-full border-collapse text-[1em] leading-tight ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
           <thead>
@@ -1868,7 +1870,7 @@ function MapIteratePanel({
             >
               {(chain.sections || []).map((sec, si) => (
                 <MapIterateSectionTable
-                  key={`${chain.key || i}-${sec.title}-${si}`}
+                  key={`${chain.key || i}-${sec.sectionKey || sec.title}-${si}`}
                   title={sec.title}
                   segments={sec.segments}
                   rows={sec.rows}
