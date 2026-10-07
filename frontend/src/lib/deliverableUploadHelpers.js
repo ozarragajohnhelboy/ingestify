@@ -446,12 +446,16 @@ export function friendlyDeliverableFailure(error) {
   const text = String(error || "").trim();
   if (!text) return "This file type is not recognized.";
   const lower = text.toLowerCase();
+  if (lower.includes("raw file upload (bt)") || lower.includes("raw file upload (metrocount)")) {
+    return text.length > 220 ? `${text.slice(0, 217)}…` : text;
+  }
   if (
     lower.includes("unknown")
     || lower.includes("cannot be parsed")
     || lower.includes("no parser")
     || lower.includes("not recognized")
     || lower.includes("no matching deliverable")
+    || lower.includes("no automated parser")
   ) {
     return "This file type is not recognized.";
   }

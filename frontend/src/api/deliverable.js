@@ -33,6 +33,15 @@ export function computeDeliverableUploadTimeoutMs(files = []) {
 /**
  * @param {string | undefined} requestId
  */
+/** @param {{ includeExamples?: boolean, format?: 'csv' | 'xlsx' }} [options] */
+export function deliverableManualTemplateDownloadUrl(options = {}) {
+  const params = new URLSearchParams();
+  params.set("format", options.format || "csv");
+  params.set("include_examples", options.includeExamples ? "1" : "0");
+  const base = String(api.defaults.baseURL || "/api").replace(/\/$/, "");
+  return `${base}/deliverable/template?${params.toString()}`;
+}
+
 export async function fetchDeliverableDimensions(requestId) {
   try {
     const { data } = await api.get("/deliverable/dimensions", {

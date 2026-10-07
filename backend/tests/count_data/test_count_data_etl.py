@@ -22,8 +22,7 @@ def test_manual_template_csv_matches_universal_layout() -> None:
     rows = list(csv.reader(io.StringIO(text)))
     assert rows[0][0] == "Project ID:"
     assert rows[1][0] == "Location ID:"
-    assert rows[2][0] == "Location:"
-    assert rows[4] == ["date", "time", "direction", "class", "count", "speed"]
+    assert rows[3] == ["date", "time", "direction", "count"]
 
 
 def test_manual_template_xlsx_has_counts_sheet() -> None:
@@ -46,7 +45,7 @@ def test_parse_manual_template_skips_example_rows() -> None:
     payload = manual_template_csv_bytes()
     parsed = parse_manual_template_csv("universal_deliverable_template.csv", payload, "PRJ-1")
     observations = transform_parsed_deliverable(parsed)
-    assert len(observations) == 7
+    assert len(observations) == 1
 
 
 def test_parse_universal_template_with_project_header() -> None:

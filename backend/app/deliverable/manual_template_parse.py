@@ -12,7 +12,8 @@ from typing import Any
 from app.deliverable.deliverable_parse import ParsedDeliverable, _interval_type_name, _truncate_appendix_rows
 from app.services.project_identity import parse_project_code
 
-_DATA_HEADERS = ("date", "time", "direction", "class", "count", "speed")
+# Minimal columns required for star-schema load (class/speed remain optional via aliases).
+_DATA_HEADERS = ("date", "time", "direction", "count")
 
 _COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "project_id": ("project_id", "project id", "project"),
@@ -46,25 +47,15 @@ _SPEED_BIN_RE = re.compile(r"^\d")
 
 
 def _universal_template_rows(*, include_examples: bool = True) -> list[list[str]]:
+    width = len(_DATA_HEADERS)
     rows: list[list[str]] = [
-        ["Project ID:", "", "", "", "", ""],
-        ["Location ID:", "", "", "", "", ""],
-        ["Location:", "", "", "", "", ""],
-        ["", "", "", "", "", ""],
+        ["Project ID:", *([""] * (width - 1))],
+        ["Location ID:", *([""] * (width - 1))],
+        [""] * width,
         list(_DATA_HEADERS),
     ]
     if include_examples:
-        rows.extend(
-            [
-                ["8/12/2025", "23:45", "", "13", "0", ""],
-                ["8/13/2025", "7:30", "", "1", "12", ""],
-                ["6/10/2025", "7:00", "NBL", "2", "8", ""],
-                ["6/10/2025", "7:00", "NBT", "2", "42", ""],
-                ["6/10/2025", "7:00", "NBR", "2", "3", ""],
-                ["6/10/2025", "7:00", "EB", "2", "55", ""],
-                ["6/10/2025", "7:00", "NB", "2", "6", ""],
-            ]
-        )
+        rows.append(["2025-06-10", "07:00", "NBL", "12"])
     return rows
 
 
@@ -88,12 +79,10 @@ def manual_template_xlsx_bytes(*, include_examples: bool = True) -> bytes:
     ws_help.append(["Universal deliverable count sheet"])
     ws_help.append([""])
     for line in (
-        "Fill Project ID, Location ID, and Location on the first three lines.",
-        "Enter one row per count interval under the date/time headers.",
-        "Direction = turn code (NBL) or approach (NB, EB). Class = vehicle class number.",
-        "Use Count for volumes. Use Speed only for speed readings.",
-        "Delete example rows before uploading.",
-        "Upload count data as CSV/XLSX. Upload PDF, images, KMZ, DOCX, etc. as project files — no template needed.",
+        "Line 1–2: Project ID and Location ID (optional if set in the upload form).",
+        "One row per interval: date, time, direction (turn or approach), count.",
+        "Direction examples: NBL, NBT, NB, EB. Delete the sample row before uploading.",
+        "Save as CSV or XLSX. PDF/images/KMZ still upload as project files without this template.",
     ):
         ws_help.append([line])
     ws_help.column_dimensions["A"].width = 88

@@ -879,6 +879,17 @@ export default function RawUploadWorkspace({
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
                                     {item.detectError || "This file type is not recognized."}
                                   </p>
+                                  {item.manualTemplateAvailable ? (
+                                    <a
+                                      href={item.manualTemplateDownloadPath || "/api/deliverable/template?format=csv&include_examples=0"}
+                                      className={`mt-1 inline-block text-[11px] font-semibold underline-offset-2 hover:underline ${
+                                        u.d ? "text-blue-300" : "text-blue-600"
+                                      }`}
+                                      download
+                                    >
+                                      Download universal CSV template
+                                    </a>
+                                  ) : null}
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
                                       <p className={`text-[11px] ${u.theme.textMuted}`}>
