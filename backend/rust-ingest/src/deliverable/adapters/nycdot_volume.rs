@@ -1,57 +1,11 @@
 //! NYCDOT ATR volume sheets.
-//! Port of `NycdotVolumeAdapter` in `app.ingest.extractors.adapters.nycdot_grid`.
 
-use std::collections::HashSet;
-
-use crate::deliverable::readers::{Cell, RawWorkbook, TableSheet};
+use crate::deliverable::canonical::StudyMetadata;
+use crate::deliverable::readers::RawWorkbook;
 use crate::deliverable::types::DeliverableExtractor;
 
-static VOLUME_DIRECTION_HEADERS: &[&str] = &["nb", "sb", "eb", "wb"];
-
-fn preamble_label_value(sheet: &TableSheet, labels: &[&str]) -> Option<String> {
-    let targets: Vec<String> = labels
-        .iter()
-        .map(|l| l.to_lowercase().trim_end_matches(':').to_string())
-        .collect();
-    for row in &sheet.preamble_rows {
-        if row.is_empty() {
-            continue;
-        }
-        let head = row[0].as_string().to_lowercase();
-        let head = head.trim_end_matches(':').to_string();
-        if !targets.iter().any(|t| t == &head) {
-            continue;
-        }
-        for cell in &row[1..] {
-            let text = cell.as_string();
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-    }
-    None
-}
-
-fn is_nycdot_atr_volume_sheet(sheet: &TableSheet) -> bool {
-    let count_type = preamble_label_value(sheet, &["count type"]).unwrap_or_default();
-    if count_type.trim().to_lowercase().trim_end_matches(':') != "atr" {
-        return false;
-    }
-    let headers: HashSet<String> = sheet
-        .headers
-        .iter()
-        .map(|h| h.trim().to_lowercase().trim_end_matches(':').to_string())
-        .collect();
-    if !headers.contains("date") || !headers.contains("time") {
-        return false;
-    }
-    if headers.contains("count") || headers.contains("volume") {
-        return true;
-    }
-    headers
-        .iter()
-        .any(|h| VOLUME_DIRECTION_HEADERS.contains(&h.as_str()))
-}
+use super::extract_util::{parse_project_code, source_basename};
+use super::nycdot_grid::{extract_volume_sheet, finish_nycdot_extract, is_nycdot_atr_volume_sheet};
 
 pub struct NycdotVolumeAdapter;
 
@@ -63,10 +17,18 @@ impl NycdotVolumeAdapter {
 }
 
 impl DeliverableExtractor for NycdotVolumeAdapter {
-    fn id(&self) -> &str { Self::ID }
-    fn deliverable_type(&self) -> &str { Self::DELIVERABLE_TYPE }
-    fn priority(&self) -> i32 { Self::PRIORITY }
-    fn min_confidence(&self) -> f64 { Self::MIN_CONFIDENCE }
+    fn id(&self) -> &str {
+        Self::ID
+    }
+    fn deliverable_type(&self) -> &str {
+        Self::DELIVERABLE_TYPE
+    }
+    fn priority(&self) -> i32 {
+        Self::PRIORITY
+    }
+    fn min_confidence(&self) -> f64 {
+        Self::MIN_CONFIDENCE
+    }
 
     fn matches(&self, workbook: &RawWorkbook) -> f64 {
         if workbook.source_kind != "excel" {
@@ -78,7 +40,42 @@ impl DeliverableExtractor for NycdotVolumeAdapter {
             0.0
         }
     }
-}
 
-#[allow(dead_code)]
-fn _unused_cell(c: &Cell) -> String { c.as_string() }
+    fn extract(
+        &self,
+        workbook: &RawWorkbook,
+        project_hint: Option<&str>,
+    ) -> anyhow::Result<crate::deliverable::canonical::CanonicalDataset> {
+        let source_file = source_basename(&workbook.filename);
+        let mut meta = StudyMetadata {
+            deliverable_type: Self::DELIVERABLE_TYPE.to_string(),
+            project_id: parse_project_code(project_hint.or(Some(&source_file))),
+            source_file: Some(source_file.clone()),
+            ..Default::default()
+        };
+        let mut observations = Vec::new();
+        let mut sheets_used = Vec::new();
+
+        for sheet in &workbook.sheets {
+            if !is_nycdot_atr_volume_sheet(sheet) {
+                continue;
+            }
+            let sheet_obs = extract_volume_sheet(sheet, &mut meta, &source_file);
+            if !sheet_obs.is_empty() {
+                observations.extend(sheet_obs);
+                sheets_used.push(sheet.name.clone());
+            }
+        }
+
+        finish_nycdot_extract(
+            Self::ID,
+            Self::DELIVERABLE_TYPE,
+            &source_file,
+            meta,
+            observations,
+            sheets_used,
+            workbook,
+            true,
+        )
+    }
+}
