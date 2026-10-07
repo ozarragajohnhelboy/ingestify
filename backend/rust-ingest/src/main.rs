@@ -5,14 +5,12 @@
 //! - Python sends one JSON job per line on stdin.
 //! - We do the work, then print one JSON result per line on stdout.
 //!
-//! Two job kinds (see `job.rs`):
-//! - `trj`      → download TRJ from GCS, decode it, write all tables
-//! - `row_copy` → Python already built the rows; we only COPY them to Postgres
+//! Job kinds (see `job.rs`): `trj`, `row_copy`, `deliverable_copy` — all DB-heavy;
+//! parsing and business rules stay in Python (`ExtractorRegistry`, BT/MC parsers, etc.).
 //!
 //! Keeping one process alive (instead of starting a new one per file) is the
 //! main speed win: DB connection + GCS client are reused across jobs.
 
-mod deliverable;
 mod gcs;
 mod job;
 mod pg_copy;
@@ -133,7 +131,6 @@ async fn run_job(state: &mut WorkerState, line: &str) -> IngestResult {
         IngestJob::Trj(job) => run_trj_job(state, job).await,
         IngestJob::RowCopy(job) => run_row_copy_job(state, job).await,
         IngestJob::DeliverableCopy(job) => run_deliverable_copy_job(state, job).await,
-        IngestJob::DeliverableExtract(job) => deliverable::run_deliverable_extract(job).await,
     }
 }
 

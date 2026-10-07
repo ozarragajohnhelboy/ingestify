@@ -71,15 +71,7 @@ Rust  → binary COPY into tbl_deliv_job_trans + tbl_deliv_object
 Rust  → {"status":"ok", ...}
 ```
 
-### 3) `"format": "deliverable_extract"` (opt-in)
-
-Parse deliverable uploads into canonical dataset JSON via the worker’s **native Rust**
-registry. **Disabled by default** (`DELIVERABLE_RUST_EXTRACT_ENABLED=false`): the API
-uses in-process Python `ExtractorRegistry` under `app/ingest/extractors/`. Enable only
-for experiments or parity testing; production ingest keeps Rust for **row COPY** jobs
-(`row_copy`, deliverable fact COPY), not parsing.
-
-### 4) `"format": "row_copy"`
+### 3) `"format": "row_copy"`
 
 Used for BT and MetroCount (and some TRJ paths where Python already parsed).
 

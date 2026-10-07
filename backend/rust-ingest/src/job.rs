@@ -6,6 +6,7 @@
 //! - We answer with `IngestResult` as one JSON line.
 //!
 //! `format` chooses the job kind: `"trj"`, `"row_copy"`, or `"deliverable_copy"`.
+//! Deliverable parsing stays in Python; this worker only COPYs pre-built rows.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,8 +20,6 @@ pub enum IngestJob {
     RowCopy(RowCopyJob),
     /// Deliverable tbl_deliv_* facts (Python parsed the workbook).
     DeliverableCopy(DeliverableCopyJob),
-    /// Parse deliverable bytes → canonical dataset JSON.
-    DeliverableExtract(DeliverableExtractJob),
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,22 +50,6 @@ pub struct RowCopyJob {
     pub db_schema: String,
     pub trans_id: String,
     pub rows: Vec<RawCopyParent>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DeliverableExtractJob {
-    pub filename: String,
-    pub payload_b64: String,
-    #[serde(default)]
-    pub project_hint: String,
-    #[serde(default)]
-    pub deliv_type_override: String,
-    #[serde(default)]
-    pub extractor_hints: Vec<String>,
-    #[serde(default)]
-    pub python_module: String,
-    #[serde(default)]
-    pub timeout_seconds: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
