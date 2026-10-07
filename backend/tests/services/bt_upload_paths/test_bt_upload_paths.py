@@ -97,16 +97,18 @@ def test_legacy_manual_count_outside_strict_folders_is_not_plotted() -> None:
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is False
 
 
-def test_file_pick_manual_count_csv_without_count_folder_is_not_plotted() -> None:
+def test_file_pick_manual_count_csv_without_count_folder_is_plotted() -> None:
     path = "25-120471 Cars-001.csv"
-    assert classify_bt_plot_path(path, selection_object_names=[path]) is None
-    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is False
+    assert resolve_bt_manual_count_csv_scope([path]) == "files"
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
+    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
+    assert filter_bt_scoped_csv_paths([path]) == [path]
 
 
-def test_file_pick_single_unit_csv_without_count_folder_is_not_plotted() -> None:
+def test_file_pick_single_unit_csv_without_count_folder_is_plotted() -> None:
     path = "26-450017 Single unit-001.csv"
-    assert classify_bt_plot_path(path, selection_object_names=[path]) is None
-    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is False
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
+    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
 
 
 def test_nested_folder_cars_csv_outside_strict_folders_is_not_plotted() -> None:

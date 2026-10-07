@@ -10,6 +10,7 @@ import {
   dataVisualFileHasSeries,
   mergeDataVisualFileRows,
   objectNamesMissingSeries,
+  filterBtPlottableDataVisualFiles,
   allFlowFilesCacheHasSeries,
   keepHydratedSeries,
   sameFileRows,
@@ -48,6 +49,19 @@ describe("btDataVisualLoad", () => {
     expect(stubs).toHaveLength(1);
     expect(stubs[0].object_name).toBe("proj/loc/Cars-001.csv");
     expect(stubs[0]._stub).toBe(true);
+  });
+
+  it("keeps File(s) pick basenames for analytics", () => {
+    const rows = [
+      { object_name: "26-120066 Cars-002.csv", series: { NB: { values: [1] } } },
+      { object_name: "26-120066 Bikes-001.csv", series: { NB: { values: [2] } } },
+      { object_name: "26-120066Synchro_AM.csv", series: { NB: { values: [3] } } },
+    ];
+    const kept = filterBtPlottableDataVisualFiles(rows);
+    expect(kept.map((f) => f.object_name)).toEqual([
+      "26-120066 Cars-002.csv",
+      "26-120066 Bikes-001.csv",
+    ]);
   });
 
   it("merge replaces stubs when series arrive", () => {

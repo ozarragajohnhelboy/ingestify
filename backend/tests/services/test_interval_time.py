@@ -72,6 +72,9 @@ def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
         def flush(self):
             return None
 
+        def commit(self):
+            return None
+
         def bulk_insert_mappings(self, model, mappings):
             if model is DelivJobTrans:
                 for row in mappings:

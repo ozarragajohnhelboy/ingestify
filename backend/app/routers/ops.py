@@ -14,7 +14,7 @@ from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
 from app.bt.bt_data_visual import catalog_interval_labels
-from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
+from app.bt.bt_paths import normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index
 from app.services.location_index import (
     filename_matches_loc_index,
@@ -600,6 +600,14 @@ def _bt_plottable_source_file_versions(rows: list[tuple[Any, ...]]) -> list[dict
         seen_trans.add(trans_id)
         versions.append({"object_name": normalized, "trans_id": trans_id, "created_at": created_at})
 
+    from app.bt.bt_paths import filter_bt_scoped_csv_paths, is_bt_flowed_csv_path
+
+    names = [version["object_name"] for version in versions]
+    plottable = set(filter_bt_scoped_csv_paths(names))
+    if plottable:
+        return [version for version in versions if version["object_name"] in plottable]
+
+    # Legacy / fixture paths under Flowed/csv that are not data-count basenames.
     flowed = [version for version in versions if is_bt_flowed_csv_path(version["object_name"])]
     return flowed or versions
 

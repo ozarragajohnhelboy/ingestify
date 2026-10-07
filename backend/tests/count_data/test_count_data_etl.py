@@ -72,7 +72,7 @@ def test_parse_universal_template_with_project_header() -> None:
     assert observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0, 0)
 
 
-def test_detect_marks_pdf_as_supporting_file() -> None:
+def test_detect_rejects_pdf_extension() -> None:
     db = MagicMock()
     rows = deliverable_store.detect_deliverable_files(
         db,
@@ -80,12 +80,11 @@ def test_detect_marks_pdf_as_supporting_file() -> None:
         files=[("report.pdf", b"%PDF-1.4")],
         fallback_as_supporting_file=True,
     )
-    assert rows[0]["ok"] is True
-    assert rows[0]["file_role"] == "asset"
-    assert rows[0]["deliv_type_name"] == "Supporting file"
+    assert rows[0]["ok"] is False
+    assert "not allowed" in (rows[0].get("error") or "").lower()
 
 
-def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
+def test_plot_stores_unparsed_csv_as_asset(monkeypatch) -> None:
     proj_id = uuid.uuid4()
     loc_id = uuid.uuid4()
     ensure_calls: list[tuple[str | None, str | None]] = []
@@ -107,7 +106,7 @@ def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
         def run(self, *_args, **_kwargs):
             return IngestResult(
                 ok=False,
-                filename="notes.txt",
+                filename="notes.csv",
                 size_bytes=5,
                 file_hash="abc",
                 error="No matching deliverable extractor",
@@ -121,7 +120,7 @@ def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
         db,
         project_code="PRJ-1",
         location_index="53",
-        files=[("notes.txt", b"hello")],
+        files=[("notes.csv", b"hello")],
         created_by="tester",
         request_id="req-1",
         fallback_as_supporting_file=True,

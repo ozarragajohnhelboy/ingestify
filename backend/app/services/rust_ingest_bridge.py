@@ -72,7 +72,8 @@ class _RustIngestWorker:
                 assert process.stdin is not None and process.stdout is not None
                 process.stdin.write(line)
                 await process.stdin.drain()
-                raw_result = await asyncio.wait_for(process.stdout.readline(), timeout=_JOB_TIMEOUT_S)
+                job_timeout = float(job_payload.get("timeout_seconds") or _JOB_TIMEOUT_S)
+                raw_result = await asyncio.wait_for(process.stdout.readline(), timeout=job_timeout)
             except (OSError, asyncio.TimeoutError, AssertionError) as exc:
                 logger.warning("Rust ingest worker unavailable, falling back to Python: %s", exc)
                 await self._kill()
@@ -185,7 +186,8 @@ def submit_job_sync(job_payload: dict[str, Any]) -> dict[str, Any] | None:
     if loop is not None and loop.is_running():
         future = asyncio.run_coroutine_threadsafe(submit_job(job_payload), loop)
         try:
-            return future.result(timeout=_JOB_TIMEOUT_S + 30.0)
+            job_timeout = float(job_payload.get("timeout_seconds") or _JOB_TIMEOUT_S)
+            return future.result(timeout=job_timeout + 30.0)
         except Exception as exc:
             logger.warning("Rust ingest sync submit failed: %s", exc)
             return None

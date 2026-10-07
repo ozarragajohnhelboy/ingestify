@@ -201,6 +201,11 @@ def _insert_deliverable_facts(
     object_mappings: list[dict[str, Any]],
 ) -> None:
     """Persist interval + fact rows via Postgres COPY, with bulk_insert fallback."""
+    from app.services import rust_deliverable_copy
+
+    if rust_deliverable_copy.try_deliverable_fact_copy(job_trans_mappings, object_mappings):
+        return
+
     if job_trans_mappings:
         inserted = _insert_deliv_job_trans_with_copy(db, job_trans_mappings)
         if inserted != len(job_trans_mappings):
@@ -377,6 +382,11 @@ def load_canonical_dataset(
             )
             count += 1
 
+    # Rust deliverable COPY uses its own Postgres connection; dim_job_trans (and
+    # dim_loc/proj from ensure_* above) must be committed first or tbl_deliv_job_trans
+    # hits tbl_deliv_job_trans_trans_id_fkey (same pattern as MetroCount mc_jobs.py).
+    db.commit()
+
     _insert_deliverable_facts(
         db,
         job_trans_mappings=job_trans_mappings,
@@ -385,7 +395,7 @@ def load_canonical_dataset(
 
     ingest._payload_set("row_count", count)
     ingest._payload_set("status", "LOADED")
-    db.flush()
+    db.commit()
     return {
         "ok": True,
         "ingest_id": str(ingest.trans_id),

@@ -2,7 +2,7 @@
 name = "ingest-worker"
 version = "0.2.0"
 edition = "2021"
-description = "TRJ/BT/MetroCount decode + binary COPY sidecar for the ingestify pipeline."
+description = "TRJ decode + binary COPY sidecar (BT, MetroCount, deliverable facts)."
 
 [[bin]]
 name = "ingest-worker"

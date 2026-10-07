@@ -27,6 +27,8 @@ def _env_bool(name: str, *, default: bool) -> bool:
 # ---------------------------------------------------------------------------
 RUST_INGEST_BIN = (os.getenv("RUST_INGEST_BIN") or _DEFAULT_RUST_INGEST_BIN).strip()
 TRJ_RUST_INGEST_ENABLED = _env_bool("TRJ_RUST_INGEST_ENABLED", default=True)
+# Deliverable tbl_deliv_* fact COPY after Python parse (ingest-worker; parsing stays in Python).
+DELIVERABLE_RUST_FACT_COPY_ENABLED = _env_bool("DELIVERABLE_RUST_FACT_COPY_ENABLED", default=True)
 # Each worker keeps one Postgres connection. A pool of 64 overflowed max_connections
 # ("sorry, too many clients already"). 16 is the highest default that still leaves
 # room for the API pool and other clients. Override with RUST_INGEST_WORKERS.

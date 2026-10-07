@@ -27,6 +27,16 @@ _VALID_PRN_MOVEMENTS = frozenset(
         "WU",
     }
 )
+_THROUGH_MOVEMENTS = frozenset({"NT", "ST", "ET", "WT"})
+_OPPOSITE_THROUGH = {"NT": "ST", "ST": "NT", "ET": "WT", "WT": "ET"}
+_LANE_INDEX_BY_TOKEN = {
+    "LANE_1": 1,
+    "LANE_2": 2,
+    "1": 1,
+    "2": 2,
+    "CHANNEL_A": 1,
+    "CHANNEL_B": 2,
+}
 _CARDINAL_TO_THROUGH = {"N": "NT", "S": "ST", "E": "ET", "W": "WT"}
 _APPROACH_TO_THROUGH = {"NB": "NT", "SB": "ST", "EB": "ET", "WB": "WT"}
 _SYNCHRO_TO_TMC = {
@@ -164,8 +174,26 @@ def resolve_deliverable_prn_movement(
     return resolved if resolved in _VALID_PRN_MOVEMENTS else None
 
 
+def _obs_lane_index(obs) -> int | None:
+    raw = str(getattr(obs, "movement", None) or "").strip().upper()
+    return _LANE_INDEX_BY_TOKEN.get(raw)
+
+
+def _movement_for_observation(obs, primary: str) -> str:
+    """Map lane/direction tokens to primary + opposite through when applicable."""
+    if primary not in _THROUGH_MOVEMENTS:
+        return primary
+    opposite = _OPPOSITE_THROUGH[primary]
+    lane = _obs_lane_index(obs)
+    if lane == 1:
+        return primary
+    if lane == 2:
+        return opposite
+    return primary
+
+
 def apply_deliverable_prn_movement(dataset, *, filename: str | None, movement_override: str | None) -> None:
-    """Force PRN observation.movement to a single valid TMC code."""
+    """Force PRN observations to valid TMC codes (through pairs for two-lane/class rows)."""
     if not is_deliverable_prn_filename(filename):
         return
     movement = resolve_deliverable_prn_movement(filename, movement_override=movement_override)
@@ -179,7 +207,7 @@ def apply_deliverable_prn_movement(dataset, *, filename: str | None, movement_ov
     from app.count_data.lookups import sync_obs_movement
 
     for obs in getattr(dataset, "observations", None) or []:
-        obs.movement = movement
+        obs.movement = _movement_for_observation(obs, movement)
         if hasattr(obs, "direction"):
             obs.direction = None
         sync_obs_movement(obs)

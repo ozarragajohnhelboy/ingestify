@@ -1,4 +1,5 @@
 import { fetchDataVisual } from "../api/upload.js";
+import { filterBtPlottableCsvUploads } from "./uploadClassification.js";
 
 /** Backend accepts up to 60 object_names per /upload/data-visual request. */
 export const DATA_VISUAL_BATCH_SIZE = 60;
@@ -117,6 +118,25 @@ export function filterDataVisualFilesToAllowlist(files, allowlist) {
     (files || []).filter((file) =>
       allowlist.has(normalizeDataVisualObjectName(file?.object_name)),
     ),
+  );
+}
+
+/**
+ * Keep data-visual rows that match BT plottable manual-count scope (folder CSV/… or File(s) pick basenames).
+ * @param {object[]} files API / stub file rows with object_name or file_name
+ */
+export function filterBtPlottableDataVisualFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return [];
+  const allowed = new Set(
+    filterBtPlottableCsvUploads(
+      list.map((file) => ({
+        filename: normalizeDataVisualObjectName(file?.object_name || file?.file_name || ""),
+      })),
+    ).map((row) => normalizeDataVisualObjectName(row.filename)),
+  );
+  return list.filter((file) =>
+    allowed.has(normalizeDataVisualObjectName(file?.object_name || file?.file_name || "")),
   );
 }
 

@@ -9,9 +9,15 @@ import {
 
 describe("deliverableExtensions", () => {
   it("exports allowlist and accept string for file input", () => {
-    expect(DELIVERABLE_ALLOWED_EXTENSIONS).toContain(".xlsx");
-    expect(DELIVERABLE_ALLOWED_EXTENSIONS).toContain(".prn");
+    expect(DELIVERABLE_ALLOWED_EXTENSIONS).toEqual([
+      ".csv",
+      ".prn",
+      ".xls",
+      ".xlsx",
+      ".xlsm",
+    ]);
     expect(DELIVERABLE_FILE_ACCEPT).toContain(".xlsx");
+    expect(DELIVERABLE_FILE_ACCEPT).not.toContain(".pdf");
   });
 
   it("reads extension case-insensitively", () => {
@@ -22,7 +28,7 @@ describe("deliverableExtensions", () => {
 
   it("accepts allowed extensions", () => {
     expect(isAllowedDeliverableExtension("counts.csv")).toBe(true);
-    expect(isAllowedDeliverableExtension("photo.JPG")).toBe(true);
+    expect(isAllowedDeliverableExtension("photo.JPG")).toBe(false);
     expect(isAllowedDeliverableExtension("malware.exe")).toBe(false);
     expect(isAllowedDeliverableExtension("")).toBeFalsy();
   });

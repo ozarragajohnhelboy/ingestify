@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
-import DelivAnalytics from "./DelivAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
@@ -22,6 +21,10 @@ import {
   formatUploadedAt,
   uploadedAtEpoch,
 } from "../lib/uploadHistory.js";
+import {
+  buildDeliverableMcAnalyticsRows,
+  buildDeliverableTrjAnalyticsRows,
+} from "../lib/deliverableAnalyticsRows.js";
 
 function apiErrorDetail(err) {
   const detail = err?.response?.data?.detail;
@@ -200,6 +203,22 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
       snapshotEpoch: snapshot.epoch,
     });
   }, [deliverableFiles, dlvSnapshots, dlvSelectedUploadedAt]);
+
+  const deliverableMcRows = useMemo(() => {
+    if (!DELIVERABLE_ANALYTICS_EXPLORER_ENABLED) return [];
+    return buildDeliverableMcAnalyticsRows(dlvVisibleFiles, {
+      projectId: result?.project_id,
+      locationId: result?.location_id,
+    });
+  }, [dlvVisibleFiles, result?.project_id, result?.location_id]);
+
+  const deliverableTrjRows = useMemo(() => {
+    if (!DELIVERABLE_ANALYTICS_EXPLORER_ENABLED) return [];
+    return buildDeliverableTrjAnalyticsRows(dlvVisibleFiles, {
+      projectId: result?.project_id,
+      locationId: result?.location_id,
+    });
+  }, [dlvVisibleFiles, result?.project_id, result?.location_id]);
 
   const trjRuns = useMemo(() => {
     const runs = Array.isArray(result?.trj?.available_runs)
@@ -577,7 +596,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
         notice={
           DELIVERABLE_ANALYTICS_EXPLORER_ENABLED
             ? sourceScope === "deliverable"
-              ? "Searching final deliverable facts only (dim_job_trans.source = deliverable)."
+              ? "Searching uploaded final deliverable data only."
               : "Searching raw source uploads only (MC / TRJ / BT)."
             : "Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
         }
@@ -623,7 +642,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
             </div>
           ) : null}
 
-          {availableTabs.length > 0 ? (
+          {availableTabs.length > 1 ? (
             <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
               <SegmentedTabs
                 tabs={availableTabs.map((tabId) => {
@@ -688,12 +707,37 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
           ) : null}
 
           {activeTab === "deliverable" && availableTabs.includes("deliverable") ? (
-            <DelivAnalytics
-              key={`${result?.project_id || "p"}-${result?.location_id || "l"}-${dlvSelectedUploadedAt || "latest"}`}
-              files={dlvVisibleFiles}
-              d={d}
-              theme={theme}
-            />
+            deliverableMcRows.length > 0 || deliverableTrjRows.length > 0 ? (
+              <div className="space-y-8">
+                {deliverableMcRows.length > 0 ? (
+                  <McAnalytics
+                    key={`dlv-vol-${result?.project_id || "p"}-${result?.location_id || "l"}-${dlvSelectedUploadedAt || "latest"}`}
+                    analyticsRows={deliverableMcRows}
+                    d={d}
+                    variant="deliverable"
+                  />
+                ) : null}
+                {deliverableTrjRows.length > 0 ? (
+                  <div className="space-y-3">
+                    {deliverableMcRows.length > 0 ? (
+                      <h4 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                        Speed analytics
+                      </h4>
+                    ) : null}
+                    <TrjAnalytics
+                      key={`dlv-spd-${result?.project_id || "p"}-${result?.location_id || "l"}-${dlvSelectedUploadedAt || "latest"}`}
+                      analyticsRows={deliverableTrjRows}
+                      d={d}
+                      variant="deliverable"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <p className={`text-sm ${theme.textSub}`}>
+                No plottable volume, class, or speed intervals found for this deliverable upload.
+              </p>
+            )
           ) : null}
         </>
       ) : null}

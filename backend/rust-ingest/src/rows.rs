@@ -53,3 +53,25 @@ pub struct TransObjectRow {
     pub count_value: Option<i32>,
     pub speed: Option<f64>,
 }
+
+/// One interval row in `tbl_deliv_job_trans`.
+pub struct DelivJobTransRow {
+    pub job_txn_id: Uuid,
+    pub trans_id: Uuid,
+    pub loc_id: Option<Uuid>,
+    pub interval_start: Option<DateTime<Utc>>,
+    pub payload: Option<String>,
+    pub created_by: Option<String>,
+}
+
+/// One fact row in `tbl_deliv_object`.
+pub struct DelivTransObjectRow {
+    pub trans_obj_id: Uuid,
+    pub job_txn_id: Uuid,
+    pub entry_name: Option<String>,
+    pub exit_name: Option<String>,
+    pub movement: Option<String>,
+    pub vehicle_type_id: Option<Uuid>,
+    pub count_value: Option<i32>,
+    pub speed: Option<f64>,
+}

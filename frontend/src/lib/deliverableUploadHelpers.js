@@ -19,32 +19,15 @@ export const DELIVERABLE_PRN_MOVEMENTS = new Set([
   "WL", "WT", "WR", "WU",
 ]);
 
-/** UI options grouped by approach (value = compact TMC code). */
+/** Through movements offered on deliverable PRN upload (bidirectional tube pairing). */
+export const DELIVERABLE_PRN_THROUGH_MOVEMENTS = new Set(["NT", "ST", "ET", "WT"]);
+
+/** Through movement choices for deliverable PRN upload (value = compact TMC code). */
 export const DELIVERABLE_PRN_MOVEMENT_OPTIONS = [
-  { group: "Northbound", options: [
-    { value: "NL", label: "North Left (NL)" },
-    { value: "NT", label: "North Through (NT)" },
-    { value: "NR", label: "North Right (NR)" },
-    { value: "NU", label: "North U-turn (NU)" },
-  ]},
-  { group: "Southbound", options: [
-    { value: "SL", label: "South Left (SL)" },
-    { value: "ST", label: "South Through (ST)" },
-    { value: "SR", label: "South Right (SR)" },
-    { value: "SU", label: "South U-turn (SU)" },
-  ]},
-  { group: "Eastbound", options: [
-    { value: "EL", label: "East Left (EL)" },
-    { value: "ET", label: "East Through (ET)" },
-    { value: "ER", label: "East Right (ER)" },
-    { value: "EU", label: "East U-turn (EU)" },
-  ]},
-  { group: "Westbound", options: [
-    { value: "WL", label: "West Left (WL)" },
-    { value: "WT", label: "West Through (WT)" },
-    { value: "WR", label: "West Right (WR)" },
-    { value: "WU", label: "West U-turn (WU)" },
-  ]},
+  { value: "NT", label: "North Through (NT)" },
+  { value: "ST", label: "South Through (ST)" },
+  { value: "ET", label: "East Through (ET)" },
+  { value: "WT", label: "West Through (WT)" },
 ];
 
 /** User-facing label for files stored without count extraction. */

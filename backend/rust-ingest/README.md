@@ -37,6 +37,7 @@ Rust is good at fast CPU work and fast database COPY. So we keep the
 | **TRJ** (structured CBOR) | Decode file (GCS or local path), build rows, write to DB | Project/location setup, API, UI; non-CBOR formats stay in Python |
 | **BT CSV** | Write ready-made rows to DB (`tbl_job_trans` + `tbl_trans_object`) | Parse CSV, movements, vehicle types, `dim_job_trans` |
 | **MetroCount** (tube counts) | Same — write ready-made rows to DB | Parse TXT/PRN, directions, `dim_job_trans` |
+| **Deliverable** (final Excel/CSV/PRN) | COPY `tbl_deliv_job_trans` + `tbl_deliv_object` | Parse workbooks, extractors, `dim_job_trans` |
 
 So:
 
@@ -60,7 +61,17 @@ Rust  → fetch bytes → decode CBOR → build rows → COPY into Postgres
 Rust  → {"status":"ok", ...}  (or unsupported / error)
 ```
 
-### 2) `"format": "row_copy"`
+### 2) `"format": "deliverable_copy"`
+
+Used after Python parses a deliverable workbook into interval + fact rows.
+
+```
+Python → "COPY these tbl_deliv_* rows"
+Rust  → binary COPY into tbl_deliv_job_trans + tbl_deliv_object
+Rust  → {"status":"ok", ...}
+```
+
+### 3) `"format": "row_copy"`
 
 Used for BT and MetroCount (and some TRJ paths where Python already parsed).
 

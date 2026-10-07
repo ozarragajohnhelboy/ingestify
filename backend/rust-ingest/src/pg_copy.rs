@@ -11,7 +11,7 @@ use tokio_postgres::types::Type;
 use tokio_postgres::{Client, NoTls, Transaction};
 use uuid::Uuid;
 
-use crate::rows::{DimJobTransRow, JobTransRow, TransObjectRow};
+use crate::rows::{DelivJobTransRow, DelivTransObjectRow, DimJobTransRow, JobTransRow, TransObjectRow};
 
 pub async fn connect(database_url: &str, schema: &str) -> Result<Client> {
     let (client, connection) = tokio_postgres::connect(database_url, NoTls)
@@ -266,6 +266,113 @@ async fn copy_tbl_trans_object(txn: &Transaction<'_>, schema: &str, rows: &[Tran
             .context("COPY tbl_trans_object row write failed")?;
     }
     writer.finish().await.context("COPY tbl_trans_object finish failed")?;
+    Ok(())
+}
+
+/// COPY deliverable interval + fact rows (Python parse path).
+pub async fn write_deliverable_facts(
+    client: &mut Client,
+    schema: &str,
+    job_rows: &[DelivJobTransRow],
+    object_rows: &[DelivTransObjectRow],
+) -> Result<()> {
+    let txn = client
+        .transaction()
+        .await
+        .context("failed to start transaction")?;
+
+    copy_tbl_deliv_job_trans(&txn, schema, job_rows).await?;
+    copy_tbl_deliv_object(&txn, schema, object_rows).await?;
+
+    txn.commit().await.context("failed to commit transaction")?;
+    Ok(())
+}
+
+async fn copy_tbl_deliv_job_trans(txn: &Transaction<'_>, schema: &str, rows: &[DelivJobTransRow]) -> Result<()> {
+    let columns = [
+        "job_txn_id",
+        "trans_id",
+        "loc_id",
+        "interval_start",
+        "payload",
+        "created_by",
+    ];
+    let types = [
+        Type::UUID,
+        Type::UUID,
+        Type::UUID,
+        Type::TIMESTAMPTZ,
+        Type::TEXT,
+        Type::TEXT,
+    ];
+    let sink = txn
+        .copy_in(&copy_sql(schema, "tbl_deliv_job_trans", &columns))
+        .await
+        .context("COPY tbl_deliv_job_trans failed to start")?;
+    let writer = BinaryCopyInWriter::new(sink, &types);
+    tokio::pin!(writer);
+    for row in rows {
+        writer
+            .as_mut()
+            .write(&[
+                &row.job_txn_id,
+                &row.trans_id,
+                &row.loc_id,
+                &row.interval_start,
+                &row.payload,
+                &row.created_by,
+            ])
+            .await
+            .context("COPY tbl_deliv_job_trans row write failed")?;
+    }
+    writer.finish().await.context("COPY tbl_deliv_job_trans finish failed")?;
+    Ok(())
+}
+
+async fn copy_tbl_deliv_object(txn: &Transaction<'_>, schema: &str, rows: &[DelivTransObjectRow]) -> Result<()> {
+    let columns = [
+        "trans_obj_id",
+        "job_txn_id",
+        "entry_name",
+        "exit_name",
+        "movement",
+        "vehicle_type_id",
+        "count_value",
+        "speed",
+    ];
+    let types = [
+        Type::UUID,
+        Type::UUID,
+        Type::TEXT,
+        Type::TEXT,
+        Type::TEXT,
+        Type::UUID,
+        Type::INT4,
+        Type::FLOAT8,
+    ];
+    let sink = txn
+        .copy_in(&copy_sql(schema, "tbl_deliv_object", &columns))
+        .await
+        .context("COPY tbl_deliv_object failed to start")?;
+    let writer = BinaryCopyInWriter::new(sink, &types);
+    tokio::pin!(writer);
+    for row in rows {
+        writer
+            .as_mut()
+            .write(&[
+                &row.trans_obj_id,
+                &row.job_txn_id,
+                &row.entry_name,
+                &row.exit_name,
+                &row.movement,
+                &row.vehicle_type_id,
+                &row.count_value,
+                &row.speed,
+            ])
+            .await
+            .context("COPY tbl_deliv_object row write failed")?;
+    }
+    writer.finish().await.context("COPY tbl_deliv_object finish failed")?;
     Ok(())
 }
 

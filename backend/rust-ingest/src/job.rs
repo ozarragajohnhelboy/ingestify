@@ -5,7 +5,8 @@
 //! - We parse it into these structs.
 //! - We answer with `IngestResult` as one JSON line.
 //!
-//! `format` chooses the job kind: `"trj"` or `"row_copy"`.
+//! `format` chooses the job kind: `"trj"`, `"row_copy"`, or `"deliverable_copy"`.
+//! Deliverable parsing stays in Python; this worker only COPYs pre-built rows.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ pub enum IngestJob {
     Trj(TrjJob),
     /// Python already built the rows — we only COPY them into Postgres.
     RowCopy(RowCopyJob),
+    /// Deliverable tbl_deliv_* facts (Python parsed the workbook).
+    DeliverableCopy(DeliverableCopyJob),
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,6 +50,48 @@ pub struct RowCopyJob {
     pub db_schema: String,
     pub trans_id: String,
     pub rows: Vec<RawCopyParent>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeliverableCopyJob {
+    pub database_url: String,
+    pub db_schema: String,
+    #[serde(default)]
+    pub job_trans: Vec<RawDelivJobTrans>,
+    #[serde(default)]
+    pub objects: Vec<RawDelivObject>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawDelivJobTrans {
+    pub job_txn_id: String,
+    pub trans_id: String,
+    #[serde(default)]
+    pub loc_id: Option<String>,
+    #[serde(default)]
+    pub interval_start: Option<String>,
+    #[serde(default)]
+    pub payload: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawDelivObject {
+    pub trans_obj_id: String,
+    pub job_txn_id: String,
+    #[serde(default)]
+    pub entry_name: Option<String>,
+    #[serde(default)]
+    pub exit_name: Option<String>,
+    #[serde(default)]
+    pub movement: Option<String>,
+    #[serde(default)]
+    pub vehicle_type_id: Option<String>,
+    #[serde(default)]
+    pub count_value: Option<i32>,
+    #[serde(default)]
+    pub speed: Option<f64>,
 }
 
 /// One parent row (`tbl_job_trans`) plus its child objects (`tbl_trans_object`).
@@ -103,6 +148,14 @@ pub enum IngestResult {
         header_rows: u32,
         job_rows: u32,
         object_rows: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confidence: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extractor_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dataset: Option<serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        engine: Option<String>,
     },
     /// "I cannot handle this file/format" — Python may use another path.
     Unsupported {
@@ -190,6 +243,10 @@ mod tests {
             header_rows: 1,
             job_rows: 2,
             object_rows: 3,
+            confidence: None,
+            extractor_id: None,
+            dataset: None,
+            engine: None,
         })
         .unwrap();
         assert_eq!(ok["status"], "ok");

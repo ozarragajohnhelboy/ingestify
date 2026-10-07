@@ -257,14 +257,16 @@ def test_asset_image_skip_helpers_are_case_insensitive() -> None:
         _worksheet_name_key,
     )
 
-    assert _worksheet_name_key(" Peak Summary ") in ASSET_IMAGE_SKIP_WORKSHEETS
-    assert _is_asset_image_skip_worksheet("peak summary") is True
-    assert _is_asset_image_skip_worksheet("Data") is False
+    assert "peak summary" in ASSET_IMAGE_SKIP_WORKSHEETS
+    assert _is_asset_image_skip_worksheet("peak summary", skip_terms=ASSET_IMAGE_SKIP_WORKSHEETS) is True
+    assert _is_asset_image_skip_worksheet("Data - Peak Summary", skip_terms=ASSET_IMAGE_SKIP_WORKSHEETS) is True
+    assert _is_asset_image_skip_worksheet("Data", skip_terms=ASSET_IMAGE_SKIP_WORKSHEETS) is False
     kept = _asset_eligible_workbook_images(
         [
             EmbeddedWorkbookImage("Peak Summary", 1, "a.png", b"1", "image/png", ".png"),
             EmbeddedWorkbookImage("Data", 1, "b.png", b"2", "image/png", ".png"),
-        ]
+        ],
+        skip_terms=ASSET_IMAGE_SKIP_WORKSHEETS,
     )
     assert [image.sheet_name for image in kept] == ["Data"]
 
