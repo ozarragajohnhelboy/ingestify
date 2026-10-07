@@ -145,6 +145,19 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("accepts File(s) picks with valid manual-count basenames regardless of pickRoot label", () => {
+    const items = [
+      { relativePath: "26-480110 Totals-001.csv", file: { name: "26-480110 Totals-001.csv" } },
+      { relativePath: "26-480110 Totals-002.csv", file: { name: "26-480110 Totals-002.csv" } },
+    ];
+    const result = validateBtFolderStructure(items, {
+      filePickMode: "files",
+      pickRoot: "4 files selected",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(2);
+  });
+
   it("btFolderRequiresPlottableCsv is false when project is known", () => {
     expect(btFolderRequiresPlottableCsv({})).toBe(true);
     expect(btFolderRequiresPlottableCsv({ mixedProjectCodes: { codes: [] } })).toBe(false);
@@ -899,6 +912,24 @@ describe("plottableCsvUploadRows", () => {
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0].generatedPath).toMatch(/Cars\/26-430064 Cars-001\.csv$/);
+  });
+
+  it("plots only Data Archive BT/Flowed/CSV for a project folder pick", () => {
+    const rows = plottableCsvUploadRows(
+      [
+        {
+          relativePath: "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+          file: { name: "26-430064 Cars-001.csv" },
+        },
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-002.csv",
+          file: { name: "26-430064 Cars-002.csv" },
+        },
+      ],
+      { filePickMode: "folder", pickRoot: "26-430064" },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].relativePath).toContain("Data Archive BT/Flowed/CSV/");
   });
 });
 

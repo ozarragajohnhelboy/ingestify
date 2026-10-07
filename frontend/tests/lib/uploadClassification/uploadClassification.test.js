@@ -850,12 +850,48 @@ describe("classify and generated upload plans", () => {
       barePick,
     );
     const projectPick = [
-      { relativePath: "26-430064/Flowed/CSV/26-430064 Cars-001.csv" },
-      { relativePath: "26-430064/Export/x.csv" },
+      {
+        relativePath: "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+      { relativePath: "26-430064/001/26-430064 Bikes-001.csv", file: { name: "26-430064 Bikes-001.csv" } },
+      { relativePath: "26-430064/Export/x.csv", file: { name: "x.csv" } },
     ];
-    expect(filterBtRestrictedFolderPickItems(projectPick, { pickRoot: "26-430064" })).toEqual(projectPick);
+    expect(filterBtRestrictedFolderPickItems(projectPick, { pickRoot: "26-430064" })).toHaveLength(1);
+    expect(filterBtRestrictedFolderPickItems(projectPick, { pickRoot: "26-430064" })[0].relativePath).toContain(
+      "Data Archive BT/Flowed/CSV/",
+    );
     expect(filterBtRestrictedFolderPickItems(null, { pickRoot: "Flowed" })).toEqual([]);
     expect(filterBtRestrictedFolderPickItems(undefined, { filePickMode: "files" })).toEqual([]);
+  });
+
+  it("uploads all allowed files but DB extract only Data Archive BT/Flowed/CSV on project folder pick", () => {
+    const items = [
+      {
+        relativePath: "26-480110/26-480110/Data Archive BT/Flowed/CSV/26-480110 Cars-001.csv",
+        file: { name: "26-480110 Cars-001.csv" },
+      },
+      {
+        relativePath: "26-480110/001/26-480110 Bikes-001.csv",
+        file: { name: "26-480110 Bikes-001.csv" },
+      },
+      { relativePath: "26-480110/notes.txt", file: { name: "notes.txt" } },
+    ];
+    const plan = buildBtGeneratedUploadPlan(items, { pickRoot: "26-480110" });
+    expect(plan.uploadItems).toHaveLength(3);
+    const dbRows = filterBtRestrictedFolderPickItems(items, { pickRoot: "26-480110" });
+    expect(dbRows).toHaveLength(1);
+    expect(dbRows[0].relativePath).toContain("Data Archive BT/Flowed/CSV/");
+  });
+
+  it("detects Data Archive BT/Flowed/CSV at any depth in a folder pick", () => {
+    const deepPath =
+      "26-480110/26-480110/extra/nested/Data Archive BT/Flowed/CSV/Bikes/26-480110 Bikes-002.csv";
+    const items = [{ relativePath: deepPath, file: { name: "26-480110 Bikes-002.csv" } }];
+    const plan = buildBtGeneratedUploadPlan(items, { pickRoot: "26-480110" });
+    expect(plan.uploadItems).toHaveLength(1);
+    expect(plan.uploadItems[0].relativePath).toBe(deepPath);
+    expect(isBtFlowedCsvPath(deepPath)).toBe(true);
   });
 
   it("queues only Flowed/CSV data-count CSVs when the picked root is Data Archive BT", () => {
@@ -881,9 +917,33 @@ describe("classify and generated upload plans", () => {
     expect(filtered).toHaveLength(1);
     expect(filtered[0].relativePath).toContain("Flowed/CSV/");
     const plan = buildBtGeneratedUploadPlan(items, { pickRoot: "Data Archive BT" });
-    expect(plan.uploadItems.map((row) => row.generatedPath)).toEqual([
+    expect(plan.uploadItems).toHaveLength(4);
+    expect(plan.uploadItems.map((row) => row.generatedPath)).toContain(
       "Flowed/CSV/26-430064 Cars-001.csv",
-    ]);
+    );
+  });
+
+  it("plots manual-count CSVs when the picked folder is CSV", () => {
+    const items = [
+      {
+        relativePath: "CSV/26-480110 Totals-001.csv",
+        file: { name: "26-480110 Totals-001.csv" },
+      },
+      {
+        relativePath: "CSV/26-480110 Totals-002.csv",
+        file: { name: "26-480110 Totals-002.csv" },
+      },
+    ];
+    const plan = buildBtGeneratedUploadPlan(items, { filePickMode: "folder", pickRoot: "CSV" });
+    expect(plan.uploadItems).toHaveLength(2);
+    expect(
+      filterBtRestrictedFolderPickItems(items, { pickRoot: "CSV" }).map((row) => row.relativePath),
+    ).toEqual(items.map((row) => row.relativePath));
+    expect(isBtManualCountCsvInScope("CSV/26-480110 Totals-001.csv", "flowed", {
+      filePickMode: "folder",
+      pickRoot: "CSV",
+      relativePath: "CSV/26-480110 Totals-001.csv",
+    })).toBe(true);
   });
 
   it("queues only CSV/ data-count CSVs when the picked root is Flowed", () => {
@@ -902,9 +962,9 @@ describe("classify and generated upload plans", () => {
       },
     ];
     const plan = buildBtGeneratedUploadPlan(items, { pickRoot: "Flowed" });
-    expect(plan.uploadItems.map((row) => row.generatedPath)).toEqual([
-      "CSV/26-120066 Cars-002.csv",
-    ]);
+    expect(plan.uploadItems).toHaveLength(3);
+    expect(plan.uploadItems.map((row) => row.generatedPath)).toContain("CSV/26-120066 Cars-002.csv");
+    expect(filterBtRestrictedFolderPickItems(items, { pickRoot: "Flowed" })).toHaveLength(1);
     expect(
       shouldQueueBtRestrictedFolderPickPath("Flowed/CSV/26-430064 Cars-001.csv", "Data Archive BT"),
     ).toBe(true);

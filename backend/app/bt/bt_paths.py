@@ -82,6 +82,17 @@ def is_bt_strict_count_csv_folder_path(path: str) -> bool:
         key = tuple(part.lower() for part in before)
         if key in _ALLOWED_CSV_PARENTS:
             return True
+        lower = [part.strip().lower() for part in before]
+        if (
+            len(lower) >= 2
+            and lower[-1] == "flowed"
+            and lower[-2] == "data archive bt"
+        ):
+            return True
+        if len(lower) >= 1 and lower[-1] == "flowed":
+            return True
+        if not lower:
+            return True
         if len(before) == 1 and _is_day_count_folder(before[0]):
             return True
     return False

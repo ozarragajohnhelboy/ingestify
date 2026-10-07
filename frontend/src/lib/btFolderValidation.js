@@ -116,13 +116,23 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) === ".csv") csvFiles += 1;
   }
 
-  const scopeOptions = { filePickMode: options.filePickMode };
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  };
   const csvScope = resolveBtManualCountCsvScope(
     plan.uploadItems.map((r) => r.generatedPath),
     scopeOptions,
   );
   for (const row of plan.uploadItems) {
-    if (isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions)) plottableCsv += 1;
+    if (
+      isBtManualCountCsvInScope(row.generatedPath, csvScope, {
+        ...scopeOptions,
+        relativePath: row.relativePath,
+      })
+    ) {
+      plottableCsv += 1;
+    }
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
@@ -186,13 +196,19 @@ export function validateBtFolderStructure(fileItems, options = {}) {
  */
 export function plottableCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems, options);
-  const scopeOptions = { filePickMode: options.filePickMode };
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  };
   const csvScope = resolveBtManualCountCsvScope(
     plan.uploadItems.map((r) => r.generatedPath),
     scopeOptions,
   );
   return plan.uploadItems.filter((row) =>
-    isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions),
+    isBtManualCountCsvInScope(row.generatedPath, csvScope, {
+      ...scopeOptions,
+      relativePath: row.relativePath,
+    }),
   );
 }
 

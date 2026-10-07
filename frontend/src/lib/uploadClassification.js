@@ -364,6 +364,30 @@ const PROJECT_WRAPPER_RE = /^\d{2}-\d{6}\b/i;
 const CSV_IN_FOLDER_RE = /\bcsv\b/i;
 /** Parents allowed directly above a folder named exactly CSV. */
 const ALLOWED_CSV_PARENT_KEYS = new Set(["", "flowed", "data archive bt/flowed"]);
+/** Data Archive BT/Flowed/CSV anywhere in an upload path (any depth). */
+const DATA_ARCHIVE_FLOWED_CSV_PATH_RE = /(?:^|\/)data archive bt\/flowed\/csv(?:\/|$)/i;
+
+/**
+ * Folders directly above a segment named CSV — allows nested project/extra folders
+ * before Flowed/CSV or Data Archive BT/Flowed/CSV.
+ *
+ * @param {string[]} beforeFolders
+ */
+function isAllowedCsvParentChain(beforeFolders) {
+  const before = [...beforeFolders];
+  while (before.length && PROJECT_WRAPPER_RE.test(String(before[0] || "").trim())) {
+    before.shift();
+  }
+  const key = before.map((part) => String(part || "").toLowerCase()).join("/");
+  if (ALLOWED_CSV_PARENT_KEYS.has(key)) return true;
+  const lower = before.map((part) => String(part || "").trim().toLowerCase());
+  if (lower.length >= 2 && lower[lower.length - 1] === "flowed" && lower[lower.length - 2] === "data archive bt") {
+    return true;
+  }
+  if (lower.length >= 1 && lower[lower.length - 1] === "flowed") return true;
+  if (!lower.length) return true;
+  return false;
+}
 
 /**
  * Count-data CSV directory.
@@ -373,7 +397,7 @@ const ALLOWED_CSV_PARENT_KEYS = new Set(["", "flowed", "data archive bt/flowed"]
  * @param {string} generatedPath
  */
 /** Folder pick roots that only queue data-count CSVs from a specific count directory. */
-const BT_RESTRICTED_FOLDER_PICK_ROOTS = new Set(["data archive bt", "flowed"]);
+const BT_RESTRICTED_FOLDER_PICK_ROOTS = new Set(["data archive bt", "flowed", "csv"]);
 
 /**
  * @param {string | null | undefined} root
@@ -399,6 +423,17 @@ export function inferBtFolderPickRootFromItems(items) {
 }
 
 /**
+ * Manual-count CSV paths under Data Archive BT/Flowed/CSV (after {@link btGeneratedObjectPath}).
+ *
+ * @param {string} generatedPath
+ */
+export function isBtDataArchiveFlowedCsvDatabasePath(path) {
+  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!norm) return false;
+  return DATA_ARCHIVE_FLOWED_CSV_PATH_RE.test(norm);
+}
+
+/**
  * Whether a generated GCS path should be queued when the user picked Data Archive BT or Flowed.
  *
  * @param {string} generatedPath
@@ -411,12 +446,40 @@ export function shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot) {
   const lower = norm.toLowerCase();
   const key = String(pickRoot || "").trim().toLowerCase();
   if (key === "data archive bt") return lower.startsWith("flowed/csv/");
-  if (key === "flowed") return lower.startsWith("csv/");
+  if (key === "flowed" || key === "csv") return lower.startsWith("csv/");
   return true;
 }
 
 /**
- * Data Archive BT → only Flowed/CSV data-count CSVs; Flowed → only CSV/ data-count CSVs.
+ * Folder picks: whether a manual-count CSV is extracted/plotted to the DB (not GCS queue scope).
+ * Project roots → Data Archive BT/Flowed/CSV only; Day / Flowed / Data Archive BT roots → existing rules.
+ *
+ * @param {string} generatedPath
+ * @param {string} pickRoot
+ */
+export function shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, options = {}) {
+  const relativePath = String(options.relativePath || "").replace(/\\/g, "/");
+  const key = String(pickRoot || "").trim().toLowerCase();
+  if (key === "data archive bt" || key === "flowed" || key === "csv") {
+    return shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot);
+  }
+  if (isDayFolderSegment(pickRoot)) {
+    const norm = String(generatedPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (getExtension(getBaseName(norm)) !== ".csv") return false;
+    return isBtStrictCountCsvFolderPath(norm);
+  }
+  const inDataArchiveFlowedCsv =
+    isBtDataArchiveFlowedCsvDatabasePath(generatedPath)
+    || isBtDataArchiveFlowedCsvDatabasePath(relativePath);
+  if (!inDataArchiveFlowedCsv) return false;
+  return (
+    isBtStrictCountCsvFolderPath(generatedPath)
+    || isBtStrictCountCsvFolderPath(relativePath)
+  );
+}
+
+/**
+ * Folder picks: data-count CSVs eligible for DB extract/plot (upload queue uses all allowed files).
  *
  * @param {import("./uploadClassification.js").FileItem[]} items
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
@@ -425,10 +488,11 @@ export function filterBtRestrictedFolderPickItems(items, options = {}) {
   const { filePickMode, pickRoot: pickRootArg } = options;
   if (filePickMode === "files") return items || [];
   const pickRoot = pickRootArg ?? null;
-  if (!pickRoot || !isBtRestrictedFolderPickRoot(pickRoot)) return items || [];
+  if (!pickRoot) return items || [];
   return (items || []).filter((item) => {
-    const generatedPath = btGeneratedObjectPath(item.relativePath || item.file?.name || "");
-    return shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot);
+    const relativePath = item.relativePath || item.file?.name || "";
+    const generatedPath = btGeneratedObjectPath(relativePath);
+    return shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, { relativePath });
   });
 }
 
@@ -449,11 +513,7 @@ export function isBtStrictCountCsvFolderPath(generatedPath) {
   for (let i = 0; i < folders.length; i += 1) {
     if (String(folders[i] || "").toLowerCase() !== "csv") continue;
     const before = folders.slice(0, i);
-    while (before.length && PROJECT_WRAPPER_RE.test(String(before[0] || "").trim())) {
-      before.shift();
-    }
-    const key = before.map((part) => String(part || "").toLowerCase()).join("/");
-    if (ALLOWED_CSV_PARENT_KEYS.has(key)) return true;
+    if (isAllowedCsvParentChain(before)) return true;
     if (before.length === 1 && isDayFolderSegment(before[0])) return true;
   }
   return false;
@@ -497,7 +557,24 @@ export function isBtBareFilePickManualCountCsvPath(generatedPath) {
  */
 export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
   const paths = generatedPaths || [];
-  const { filePickMode } = options;
+  const { filePickMode, pickRoot } = options;
+  if (filePickMode === "folder" && pickRoot) {
+    const key = String(pickRoot || "").trim().toLowerCase();
+    if (
+      key === "data archive bt"
+      || key === "flowed"
+      || key === "csv"
+      || isDayFolderSegment(pickRoot)
+    ) {
+      if (paths.some((p) => isBtStrictCountCsvFolderPath(p))) return "flowed";
+      return "none";
+    }
+    if (paths.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p))) return "flowed";
+    return "none";
+  }
+  if (filePickMode === "folder" && paths.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p))) {
+    return "flowed";
+  }
   if (paths.some((p) => isBtStrictCountCsvFolderPath(p))) return "flowed";
   if (filePickMode === "files") {
     const hasManualCountBasename = paths.some((p) =>
@@ -520,6 +597,23 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
  */
 export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
   const fileName = getBaseName(String(generatedPath || "").replace(/\\/g, "/"));
+  const { filePickMode, pickRoot, relativePath, restrictDbExtractToDataArchiveFlowedCsv } = options;
+  if (filePickMode === "files") {
+    return isBtManualCountCsvFileName(fileName);
+  }
+  if (filePickMode === "folder" && pickRoot) {
+    if (!isBtManualCountCsvFileName(fileName)) return false;
+    return shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, {
+      relativePath: relativePath || generatedPath,
+    });
+  }
+  if (
+    filePickMode === "folder"
+    && restrictDbExtractToDataArchiveFlowedCsv
+    && !isBtDataArchiveFlowedCsvDatabasePath(generatedPath)
+  ) {
+    return false;
+  }
   if (scope === "files") {
     if (options.filePickMode === "files") {
       return isBtManualCountCsvFileName(fileName);
@@ -540,13 +634,28 @@ export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
 export function createBtDbPlotTypeFn(uploadItems, options = {}) {
   const paths = (uploadItems || []).map((r) => r.generatedPath);
   const csvScope = resolveBtManualCountCsvScope(paths, options);
+  const restrictDbExtractToDataArchiveFlowedCsv =
+    options.filePickMode === "folder"
+    && !options.pickRoot
+    && paths.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p));
+  const pathByGenerated = new Map(
+    (uploadItems || []).map((row) => [row.generatedPath, row.relativePath || ""]),
+  );
   return (generatedPath) => {
     const norm = generatedPath.replace(/\\/g, "/");
     const fileName = getBaseName(norm);
     const ext = getExtension(fileName);
     if (isKmzFile(fileName, ext)) return "kmz";
     if (isLocationsListExcel(fileName, ext)) return "excel";
-    if (isBtManualCountCsvInScope(generatedPath, csvScope, options)) return "csv";
+    if (
+      isBtManualCountCsvInScope(generatedPath, csvScope, {
+        ...options,
+        relativePath: pathByGenerated.get(generatedPath) || "",
+        restrictDbExtractToDataArchiveFlowedCsv,
+      })
+    ) {
+      return "csv";
+    }
     return null;
   };
 }
@@ -567,11 +676,18 @@ export function btDbPlotType(generatedPath) {
 export function filterBtPlottableCsvUploads(uploadedItems, options = {}) {
   const list = uploadedItems || [];
   if (!list.length) return [];
-  const scope = resolveBtManualCountCsvScope(
-    list.map((item) => item.filename),
-    options,
+  const filenames = list.map((item) => item.filename);
+  const scope = resolveBtManualCountCsvScope(filenames, options);
+  const restrictDbExtractToDataArchiveFlowedCsv =
+    options.filePickMode === "folder"
+    && !options.pickRoot
+    && filenames.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p));
+  return list.filter((item) =>
+    isBtManualCountCsvInScope(item.filename, scope, {
+      ...options,
+      restrictDbExtractToDataArchiveFlowedCsv,
+    }),
   );
-  return list.filter((item) => isBtManualCountCsvInScope(item.filename, scope, options));
 }
 
 /**
@@ -583,7 +699,7 @@ export function filterBtPlottableCsvUploads(uploadedItems, options = {}) {
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function buildBtGeneratedUploadPlan(items, options = {}) {
-  const queuedItems = filterBtRestrictedFolderPickItems(items, options);
+  const queuedItems = items || [];
   const uploadItems = queuedItems.map((item) => {
     const fileName = getBaseName(item.relativePath);
     const generatedPath = btGeneratedObjectPath(item.relativePath);
