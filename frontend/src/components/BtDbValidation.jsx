@@ -163,10 +163,62 @@ const BT_DETAIL_COLUMNS = {
   ),
 };
 
+const BT_EMPTY_CELLS_DETAIL_COLUMNS = {
+  template: "minmax(8rem, 1.1fr) auto minmax(4.5rem, 0.7fr) minmax(4.5rem, 0.7fr)",
+  headers: BT_DETAIL_COLUMNS.headers.filter((header) => header.key !== "detail"),
+  cells: (row, dark) => (
+    <>
+      <span
+        className={`font-mono text-[11px] font-medium leading-snug break-all pr-2 ${dark ? "text-slate-200" : "text-slate-700"}`}
+        title={row.fileName}
+      >
+        {row.fileName}
+      </span>
+      <span className={`w-16 text-center tabular-nums ${dark ? "text-slate-400" : "text-slate-500"}`}>{row.line}</span>
+      <span className={`font-mono text-[11px] truncate ${dark ? "text-slate-300" : "text-slate-600"}`}>{row.time}</span>
+      <span className={`font-mono text-[11px] truncate ${dark ? "text-slate-300" : "text-slate-600"}`}>{row.column}</span>
+    </>
+  ),
+};
+
+const BT_CLASSIFICATION_ISSUE_KEYS = new Set(["missing_class_files", "misspelled_classifications"]);
+
+const BT_CLASSIFICATION_DETAIL_COLUMNS = {
+  template: "minmax(10rem, 1.5fr) minmax(5rem, 0.9fr) minmax(4rem, 0.55fr)",
+  headers: [
+    { key: "file", label: "File", className: "" },
+    { key: "class", label: "Class", className: "min-w-[5rem]" },
+    { key: "location", label: "Location", className: "min-w-[4rem] tabular-nums" },
+  ],
+  cells: (row, dark) => (
+    <>
+      <span
+        className={`font-mono text-[11px] font-medium leading-snug break-all pr-2 ${dark ? "text-slate-200" : "text-slate-700"}`}
+        title={row.fileName}
+      >
+        {row.fileName}
+      </span>
+      <span className={`font-mono text-[11px] truncate ${dark ? "text-slate-300" : "text-slate-600"}`}>
+        {row.classLabel ?? "—"}
+      </span>
+      <span className={`font-mono text-[11px] tabular-nums ${dark ? "text-slate-300" : "text-slate-600"}`}>
+        {row.location ?? "—"}
+      </span>
+    </>
+  ),
+};
+
+function detailColumnsForCategory(categoryKey) {
+  if (categoryKey === "empty_cells") return BT_EMPTY_CELLS_DETAIL_COLUMNS;
+  if (BT_CLASSIFICATION_ISSUE_KEYS.has(categoryKey)) return BT_CLASSIFICATION_DETAIL_COLUMNS;
+  return BT_DETAIL_COLUMNS;
+}
+
 function IssueDetailTable({ d, card, count, rows, categoryKey }) {
   if (count === 0) return null;
   const accent = categoryColor(categoryKey, d);
   const needsScroll = rows.length > ISSUE_DETAIL_MAX_VISIBLE_ROWS;
+  const columns = detailColumnsForCategory(categoryKey);
 
   return (
     <div
@@ -175,9 +227,9 @@ function IssueDetailTable({ d, card, count, rows, categoryKey }) {
     >
       <div
         className={`grid text-[10px] font-bold uppercase tracking-wider px-4 py-2 border-b ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/40" : "border-slate-100 text-slate-400 bg-slate-50/80"}`}
-        style={{ gridTemplateColumns: BT_DETAIL_COLUMNS.template }}
+        style={{ gridTemplateColumns: columns.template }}
       >
-        {BT_DETAIL_COLUMNS.headers.map((header) => (
+        {columns.headers.map((header) => (
           <span key={header.key} className={header.className}>
             {header.label}
           </span>
@@ -204,9 +256,9 @@ function IssueDetailTable({ d, card, count, rows, categoryKey }) {
             <div
               key={idx}
               className={`grid items-center px-4 text-xs border-b last:border-b-0 ${d ? "border-slate-700/30" : "border-slate-100"}`}
-              style={{ gridTemplateColumns: BT_DETAIL_COLUMNS.template, minHeight: `${ISSUE_DETAIL_ROW_HEIGHT_REM}rem` }}
+              style={{ gridTemplateColumns: columns.template, minHeight: `${ISSUE_DETAIL_ROW_HEIGHT_REM}rem` }}
             >
-              {BT_DETAIL_COLUMNS.cells(row, d)}
+              {columns.cells(row, d)}
             </div>
           ))
         )}
@@ -325,9 +377,12 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
               const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
               const color = categoryColor(issue.key, d);
               const chipTone =
-                issue.key === "empty_cells" || issue.key === "validation_incomplete"
+                issue.key === "empty_cells" ||
+                issue.key === "validation_incomplete" ||
+                issue.key === "missing_class_files"
                   ? "missing"
-                  : issue.key === "negative_count_cells"
+                  : issue.key === "negative_count_cells" ||
+                      issue.key === "misspelled_classifications"
                     ? "warning"
                     : "default";
               const chipCls = issueChipCls(issue.count, d, chipTone);
