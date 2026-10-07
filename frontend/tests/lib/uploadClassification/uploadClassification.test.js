@@ -586,6 +586,31 @@ describe("resolveBtManualCountCsvScope", () => {
     expect(isBtFlowedCsvPath("Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Processed/CSV/26-120066 Cars-002.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Data Archive BT/Export/26-120066 Bikes-001.csv")).toBe(false);
+    expect(
+      isBtFlowedCsvPath("Data Archive BT/Export/Flowed/CSV/26-120066 Cars-002.csv"),
+    ).toBe(false);
+  });
+
+  it("uses only Flowed/CSV when sibling folders named CSV exist beside Flowed", () => {
+    const selection = [
+      "Flowed/CSV/26-120066 Cars-002.csv",
+      "CSV/26-120066 Bikes-001.csv",
+      "Branch/CSV/26-120066 Bikes-003.csv",
+      "Data Archive BT/Processed/CSV/26-120066 Cars-004.csv",
+    ];
+    expect(resolveBtManualCountCsvScope(selection)).toBe("flowed");
+    expect(
+      isBtManualCountCsvInScope(selection[0], "flowed", { selectionPaths: selection }),
+    ).toBe(true);
+    expect(
+      isBtManualCountCsvInScope(selection[1], "flowed", { selectionPaths: selection }),
+    ).toBe(false);
+    expect(
+      isBtManualCountCsvInScope(selection[2], "flowed", { selectionPaths: selection }),
+    ).toBe(false);
+    expect(
+      isBtManualCountCsvInScope(selection[3], "flowed", { selectionPaths: selection }),
+    ).toBe(false);
   });
 });
 

@@ -364,8 +364,84 @@ const PROJECT_WRAPPER_RE = /^\d{2}-\d{6}\b/i;
 const CSV_IN_FOLDER_RE = /\bcsv\b/i;
 /** Parents allowed directly above a folder named exactly CSV. */
 const ALLOWED_CSV_PARENT_KEYS = new Set(["", "flowed", "data archive bt/flowed"]);
+/** Flowed/CSV is not canonical when Flowed sits under these folders (e.g. Export/Flowed/CSV). */
+const BT_NON_CANONICAL_FLOWED_PARENTS = new Set([
+  "export",
+  "exports",
+  "processed",
+  "processed original",
+]);
 /** Data Archive BT/Flowed/CSV anywhere in an upload path (any depth). */
 const DATA_ARCHIVE_FLOWED_CSV_PATH_RE = /(?:^|\/)data archive bt\/flowed\/csv(?:\/|$)/i;
+
+/**
+ * Path includes a Flowed/CSV directory pair (CSV is the direct child of Flowed).
+ *
+ * @param {string} path
+ */
+export function isBtCanonicalFlowedDirectoryCsvPath(path) {
+  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const folders = norm.split("/").filter(Boolean);
+  if (folders.length) folders.pop();
+  for (let i = 0; i < folders.length - 1; i += 1) {
+    if (String(folders[i] || "").toLowerCase() !== "flowed") continue;
+    if (String(folders[i + 1] || "").toLowerCase() !== "csv") continue;
+    const parentOfFlowed =
+      i > 0 ? String(folders[i - 1] || "").trim().toLowerCase() : "";
+    if (BT_NON_CANONICAL_FLOWED_PARENTS.has(parentOfFlowed)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {string} path
+ */
+function isBtDayNamedCountFolderPath(path) {
+  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const folders = norm.split("/").filter(Boolean);
+  if (folders.length) folders.pop();
+  return folders.some((part) => {
+    const text = String(part || "").trim();
+    return CSV_IN_FOLDER_RE.test(text) && text.toLowerCase() !== "csv";
+  });
+}
+
+/**
+ * @param {string[]} selectionPaths
+ */
+function selectionHasCanonicalFlowedCsvDirectory(selectionPaths) {
+  return (selectionPaths || []).some((p) => isBtCanonicalFlowedDirectoryCsvPath(p));
+}
+
+/**
+ * @param {string} path
+ */
+function isBtCsvDirectoryUnderDayFolder(path) {
+  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const folders = norm.split("/").filter(Boolean);
+  if (folders.length) folders.pop();
+  for (let i = 0; i < folders.length; i += 1) {
+    if (String(folders[i] || "").toLowerCase() !== "csv") continue;
+    const before = folders.slice(0, i);
+    if (before.length === 1 && isDayFolderSegment(before[0])) return true;
+  }
+  return false;
+}
+
+/**
+ * Strict count-folder check; when the selection includes Flowed/CSV, ignore sibling CSV/ folders.
+ *
+ * @param {string} path
+ * @param {string[]} selectionPaths
+ */
+export function isBtStrictCountCsvFolderPathForSelection(path, selectionPaths) {
+  if (!isBtStrictCountCsvFolderPath(path)) return false;
+  if (!selectionHasCanonicalFlowedCsvDirectory(selectionPaths)) return true;
+  if (isBtDayNamedCountFolderPath(path)) return true;
+  if (isBtCsvDirectoryUnderDayFolder(path)) return true;
+  return isBtCanonicalFlowedDirectoryCsvPath(path);
+}
 
 /**
  * Folders directly above a segment named CSV — allows nested project/extra folders
@@ -384,7 +460,11 @@ function isAllowedCsvParentChain(beforeFolders) {
   if (lower.length >= 2 && lower[lower.length - 1] === "flowed" && lower[lower.length - 2] === "data archive bt") {
     return true;
   }
-  if (lower.length >= 1 && lower[lower.length - 1] === "flowed") return true;
+  if (lower.length >= 1 && lower[lower.length - 1] === "flowed") {
+    const parentOfFlowed = lower.length >= 2 ? lower[lower.length - 2] : "";
+    if (BT_NON_CANONICAL_FLOWED_PARENTS.has(parentOfFlowed)) return false;
+    return true;
+  }
   if (!lower.length) return true;
   return false;
 }
@@ -566,7 +646,7 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
       || key === "csv"
       || isDayFolderSegment(pickRoot)
     ) {
-      if (paths.some((p) => isBtStrictCountCsvFolderPath(p))) return "flowed";
+      if (paths.some((p) => isBtStrictCountCsvFolderPathForSelection(p, paths))) return "flowed";
       return "none";
     }
     if (paths.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p))) return "flowed";
@@ -575,7 +655,7 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
   if (filePickMode === "folder" && paths.some((p) => isBtDataArchiveFlowedCsvDatabasePath(p))) {
     return "flowed";
   }
-  if (paths.some((p) => isBtStrictCountCsvFolderPath(p))) return "flowed";
+  if (paths.some((p) => isBtStrictCountCsvFolderPathForSelection(p, paths))) return "flowed";
   if (filePickMode === "files") {
     const hasManualCountBasename = paths.some((p) =>
       isBtManualCountCsvFileName(getBaseName(String(p || "").replace(/\\/g, "/"))),
@@ -621,7 +701,8 @@ export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
     return isBtBareFilePickManualCountCsvPath(generatedPath);
   }
   if (scope !== "flowed") return false;
-  if (!isBtStrictCountCsvFolderPath(generatedPath)) return false;
+  const selectionPaths = options.selectionPaths || [generatedPath];
+  if (!isBtStrictCountCsvFolderPathForSelection(generatedPath, selectionPaths)) return false;
   return isBtManualCountCsvFileName(fileName);
 }
 
@@ -652,6 +733,7 @@ export function createBtDbPlotTypeFn(uploadItems, options = {}) {
         ...options,
         relativePath: pathByGenerated.get(generatedPath) || "",
         restrictDbExtractToDataArchiveFlowedCsv,
+        selectionPaths: paths,
       })
     ) {
       return "csv";
@@ -686,6 +768,7 @@ export function filterBtPlottableCsvUploads(uploadedItems, options = {}) {
     isBtManualCountCsvInScope(item.filename, scope, {
       ...options,
       restrictDbExtractToDataArchiveFlowedCsv,
+      selectionPaths: filenames,
     }),
   );
 }

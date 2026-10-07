@@ -22,6 +22,15 @@ _ALLOWED_CSV_PARENTS = (
     ("flowed",),
     ("data archive bt", "flowed"),
 )
+# Flowed/CSV is not canonical when Flowed sits under these folders (e.g. Export/Flowed/CSV).
+_NON_CANONICAL_FLOWED_PARENTS = frozenset(
+    {
+        "export",
+        "exports",
+        "processed",
+        "processed original",
+    }
+)
 
 
 def normalize_object_path(object_name: str) -> str:
@@ -48,6 +57,59 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
 
 def _is_day_count_folder(segment: str) -> bool:
     return bool(_DAY_FOLDER_RE.search(segment or ""))
+
+
+def is_bt_canonical_flowed_directory_csv_path(path: str) -> bool:
+    """Path includes Flowed/CSV with CSV as the direct child of Flowed."""
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
+    for index in range(len(folders) - 1):
+        if folders[index].lower() != "flowed" or folders[index + 1].lower() != "csv":
+            continue
+        parent = folders[index - 1].strip().lower() if index > 0 else ""
+        if parent in _NON_CANONICAL_FLOWED_PARENTS:
+            continue
+        return True
+    return False
+
+
+def _is_day_named_count_folder_path(path: str) -> bool:
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
+    return any(
+        _CSV_IN_FOLDER_RE.search(part) and part.lower() != "csv"
+        for part in folders
+    )
+
+
+def _selection_has_canonical_flowed_csv_directory(object_names: list[str]) -> bool:
+    return any(is_bt_canonical_flowed_directory_csv_path(p) for p in object_names if p)
+
+
+def _is_csv_directory_under_day_folder(path: str) -> bool:
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
+    for index, segment in enumerate(folders):
+        if segment.lower() != "csv":
+            continue
+        before = folders[:index]
+        if len(before) == 1 and _is_day_count_folder(before[0]):
+            return True
+    return False
+
+
+def is_bt_strict_count_csv_folder_path_for_selection(
+    path: str, selection_paths: list[str]
+) -> bool:
+    if not is_bt_strict_count_csv_folder_path(path):
+        return False
+    if not _selection_has_canonical_flowed_csv_directory(selection_paths):
+        return True
+    if _is_day_named_count_folder_path(path):
+        return True
+    if _is_csv_directory_under_day_folder(path):
+        return True
+    return is_bt_canonical_flowed_directory_csv_path(path)
 
 
 def is_bt_strict_count_csv_folder_path(path: str) -> bool:
@@ -90,6 +152,9 @@ def is_bt_strict_count_csv_folder_path(path: str) -> bool:
         ):
             return True
         if len(lower) >= 1 and lower[-1] == "flowed":
+            parent_of_flowed = lower[-2] if len(lower) >= 2 else ""
+            if parent_of_flowed in _NON_CANONICAL_FLOWED_PARENTS:
+                return False
             return True
         if not lower:
             return True
@@ -135,16 +200,17 @@ def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     - none: no plottable manual-count CSV scope
     """
     norms = [normalize_object_path(p) for p in object_names if p]
-    if any(is_bt_flowed_csv_path(n) for n in norms):
+    if any(is_bt_strict_count_csv_folder_path_for_selection(n, norms) for n in norms):
         return "flowed"
     if any(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
         return "files"
     return "none"
 
 
-def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
+def is_bt_scoped_csv_path(path: str, scope: str, *, selection_paths: list[str] | None = None) -> bool:
     if scope == "flowed":
-        return is_bt_strict_count_csv_folder_path(path) and (
+        norms = selection_paths or [path]
+        return is_bt_strict_count_csv_folder_path_for_selection(path, norms) and (
             manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
         )
     if scope == "files":
@@ -153,11 +219,11 @@ def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
 
 
 def filter_bt_scoped_csv_paths(object_names: list[str]) -> list[str]:
-    scope = resolve_bt_manual_count_csv_scope(object_names)
+    norms = [normalize_object_path(p) for p in object_names if p]
+    scope = resolve_bt_manual_count_csv_scope(norms)
     out: list[str] = []
-    for raw in object_names:
-        norm = normalize_object_path(raw)
-        if is_bt_scoped_csv_path(norm, scope):
+    for norm in norms:
+        if is_bt_scoped_csv_path(norm, scope, selection_paths=norms):
             out.append(norm)
     return out
 

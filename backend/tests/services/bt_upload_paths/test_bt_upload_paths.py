@@ -129,6 +129,7 @@ def test_strict_count_folders_are_plotted_and_siblings_are_not() -> None:
     rejected = [
         "Day 1/Cars/25-480042 Cars-001.csv",
         "Data Archive BT/Export/26-120066 Bikes-001.csv",
+        "Data Archive BT/Export/Flowed/CSV/26-120066 Cars-002.csv",
         "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv",
         "Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv",
         "Processed/CSV/26-120066 Cars-002.csv",
@@ -136,7 +137,9 @@ def test_strict_count_folders_are_plotted_and_siblings_are_not() -> None:
         "CSV/notes.csv",
     ]
     assert resolve_bt_manual_count_csv_scope(counted + rejected) == "flowed"
-    assert filter_bt_scoped_csv_paths(counted + rejected) == counted
+    # When Flowed/CSV exists in the batch, sibling CSV/ folders are not plotted.
+    expected_filtered = [p for p in counted if not p.startswith("CSV/")]
+    assert filter_bt_scoped_csv_paths(counted + rejected) == expected_filtered
     for path in counted:
         assert classify_bt_plot_path(path) == "csv"
     for path in rejected:

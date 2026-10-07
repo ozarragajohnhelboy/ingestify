@@ -120,15 +120,14 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     filePickMode: options.filePickMode,
     pickRoot: options.pickRoot,
   };
-  const csvScope = resolveBtManualCountCsvScope(
-    plan.uploadItems.map((r) => r.generatedPath),
-    scopeOptions,
-  );
+  const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
+  const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
   for (const row of plan.uploadItems) {
     if (
       isBtManualCountCsvInScope(row.generatedPath, csvScope, {
         ...scopeOptions,
         relativePath: row.relativePath,
+        selectionPaths: generatedPaths,
       })
     ) {
       plottableCsv += 1;
@@ -200,14 +199,13 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
     filePickMode: options.filePickMode,
     pickRoot: options.pickRoot,
   };
-  const csvScope = resolveBtManualCountCsvScope(
-    plan.uploadItems.map((r) => r.generatedPath),
-    scopeOptions,
-  );
+  const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
+  const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
   return plan.uploadItems.filter((row) =>
     isBtManualCountCsvInScope(row.generatedPath, csvScope, {
       ...scopeOptions,
       relativePath: row.relativePath,
+      selectionPaths: generatedPaths,
     }),
   );
 }
