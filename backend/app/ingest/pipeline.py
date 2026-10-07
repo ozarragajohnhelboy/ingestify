@@ -340,15 +340,17 @@ class IngestPipeline:
             )
 
         try:
-            from app.services import rust_deliverable_extract
+            rust_out = None
+            if ingest_config.DELIVERABLE_RUST_EXTRACT_ENABLED:
+                from app.services import rust_deliverable_extract
 
-            rust_out = rust_deliverable_extract.try_extract_via_rust(
-                filename=name,
-                payload=payload,
-                project_hint=project_code,
-                deliv_type_override=deliv_type_override,
-                extractor_hints=extractor_hints,
-            )
+                rust_out = rust_deliverable_extract.try_extract_via_rust(
+                    filename=name,
+                    payload=payload,
+                    project_hint=project_code,
+                    deliv_type_override=deliv_type_override,
+                    extractor_hints=extractor_hints,
+                )
             if rust_out is not None:
                 dataset, confidence, extractor_id = rust_out
             elif ingest_config.DELIVERABLE_RUST_EXTRACT_REQUIRED:

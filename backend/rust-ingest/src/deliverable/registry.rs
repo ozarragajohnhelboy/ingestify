@@ -4,7 +4,10 @@ use include_dir::{include_dir, Dir};
 use once_cell::sync::Lazy;
 use std::path::Path;
 
+use std::collections::HashSet;
+
 use super::adapters;
+use super::adapters::nds_adt_speed;
 use super::config_extractor::ConfigDrivenExtractor;
 use super::config_schema::{config_from_json_str, ExtractorConfig};
 use super::canonical::CanonicalDataset;
@@ -125,6 +128,41 @@ impl ExtractorRegistry {
             .map(|(conf, _pri, ext)| (ext, conf))
             .collect()
     }
+
+    /// Match `IngestPipeline.extract()` ranking: hinted first, then non-hinted fallbacks.
+    fn rank_for_extract(
+        &self,
+        workbook: &RawWorkbook,
+        hints: &[String],
+    ) -> Vec<(&dyn DeliverableExtractor, f64)> {
+        let mut ranked = if hints.is_empty() {
+            self.rank(workbook)
+        } else {
+            self.rank_hinted(workbook, hints, true)
+        };
+        if !hints.is_empty() {
+            let hinted: HashSet<&str> = hints
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for (ext, conf) in self.rank(workbook) {
+                if !hinted.contains(ext.id()) {
+                    ranked.push((ext, conf));
+                }
+            }
+        } else if nds_adt_speed::workbook_has_mph_input(workbook) {
+            let preferred: Vec<_> = ranked
+                .iter()
+                .copied()
+                .filter(|(ext, _)| ext.id() == "nds_adt_speed")
+                .collect();
+            if !preferred.is_empty() {
+                return preferred;
+            }
+        }
+        ranked
+    }
 }
 
 pub static REGISTRY: Lazy<ExtractorRegistry> = Lazy::new(ExtractorRegistry::new);
@@ -140,12 +178,7 @@ impl ExtractorRegistry {
         project_hint: Option<&str>,
         hints: &[String],
     ) -> Option<(CanonicalDataset, f64, String)> {
-        let strict = !hints.is_empty();
-        let ranked = if strict {
-            self.rank_hinted(workbook, hints, strict)
-        } else {
-            self.rank(workbook)
-        };
+        let ranked = self.rank_for_extract(workbook, hints);
         for (ext, confidence) in ranked {
             let Ok(dataset) = ext.extract(workbook, project_hint) else {
                 continue;

@@ -3,6 +3,8 @@
 FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /build
 COPY rust-ingest ./rust-ingest
+# Config JSON is embedded at compile time (registry.rs include_dir!).
+COPY app/ingest/extractors/configs ./app/ingest/extractors/configs
 RUN cargo build --release --manifest-path rust-ingest/Cargo.toml
 
 FROM python:3.12-slim
@@ -24,6 +26,7 @@ COPY scripts ./scripts
 COPY --from=rust-builder /build/rust-ingest/target/release/ingest-worker /usr/local/bin/ingest-worker
 ENV RUST_INGEST_BIN=/usr/local/bin/ingest-worker
 ENV TRJ_RUST_INGEST_ENABLED=true
+ENV DELIVERABLE_RUST_EXTRACT_ENABLED=false
 
 RUN groupadd --system appuser \
     && useradd --system --gid appuser --home-dir /app --no-create-home appuser \

@@ -1856,6 +1856,8 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
 
         if reset:
             print("[schema] --reset: dropping app tables before recreate...", flush=True)
+            # Drop large count/deliverable facts first (metadata-only DROP; much faster than TRUNCATE).
+            _drop_deliv_core_tables(conn, schema=schema)
             drop_deliverable_tables(conn, schema=schema)
             drop_app_tables(conn, schema=schema)
         else:

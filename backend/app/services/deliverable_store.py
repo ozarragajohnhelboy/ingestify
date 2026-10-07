@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import exc as sa_exc
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -973,6 +974,19 @@ def get_deliverable_asset(db: Session, asset_id: str) -> DelivAsset:
     return asset
 
 
+def _release_file_savepoint(savepoint, *, commit: bool) -> None:
+    """Release per-file SAVEPOINT; star_schema may session.commit() mid-load (Rust COPY FK)."""
+    try:
+        if not savepoint.is_active:
+            return
+        if commit:
+            savepoint.commit()
+        else:
+            savepoint.rollback()
+    except sa_exc.ResourceClosedError:
+        return
+
+
 def plot_deliverable_files(
     db: Session,
     *,
@@ -1115,7 +1129,7 @@ def plot_deliverable_files(
                 _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
-                savepoint.commit()
+                _release_file_savepoint(savepoint, commit=True)
                 continue
 
             if not allow_supporting_fallback:
@@ -1134,7 +1148,7 @@ def plot_deliverable_files(
                     project_code_hint=file_project,
                 )
                 results_by_index[index] = fail_row
-                savepoint.rollback()
+                _release_file_savepoint(savepoint, commit=False)
                 continue
 
             # No matching extractor — store as supporting file (including xlsx/csv/prn).
@@ -1177,11 +1191,11 @@ def plot_deliverable_files(
             )
             results_by_index[index] = asset_row
             if asset_row.get("ok"):
-                savepoint.commit()
+                _release_file_savepoint(savepoint, commit=True)
             else:
-                savepoint.rollback()
+                _release_file_savepoint(savepoint, commit=False)
         except Exception as exc:
-            savepoint.rollback()
+            _release_file_savepoint(savepoint, commit=False)
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
@@ -1250,11 +1264,11 @@ def plot_deliverable_files(
             )
             results_by_index[index] = row
             if row.get("ok"):
-                savepoint.commit()
+                _release_file_savepoint(savepoint, commit=True)
             else:
-                savepoint.rollback()
+                _release_file_savepoint(savepoint, commit=False)
         except Exception as exc:
-            savepoint.rollback()
+            _release_file_savepoint(savepoint, commit=False)
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,

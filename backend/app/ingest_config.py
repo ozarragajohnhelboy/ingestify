@@ -27,10 +27,11 @@ def _env_bool(name: str, *, default: bool) -> bool:
 # ---------------------------------------------------------------------------
 RUST_INGEST_BIN = (os.getenv("RUST_INGEST_BIN") or _DEFAULT_RUST_INGEST_BIN).strip()
 TRJ_RUST_INGEST_ENABLED = _env_bool("TRJ_RUST_INGEST_ENABLED", default=True)
-# Deliverable tbl_deliv_* fact COPY (Python still parses Excel/CSV/PRN).
+# Deliverable tbl_deliv_* fact COPY after Python parse (fast async path in ingest-worker).
 DELIVERABLE_RUST_FACT_COPY_ENABLED = _env_bool("DELIVERABLE_RUST_FACT_COPY_ENABLED", default=True)
-# Route deliverable parsing through ingest-worker (native config extractors + Python adapter subprocess).
-DELIVERABLE_RUST_EXTRACT_ENABLED = _env_bool("DELIVERABLE_RUST_EXTRACT_ENABLED", default=True)
+# Optional: route deliverable parse through ingest-worker native Rust registry (off by default).
+# Default path is in-process Python ExtractorRegistry + adapters under app/ingest/extractors/.
+DELIVERABLE_RUST_EXTRACT_ENABLED = _env_bool("DELIVERABLE_RUST_EXTRACT_ENABLED", default=False)
 # When true, pipeline never falls back to in-process Python extractors (Rust worker required).
 DELIVERABLE_RUST_EXTRACT_REQUIRED = _env_bool("DELIVERABLE_RUST_EXTRACT_REQUIRED", default=False)
 # Each worker keeps one Postgres connection. A pool of 64 overflowed max_connections

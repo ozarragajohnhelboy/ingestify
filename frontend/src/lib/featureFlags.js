@@ -44,8 +44,8 @@ export const DELIVERABLE_UPLOAD_ENABLED = true;
  */
 export const DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED = true;
 
-/** Route deliverable parse through ingest-worker (Rust orchestration + extractors). */
-export const DELIVERABLE_RUST_EXTRACT_ENABLED = true;
+/** Optional Rust-native deliverable parse (default: Python extractors in the API). */
+export const DELIVERABLE_RUST_EXTRACT_ENABLED = false;
 
 /**
  * When true, deliverable upload auto-detects study type (no manual picker).

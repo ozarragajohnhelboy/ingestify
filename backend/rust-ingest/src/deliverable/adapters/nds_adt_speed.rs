@@ -132,7 +132,7 @@ fn find_mph_input_layout(matrix: &[Vec<Cell>]) -> Option<MphLayout> {
     None
 }
 
-fn workbook_has_mph_input(workbook: &RawWorkbook) -> bool {
+pub fn workbook_has_mph_input(workbook: &RawWorkbook) -> bool {
     for sheet in &workbook.sheets {
         if sheet_kind(sheet) == Some("mph")
             && find_mph_input_layout(&sheet_matrix_cells(sheet)).is_some()

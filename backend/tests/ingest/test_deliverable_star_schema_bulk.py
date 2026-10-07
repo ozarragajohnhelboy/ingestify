@@ -64,6 +64,9 @@ class _CopyDb:
     def flush(self) -> None:
         return None
 
+    def commit(self) -> None:
+        return None
+
     def bulk_insert_mappings(self, model, mappings) -> None:
         self.bulk_calls.append((model, mappings))
 
@@ -90,6 +93,9 @@ class _BulkDb:
         self.added.append(obj)
 
     def flush(self) -> None:
+        return None
+
+    def commit(self) -> None:
         return None
 
     def bulk_insert_mappings(self, model, mappings) -> None:

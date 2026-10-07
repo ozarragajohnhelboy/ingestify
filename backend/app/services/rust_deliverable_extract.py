@@ -1,4 +1,4 @@
-"""Deliverable extract via Rust ingest-worker (native config registry; Python fallback in pipeline)."""
+"""Optional deliverable extract via Rust ingest-worker (off by default; Python ExtractorRegistry is canonical)."""
 from __future__ import annotations
 
 import base64
@@ -130,9 +130,11 @@ def try_extract_via_rust(
         logger.warning("Rust deliverable_extract unavailable: %s", exc)
         return None
     if not result or result.get("status") != "ok" or not result.get("dataset"):
+        reason = (result or {}).get("reason") or "worker unavailable"
         logger.info(
-            "Rust deliverable_extract skipped: %s",
-            (result or {}).get("reason") or "worker unavailable",
+            "Rust deliverable_extract skipped: %s (extractor_hints=%s)",
+            reason,
+            list(extractor_hints or []),
         )
         return None
     try:
