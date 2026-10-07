@@ -16,6 +16,7 @@ use crate::deliverable::config_extractor::{
 };
 use crate::deliverable::lookups::sync_obs_movement;
 use crate::deliverable::numeric::{is_present_obs_value, parse_decimal};
+use crate::deliverable::types::cell_to_value;
 use crate::deliverable::readers::{Cell, TableSheet};
 
 static LEG_RE: Lazy<Regex> =
@@ -306,7 +307,7 @@ pub fn extract_nds_crosswalk_sheet(
             let ts: NaiveDateTime = study_date.and_time(t);
             for (col_idx, movement, segment) in &col_map {
                 let raw = data_row.get(*col_idx).cloned().unwrap_or(Cell::Empty);
-                let value = parse_decimal(&raw);
+                let value = parse_decimal(&cell_to_value(&raw));
                 if !is_present_obs_value(&value) {
                     continue;
                 }

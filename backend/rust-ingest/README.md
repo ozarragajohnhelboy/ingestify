@@ -74,8 +74,10 @@ Rust  → {"status":"ok", ...}
 ### 3) `"format": "deliverable_extract"`
 
 Parse deliverable uploads (Excel/CSV/PRN) into a canonical dataset JSON. The worker
-runs native Rust extractors when implemented, otherwise the same Python
-`ExtractorRegistry` via a short subprocess (identical output).
+runs the **native Rust** config registry (embedded JSON templates + `nds_crosswalk`
+fallback). When no native extractor matches, it returns
+`{"status":"unsupported","reason":"..."}` and the Python API falls back to in-process
+`ExtractorRegistry` (code adapters, legacy parse, etc.).
 
 ### 4) `"format": "row_copy"`
 

@@ -1,9 +1,4 @@
-//! Deliverable file extract — native Rust registry only.
-//!
-//! Per the port spec: this module **does not** invoke `python_extract` anymore.
-//! When the native config-driven registry finds no match (or the chosen
-//! extractor fails), we return `IngestResult::Unsupported` and the caller
-//! (Python side) owns the file via its own adapter path.
+//! Deliverable file extract — native Rust registry with optional Python fallback.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
@@ -22,13 +17,24 @@ pub mod registry;
 pub mod types;
 pub mod upload_safety;
 
+mod python_extract;
+
 /// Run the native deliverable extractor pipeline.
 pub async fn run_deliverable_extract(job: DeliverableExtractJob) -> IngestResult {
     match try_native_extract(&job) {
         Ok(Some(result)) => result,
-        Ok(None) => IngestResult::unsupported(
-            "no native deliverable extractor matched; Python owns this file",
-        ),
+        Ok(None) => {
+            if python_extract::allow_python_fallback() {
+                match python_extract::extract_via_python(&job) {
+                    Ok(result) => result,
+                    Err(reason) => IngestResult::error(reason),
+                }
+            } else {
+                IngestResult::unsupported(
+                    "no native deliverable extractor matched; enable RUST_DELIVERABLE_ALLOW_PYTHON=1 for Python parity",
+                )
+            }
+        }
         Err(reason) => IngestResult::error(reason),
     }
 }
@@ -54,7 +60,6 @@ fn try_native_extract(job: &DeliverableExtractJob) -> Result<Option<IngestResult
         return Ok(None);
     };
 
-    // Apply the UI deliverable-type override exactly like the Python pipeline.
     let mut dataset = dataset;
     let override_str = job.deliv_type_override.trim();
     if !override_str.is_empty() {

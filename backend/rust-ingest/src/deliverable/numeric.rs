@@ -2,17 +2,34 @@
 
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
+use serde_json::Value;
 use std::str::FromStr;
 
 use super::readers::Cell;
 
-/// Parse an arbitrary cell value into a Decimal.
-///
-/// Mirrors Python `parse_decimal`:
-/// - `None`/empty/`-`/`n/a` → `None`
-/// - numeric cells (including 0) → preserved
-/// - commas stripped from text
-pub fn parse_decimal(raw: &Cell) -> Option<Decimal> {
+/// Parse an arbitrary JSON value into a Decimal (Python `parse_decimal`).
+pub fn parse_decimal(raw: &Value) -> Option<Decimal> {
+    match raw {
+        Value::Null => None,
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(Decimal::from(i))
+            } else if let Some(u) = n.as_u64() {
+                Decimal::from_u64(u)
+            } else if let Some(f) = n.as_f64() {
+                Decimal::from_f64_retain(f)
+            } else {
+                parse_decimal_str(&n.to_string())
+            }
+        }
+        Value::Bool(b) => Some(Decimal::from(if *b { 1 } else { 0 })),
+        Value::String(s) => parse_decimal_str(s),
+        _ => None,
+    }
+}
+
+/// Parse a workbook [`Cell`] (config-driven / adapter matrix paths).
+pub fn parse_decimal_cell(raw: &Cell) -> Option<Decimal> {
     match raw {
         Cell::Empty => None,
         Cell::Int(i) => Some(Decimal::from(*i)),
@@ -33,8 +50,10 @@ pub fn parse_decimal_str(raw: &str) -> Option<Decimal> {
         return None;
     }
     Decimal::from_str(&cleaned).ok().or_else(|| {
-        // Decimal::from_str rejects "1e2"; fall through to f64.
-        cleaned.parse::<f64>().ok().and_then(Decimal::from_f64_retain)
+        cleaned
+            .parse::<f64>()
+            .ok()
+            .and_then(Decimal::from_f64_retain)
     })
 }
 
@@ -46,6 +65,7 @@ pub fn is_present_obs_value(value: &Option<Decimal>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_integers_and_floats() {
@@ -65,6 +85,11 @@ mod tests {
 
     #[test]
     fn zero_int_cell_preserved() {
-        assert_eq!(parse_decimal(&Cell::Int(0)), Some(Decimal::new(0, 0)));
+        assert_eq!(parse_decimal_cell(&Cell::Int(0)), Some(Decimal::new(0, 0)));
+    }
+
+    #[test]
+    fn zero_json_number_preserved() {
+        assert_eq!(parse_decimal(&json!(0)), Some(Decimal::new(0, 0)));
     }
 }

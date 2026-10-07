@@ -1,4 +1,4 @@
-"""Deliverable extract via Rust ingest-worker (native + Python adapter parity subprocess)."""
+"""Deliverable extract via Rust ingest-worker (native config registry; Python fallback in pipeline)."""
 from __future__ import annotations
 
 import base64
@@ -122,7 +122,6 @@ def try_extract_via_rust(
         "project_hint": project_hint or "",
         "deliv_type_override": deliv_type_override or "",
         "extractor_hints": list(extractor_hints or []),
-        "python_module": "app.services.rust_deliverable_extract_cli",
         "timeout_seconds": 900.0,
     }
     try:

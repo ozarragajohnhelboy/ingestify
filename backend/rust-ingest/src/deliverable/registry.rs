@@ -186,6 +186,7 @@ pub fn load_configs_from_disk(base: Option<&Path>) -> Vec<ExtractorConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deliverable::adapters::code_adapters;
 
     #[test]
     fn registry_loads_configs() {
@@ -193,10 +194,10 @@ mod tests {
         assert!(REGISTRY.get("nds_tmc").is_some());
     }
 
-    // Code-adapter parity tests belong to the broader native-port effort and
-    // require every Python code adapter to be ported first; the config-driven
-    // port keeps `code_adapters()` empty, so the tests below are disabled.
-    #[cfg(any())]
+    // Code-adapter parity tests — enforce the exact `_load_code_adapters`
+    // order, priority, and min_confidence values from the Python registry so
+    // ranking stays byte-identical with Python when the config-driven and
+    // code-driven extractors both return hits for the same workbook.
     #[test]
     fn code_adapters_registered_in_python_order() {
         let ids: Vec<String> = code_adapters().into_iter().map(|e| e.id().to_string()).collect();
@@ -226,7 +227,6 @@ mod tests {
         );
     }
 
-    #[cfg(any())]
     #[test]
     fn code_adapter_priorities_match_python() {
         let adapters = code_adapters();
