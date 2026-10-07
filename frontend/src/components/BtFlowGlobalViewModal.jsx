@@ -148,12 +148,18 @@ function schematicCellCenterOffset(cell, {
   };
 }
 
-function LocationSearchField({ value, onChange, d, className = "" }) {
+function LocationSearchField({ value, onChange, onConfirm, d, className = "" }) {
   return (
     <input
       type="search"
       value={value}
       onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        onConfirm?.();
+        event.currentTarget.blur();
+      }}
       placeholder="Search location"
       aria-label="Search location"
       className={`w-44 rounded-lg border px-2.5 py-1 text-[11px] outline-none ${
@@ -1017,6 +1023,53 @@ export function BtFlowGlobalViewModal({
     ));
   };
 
+  const resolveSearchCell = (cell) => {
+    const pinId = assignments[cell.key] || cell.pinId;
+    return {
+      code: editedLayout.codeByPinId?.[pinId] || cell.code,
+      displayName: pinDisplayNames?.[pinId],
+    };
+  };
+
+  // Enter confirms the match: drop the ring and the dimmed blocks, leave the
+  // camera where the search already placed it.
+  const confirmLocationSearch = () => {
+    const query = locQuery.trim().toLowerCase();
+    if (!query) return;
+    const match = schematicSearchTarget(editedLayout.cells, query, resolveSearchCell);
+    if (!match) return;
+    const focusKey = `${query}@${match.col},${match.row}`;
+    if (searchFocusedKeyRef.current !== focusKey) {
+      if (!viewportSize.width || !viewportSize.height) return;
+      const nextZoom = schematicFocusZoom(
+        viewportSize.width,
+        viewportSize.height,
+        tile.width,
+        tile.height,
+        fitZoom,
+      );
+      const alreadyThere = zoom != null && Math.abs(nextZoom - viewZoom) < 0.01;
+      if (alreadyThere) {
+        const { left, top } = schematicCellCenterOffset(match, {
+          viewZoom,
+          pitchX,
+          pitchY,
+          tileWidth: tile.width,
+          tileHeight: tile.height,
+          viewW: viewportSize.width,
+          viewH: viewportSize.height,
+        });
+        jumpTo(left, top);
+      } else {
+        searchFocusRef.current = { col: match.col, row: match.row };
+        zoomAnchor.current = null;
+        setZoom(nextZoom);
+      }
+      searchFocusedKeyRef.current = focusKey;
+    }
+    setLocQuery("");
+  };
+
   useEffect(() => {
     if (!open || tab !== "schematic") return;
     const query = locQuery.trim().toLowerCase();
@@ -1026,13 +1079,7 @@ export function BtFlowGlobalViewModal({
       return;
     }
     if (!viewportSize.width || !viewportSize.height) return;
-    const match = schematicSearchTarget(editedLayout.cells, query, (cell) => {
-      const pinId = assignments[cell.key] || cell.pinId;
-      return {
-        code: editedLayout.codeByPinId?.[pinId] || cell.code,
-        displayName: pinDisplayNames?.[pinId],
-      };
-    });
+    const match = schematicSearchTarget(editedLayout.cells, query, resolveSearchCell);
     if (!match) return;
     const focusKey = `${query}@${match.col},${match.row}`;
     if (searchFocusedKeyRef.current === focusKey) return;
@@ -1239,7 +1286,7 @@ export function BtFlowGlobalViewModal({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <LocationSearchField value={locQuery} onChange={setLocQuery} d={d} />
+            <LocationSearchField value={locQuery} onChange={setLocQuery} onConfirm={confirmLocationSearch} d={d} />
             {dayScope.showPicker ? (
               <UploadDayPicker
                 days={dayScope.days}

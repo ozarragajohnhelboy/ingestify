@@ -1847,6 +1847,36 @@ def print_deliverable_schema_summary(
     )
 
 
+def _ensure_dim_job_trans_indexes(engine: Engine, schema: str) -> None:
+    """Build dim_job_trans indexes without blocking live writes.
+
+    A normal CREATE INDEX takes ShareLock and loses to ingest writes under
+    lock_timeout, which aborts the whole migrate. CONCURRENTLY only needs a
+    lock that writes do not hold, and it cannot run inside the schema transaction.
+    """
+    import time
+
+    print("[schema] Ensuring dim_job_trans indexes...", flush=True)
+    attempts = 8
+    for attempt in range(1, attempts + 1):
+        try:
+            with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+                conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+                conn.execute(text("SET lock_timeout = '30s'"))
+                conn.execute(text("SET statement_timeout = '0'"))
+                created = ensure_job_trans_indexes(conn, concurrent=True, schema=schema)
+            print(f"[schema] Ensured {created} dim_job_trans index(es).", flush=True)
+            return
+        except OperationalError as exc:
+            if not _is_lock_timeout(exc) or attempt == attempts:
+                raise
+            print(
+                f"[schema] dim_job_trans indexes: lock timeout (attempt {attempt}/{attempts}), retrying...",
+                flush=True,
+            )
+            time.sleep(min(2.0 * attempt, 10.0))
+
+
 def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
     schema = schema_name()
     print(f"[schema] Using search_path schema: {schema}", flush=True)
@@ -1892,10 +1922,6 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         print("[schema] Upgrading vehicle types + tbl_trans_object FKs...", flush=True)
         ensure_vehicle_type_schema(conn)
 
-        print("[schema] Ensuring dim_job_trans indexes...", flush=True)
-        n = ensure_job_trans_indexes(conn)
-        print(f"[schema] Ensured {n} dim_job_trans index(es).", flush=True)
-
         seeded = ensure_vehicle_types_seeded(conn)
         print(f"[schema] Seeded {seeded} new dim_vehicle_type row(s).", flush=True)
 
@@ -1905,6 +1931,8 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
 
         print("[schema] Ensuring tbl_users (external accounts)...", flush=True)
         ensure_tbl_users_schema(conn, schema=schema)
+
+    _ensure_dim_job_trans_indexes(engine, schema)
 
     with engine.connect() as conn:
         conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.

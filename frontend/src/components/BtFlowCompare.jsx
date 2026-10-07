@@ -448,11 +448,11 @@ function IterateChainSection({ title, segments, rows, theme, d, compact = false 
 
   return (
     <div>
-      {!compact ? (
+      {title ? (!compact ? (
         <p className={`mb-2.5 text-xs font-bold uppercase tracking-wider ${theme.textSub}`}>{title}</p>
       ) : (
         <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>{title}</p>
-      )}
+      )) : null}
       <div className="overflow-x-auto rounded-lg shadow-sm">
         <table className={`w-full min-w-[18rem] border-collapse ${textSz} ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
           <thead>
@@ -543,16 +543,18 @@ function IterateView({ iterateChains, hasSelection, theme, d }) {
                 <span className={`text-sm font-bold ${theme.text}`}>{lab}</span>
               </Fragment>
             ))}
-            <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${
-              d ? "bg-[#1e3052] text-slate-300" : "bg-slate-100 text-slate-600"
-            }`}>
-              {chain.sections.map((s) => s.title).join(" · ")}
-            </span>
+            {chain.sections.some((s) => s.title) ? (
+              <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${
+                d ? "bg-[#1e3052] text-slate-300" : "bg-slate-100 text-slate-600"
+              }`}>
+                {chain.sections.map((s) => s.title).filter(Boolean).join(" · ")}
+              </span>
+            ) : null}
           </div>
           <div className="grid grid-cols-1 gap-6 p-5 xl:grid-cols-2">
             {chain.sections.map((sec) => (
               <IterateChainSection
-                key={sec.title}
+                key={sec.sectionKey || sec.title}
                 title={sec.title}
                 segments={sec.segments}
                 rows={sec.rows}
@@ -1730,7 +1732,7 @@ export function BtFlowCompareModal({
         sections.push({
           title: stream.title,
           pairKey: locPairKey(locCodeA, locCodeB),
-          sectionKey: stream.boundA,
+          sectionKey: stream.stream,
           segments: [{
             headA,
             headB,
