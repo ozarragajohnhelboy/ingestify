@@ -3105,6 +3105,8 @@ export default function BtFlowCompareMap({
   pinGeometryFileMap = {},
   files = [],
   selectedTypes = [],
+  flowTypes = [],
+  onFlowTypeSelection = null,
   flowTypeSelected = true,
   fromMin = null,
   toMin = null,
@@ -4817,6 +4819,8 @@ export default function BtFlowCompareMap({
           pinFileMap={pinFileMap}
           files={files}
           selectedTypes={selectedTypes}
+          flowTypes={flowTypes}
+          onFlowTypeSelection={onFlowTypeSelection}
           corridorPairs={corridorPairs}
           projectId={projectId}
           theme={pageTheme}

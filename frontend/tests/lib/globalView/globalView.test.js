@@ -762,12 +762,14 @@ describe("buildGlobalViewPinFileMap", () => {
       },
     ];
     const both = buildGlobalViewPinFileMap([pinA], labels, files, {
+      selectedTypes: ["Cars"],
       selectedDays: ["Day 1 CSV", "Day 2 CSV"],
       showPicker: true,
     });
     expect(both["pin-a"].series.ET.values[0]).toBe(150);
 
     const dayOne = buildGlobalViewPinFileMap([pinA], labels, files, {
+      selectedTypes: ["Cars"],
       selectedDays: ["Day 1 CSV"],
       showPicker: true,
     });

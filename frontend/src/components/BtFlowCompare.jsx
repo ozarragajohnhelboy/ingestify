@@ -1354,6 +1354,15 @@ export function BtFlowCompareModal({
     setNodeKeys([]);
   }, []);
 
+  const handleFlowTypeSelection = useCallback((next) => {
+    skipApplyPinDataRef.current = false;
+    const list = Array.isArray(next) ? next.filter(Boolean) : [];
+    setSelectedTypes(list);
+    setCells({});
+    setNodeSlots({});
+    setNodeKeys([]);
+  }, []);
+
   const handleUploadDaysChange = useCallback((next) => {
     skipApplyPinDataRef.current = false;
     setSelectedUploadDays(Array.isArray(next) ? next : []);
@@ -2257,6 +2266,8 @@ export function BtFlowCompareModal({
             pinGeometryFileMap={pinGeometryFileMap}
             files={files}
             selectedTypes={selectedTypes}
+            flowTypes={types}
+            onFlowTypeSelection={handleFlowTypeSelection}
             flowTypeSelected={selectedTypes.length > 0}
             fromMin={fromMin}
             toMin={toMin}
