@@ -147,6 +147,41 @@ describe("BtFlowGlobalViewModal", () => {
     }
   });
 
+  it("clears the search highlight on Enter and keeps the location in view", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    try {
+      renderModal();
+      const search = screen.getByRole("searchbox", { name: "Search location" });
+      const level = () => parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+      fireEvent.change(search, { target: { value: "002" } });
+      const zoomed = level();
+      const framed = screen.getByTestId("global-view-sheet").style.transform;
+      expect(document.querySelector("[data-loc-match='true']").className).toContain("ring-amber-400");
+
+      fireEvent.keyDown(search, { key: "Enter" });
+
+      expect(search.value).toBe("");
+      expect(document.querySelector(".ring-amber-400")).toBeNull();
+      expect(document.querySelector(".opacity-25")).toBeNull();
+      expect(level()).toBe(zoomed);
+      expect(screen.getByTestId("global-view-sheet").style.transform).toBe(framed);
+      expect(screen.getByRole("button", { name: "Fit" }).disabled).toBe(false);
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("leaves an ambiguous search highlighted when Enter cannot pick one location", () => {
+    renderModal();
+    const search = screen.getByRole("searchbox", { name: "Search location" });
+    fireEvent.change(search, { target: { value: "00" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(search.value).toBe("00");
+    expect(document.querySelectorAll("[data-loc-match='true']").length).toBeGreaterThan(1);
+  });
+
   it("flags the connection whose counts do not match on the data tab", () => {
     renderModal();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
