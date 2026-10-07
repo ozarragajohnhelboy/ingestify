@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BT_ISSUE_SECTIONS,
   buildBtDataQualityModel,
+  buildBtDbValidationResult,
   countBtDisplayedIssues,
   displayBtValidationFileLabel,
   enrichBtValidationWithPlotFailures,
@@ -81,6 +82,67 @@ describe("buildBtDataQualityModel", () => {
     expect(model.validationStatus).toBe("PASSED");
     expect(model.qualityScore).toBe(100);
     expect(model.categoriesAffected).toBe(0);
+  });
+
+  it("buildBtDbValidationResult uses the data quality model for API totals", () => {
+    const summary = buildBtDbValidationResult({
+      totalFiles: 3,
+      project_code: "26-020098",
+      fileResults: [
+        {
+          ok: false,
+          file_name: "26-020098 Cars-001.csv",
+          issues: { empty_cells: [{ line: 2, time: "08:00", column: "NL" }] },
+        },
+        { ok: true, file_name: "26-020098 Bikes-001.csv", skipped: true, issues: {} },
+      ],
+      classification_issues: {
+        misspellings: [{
+          loc: "002",
+          fileName: "26-020098 Crs-002.csv",
+          token: "Crs",
+          expected: "Cars",
+        }],
+        gaps: [],
+      },
+    });
+
+    expect(summary.files_checked).toBe(1);
+    expect(summary.total_issues).toBe(2);
+    expect(summary.files_with_issues).toBe(2);
+    expect(summary.ok).toBe(false);
+    expect(summary.project_code).toBe("26-020098");
+    expect(summary.classification_issues.misspellings).toHaveLength(1);
+  });
+
+  it("adds missing class file and misspelled classification categories", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 2,
+      results: [{ ok: true, file_name: "26-020098 Cars-001.csv", issues: {} }],
+      classification_issues: {
+        misspellings: [{
+          loc: "002",
+          fileName: "26-020098 Crs-002.csv",
+          generatedPath: "day1/26-020098 Crs-002.csv",
+          token: "Crs",
+          expected: "Cars",
+        }],
+        gaps: [{
+          loc: "003",
+          type: "Buses",
+          exampleFileName: "26-020098 Buses-003.csv",
+          sourceFolder: "day1",
+        }],
+      },
+    });
+
+    expect(model.totalIssues).toBe(2);
+    expect(model.categoriesAffected).toBe(2);
+    expect(model.issueBreakdown.find((item) => item.key === "misspelled_classifications")?.count).toBe(1);
+    expect(model.issueBreakdown.find((item) => item.key === "missing_class_files")?.count).toBe(1);
+    expect(model.detailRowsByKey.misspelled_classifications[0].fileName).toBe("day1/26-020098 Crs-002.csv");
+    expect(model.detailRowsByKey.missing_class_files[0].fileName).toBe("day1/26-020098 Buses-003.csv");
+    expect(model.validationStatus).toBe("WARNING");
   });
 
   it("ignores hidden backend-only issue buckets in totals", () => {
@@ -215,6 +277,19 @@ describe("buildBtDataQualityModel", () => {
     };
     const model = buildBtDataQualityModel({
       results: [{ ok: false, file_name: "all.csv", issues }],
+      classification_issues: {
+        misspellings: [{
+          loc: "001",
+          fileName: "26-020098 Crs-001.csv",
+          token: "Crs",
+          expected: "Cars",
+        }],
+        gaps: [{
+          loc: "002",
+          type: "Bikes",
+          exampleFileName: "26-020098 Bikes-002.csv",
+        }],
+      },
     });
     expect(model.categoriesAffected).toBe(BT_ISSUE_SECTIONS.length);
     expect(model.detailRowsByKey.empty_cells[0].badge.label).toBe("Empty");
