@@ -4,6 +4,7 @@ import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
   uploadDeliverableFiles,
+  uploadDeliverableFilesAsync,
 } from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { sha256HexOfFile } from "../lib/fileHash.js";
@@ -28,6 +29,7 @@ import {
   DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
   DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
   DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
+  DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
@@ -834,51 +836,64 @@ export function useDeliverableUpload({
           tasks.map((item) => getCachedDeliverableFile(item.file))
         );
 
-        const uploadResult = await uploadDeliverableFiles(
-          cachedFiles,
-          {
-            fallback_as_supporting_file: fallbackAsSupportingFile,
-            save_worksheet_embedded_images: DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
-            embedded_image_worksheet_blacklist: DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
-            allow_duplicate_reingest: allowDuplicateReingest,
-            file_overrides: tasks.map((item) => ({
-              deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
-              project_code: deliverableProjectCodeForItem(item),
-              location_id: item.locationId.trim(),
-              movement_override: deliverableMovementForItem(item) || "",
-              extractor_id: uploadExtractorIdForItem(item),
-              store_as_asset: Boolean(
-                fallbackAsSupportingFile
-                && (
-                  studyGroupStoresAsAsset(item.studyTypeId)
-                  || item.fileRole === "asset"
-                  || item.detectedExtractorId === "project_asset"
-                )
-              ),
-              file_role:
-                fallbackAsSupportingFile
-                && (
-                  studyGroupStoresAsAsset(item.studyTypeId)
-                  || item.fileRole === "asset"
-                  || item.detectedExtractorId === "project_asset"
-                )
-                  ? "asset"
-                  : "",
-            })),
-          },
-          requestId,
-          {
-            onUploadProgress: reportProgress
-              ? ({ loaded, total }) => {
-                  const byteTotal = total || totalBytes || 1;
-                  reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
-                  if (loaded >= byteTotal && !stopServerWait) {
-                    reporter({ reading: 100, parsing: 100, writing: 0 });
-                    stopServerWait = startServerWaitProgress(reporter);
-                  }
+        const uploadOptions = {
+          fallback_as_supporting_file: fallbackAsSupportingFile,
+          save_worksheet_embedded_images: DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
+          embedded_image_worksheet_blacklist: DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST,
+          allow_duplicate_reingest: allowDuplicateReingest,
+          file_overrides: tasks.map((item) => ({
+            deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
+            project_code: deliverableProjectCodeForItem(item),
+            location_id: item.locationId.trim(),
+            movement_override: deliverableMovementForItem(item) || "",
+            extractor_id: uploadExtractorIdForItem(item),
+            store_as_asset: Boolean(
+              fallbackAsSupportingFile
+              && (
+                studyGroupStoresAsAsset(item.studyTypeId)
+                || item.fileRole === "asset"
+                || item.detectedExtractorId === "project_asset"
+              )
+            ),
+            file_role:
+              fallbackAsSupportingFile
+              && (
+                studyGroupStoresAsAsset(item.studyTypeId)
+                || item.fileRole === "asset"
+                || item.detectedExtractorId === "project_asset"
+              )
+                ? "asset"
+                : "",
+          })),
+        };
+        const uploadProgressHandlers = {
+          onUploadProgress: reportProgress
+            ? ({ loaded, total }) => {
+                const byteTotal = total || totalBytes || 1;
+                reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
+                if (loaded >= byteTotal && !stopServerWait) {
+                  reporter({ reading: 100, parsing: 100, writing: 0 });
+                  stopServerWait = startServerWaitProgress(reporter);
                 }
-              : undefined,
-          }
+              }
+            : undefined,
+          onJobStatus: reportProgress
+            ? (status) => {
+                if (status.status === "running" && !stopServerWait) {
+                  reporter({ reading: 100, parsing: 100, writing: 0 });
+                  stopServerWait = startServerWaitProgress(reporter);
+                }
+              }
+            : undefined,
+        };
+        const runUpload = DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED
+          ? uploadDeliverableFilesAsync
+          : uploadDeliverableFiles;
+        const uploadResult = await runUpload(
+          cachedFiles,
+          uploadOptions,
+          requestId,
+          uploadProgressHandlers,
         );
         stopServerWait?.();
 

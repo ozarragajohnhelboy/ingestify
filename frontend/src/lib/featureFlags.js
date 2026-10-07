@@ -39,6 +39,15 @@ export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 export const DELIVERABLE_UPLOAD_ENABLED = true;
 
 /**
+ * Instant deliverable upload: POST /deliverable/upload/async returns a job id;
+ * parsing runs in the background and tbl_deliv_* facts COPY via Rust when available.
+ */
+export const DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED = true;
+
+/** Route deliverable parse through ingest-worker (Rust orchestration + extractors). */
+export const DELIVERABLE_RUST_EXTRACT_ENABLED = true;
+
+/**
  * When true, deliverable upload auto-detects study type (no manual picker).
  * When false, users must choose a study type per file (current behavior).
  * Auto-detect is fail-soft: timeouts/errors mark the file, never crash the app.

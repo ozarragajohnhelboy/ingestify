@@ -201,6 +201,11 @@ def _insert_deliverable_facts(
     object_mappings: list[dict[str, Any]],
 ) -> None:
     """Persist interval + fact rows via Postgres COPY, with bulk_insert fallback."""
+    from app.services import rust_deliverable_copy
+
+    if rust_deliverable_copy.try_deliverable_fact_copy(job_trans_mappings, object_mappings):
+        return
+
     if job_trans_mappings:
         inserted = _insert_deliv_job_trans_with_copy(db, job_trans_mappings)
         if inserted != len(job_trans_mappings):

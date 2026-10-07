@@ -6,6 +6,30 @@ function correlationHeaders(requestId) {
   return requestId ? { "X-Request-ID": requestId } : {};
 }
 
+/** Max wait for POST /deliverable/upload (parse + DB load). Must stay below nginx proxy_read_timeout. */
+export const DELIVERABLE_UPLOAD_TIMEOUT_CAP_MS = 3_600_000;
+
+/**
+ * Client wait budget for deliverable upload — scales with file count and payload size.
+ * @param {Array<{ size?: number }>} files
+ */
+export function computeDeliverableUploadTimeoutMs(files = []) {
+  const fileCount = Math.max(1, files?.length || 1);
+  let totalBytes = 0;
+  for (const file of files) {
+    totalBytes += Math.max(0, Number(file?.size) || 0);
+  }
+  const totalMb = totalBytes / (1024 * 1024);
+  const baseMs = 180_000;
+  const perFileMs = 120_000;
+  const perMbMs = 20_000;
+  const raw = baseMs + fileCount * perFileMs + totalMb * perMbMs;
+  return Math.min(
+    DELIVERABLE_UPLOAD_TIMEOUT_CAP_MS,
+    Math.max(baseMs, Math.round(raw)),
+  );
+}
+
 /**
  * @param {string | undefined} requestId
  */
@@ -83,21 +107,13 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
   }
 }
 
+const DELIVERABLE_JOB_POLL_MS = 2000;
+
 /**
  * @param {File[]} files
- * @param {{
- *   project_code?: string,
- *   location_id?: string,
- *   allow_duplicate_reingest?: boolean,
- *   file_overrides?: Array<{
- *     deliv_type_name?: string,
- *     project_code?: string,
- *     location_id?: string,
- *   }>,
- * }} options
- * @param {string | undefined} requestId
+ * @param {Record<string, unknown>} options
  */
-export async function uploadDeliverableFiles(files, options = {}, requestId, uploadOptions = {}) {
+function buildDeliverableUploadForm(files, options = {}) {
   const {
     project_code = "",
     location_id = "",
@@ -107,7 +123,6 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
     save_worksheet_embedded_images = true,
     embedded_image_worksheet_blacklist = [],
   } = options;
-  const { onUploadProgress } = uploadOptions;
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
@@ -129,9 +144,100 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
   for (const file of files) {
     form.append("files", file, file.name);
   }
-  // Excel deliverables (e.g. NYCDOT Bikes Peds Custom) can take minutes to parse + load.
-  const fileCount = Math.max(1, files?.length || 1);
-  const timeoutMs = Math.min(600000, 180000 + fileCount * 60000);
+  return form;
+}
+
+/**
+ * Poll a background deliverable upload job until completion.
+ * @param {string} jobId
+ * @param {string | undefined} requestId
+ * @param {{ signal?: AbortSignal, onStatus?: (status: object) => void }} [options]
+ */
+export async function waitForDeliverableUploadJob(jobId, requestId, options = {}) {
+  const deadline = Date.now() + DELIVERABLE_UPLOAD_TIMEOUT_CAP_MS;
+  while (Date.now() < deadline) {
+    if (options.signal?.aborted) {
+      throw new Error("Upload was cancelled.");
+    }
+    const { data } = await api.get(`/deliverable/upload/jobs/${encodeURIComponent(jobId)}`, {
+      headers: correlationHeaders(requestId),
+      timeout: 60_000,
+      signal: options.signal,
+    });
+    options.onStatus?.(data);
+    if (data.status === "completed") {
+      return {
+        registered: data.registered ?? [],
+        request_id: data.request_id || requestId,
+        total_files: data.total_files ?? 0,
+      };
+    }
+    if (data.status === "failed") {
+      throw new Error(data.error || "Deliverable upload processing failed.");
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, DELIVERABLE_JOB_POLL_MS);
+    });
+  }
+  throw new Error(
+    `timeout of ${DELIVERABLE_UPLOAD_TIMEOUT_CAP_MS}ms exceeded waiting for deliverable upload`,
+  );
+}
+
+/**
+ * Accept files immediately, then parse/load in the background (Rust COPY for facts when available).
+ * @param {File[]} files
+ * @param {Parameters<typeof uploadDeliverableFiles>[1]} options
+ * @param {string | undefined} requestId
+ * @param {Parameters<typeof uploadDeliverableFiles>[3]} uploadOptions
+ */
+export async function uploadDeliverableFilesAsync(files, options = {}, requestId, uploadOptions = {}) {
+  const { onUploadProgress } = uploadOptions;
+  const form = buildDeliverableUploadForm(files, options);
+  const acceptTimeoutMs = computeDeliverableUploadTimeoutMs(files);
+  try {
+    const { data: accepted } = await api.post("/deliverable/upload/async", form, {
+      headers: {
+        ...correlationHeaders(requestId),
+        "Content-Type": "multipart/form-data",
+      },
+      timeout: acceptTimeoutMs,
+      onUploadProgress: onUploadProgress
+        ? (event) => {
+            onUploadProgress({
+              loaded: event.loaded ?? 0,
+              total: event.total ?? null,
+            });
+          }
+        : undefined,
+    });
+    return waitForDeliverableUploadJob(accepted.job_id, accepted.request_id || requestId, {
+      signal: uploadOptions.signal,
+      onStatus: uploadOptions.onJobStatus,
+    });
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @param {File[]} files
+ * @param {{
+ *   project_code?: string,
+ *   location_id?: string,
+ *   allow_duplicate_reingest?: boolean,
+ *   file_overrides?: Array<{
+ *     deliv_type_name?: string,
+ *     project_code?: string,
+ *     location_id?: string,
+ *   }>,
+ * }} options
+ * @param {string | undefined} requestId
+ */
+export async function uploadDeliverableFiles(files, options = {}, requestId, uploadOptions = {}) {
+  const { onUploadProgress } = uploadOptions;
+  const form = buildDeliverableUploadForm(files, options);
+  const timeoutMs = computeDeliverableUploadTimeoutMs(files);
   try {
     const { data } = await api.post("/deliverable/upload", form, {
       headers: {

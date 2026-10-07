@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.ingest.file_roles import deliverable_extension_error
 from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
+from app.deliverable.upload_jobs import DeliverableUploadWork, enqueue_deliverable_upload, get_deliverable_upload_job
 from app.services import deliverable_store
 from app.services.ad_identity import resolve_request_created_by
 
@@ -80,6 +81,23 @@ class DeliverableUploadResponse(BaseModel):
     registered: list[DeliverableUploadResult]
     request_id: str
     total_files: int = Field(0, ge=0)
+
+
+class DeliverableUploadJobAccepted(BaseModel):
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    request_id: str
+    total_files: int = Field(0, ge=0)
+
+
+class DeliverableUploadJobStatus(BaseModel):
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed"]
+    request_id: str
+    total_files: int = Field(0, ge=0)
+    files_done: int = Field(0, ge=0)
+    registered: list[DeliverableUploadResult] | None = None
+    error: str | None = None
 
 
 class DeliverableDetectResult(BaseModel):
@@ -165,6 +183,35 @@ def _parse_worksheet_blacklist(value: str) -> list[str] | None:
         return None
     names = [str(item).strip() for item in parsed if str(item or "").strip()]
     return names
+
+
+def _parse_file_overrides(raw: str) -> list[dict[str, str | None]]:
+    per_file_overrides: list[dict[str, str | None]] = []
+    text = (raw or "").strip()
+    if not text:
+        return per_file_overrides
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return per_file_overrides
+    if not isinstance(parsed, list):
+        return per_file_overrides
+    for item in parsed:
+        if not isinstance(item, dict):
+            per_file_overrides.append({})
+            continue
+        per_file_overrides.append(
+            {
+                "deliv_type_name": str(item.get("deliv_type_name") or "").strip() or None,
+                "project_code": str(item.get("project_code") or "").strip() or None,
+                "location_id": str(item.get("location_id") or "").strip() or None,
+                "movement_override": str(item.get("movement_override") or "").strip() or None,
+                "extractor_id": str(item.get("extractor_id") or item.get("parser_id") or "").strip() or None,
+                "store_as_asset": bool(item.get("store_as_asset")),
+                "file_role": str(item.get("file_role") or "").strip() or None,
+            }
+        )
+    return per_file_overrides
 
 
 async def _read_upload_file(upload: UploadFile) -> tuple[str, bytes]:
@@ -393,30 +440,7 @@ async def upload_deliverable_files(
             )
         payloads.append((filename, payload))
 
-    per_file_overrides: list[dict[str, str | None]] = []
-    raw = (file_overrides or "").strip()
-    if raw:
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                for item in parsed:
-                    if not isinstance(item, dict):
-                        per_file_overrides.append({})
-                        continue
-                    per_file_overrides.append(
-                        {
-                            "deliv_type_name": str(item.get("deliv_type_name") or "").strip() or None,
-                            "project_code": str(item.get("project_code") or "").strip() or None,
-                            "location_id": str(item.get("location_id") or "").strip() or None,
-                            "movement_override": str(item.get("movement_override") or "").strip() or None,
-                            "extractor_id": str(item.get("extractor_id") or item.get("parser_id") or "").strip()
-                            or None,
-                            "store_as_asset": bool(item.get("store_as_asset")),
-                            "file_role": str(item.get("file_role") or "").strip() or None,
-                        }
-                    )
-        except json.JSONDecodeError:
-            pass
+    per_file_overrides = _parse_file_overrides(file_overrides)
 
     created_by = resolve_request_created_by(request)
     try:
@@ -451,4 +475,86 @@ async def upload_deliverable_files(
         registered=[DeliverableUploadResult(**row) for row in registered],
         request_id=_cid(request),
         total_files=len(files),
+    )
+
+
+@router.post("/upload/async", response_model=DeliverableUploadJobAccepted, status_code=202)
+@limiter.limit(_RL_UPLOAD)
+async def upload_deliverable_files_async(
+    request: Request,
+    files: Annotated[list[UploadFile], File(...)],
+    project_code: Annotated[str, Form()] = "",
+    location_id: Annotated[str, Form()] = "",
+    deliv_type_name: Annotated[str, Form()] = "",
+    file_overrides: Annotated[str, Form()] = "",
+    parent_trans_id: Annotated[str, Form()] = "",
+    fallback_as_supporting_file: Annotated[str, Form()] = "",
+    allow_duplicate_reingest: Annotated[str, Form()] = "",
+    save_worksheet_embedded_images: Annotated[str, Form()] = "",
+    embedded_image_worksheet_blacklist: Annotated[str, Form()] = "",
+) -> JSONResponse:
+    """Accept deliverable files and parse/load in the background (no long HTTP wait)."""
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required.")
+    if len(files) > _MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Maximum {_MAX_FILES} files per request.")
+
+    payloads: list[tuple[str, bytes]] = []
+    total_bytes = 0
+    for upload in files:
+        filename, payload = await _read_upload_file(upload)
+        total_bytes += len(payload)
+        if total_bytes > _MAX_TOTAL_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Batch exceeds total upload limit ({settings.upload_max_total_mb} MB).",
+            )
+        payloads.append((filename, payload))
+
+    correlation_id = _cid(request)
+    work = DeliverableUploadWork(
+        payloads=payloads,
+        project_code=project_code.strip() or None,
+        location_index=location_id.strip() or None,
+        created_by=resolve_request_created_by(request),
+        request_id=correlation_id,
+        deliv_type_name=deliv_type_name.strip() or None,
+        file_overrides=_parse_file_overrides(file_overrides) or None,
+        parent_trans_id=parent_trans_id.strip() or None,
+        fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
+        allow_duplicate_reingest=_parse_fallback_flag(allow_duplicate_reingest),
+        save_worksheet_embedded_images=_parse_optional_bool(
+            save_worksheet_embedded_images,
+            default=settings.deliverable_save_worksheet_embedded_images,
+        ),
+        embedded_image_worksheet_blacklist=_parse_worksheet_blacklist(embedded_image_worksheet_blacklist),
+    )
+    record = await enqueue_deliverable_upload(work)
+    body = DeliverableUploadJobAccepted(
+        job_id=record.job_id,
+        status=record.status,
+        request_id=correlation_id,
+        total_files=record.total_files,
+    )
+    return JSONResponse(status_code=202, content=body.model_dump())
+
+
+@router.get("/upload/jobs/{job_id}", response_model=DeliverableUploadJobStatus)
+@limiter.limit(_RL_READ)
+async def get_deliverable_upload_job_status(request: Request, job_id: str) -> DeliverableUploadJobStatus:
+    del request
+    record = await get_deliverable_upload_job(job_id.strip())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Upload job not found or expired.")
+    registered = None
+    if record.registered is not None:
+        registered = [DeliverableUploadResult(**row) for row in record.registered]
+    return DeliverableUploadJobStatus(
+        job_id=record.job_id,
+        status=record.status,
+        request_id=record.request_id,
+        total_files=record.total_files,
+        files_done=record.files_done,
+        registered=registered,
+        error=record.error,
     )
