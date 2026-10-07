@@ -1,10 +1,12 @@
 //! NYS DTBPI / DTBPI-style CSV with I0-1..I23-4 interval columns.
 //! Second adapter from `app.ingest.extractors.adapters.nds_screenline_bikes_peds`.
 
+use crate::deliverable::canonical::StudyMetadata;
 use crate::deliverable::readers::RawWorkbook;
 use crate::deliverable::types::DeliverableExtractor;
 
-pub use super::nds_screenline_bikes_peds::sheet_has_nys_dtbpi_layout;
+use super::extract_util::{finish_workbook_extract, parse_project_code, source_basename};
+pub use super::nds_screenline_bikes_peds::{extract_nys_dtbpi_sheet, sheet_has_nys_dtbpi_layout};
 
 pub struct NysDtbpiIntervalsAdapter;
 
@@ -30,5 +32,47 @@ impl DeliverableExtractor for NysDtbpiIntervalsAdapter {
         } else {
             0.0
         }
+    }
+
+    fn extract(
+        &self,
+        workbook: &RawWorkbook,
+        project_hint: Option<&str>,
+    ) -> anyhow::Result<crate::deliverable::canonical::CanonicalDataset> {
+        let source_file = source_basename(&workbook.filename);
+        let mut meta = StudyMetadata {
+            deliverable_type: Self::DELIVERABLE_TYPE.to_string(),
+            project_id: parse_project_code(project_hint),
+            source_file: Some(source_file.clone()),
+            interval_min: Some(15),
+            ..Default::default()
+        };
+        let mut observations = Vec::new();
+        let mut warnings = Vec::new();
+        let mut sheets_used = Vec::new();
+
+        for sheet in &workbook.sheets {
+            let (sheet_obs, sheet_warnings) =
+                extract_nys_dtbpi_sheet(sheet, &mut meta, &source_file, project_hint);
+            warnings.extend(sheet_warnings);
+            if !sheet_obs.is_empty() {
+                observations.extend(sheet_obs);
+                sheets_used.push(sheet.name.clone());
+            }
+        }
+
+        finish_workbook_extract(
+            Self::ID,
+            Self::DELIVERABLE_TYPE,
+            &source_file,
+            meta,
+            observations,
+            warnings,
+            sheets_used,
+        )
+        .map(|mut ds| {
+            ds.source_format = workbook.source_kind.clone();
+            ds
+        })
     }
 }

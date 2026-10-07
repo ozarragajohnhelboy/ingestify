@@ -93,4 +93,43 @@ impl DeliverableExtractor for NycdotTmcGridAdapter {
             0.0
         }
     }
+
+    fn extract(
+        &self,
+        workbook: &RawWorkbook,
+        project_hint: Option<&str>,
+    ) -> anyhow::Result<crate::deliverable::canonical::CanonicalDataset> {
+        use crate::deliverable::canonical::StudyMetadata;
+        use super::extract_util::{parse_project_code, source_basename};
+        use super::nycdot_grid::{extract_tmc_grid_sheet, finish_nycdot_extract};
+
+        let source_file = source_basename(&workbook.filename);
+        let mut meta = StudyMetadata {
+            deliverable_type: Self::DELIVERABLE_TYPE.to_string(),
+            project_id: parse_project_code(project_hint),
+            source_file: Some(source_file.clone()),
+            ..Default::default()
+        };
+        let mut observations = Vec::new();
+        let mut sheets_used = Vec::new();
+
+        for sheet in &workbook.sheets {
+            let sheet_obs = extract_tmc_grid_sheet(sheet, &mut meta, &source_file);
+            if !sheet_obs.is_empty() {
+                observations.extend(sheet_obs);
+                sheets_used.push(sheet.name.clone());
+            }
+        }
+
+        finish_nycdot_extract(
+            Self::ID,
+            Self::DELIVERABLE_TYPE,
+            &source_file,
+            meta,
+            observations,
+            sheets_used,
+            workbook,
+            false,
+        )
+    }
 }

@@ -13,6 +13,7 @@ pub mod nds_average_daily;
 pub mod nds_crosswalk;
 pub mod nds_screenline_bikes_peds;
 pub mod nyc_vehicle_class;
+pub mod nycdot_grid;
 pub mod nycdot_bikes_ebikes_grid;
 pub mod nycdot_peds_grid;
 pub mod nycdot_peds_masterlist;
