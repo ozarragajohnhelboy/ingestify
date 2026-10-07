@@ -10,6 +10,7 @@ import {
   getBaseName,
   getExtension,
   isBtLocationsListPath,
+  isBtStrictCountCsvFolderPath,
   isBtManualCountCsvInScope,
   normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
@@ -148,7 +149,7 @@ export function btFolderRequiresPlottableCsv(ctx = {}) {
 
 /**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
- * @param {{ filePickMode?: "folder" | "files"; requirePlottableCsv?: boolean }} [options]
+ * @param {{ filePickMode?: "folder" | "files"; requirePlottableCsv?: boolean; pickRoot?: string | null }} [options]
  */
 export function validateBtFolderStructure(fileItems, options = {}) {
   if (!fileItems?.length) {
@@ -184,7 +185,10 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     };
   }
 
-  const plan = buildBtGeneratedUploadPlan(fileItems);
+  const plan = buildBtGeneratedUploadPlan(fileItems, {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  });
   let plottableCsv = 0;
   let plottableExcel = 0;
   let csvFiles = 0;
@@ -193,14 +197,21 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) === ".csv") csvFiles += 1;
   }
 
-  const csvScope = resolveBtManualCountCsvScope(plan.uploadItems.map((r) => r.generatedPath));
+  const scopeOptions = { filePickMode: options.filePickMode };
+  const csvScope = resolveBtManualCountCsvScope(
+    plan.uploadItems.map((r) => r.generatedPath),
+    scopeOptions,
+  );
   for (const row of plan.uploadItems) {
-    if (isBtManualCountCsvInScope(row.generatedPath, csvScope)) plottableCsv += 1;
+    if (isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions)) plottableCsv += 1;
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
-  // Always block malformed YY-NNNNNN tokens, even when the CSV is outside the count folders.
-  const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems);
+  // Folder pick: malformed Project ID only on count-folder CSVs (ignore Export/Processed/etc.).
+  // File(s) pick: every selected CSV is in scope for that check.
+  const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems, {
+    plottableOnly: options.filePickMode !== "files",
+  });
   if (malformedProjectIds.length > 0) {
     const alert = formatMalformedProjectIdAlert(malformedProjectIds);
     return {
@@ -255,9 +266,15 @@ export function validateBtFolderStructure(fileItems, options = {}) {
  * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
 export function plottableCsvUploadRows(fileItems, options = {}) {
-  const plan = buildBtGeneratedUploadPlan(fileItems);
-  const csvScope = resolveBtManualCountCsvScope(plan.uploadItems.map((r) => r.generatedPath));
-  return plan.uploadItems.filter((row) => isBtManualCountCsvInScope(row.generatedPath, csvScope));
+  const plan = buildBtGeneratedUploadPlan(fileItems, options);
+  const scopeOptions = { filePickMode: options.filePickMode };
+  const csvScope = resolveBtManualCountCsvScope(
+    plan.uploadItems.map((r) => r.generatedPath),
+    scopeOptions,
+  );
+  return plan.uploadItems.filter((row) =>
+    isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions),
+  );
 }
 
 const MAX_VALIDATE_FILES = 30;
@@ -342,8 +359,8 @@ function incompleteValidationResult(objectName, message) {
 }
 
 /** Every .csv in the selection (including files outside Flowed/csv plot scope). */
-export function allCsvUploadRows(fileItems) {
-  const plan = buildBtGeneratedUploadPlan(fileItems);
+export function allCsvUploadRows(fileItems, options = {}) {
+  const plan = buildBtGeneratedUploadPlan(fileItems, options);
   return plan.uploadItems.filter(
     (row) => getExtension(getBaseName(row.generatedPath || row.relativePath || "")) === ".csv",
   );
@@ -390,7 +407,7 @@ export function csvTextHasTimeHeader(text) {
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const allRows = allCsvUploadRows(fileItems);
+  const allRows = allCsvUploadRows(fileItems, options);
   const plottablePaths = new Set(
     plottableCsvUploadRows(fileItems, options).map((row) =>
       String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
@@ -568,9 +585,13 @@ function parsePlainClassificationTypeFromFileName(fileName) {
   return token || null;
 }
 
-function classificationScopeFromPath(path) {
+function classificationScopeFromPath(path, options = {}) {
   const normalized = String(path || "").replace(/\\/g, "/");
   const fileName = getBaseName(normalized);
+  const pickRoot = String(options.pickRoot || "").trim().toLowerCase();
+  if (pickRoot === "data archive bt" || pickRoot === "flowed") {
+    if (isBtStrictCountCsvFolderPath(normalized)) return "";
+  }
   const dayFolder = fileUploadDayFolder({ object_name: normalized });
   if (dayFolder) return dayFolder;
   // Branch scopes (NorthGate, wednesday, Data Archive BT, …) apply under …/CSV/…
@@ -595,14 +616,14 @@ function forEachClassificationCsvType(fileItems, options, fn) {
   // Filename classification applies to every manual-count CSV in the selection,
   // not only Flowed/csv plot scope (Day 1–3 folders must still be checked).
   const scopeFilter = options.sourceFolder;
-  for (const row of allCsvUploadRows(fileItems)) {
+  for (const row of allCsvUploadRows(fileItems, options)) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
     const loc = extractLocIndexForClassification({ object_name: generatedPath, file_name: fileName });
     const type = parseVehicleTypeTokenFromFileName(fileName)
       || parsePlainClassificationTypeFromFileName(fileName);
     if (!loc || loc === "unknown" || !type) continue;
-    const sourceFolder = classificationScopeFromPath(generatedPath);
+    const sourceFolder = classificationScopeFromPath(generatedPath, options);
     if (!matchesClassificationScope(sourceFolder, scopeFilter)) continue;
     fn({
       loc,
@@ -913,10 +934,10 @@ export async function buildCsvValidationPayload(fileItems) {
  * @returns {{ results: { object_name: string; ok: boolean; errors: string[]; issues?: object; issue_counts?: object }[] }}
  */
 export function validatePlottableCsvPathNames(fileItems, options = {}) {
-  const { filePickMode, projectCode, typedProjectId, signal } = options;
+  const { filePickMode, pickRoot, projectCode, typedProjectId, signal } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode }));
+  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode, pickRoot }));
   const expected = normalizeTypedProjectBase(projectCode || typedProjectId || "");
 
   const results = [];
@@ -972,7 +993,7 @@ export function validatePlottableCsvPathNames(fileItems, options = {}) {
  * @param {{ filePickMode?: "folder" | "files"; projectCode?: string | null; typedProjectId?: string | null; signal?: AbortSignal }} [options]
  */
 export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
-  const { signal, filePickMode, projectCode, typedProjectId } = options;
+  const { signal, filePickMode, pickRoot, projectCode, typedProjectId } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
   const pathData = validatePlottableCsvPathNames(fileItems, options);
@@ -980,7 +1001,7 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
     pathData.results.map((row) => [String(row.object_name || "").replace(/\\/g, "/"), row]),
   );
 
-  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode }));
+  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode, pickRoot }));
   if (!rows.length) return { results: [] };
 
   const apiRows = rows.filter((row) => {

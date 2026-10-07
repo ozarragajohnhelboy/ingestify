@@ -212,6 +212,63 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(3);
   });
 
+  it("accepts File(s) pick when relative paths include a parent folder segment", () => {
+    const files = [
+      { relativePath: "Downloads/26-120066 Cars-002.csv", file: { name: "26-120066 Cars-002.csv" } },
+      { relativePath: "Downloads/26-120066 Bikes-001.csv", file: { name: "26-120066 Bikes-001.csv" } },
+    ];
+    const result = validateBtFolderStructure(files, { filePickMode: "files" });
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(2);
+  });
+
+  it("ignores Processed and Export when validating a Data Archive BT folder pick", () => {
+    const result = validateBtFolderStructure(
+      [
+        {
+          relativePath: "Data Archive BT/Processed/CSV/26-120066 Cars-002.csv",
+          file: { name: "26-120066 Cars-002.csv" },
+        },
+        {
+          relativePath: "Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+          file: { name: "26-120066 Cars-001.csv" },
+        },
+      ],
+      { pickRoot: "Data Archive BT" },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+  });
+
+  it("ignores Export and Bikes CSVs when validating a Flowed folder pick", () => {
+    const result = validateBtFolderStructure(
+      [
+        {
+          relativePath: "Flowed/Export/26-120066 Cars-002.csv",
+          file: { name: "26-120066 Cars-002.csv" },
+        },
+        {
+          relativePath: "Flowed/CSV/26-120066 Cars-001.csv",
+          file: { name: "26-120066 Cars-001.csv" },
+        },
+      ],
+      { pickRoot: "Flowed" },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+  });
+
+  it("still rejects loose CSVs under Flowed/Export on folder pick", () => {
+    const folderOnly = validateBtFolderStructure([
+      {
+        relativePath: "Flowed/Export/26-120066 Cars-002.csv",
+        file: { name: "26-120066 Cars-002.csv" },
+      },
+    ]);
+    expect(folderOnly.ok).toBe(false);
+    expect(folderOnly.summary).toMatch(/none are valid manual-count/i);
+  });
+
   it("accepts excel-only with supporting files when plottable CSV is not required", () => {
     const result = validateBtFolderStructure(
       [
@@ -262,7 +319,7 @@ describe("validateBtFolderStructure", () => {
 
   it("rejects folder when csv filenames use invalid project id format", () => {
     const files = Array.from({ length: 8 }, (_, i) => ({
-      relativePath: `26-30014/Cars/26-30014 Bikes-00${i + 1}.csv`,
+      relativePath: `Flowed/CSV/26-30014 Bikes-00${i + 1}.csv`,
       file: { name: `26-30014 Bikes-00${i + 1}.csv` },
     }));
     const result = validateBtFolderStructure(files);
@@ -271,6 +328,26 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/at least 6 letters\/digits/i);
     expect(result.summary).not.toMatch(/valid manual-count CSVs/i);
     expect(result.technical).toContain("26-30014");
+  });
+
+  it("ignores malformed project ids on CSVs outside count folders when Flowed/CSV has valid data", () => {
+    const result = validateBtFolderStructure([
+      {
+        relativePath: "Export/26-30014 bad-export.csv",
+        file: { name: "26-30014 bad-export.csv" },
+      },
+      {
+        relativePath: "Bikes/26-30014 Bikes-001.csv",
+        file: { name: "26-30014 Bikes-001.csv" },
+      },
+      {
+        relativePath: "CSV/25-010051 Cars-001.csv",
+        file: { name: "25-010051 Cars-001.csv" },
+      },
+    ]);
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+    expect(result.summary).toBeNull();
   });
 });
 
@@ -1295,6 +1372,38 @@ describe("findMissingClassificationsAcrossLocations", () => {
   it("returns no gaps for a single location", () => {
     const gaps = findMissingClassificationsAcrossLocations(locFiles("001", ["Bikes", "Buses", "Cars"]));
     expect(gaps).toEqual([]);
+  });
+
+  it("detects missing classes for Data Archive BT folder pick (Flowed/CSV queue)", () => {
+    const flowed = (loc, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `Data Archive BT/Flowed/CSV/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const items = [
+      ...flowed("001", ["Bikes", "Cars", "Buses"]),
+      ...flowed("002", ["Bikes", "Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items, { pickRoot: "Data Archive BT" });
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        loc: "002",
+        type: "Buses",
+        exampleFileName: "25-010051 Buses-002.csv",
+      }),
+    ]);
+  });
+
+  it("detects missing classes for Flowed folder pick (CSV/ queue)", () => {
+    const csv = (loc, types, project = "25-010051") => types.map((type) => ({
+      relativePath: `Flowed/CSV/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const items = [
+      ...csv("001", ["Bikes", "Cars", "Buses"]),
+      ...csv("002", ["Bikes", "Cars"]),
+    ];
+    const gaps = findMissingClassificationsAcrossLocations(items, { pickRoot: "Flowed" });
+    expect(gaps).toEqual([expect.objectContaining({ loc: "002", type: "Buses" })]);
   });
 
   it("detects missing classes when location is only in the folder path", () => {

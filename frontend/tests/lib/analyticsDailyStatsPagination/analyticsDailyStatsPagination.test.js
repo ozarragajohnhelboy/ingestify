@@ -106,4 +106,11 @@ describe("paginateCoverageRows", () => {
     expect(page1.visibleRows).toHaveLength(COVERAGE_PAGE_SIZE);
     expect(page1.rangeLabel).toBe("Days 8–14 of 15");
   });
+
+  it("treats non-array rows as empty", () => {
+    const result = paginateCoverageRows(undefined, { page: 0 });
+    expect(result.visibleRows).toEqual([]);
+    expect(result.showPagination).toBe(false);
+    expect(result.rangeLabel).toBeNull();
+  });
 });
