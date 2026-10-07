@@ -392,4 +392,9 @@ describe("isBtFileTreeFlat", () => {
     expect(isBtFileTreeFlat(null)).toBe(true);
     expect(isBtFileTreeFlat({ children: [] })).toBe(true);
   });
+
+  it("builds an empty tree for non-array inputs and defaults first index to 0", () => {
+    expect(buildBtFileTree(undefined, { projectId: "26-120066" }).children).toEqual([]);
+    expect(firstBtFileTreeIndex([])).toBe(0);
+  });
 });

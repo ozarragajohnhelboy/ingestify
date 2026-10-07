@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import * as uploadClassification from "@/lib/uploadClassification.js";
 import {
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
@@ -27,8 +28,10 @@ import {
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
+  btCsvLocalPreflightFileItems,
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
+  validatePlottableCsvPathNames,
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
 import {
@@ -930,6 +933,78 @@ describe("plottableCsvUploadRows", () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0].relativePath).toContain("Data Archive BT/Flowed/CSV/");
+  });
+});
+
+describe("btCsvLocalPreflightFileItems", () => {
+  it("uses the full queue when allItems is non-empty", () => {
+    const allItems = [{ relativePath: "a.csv" }];
+    const items = [{ relativePath: "b.csv" }];
+    expect(btCsvLocalPreflightFileItems(allItems, items)).toBe(allItems);
+    expect(btCsvLocalPreflightFileItems([], items)).toEqual(items);
+    expect(btCsvLocalPreflightFileItems(null, items)).toEqual(items);
+  });
+});
+
+describe("validatePlottableCsvPathNames", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("flags a project id mismatch against the typed project", () => {
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, {
+      filePickMode: "folder",
+      projectCode: "26-999999",
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/does not match 26-999999/);
+  });
+
+  it("accepts plottable paths that match the typed project", () => {
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, {
+      filePickMode: "folder",
+      projectCode: "26-430064",
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(true);
+  });
+
+  it("flags malformed project ids in plottable paths", () => {
+    const items = [
+      {
+        relativePath: "26-430064/Flowed/csv/26-30014/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, { filePickMode: "folder" });
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/Invalid Project ID/i);
+  });
+
+  it("flags plottable CSV paths with no detectable project id", () => {
+    vi.spyOn(uploadClassification, "extractProjectCodeFromPath").mockReturnValue(null);
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, { filePickMode: "folder" });
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/No project ID/i);
   });
 });
 
