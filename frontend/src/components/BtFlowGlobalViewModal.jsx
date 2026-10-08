@@ -653,6 +653,38 @@ const ConnectionCard = memo(function ConnectionCard({
   );
 });
 
+function GlobalViewFlowTypeFilter({ types, selectedTypes, onChange, d }) {
+  const list = Array.isArray(types) ? types.filter(Boolean) : [];
+  if (!list.length || typeof onChange !== "function") return null;
+  const selected = new Set(Array.isArray(selectedTypes) ? selectedTypes : []);
+  const boxCls = (on) => `flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+    on
+      ? (d ? "border-blue-500/50 bg-blue-500/15 text-blue-100" : "border-blue-300 bg-blue-50 text-blue-700")
+      : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300" : "border-slate-300 bg-white text-slate-600")
+  }`;
+  const setSelected = (next) => onChange(list.filter((type) => next.has(type)));
+  return (
+    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Flow Type">
+      {list.map((type) => (
+        <label key={type} className={boxCls(selected.has(type))}>
+          <input
+            type="checkbox"
+            className="h-3.5 w-3.5 shrink-0 rounded accent-blue-600"
+            checked={selected.has(type)}
+            onChange={(event) => {
+              const next = new Set(selected);
+              if (event.target.checked) next.add(type);
+              else next.delete(type);
+              setSelected(next);
+            }}
+          />
+          {type}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 /** Same corner as the Iterate panel (bottom-right of the map). */
 const GLOBAL_VIEW_CHIP_ANCHOR = { right: 64, bottom: 12 };
 
@@ -710,6 +742,8 @@ export function BtFlowGlobalViewModal({
   pinFileMap = {},
   files = [],
   selectedTypes = [],
+  flowTypes = [],
+  onFlowTypeSelection = null,
   corridorPairs = null,
   projectId = "",
   theme,
@@ -1344,6 +1378,12 @@ export function BtFlowGlobalViewModal({
                 compact
               />
             ) : null}
+            <GlobalViewFlowTypeFilter
+              types={flowTypes}
+              selectedTypes={selectedTypes}
+              onChange={onFlowTypeSelection}
+              d={d}
+            />
             <div className="flex items-center gap-1" role="group" aria-label="Count period">
               {FLOW_COMPARE_PERIOD_OPTIONS.map((option) => (
                 <button
