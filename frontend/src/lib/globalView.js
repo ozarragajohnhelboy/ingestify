@@ -26,7 +26,6 @@ import {
   mergeFlowFiles,
   minutesToHHMM,
   normalizeLocIndex,
-  resolveAllFilesForPin,
   resolveFilesForPin,
   slotValuesByMinute,
   slotVisible,
@@ -1484,8 +1483,9 @@ export function formatCollectionDateLabel(dates = []) {
 }
 
 /**
- * Counts for the Global View day picker. Selected days add together; the
- * vehicle Types stay whatever All Flow already has checked.
+ * Counts for the Global View day picker. Selected days add together.
+ * Vehicle types are the same Flow Type checkboxes as All Flow. None checked
+ * means no class counts.
  */
 export function buildGlobalViewPinFileMap(pins = [], labels = {}, files = [], {
   selectedTypes = [],
@@ -1500,7 +1500,7 @@ export function buildGlobalViewPinFileMap(pins = [], labels = {}, files = [], {
     if (!code) continue;
     const matches = selectedTypes?.length
       ? resolveFilesForPin(code, selectedTypes, scoped)
-      : resolveAllFilesForPin(code, scoped);
+      : [];
     const file = mergeFlowFiles(matches);
     if (file) map[pin.id] = file;
   }
