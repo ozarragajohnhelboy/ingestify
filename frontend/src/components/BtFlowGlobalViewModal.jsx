@@ -19,6 +19,7 @@ import {
   globalViewCellsForPeriod,
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
+  globalViewConnectionPaint,
   globalViewLinkSegments,
   globalViewDropRect,
   globalViewIntervalRows,
@@ -395,7 +396,9 @@ function LinkChips({ links, d, onUnconnect }) {
       key={link.key}
       data-link-chips="true"
       title={onUnconnect ? "Click to unconnect" : undefined}
-      className={`flex flex-col items-center gap-0.5 ${onUnconnect ? "cursor-pointer" : ""}`}
+      className={`flex flex-col items-center gap-0.5 rounded-md px-1 py-0.5 ${
+        d ? "bg-[#0e1829]" : "bg-[#eef2f8]"
+      } ${onUnconnect ? "cursor-pointer" : ""}`}
       onClick={onUnconnect ? (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -1539,19 +1542,31 @@ export function BtFlowGlobalViewModal({
                     height={contentHeight}
                     aria-hidden="true"
                   >
-                    {linkLines.map((line) => (
-                      <line
-                        key={line.key}
-                        x1={line.x1}
-                        y1={line.y1}
-                        x2={line.x2}
-                        y2={line.y2}
-                        stroke={line.status === GLOBAL_VIEW_GOOD ? "#34d399" : "#fbbf24"}
-                        strokeWidth="1.25"
-                        strokeOpacity="0.45"
-                        strokeLinecap="round"
-                      />
-                    ))}
+                    {linkLines.map((line) => {
+                      const paint = globalViewConnectionPaint(line.status, { dark: d, zoom: viewZoom });
+                      return (
+                        <g key={line.key}>
+                          <line
+                            x1={line.x1}
+                            y1={line.y1}
+                            x2={line.x2}
+                            y2={line.y2}
+                            stroke={paint.casing}
+                            strokeWidth={paint.casingWidth}
+                            strokeLinecap="round"
+                          />
+                          <line
+                            x1={line.x1}
+                            y1={line.y1}
+                            x2={line.x2}
+                            y2={line.y2}
+                            stroke={paint.core}
+                            strokeWidth={paint.coreWidth}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      );
+                    })}
                   </svg>
                   {blockDrag?.live
                     ? Array.from({ length: (dropRect.maxRow - dropRect.minRow + 1) * (dropRect.maxCol - dropRect.minCol + 1) }, (_, i) => {

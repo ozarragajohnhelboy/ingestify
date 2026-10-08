@@ -1195,6 +1195,27 @@ export function globalViewLinkSegments(cells = [], links = [], {
   return out;
 }
 
+/** Screen pixels. Slim enough that a percentage chip stays readable on top. */
+const CONNECTION_CORE_PX = 2.5;
+const CONNECTION_CASING_PX = 3.75;
+
+/**
+ * Road-style paint for one connection. The casing is the contrast edge and
+ * the core keeps the good/review color. Endpoints are not part of this.
+ */
+export function globalViewConnectionPaint(status, { dark = false, zoom = 1 } = {}) {
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const good = status === GLOBAL_VIEW_GOOD;
+  return {
+    casing: dark ? "#f8fafc" : "#0f172a",
+    core: good
+      ? (dark ? "#34d399" : "#047857")
+      : (dark ? "#fbbf24" : "#b45309"),
+    casingWidth: CONNECTION_CASING_PX / scale,
+    coreWidth: CONNECTION_CORE_PX / scale,
+  };
+}
+
 /**
  * Hide a Connect that would cover a percentage on the same axis.
  * A crossing percentage can share the empty box, so that Connect stays.
