@@ -479,6 +479,20 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/All/i);
   });
 
+  it("uses the same Flow Type selection as All Flow", () => {
+    const onFlowTypeSelection = vi.fn();
+    renderModal({
+      flowTypes: ["Cars", "Duals", "TTST"],
+      selectedTypes: ["Cars"],
+      onFlowTypeSelection,
+    });
+    expect(screen.queryByRole("checkbox", { name: "Total" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Duals" }).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Duals" }));
+    expect(onFlowTypeSelection).toHaveBeenCalledWith(["Cars", "Duals"]);
+  });
+
   it("explains an empty project instead of drawing an empty grid", () => {
     renderModal({ pins: [], corridorPairs: [] });
     expect(screen.getByText(/No locations yet/)).toBeTruthy();
