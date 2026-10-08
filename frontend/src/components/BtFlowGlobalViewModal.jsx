@@ -20,13 +20,13 @@ import {
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
   globalViewConnectionPaint,
+  globalViewGutterX,
   globalViewLinkSegments,
   globalViewDropRect,
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
   globalViewStatusForCmp,
-  globalViewStatusRowClass,
   globalViewStatusText,
   globalViewStreamLabels,
   globalViewSummary,
@@ -65,8 +65,10 @@ function statusChipCls(status, d) {
   return globalViewStatusChipClass(status, d);
 }
 
-function statusRowCls(status, d) {
-  return globalViewStatusRowClass(status, d);
+function dataTabRowCls(status) {
+  return status === GLOBAL_VIEW_GOOD
+    ? "bg-emerald-500/20 text-white"
+    : "bg-amber-400/20 text-white";
 }
 
 function statusLabel(status) {
@@ -258,7 +260,7 @@ function globalViewDataTotals(resolvedBody) {
   };
 }
 
-function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, onRelease }) {
+function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, d, onJump, onHold, onRelease }) {
   const mapRef = useRef(null);
   const dragRef = useRef(null);
   const overRef = useRef(false);
@@ -272,7 +274,7 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, d, onJump, onHold, on
   const mapH = Math.max(1, scrollBox.scrollHeight * scale);
   const originX = scrollBox.originX || 0;
   const originY = scrollBox.originY || 0;
-  const pitchX = (tile.width + GUTTER_X) * zoom;
+  const pitchX = (tile.width + gutterX) * zoom;
   const pitchY = (tile.height + GUTTER_Y) * zoom;
   const contentPoint = (event) => {
     const rect = mapRef.current?.getBoundingClientRect();
@@ -376,7 +378,7 @@ const ComparisonChip = memo(function ComparisonChip({ entry, aCode, bCode, d }) 
   return (
     <span
       title={title}
-      className={`flex max-w-full flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono font-extrabold leading-tight tabular-nums shadow-sm break-words ${statusChipCls(entry.status, d)}`}
+      className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono font-extrabold leading-tight tabular-nums shadow-sm ${statusChipCls(entry.status, d)}`}
     >
       {entry.bound ? (
         <span className="font-sans text-[11px] font-extrabold opacity-80">{entry.bound}</span>
@@ -490,7 +492,6 @@ const ConnectionCard = memo(function ConnectionCard({
   showIntervals = false,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
-  theme,
   d,
 }) {
   const aHead = locHeading(connection.aCode);
@@ -505,25 +506,18 @@ const ConnectionCard = memo(function ConnectionCard({
   // without turning a green total into Needs review.
   const flagged = connection.comparisons.length === 0
     || connection.status !== GLOBAL_VIEW_GOOD;
-  const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
-    d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
-  }`;
+  const thCls = "border border-white/15 bg-white/5 px-2 py-1 text-right text-[10px] font-semibold uppercase text-white";
   const thTime = `${thCls} text-left`;
-  const tdCls = `border px-2 py-0.5 text-right font-mono text-[11px] tabular-nums ${
-    d ? "border-[#1e3052]/80" : "border-slate-200/80"
-  }`;
+  const tdCls = "border border-white/10 px-2 py-0.5 text-right font-mono text-[11px] tabular-nums text-white";
   const tdTime = `${tdCls} text-left whitespace-nowrap`;
   return (
-    <div className={`flex flex-col overflow-hidden rounded-lg border ${
-      d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"
-    }`}
-    >
-      <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 ${theme.divider}`}>
+    <div className="flex flex-col overflow-hidden rounded-lg border border-white/15 bg-[#0B0B45] text-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 px-2.5 py-1.5">
         <div className="min-w-0">
-          <div className={`truncate text-[11px] font-semibold ${theme.text}`}>
+          <div className="truncate text-[11px] font-semibold text-white">
             {`${aHead} ${connection.direction === "v" ? "↕" : "↔"} ${bHead}`}
           </div>
-          <div className={`truncate text-[10px] ${theme.textSub}`}>
+          <div className="truncate text-[10px] text-white/70">
             {connection.street || (connection.direction === "v" ? "North / south corridor" : "East / west corridor")}
           </div>
         </div>
@@ -536,7 +530,7 @@ const ConnectionCard = memo(function ConnectionCard({
         </span>
       </div>
       {connection.comparisons.length === 0 ? (
-        <div className={`px-2.5 py-2 text-[11px] ${d ? "text-amber-200" : "text-amber-900"}`}>
+        <div className="px-2.5 py-2 text-[11px] text-white">
           No shared counts on this connection yet.
         </div>
       ) : (
@@ -570,10 +564,10 @@ const ConnectionCard = memo(function ConnectionCard({
             const totals = intervals.length ? globalViewDataTotals(resolvedBody) : null;
             return (
             <div key={row.id}>
-              <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+              <p className="mb-1 text-[9px] font-bold uppercase tracking-wide text-white/80">
                 {ends.title}
               </p>
-              <table className={`w-full border-collapse ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+              <table className="w-full border-collapse border border-white/15">
                 <thead>
                   <tr>
                     <th className={thTime}>Time</th>
@@ -595,7 +589,7 @@ const ConnectionCard = memo(function ConnectionCard({
                 </thead>
                 <tbody>
                   {resolvedBody.map((entry) => (
-                    <tr key={entry.key} className={statusRowCls(entry.status, d)}>
+                    <tr key={entry.key} className={dataTabRowCls(entry.status)}>
                       <td className={tdTime}>{entry.time}</td>
                       <td className={`${tdCls} font-bold`}>{signedText(entry.diff)}</td>
                       <td className={tdCls}>
@@ -630,7 +624,7 @@ const ConnectionCard = memo(function ConnectionCard({
                     </tr>
                   ))}
                   {totals ? (
-                    <tr className={statusRowCls(totals.status, d)}>
+                    <tr className={dataTabRowCls(totals.status)}>
                       <td className={`${tdTime} font-bold`}>Total</td>
                       <td className={`${tdCls} font-bold`}>{signedText(totals.diff)}</td>
                       <td className={`${tdCls} font-bold`}>{countText(totals.valA)}</td>
@@ -862,7 +856,11 @@ export function BtFlowGlobalViewModal({
     [links, editedLayout],
   );
   const tile = TILE;
-  const pitchX = tile.width + GUTTER_X;
+  const gutterX = useMemo(
+    () => globalViewGutterX(links, { minGap: GUTTER_X }),
+    [links],
+  );
+  const pitchX = tile.width + gutterX;
   const pitchY = tile.height + GUTTER_Y;
   const linkPlacements = useMemo(
     () => placeGlobalViewLinkChips(editedLayout.cells, links, {
@@ -952,7 +950,7 @@ export function BtFlowGlobalViewModal({
       el.removeEventListener("wheel", onWheel);
       observer?.disconnect();
     };
-  }, [open]);
+  }, [open, minimized]);
 
   useEffect(() => {
     if (!open || tab !== "schematic") return;
@@ -1491,7 +1489,7 @@ export function BtFlowGlobalViewModal({
                   style={{
                     width: colCount * pitchX,
                     height: contentHeight,
-                    gridTemplateColumns: `repeat(${colCount}, ${tile.width + GUTTER_X}px)`,
+                    gridTemplateColumns: `repeat(${colCount}, ${tile.width + gutterX}px)`,
                     gridAutoRows: `${tile.height + GUTTER_Y}px`,
                   }}
                 >
@@ -1641,6 +1639,7 @@ export function BtFlowGlobalViewModal({
                   layout={editedLayout}
                   tile={tile}
                   zoom={viewZoom}
+                  gutterX={gutterX}
                   d={d}
                   onJump={jumpTo}
                   onHold={() => {
@@ -1655,17 +1654,13 @@ export function BtFlowGlobalViewModal({
               ) : null}
             </div>
             {dataReady ? (
-              <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4 ${tab === "data" ? "" : "hidden"}`}>
+              <div className={`min-h-0 min-w-0 flex-1 overflow-auto bg-[#0B0B45] px-4 py-4 text-white ${tab === "data" ? "" : "hidden"}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Status"
                     value={statusFilter}
                     onChange={(event) => setStatusFilter(event.target.value)}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold outline-none ${
-                      d
-                        ? "border-[#1e3052] bg-[#0b1730] text-slate-100"
-                        : "border-slate-300 bg-white text-slate-800"
-                    }`}
+                    className="rounded-lg border border-white/20 bg-[#0B0B45] px-2.5 py-1 text-[11px] font-semibold text-white outline-none"
                   >
                     <option value="all">All statuses</option>
                     <option value="good">Good</option>
@@ -1675,7 +1670,7 @@ export function BtFlowGlobalViewModal({
                     <button
                       type="button"
                       onClick={() => setShowIntervals((prev) => !prev)}
-                      className={toggleCls(showIntervals)}
+                      className="rounded-lg border border-white/20 bg-[#0B0B45] px-2.5 py-1 text-[11px] font-semibold text-white"
                       aria-pressed={showIntervals}
                     >
                       {showIntervals ? "Hide intervals" : "Show intervals"}
@@ -1683,7 +1678,7 @@ export function BtFlowGlobalViewModal({
                   ) : null}
                 </div>
                 {shownLinks.length === 0 ? (
-                  <div className={`py-6 text-center text-xs ${theme.textSub}`}>
+                  <div className="py-6 text-center text-xs text-white">
                     {links.length === 0
                       ? "No connected locations yet — connect locations to compare their counts."
                       : "No connections match that search."}

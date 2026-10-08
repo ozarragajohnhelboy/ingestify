@@ -24,6 +24,7 @@ import {
   makeGlobalViewLink,
   omitConnectsOnTakenSlots,
   globalViewConnectionPaint,
+  globalViewGutterX,
   globalViewLinkSegments,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
@@ -696,6 +697,24 @@ describe("placeGlobalViewLinkChips", () => {
     expect(line.y1).toBe(15 * tile.pitchY + tile.tileH / 2);
     expect(line.y2).toBe(line.y1);
     expect(line.status).toBe("review");
+  });
+
+  it("opens the gap when a side-by-side percentage is wider than the blocks", () => {
+    const shortGap = globalViewGutterX([{
+      direction: "h",
+      aCell: { col: 0 },
+      bCell: { col: 1 },
+      comparisons: [{ bound: "EB", text: "0% | 0 | 0%" }],
+    }], { minGap: 148 });
+    const longGap = globalViewGutterX([{
+      direction: "h",
+      aCell: { col: 0 },
+      bCell: { col: 1 },
+      comparisons: [{ bound: "WB", text: "125% | +4283 | -56%" }],
+    }], { minGap: 148 });
+    expect(shortGap).toBe(148);
+    expect(longGap).toBeGreaterThan(148);
+    expect(longGap).toBeGreaterThan("125% | +4283 | -56%".length * 8);
   });
 
   it("paints a connection thicker than the old hairline, in both themes", () => {
