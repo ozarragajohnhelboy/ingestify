@@ -97,6 +97,29 @@ describe("BtFlowGlobalViewModal", () => {
     expect(grid.style.paddingRight).toBe("");
   });
 
+  it("draws each connection clearer than a hairline without covering the gap", () => {
+    renderModal();
+    const lines = [...screen.getByTestId("global-view-sheet").querySelectorAll("line")];
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    const widths = lines.map((node) => Number(node.getAttribute("stroke-width")));
+    expect(Math.min(...widths)).toBeGreaterThan(1.25);
+    expect(lines.every((node) => node.getAttribute("stroke-opacity") == null)).toBe(true);
+    const first = lines[0];
+    const second = lines[1];
+    expect(first.getAttribute("x1")).toBe(second.getAttribute("x1"));
+    expect(first.getAttribute("y1")).toBe(second.getAttribute("y1"));
+    expect(first.getAttribute("x2")).toBe(second.getAttribute("x2"));
+    expect(first.getAttribute("y2")).toBe(second.getAttribute("y2"));
+  });
+
+  it("keeps percentage chips on a solid plate so the connection line does not cut them", () => {
+    renderModal({ d: true, theme: getUploadTheme(true) });
+    const chips = [...document.querySelectorAll("[data-link-chips]")];
+    expect(chips.length).toBeGreaterThan(0);
+    expect(chips.every((node) => node.className.includes("bg-[#0e1829]"))).toBe(true);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+  });
+
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
@@ -252,12 +275,19 @@ describe("BtFlowGlobalViewModal", () => {
     expect(blockInput("001").value).toBe("001");
   });
 
-  it("expands to a bigger visualization and back", () => {
+  it("minimizes over the map and restores the same view", () => {
     renderModal();
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const level = screen.getByLabelText("Zoom level").textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
+    expect(screen.queryByTestId("global-view-viewport")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const restore = screen.getByRole("button", { name: "Restore Global View" });
+    expect(restore.style.right).toBe("64px");
+    expect(restore.style.left).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Restore Global View" }));
+    expect(screen.getByTestId("global-view-viewport")).toBeTruthy();
+    expect(screen.getByLabelText("Zoom level").textContent).toBe(level);
   });
 
   it("zooms the schematic in and out and fits it back", () => {
@@ -337,13 +367,13 @@ describe("BtFlowGlobalViewModal", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("collapses instead of closing when Escape is pressed while expanded", () => {
+  it("does not close when Escape is pressed while minimized", () => {
     const onClose = vi.fn();
     renderModal({ onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore Global View" })).toBeTruthy();
   });
 
   it("shows the collection date and switches the counts by period", () => {

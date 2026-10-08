@@ -19,6 +19,7 @@ import {
   globalViewCellsForPeriod,
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
+  globalViewConnectionPaint,
   globalViewLinkSegments,
   globalViewDropRect,
   globalViewIntervalRows,
@@ -395,7 +396,9 @@ function LinkChips({ links, d, onUnconnect }) {
       key={link.key}
       data-link-chips="true"
       title={onUnconnect ? "Click to unconnect" : undefined}
-      className={`flex flex-col items-center gap-0.5 ${onUnconnect ? "cursor-pointer" : ""}`}
+      className={`flex flex-col items-center gap-0.5 rounded-md px-1 py-0.5 ${
+        d ? "bg-[#0e1829]" : "bg-[#eef2f8]"
+      } ${onUnconnect ? "cursor-pointer" : ""}`}
       onClick={onUnconnect ? (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -650,6 +653,47 @@ const ConnectionCard = memo(function ConnectionCard({
   );
 });
 
+/** Same corner as the Iterate panel (bottom-right of the map). */
+const GLOBAL_VIEW_CHIP_ANCHOR = { right: 64, bottom: 12 };
+
+function GlobalViewRestoreChip({ onRestore, theme }) {
+  const [bottom, setBottom] = useState(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const iterate = document.querySelector("[data-iterate-minimized]");
+      if (!iterate) {
+        setBottom(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
+        return;
+      }
+      const rect = iterate.getBoundingClientRect();
+      setBottom(Math.max(GLOBAL_VIEW_CHIP_ANCHOR.bottom, window.innerHeight - rect.top + 8));
+    };
+    place();
+    const observer = new MutationObserver(place);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={onRestore}
+      className={`pointer-events-auto fixed z-[1300] flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-2xl ${theme.card} ${theme.text}`}
+      style={{ right: GLOBAL_VIEW_CHIP_ANCHOR.right, bottom }}
+      title="Restore Global View"
+      aria-label="Restore Global View"
+    >
+      <span>Global View</span>
+      <span aria-hidden>▲</span>
+    </button>
+  );
+}
+
 /**
  * All Flow Global View (DEV-351): a Schematic tab with connected locations
  * packed into corridor rows, and a Data tab with one flagged comparison table
@@ -671,7 +715,7 @@ export function BtFlowGlobalViewModal({
   theme,
   d,
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [locQuery, setLocQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [tab, setTab] = useState("schematic");
@@ -714,12 +758,10 @@ export function BtFlowGlobalViewModal({
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
+    // The map is in use. Escape must not close Global View while it is minimized.
+    if (minimized) return;
     onClose?.();
-  }, [expanded, onClose]);
+  }, [minimized, onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -729,7 +771,7 @@ export function BtFlowGlobalViewModal({
 
   useEffect(() => {
     if (open) return;
-    setExpanded(false);
+    setMinimized(false);
     setTab("schematic");
     setDataReady(false);
     setShowIntervals(false);
@@ -920,7 +962,7 @@ export function BtFlowGlobalViewModal({
     const height = el.clientHeight;
     if (!width || !height) return;
     setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-  }, [open, tab, expanded]);
+  }, [open, tab, minimized]);
 
   const colCount = Math.max(1, editedLayout.colCount, dropRect.maxCol + 1);
   const rowCount = Math.max(1, editedLayout.rowCount, dropRect.maxRow + 1);
@@ -1259,18 +1301,23 @@ export function BtFlowGlobalViewModal({
       : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-blue-400/50" : "border-slate-300 bg-white text-slate-700 hover:border-blue-400")
   }`;
 
+  if (minimized) {
+    return createPortal(
+      <GlobalViewRestoreChip onRestore={() => setMinimized(false)} theme={theme} />,
+      document.body,
+    );
+  }
+
   return createPortal(
     <div
-      className={`fixed inset-0 z-[1300] flex ${expanded ? "" : "items-center justify-center p-3 sm:p-6"}`}
+      className="fixed inset-0 z-[1300] flex items-center justify-center p-3 sm:p-6"
       style={{ background: "rgba(0,0,0,0.68)", backdropFilter: "blur(3px)" }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="bt-flow-global-view-title"
     >
       <div
-        className={`flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden border shadow-2xl ${theme.card} ${
-          expanded ? "h-full w-full rounded-none" : "h-full max-h-full w-full max-w-[1700px] rounded-2xl"
-        }`}
+        className={`flex h-full max-h-full min-h-0 min-w-0 w-full max-w-[1700px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
       >
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 ${theme.divider}`}>
           <div className="min-w-0">
@@ -1315,12 +1362,13 @@ export function BtFlowGlobalViewModal({
             </div>
             <button
               type="button"
-              onClick={() => setExpanded((prev) => !prev)}
-              className={toggleCls(expanded)}
-              aria-pressed={expanded}
-              title={expanded ? "Back to the windowed size" : "Fill the screen for a bigger visualization"}
+              onClick={() => setMinimized(true)}
+              className={toggleCls(false)}
+              title="Minimize"
+              aria-label="Minimize Global View"
             >
-              {expanded ? "Minimize" : "Expand"}
+              <span aria-hidden>▼</span>
+              Minimize
             </button>
             <button
               type="button"
@@ -1454,19 +1502,31 @@ export function BtFlowGlobalViewModal({
                     height={contentHeight}
                     aria-hidden="true"
                   >
-                    {linkLines.map((line) => (
-                      <line
-                        key={line.key}
-                        x1={line.x1}
-                        y1={line.y1}
-                        x2={line.x2}
-                        y2={line.y2}
-                        stroke={line.status === GLOBAL_VIEW_GOOD ? "#34d399" : "#fbbf24"}
-                        strokeWidth="1.25"
-                        strokeOpacity="0.45"
-                        strokeLinecap="round"
-                      />
-                    ))}
+                    {linkLines.map((line) => {
+                      const paint = globalViewConnectionPaint(line.status, { dark: d, zoom: viewZoom });
+                      return (
+                        <g key={line.key}>
+                          <line
+                            x1={line.x1}
+                            y1={line.y1}
+                            x2={line.x2}
+                            y2={line.y2}
+                            stroke={paint.casing}
+                            strokeWidth={paint.casingWidth}
+                            strokeLinecap="round"
+                          />
+                          <line
+                            x1={line.x1}
+                            y1={line.y1}
+                            x2={line.x2}
+                            y2={line.y2}
+                            stroke={paint.core}
+                            strokeWidth={paint.coreWidth}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      );
+                    })}
                   </svg>
                   {blockDrag?.live
                     ? Array.from({ length: (dropRect.maxRow - dropRect.minRow + 1) * (dropRect.maxCol - dropRect.minCol + 1) }, (_, i) => {
