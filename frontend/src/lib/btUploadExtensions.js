@@ -15,7 +15,9 @@ export const BT_UPLOAD_ALLOWED_EXTENSIONS = [
   ".png",
   ".zraw",
   ".zip",
-  ".tmp"
+  ".tmp",
+  ".jxr",
+  ".webp"
 ];
 
 export const BT_UPLOAD_FILE_ACCEPT = BT_UPLOAD_ALLOWED_EXTENSIONS.join(",");
