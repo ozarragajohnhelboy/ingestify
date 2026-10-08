@@ -23,6 +23,7 @@ import {
   layoutGlobalViewCells,
   makeGlobalViewLink,
   omitConnectsOnTakenSlots,
+  globalViewConnectionPaint,
   globalViewLinkSegments,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
@@ -695,6 +696,19 @@ describe("placeGlobalViewLinkChips", () => {
     expect(line.y1).toBe(15 * tile.pitchY + tile.tileH / 2);
     expect(line.y2).toBe(line.y1);
     expect(line.status).toBe("review");
+  });
+
+  it("paints a connection thicker than the old hairline, in both themes", () => {
+    const light = globalViewConnectionPaint("good", { dark: false, zoom: 1 });
+    const dark = globalViewConnectionPaint("review", { dark: true, zoom: 1 });
+    const fitted = globalViewConnectionPaint("good", { dark: true, zoom: 0.25 });
+    expect(light.coreWidth).toBeGreaterThan(1.25);
+    expect(light.casingWidth).toBeGreaterThan(light.coreWidth);
+    expect(light.casingWidth).toBeLessThan(6);
+    expect(dark.casing).not.toBe(light.casing);
+    expect(dark.core).not.toBe(globalViewConnectionPaint("good", { dark: true, zoom: 1 }).core);
+    expect(fitted.coreWidth * 0.25).toBeCloseTo(light.coreWidth, 5);
+    expect(fitted.casingWidth * 0.25).toBeCloseTo(light.casingWidth, 5);
   });
 
   it("drops a Connect that would cover an existing percentage", () => {
