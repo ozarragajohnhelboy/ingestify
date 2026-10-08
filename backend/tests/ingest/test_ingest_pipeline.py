@@ -902,7 +902,9 @@ def test_detect_strict_rejects_unparsed_without_fallback(monkeypatch) -> None:
         fallback_as_supporting_file=False,
     )
     assert rows[0]["ok"] is False
-    assert rows[0]["error"] == UNKNOWN_DELIVERABLE_PARSE_ERROR
+    assert rows[0].get("manual_template_available") is True
+    assert (rows[0].get("error") or "").startswith(UNKNOWN_DELIVERABLE_PARSE_ERROR)
+    assert "universal csv template" in (rows[0].get("error") or "").lower()
 
 
 def test_detect_strict_rejects_standalone_pdf() -> None:

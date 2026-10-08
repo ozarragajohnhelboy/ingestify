@@ -33,6 +33,63 @@ export function computeDeliverableUploadTimeoutMs(files = []) {
 /**
  * @param {string | undefined} requestId
  */
+/** @param {{ includeExamples?: boolean, format?: 'csv' | 'xlsx' }} [options] */
+export function deliverableManualTemplateDownloadUrl(options = {}) {
+  const params = new URLSearchParams();
+  params.set("format", options.format || "csv");
+  const includeExamples = options.includeExamples !== false;
+  params.set("include_examples", includeExamples ? "1" : "0");
+  const base = String(api.defaults.baseURL || "/api").replace(/\/$/, "");
+  return `${base}/deliverable/template?${params.toString()}`;
+}
+
+function parseManualTemplateDownloadOptions(source) {
+  if (source && typeof source === "object" && !Array.isArray(source)) {
+    return {
+      format: source.format || "csv",
+      includeExamples: Boolean(source.includeExamples),
+    };
+  }
+  const raw = String(source || "").trim();
+  const query = raw.includes("?") ? raw.split("?").slice(1).join("?") : "";
+  const params = new URLSearchParams(query);
+  return {
+    format: params.get("format") || "csv",
+    includeExamples: params.get("include_examples") === "1",
+  };
+}
+
+/**
+ * Download universal deliverable CSV/XLSX template (requires JWT like other /api routes).
+ * @param {string | { format?: string, includeExamples?: boolean }} [source]
+ * @param {string | undefined} requestId
+ */
+export async function downloadDeliverableManualTemplate(source, requestId) {
+  const { format, includeExamples } = parseManualTemplateDownloadOptions(source);
+  const response = await api.get("/deliverable/template", {
+    params: {
+      format,
+      include_examples: includeExamples ? "1" : "0",
+    },
+    headers: correlationHeaders(requestId),
+    responseType: "blob",
+    timeout: 120_000,
+  });
+  const contentType = response.headers?.["content-type"] || "text/csv; charset=utf-8";
+  const blob = new Blob([response.data], { type: contentType });
+  const disposition = response.headers?.["content-disposition"] || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || `universal_deliverable_template.${format === "xlsx" ? "xlsx" : "csv"}`;
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 export async function fetchDeliverableDimensions(requestId) {
   try {
     const { data } = await api.get("/deliverable/dimensions", {

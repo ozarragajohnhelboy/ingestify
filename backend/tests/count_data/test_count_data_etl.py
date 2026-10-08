@@ -10,6 +10,8 @@ import pytest
 
 from app.count_data.transformers import transform_parsed_deliverable
 from app.deliverable.manual_template_parse import (
+    EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE,
+    empty_universal_manual_template_error,
     looks_like_manual_template,
     manual_template_csv_bytes,
     parse_manual_template_csv,
@@ -22,8 +24,7 @@ def test_manual_template_csv_matches_universal_layout() -> None:
     rows = list(csv.reader(io.StringIO(text)))
     assert rows[0][0] == "Project ID:"
     assert rows[1][0] == "Location ID:"
-    assert rows[2][0] == "Location:"
-    assert rows[4] == ["date", "time", "direction", "class", "count", "speed"]
+    assert rows[3] == ["date", "time", "direction", "count"]
 
 
 def test_manual_template_xlsx_has_counts_sheet() -> None:
@@ -40,13 +41,29 @@ def test_looks_like_manual_template() -> None:
     payload = manual_template_csv_bytes()
     assert looks_like_manual_template(payload) is True
     assert looks_like_manual_template(b"col1,col2\n1,2\n") is False
+    nycdot = (
+        "Version,1\n"
+        "Direction,NB\n"
+        "Date,Time,Count\n"
+        "5/2/2026,12:00 AM,76\n"
+    ).encode("utf-8")
+    assert looks_like_manual_template(nycdot, filename="164971 NB.csv") is False
+
+
+def test_empty_universal_manual_template_error() -> None:
+    empty = manual_template_csv_bytes(include_examples=False)
+    assert empty_universal_manual_template_error("universal_deliverable_template.csv", empty) == (
+        EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE
+    )
+    filled = manual_template_csv_bytes(include_examples=True)
+    assert empty_universal_manual_template_error("universal_deliverable_template.csv", filled) is None
 
 
 def test_parse_manual_template_skips_example_rows() -> None:
     payload = manual_template_csv_bytes()
     parsed = parse_manual_template_csv("universal_deliverable_template.csv", payload, "PRJ-1")
     observations = transform_parsed_deliverable(parsed)
-    assert len(observations) == 7
+    assert len(observations) == 1
 
 
 def test_parse_universal_template_with_project_header() -> None:
@@ -82,6 +99,19 @@ def test_detect_rejects_pdf_extension() -> None:
     )
     assert rows[0]["ok"] is False
     assert "not allowed" in (rows[0].get("error") or "").lower()
+
+
+def test_detect_rejects_empty_universal_manual_template() -> None:
+    db = MagicMock()
+    payload = manual_template_csv_bytes(include_examples=False)
+    rows = deliverable_store.detect_deliverable_files(
+        db,
+        project_code="NO_PROJ_ID",
+        files=[("universal_deliverable_template.csv", payload)],
+        fallback_as_supporting_file=False,
+    )
+    assert rows[0]["ok"] is False
+    assert rows[0].get("error") == EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE
 
 
 def test_plot_stores_unparsed_csv_as_asset(monkeypatch) -> None:

@@ -3,6 +3,7 @@
  */
 
 import {
+  btGeneratedObjectPath,
   buildBtGeneratedUploadPlan,
   collectMalformedProjectIdHints,
   extractProjectCodeFromPath,
@@ -10,7 +11,7 @@ import {
   getBaseName,
   getExtension,
   isBtLocationsListPath,
-  isBtStrictCountCsvFolderPath,
+  isBtFlowedCsvDatabasePath,
   isBtManualCountCsvInScope,
   normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
@@ -36,85 +37,12 @@ import {
   sourceFolderFromUploadPath,
 } from "./btDbValidationModel.js";
 import { fileUploadDayFolder, sortUploadDayFolders } from "./uploadDayScope.js";
+import {
+  findDisallowedBtUploadFiles,
+  formatDisallowedBtUploadFilesAlert,
+} from "./btUploadExtensions.js";
 
 export { normalizeClassificationTypeKey };
-
-/** Video extensions not allowed in BT Upload folder selection. */
-const BLOCKED_VIDEO_EXTENSIONS = new Set([
-  ".mp4",
-  ".mov",
-  ".avi",
-  ".mkv",
-  ".webm",
-  ".wmv",
-  ".flv",
-  ".m4v",
-  ".mpeg",
-  ".mpg",
-  ".3gp",
-  ".ogv",
-  ".ts",
-  ".mts",
-  ".m2ts",
-  ".f4v",
-  ".asf",
-]);
-
-/** Audio / music extensions not allowed in BT Upload folder selection. */
-const BLOCKED_AUDIO_EXTENSIONS = new Set([
-  ".mp3",
-  ".wav",
-  ".flac",
-  ".aac",
-  ".ogg",
-  ".oga",
-  ".wma",
-  ".m4a",
-  ".opus",
-  ".aiff",
-  ".aif",
-  ".mid",
-  ".midi",
-  ".ape",
-  ".wv",
-  ".weba",
-  ".caf",
-]);
-
-/**
- * @param {import("./uploadClassification.js").FileItem} item
- * @returns {"video" | "audio" | null}
- */
-export function blockedMediaKind(item) {
-  const name = getBaseName(item.relativePath || item.file?.name || "");
-  const ext = getExtension(name);
-  if (BLOCKED_VIDEO_EXTENSIONS.has(ext)) return "video";
-  if (BLOCKED_AUDIO_EXTENSIONS.has(ext)) return "audio";
-
-  const mime = String(item.file?.type || "").toLowerCase();
-  if (mime.startsWith("video/")) return "video";
-  if (mime.startsWith("audio/")) return "audio";
-
-  return null;
-}
-
-/**
- * @param {import("./uploadClassification.js").FileItem[]} fileItems
- */
-export function findBlockedMediaInSelection(fileItems) {
-  if (!fileItems?.length) return [];
-  return fileItems
-    .map((item) => {
-      const kind = blockedMediaKind(item);
-      if (!kind) return null;
-      return {
-        kind,
-        relativePath: item.relativePath || item.file?.name || "",
-        fileName: getBaseName(item.relativePath || item.file?.name || ""),
-      };
-    })
-    .filter(Boolean);
-}
 
 /**
  * @param {{ relativePath: string; fileName: string; projectIdHint: string }[]} rows
@@ -162,26 +90,17 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     };
   }
 
-  const blockedMedia = findBlockedMediaInSelection(fileItems);
-  if (blockedMedia.length > 0) {
-    const videoCount = blockedMedia.filter((f) => f.kind === "video").length;
-    const audioCount = blockedMedia.filter((f) => f.kind === "audio").length;
-    const parts = [];
-    if (videoCount) parts.push(`${videoCount} video`);
-    if (audioCount) parts.push(`${audioCount} audio`);
-    const preview = blockedMedia
-      .slice(0, 6)
-      .map((f) => f.relativePath)
-      .join("\n");
-    const more = blockedMedia.length > 6 ? `\n(+${blockedMedia.length - 6} more)` : "";
+  const disallowedFiles = findDisallowedBtUploadFiles(fileItems);
+  if (disallowedFiles.length > 0) {
+    const alert = formatDisallowedBtUploadFilesAlert(disallowedFiles);
     return {
       ok: false,
-      summary: `BT Upload does not accept video or audio files (${parts.join(", ")}). Remove files such as .mp4, .mov, .mp3, .wav, etc. from this folder and try again.`,
-      technical: `${preview}${more}`,
+      summary: alert.summary,
+      technical: alert.technical,
       plottableCsv: 0,
       plottableExcel: 0,
       csvFiles: 0,
-      blockedMediaCount: blockedMedia.length,
+      disallowedFileCount: disallowedFiles.length,
     };
   }
 
@@ -197,13 +116,26 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) === ".csv") csvFiles += 1;
   }
 
-  const scopeOptions = { filePickMode: options.filePickMode };
-  const csvScope = resolveBtManualCountCsvScope(
-    plan.uploadItems.map((r) => r.generatedPath),
-    scopeOptions,
-  );
+  const scopeOptions = {
+    filePickMode: options.filePickMode ?? (options.pickRoot ? "folder" : undefined),
+    pickRoot: options.pickRoot,
+  };
+  const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
+  const scopeProbePaths = plan.uploadItems.flatMap((row) => {
+    const paths = [row.generatedPath, row.relativePath].filter(Boolean);
+    return [...new Set(paths.map((p) => String(p).replace(/\\/g, "/")))];
+  });
+  const csvScope = resolveBtManualCountCsvScope(scopeProbePaths, scopeOptions);
   for (const row of plan.uploadItems) {
-    if (isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions)) plottableCsv += 1;
+    if (
+      isBtManualCountCsvInScope(row.generatedPath, csvScope, {
+        ...scopeOptions,
+        relativePath: row.relativePath,
+        selectionPaths: scopeProbePaths,
+      })
+    ) {
+      plottableCsv += 1;
+    }
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
@@ -226,7 +158,7 @@ export function validateBtFolderStructure(fileItems, options = {}) {
   }
 
   if (plottableCsv === 0) {
-    // Mixed-project queue: a sibling project may only have xlsx/xls supporting files.
+    // Supporting-only / GCS-only picks (Excel, Processed/CSV, Export, etc.).
     if (options.requirePlottableCsv === false && csvFiles === 0) {
       return {
         ok: true,
@@ -237,13 +169,20 @@ export function validateBtFolderStructure(fileItems, options = {}) {
         plan,
       };
     }
-    const csvHint =
-      csvFiles > 0
-        ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
-        : "No manual-count CSV files were found in this folder.";
+    if (csvFiles > 0) {
+      return {
+        ok: true,
+        summary: null,
+        plottableCsv: 0,
+        plottableExcel,
+        csvFiles,
+        plan,
+        gcsOnlyCsv: true,
+      };
+    }
     return {
       ok: false,
-      summary: `${csvHint} Add at least one data-count CSV (for example 26-120066 Cars-002.csv) under a folder whose name contains CSV, such as CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, or Day 1 CSV/.`,
+      summary: "No manual-count CSV files were found in this folder.",
       plottableCsv: 0,
       plottableExcel,
       csvFiles,
@@ -267,13 +206,18 @@ export function validateBtFolderStructure(fileItems, options = {}) {
  */
 export function plottableCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems, options);
-  const scopeOptions = { filePickMode: options.filePickMode };
-  const csvScope = resolveBtManualCountCsvScope(
-    plan.uploadItems.map((r) => r.generatedPath),
-    scopeOptions,
-  );
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  };
+  const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
+  const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
   return plan.uploadItems.filter((row) =>
-    isBtManualCountCsvInScope(row.generatedPath, csvScope, scopeOptions),
+    isBtManualCountCsvInScope(row.generatedPath, csvScope, {
+      ...scopeOptions,
+      relativePath: row.relativePath,
+      selectionPaths: generatedPaths,
+    }),
   );
 }
 
@@ -358,12 +302,37 @@ function incompleteValidationResult(objectName, message) {
   };
 }
 
-/** Every .csv in the selection (including files outside Flowed/csv plot scope). */
+/**
+ * Every .csv in the folder/file pick — including paths filtered out of the upload plan
+ * (e.g. corrupt root CSV under Flowed/ while only Flowed/CSV/* is queued).
+ */
 export function allCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems, options);
-  return plan.uploadItems.filter(
-    (row) => getExtension(getBaseName(row.generatedPath || row.relativePath || "")) === ".csv",
-  );
+  /** @type {Map<string, import("./uploadClassification.js").FileItem & { generatedPath?: string; fileName?: string }>} */
+  const byPath = new Map();
+  for (const row of plan.uploadItems) {
+    const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    if (getExtension(getBaseName(pathKey)) !== ".csv") continue;
+    byPath.set(pathKey, row);
+  }
+  for (const item of fileItems || []) {
+    const relativePath = item.relativePath || item.file?.name || "";
+    if (getExtension(getBaseName(relativePath)) !== ".csv") continue;
+    const generatedPath = btGeneratedObjectPath(relativePath);
+    const pathKey = String(generatedPath || relativePath).replace(/\\/g, "/");
+    if (byPath.has(pathKey)) continue;
+    byPath.set(pathKey, {
+      ...item,
+      generatedPath: pathKey,
+      fileName: getBaseName(relativePath),
+    });
+  }
+  return [...byPath.values()];
+}
+
+/** Full BT queue for local CSV byte preflight (mixed-project picks include every queued .csv). */
+export function btCsvLocalPreflightFileItems(allItems, items) {
+  return allItems?.length ? allItems : items;
 }
 
 export function looksLikeBinaryCsvBytes(bytes) {
@@ -466,7 +435,7 @@ export function formatLocalCsvValidationAlert(failures) {
   const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
   const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
   return {
-    summary: `${failures.length} manual-count CSV file(s) are empty or corrupted.${more}`,
+    summary: `${failures.length} CSV file(s) are empty or corrupted.${more}`,
     technical: lines.join("\n"),
   };
 }
@@ -590,7 +559,7 @@ function classificationScopeFromPath(path, options = {}) {
   const fileName = getBaseName(normalized);
   const pickRoot = String(options.pickRoot || "").trim().toLowerCase();
   if (pickRoot === "data archive bt" || pickRoot === "flowed") {
-    if (isBtStrictCountCsvFolderPath(normalized)) return "";
+    if (isBtFlowedCsvDatabasePath(normalized, path, { pickRoot: options.pickRoot })) return "";
   }
   const dayFolder = fileUploadDayFolder({ object_name: normalized });
   if (dayFolder) return dayFolder;

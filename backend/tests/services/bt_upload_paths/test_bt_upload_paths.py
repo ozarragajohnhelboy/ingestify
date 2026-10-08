@@ -48,16 +48,23 @@ def test_non_manual_count_csv_not_plottable() -> None:
     assert classify_bt_plot_path(path) is None
 
 
-def test_flowed_pick_root_csv_subfolder_excludes_synchro_siblings() -> None:
+def test_standalone_csv_directory_plotted_when_no_flowed_csv_in_batch() -> None:
+    path = "CSV/26-120066 Bikes-001.csv"
+    assert resolve_bt_manual_count_csv_scope([path]) == "flowed"
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
+    assert filter_bt_scoped_csv_paths([path]) == [path]
+
+
+def test_csv_outside_flowed_directory_is_not_plotted() -> None:
     synchro = "26-120066Synchro_AM.csv"
     manual = "CSV/26-120066 Bikes-001.csv"
     bikes_copy = "Bikes/26-120066 Bikes-001.csv"
     selection = [synchro, manual, bikes_copy]
-    assert resolve_bt_manual_count_csv_scope(selection) == "flowed"
-    assert classify_bt_plot_path(manual, selection_object_names=selection) == "csv"
+    assert resolve_bt_manual_count_csv_scope(selection) == "none"
+    assert classify_bt_plot_path(manual, selection_object_names=selection) is None
     assert classify_bt_plot_path(synchro, selection_object_names=selection) is None
     assert classify_bt_plot_path(bikes_copy, selection_object_names=selection) is None
-    assert filter_bt_scoped_csv_paths(selection) == [manual]
+    assert filter_bt_scoped_csv_paths(selection) == []
 
 
 def test_flowed_csv_scope_excludes_export_and_flow_notes() -> None:
@@ -116,19 +123,21 @@ def test_nested_folder_cars_csv_outside_strict_folders_is_not_plotted() -> None:
     assert classify_bt_plot_path(path, selection_object_names=[path]) is None
 
 
-def test_strict_count_folders_are_plotted_and_siblings_are_not() -> None:
+def test_only_flowed_csv_directories_are_plotted() -> None:
     counted = [
-        "CSV/26-120066 Bikes-001.csv",
         "Flowed/CSV/26-120066 Cars-002.csv",
         "Data Archive BT/Flowed/CSV/Bikes/26-120066 Bikes-003.csv",
         "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+        "NorthGate/Flowed/CSV/25-150018 Cars-001.csv",
+    ]
+    rejected = [
+        "CSV/26-120066 Bikes-001.csv",  # sibling when Flowed/CSV exists in batch
         "Day 1 CSV/26-120066 Cars-002.csv",
         "Day 2 CSV/Cars/26-120066 Bikes-001.csv",
         "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
-    ]
-    rejected = [
         "Day 1/Cars/25-480042 Cars-001.csv",
         "Data Archive BT/Export/26-120066 Bikes-001.csv",
+        "Data Archive BT/Export/Flowed/CSV/26-120066 Cars-002.csv",
         "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv",
         "Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv",
         "Processed/CSV/26-120066 Cars-002.csv",

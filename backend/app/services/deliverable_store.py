@@ -15,6 +15,9 @@ from sqlalchemy.orm import Session
 from app.bt.bt_parse import parse_location_index
 from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, normalize_location_index
 from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable_type_catalog
+from app.deliverable.manual_template_parse import empty_universal_manual_template_error
+from app.deliverable.raw_upload_guard import deliverable_raw_upload_error
+from app.deliverable.template_offer import attach_manual_template_offer, is_no_extractor_message
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
@@ -414,6 +417,13 @@ def detect_deliverable_files(
             row["candidates"] = candidates
         return row
 
+    def _offer_template_if_unparsed(row: dict[str, Any]) -> dict[str, Any]:
+        if row.get("ok") is not False:
+            return row
+        if is_no_extractor_message(row.get("error")) or is_no_extractor_message(row.get("detect_note")):
+            return attach_manual_template_offer(row)
+        return row
+
     def _detect_one(index: int, filename: str, payload: bytes) -> dict[str, Any]:
         name = str(filename or "").strip()
         if not name:
@@ -439,6 +449,26 @@ def detect_deliverable_files(
             )
         # Hash only when a DB session is available for duplicate lookup.
         file_hash = _file_sha256_hex(payload) if db is not None else ""
+        raw_err = deliverable_raw_upload_error(name, payload)
+        if raw_err:
+            return _reject_unparsed_detect_row(
+                name,
+                payload,
+                file_hash=file_hash,
+                existing_count=0,
+                project_code_hint=project_code,
+                error=raw_err,
+            )
+        empty_template_err = empty_universal_manual_template_error(name, payload)
+        if empty_template_err:
+            return _reject_unparsed_detect_row(
+                name,
+                payload,
+                file_hash=file_hash,
+                existing_count=0,
+                project_code_hint=project_code,
+                error=empty_template_err,
+            )
         existing_count = _existing_hash_count(db, file_hash) if db is not None and file_hash else 0
         hint_parser = extractor_hints[index] if extractor_hints and index < len(extractor_hints) else None
         # Study types that store worksheets as supporting files (no count extraction).
@@ -524,14 +554,16 @@ def detect_deliverable_files(
                         f"{note} Best confidence {conf:.0%} is too low to store count data."
                     )
                 if not allow_supporting_fallback:
-                    return _reject_unparsed_detect_row(
-                        name,
-                        payload,
-                        file_hash=file_hash,
-                        existing_count=existing_count,
-                        project_code_hint=project_code,
-                        detect_note=note,
-                        candidates=(detected or {}).get("candidates"),
+                    return _offer_template_if_unparsed(
+                        _reject_unparsed_detect_row(
+                            name,
+                            payload,
+                            file_hash=file_hash,
+                            existing_count=existing_count,
+                            project_code_hint=project_code,
+                            detect_note=note,
+                            candidates=(detected or {}).get("candidates"),
+                        )
                     )
                 return _supporting_file_detect_row(
                     name=name,
@@ -576,7 +608,7 @@ def detect_deliverable_files(
             detect_timeout = _detect_timeout_for_payload(payload)
             future = pool.submit(_detect_one, index, filename, payload)
             try:
-                results.append(future.result(timeout=detect_timeout))
+                results.append(_offer_template_if_unparsed(future.result(timeout=detect_timeout)))
             except FuturesTimeout:
                 future.cancel()
                 results.append(
@@ -743,6 +775,7 @@ def _upload_failure_row(
     *,
     file_role: str,
     request_id: str | None = None,
+    offer_template: bool = False,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "ok": False,
@@ -753,6 +786,8 @@ def _upload_failure_row(
     }
     if request_id:
         row["request_id"] = request_id
+    if offer_template and is_no_extractor_message(error):
+        return attach_manual_template_offer(row)
     return row
 
 
@@ -1063,6 +1098,26 @@ def plot_deliverable_files(
                 continue
             asset_jobs.append((index, filename, payload, file_project, file_location))
             continue
+        raw_err = deliverable_raw_upload_error(filename, payload)
+        if raw_err:
+            results_by_index[index] = _upload_failure_row(
+                filename,
+                payload,
+                raw_err,
+                file_role="primary",
+                request_id=request_id,
+            )
+            continue
+        empty_template_err = empty_universal_manual_template_error(filename, payload)
+        if empty_template_err:
+            results_by_index[index] = _upload_failure_row(
+                filename,
+                payload,
+                empty_template_err,
+                file_role="primary",
+                request_id=request_id,
+            )
+            continue
         hints = _extractor_hints_for_parser(extractor_hint)
         primary_jobs.append(
             (index, filename, payload, type_override, file_project, file_location, file_movement, hints)
@@ -1139,6 +1194,7 @@ def plot_deliverable_files(
                     result.error or UNKNOWN_DELIVERABLE_PARSE_ERROR,
                     file_role="primary",
                     request_id=request_id,
+                    offer_template=True,
                 )
                 fail_row = _apply_upload_scope_to_row(
                     fail_row,
@@ -1202,6 +1258,7 @@ def plot_deliverable_files(
                 safe_upload_error(exc),
                 file_role="primary",
                 request_id=request_id,
+                offer_template=True,
             )
 
     for index, filename, payload, file_project, file_location in asset_jobs:

@@ -495,8 +495,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                     ok=False,
                     errors=[
                         "Not in scope for validation "
-                        "(data-count CSVs must be under CSV/, Flowed/CSV/, "
-                        "Data Archive BT/Flowed/CSV/, or a day folder such as Day 1 CSV/)."
+                        "(data-count CSVs must be under a Flowed/CSV folder in the upload)."
                     ],
                 )
             )
