@@ -3,6 +3,7 @@ import { fetchUploadLimits } from "../api/upload.js";
 import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
+  downloadDeliverableManualTemplate,
   uploadDeliverableFiles,
   uploadDeliverableFilesAsync,
 } from "../api/deliverable.js";
@@ -285,6 +286,7 @@ export function useDeliverableUpload({
   const [detecting, setDetecting] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
+  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
@@ -338,6 +340,39 @@ export function useDeliverableUpload({
     setBannerAlert(null);
     setResult(null);
     setUploadProgress(null);
+  }, []);
+
+  const clearQueueAfterSuccessfulUpload = useCallback(() => {
+    setFileItems((prev) => {
+      for (const item of prev) {
+        if (item.file) invalidateDeliverableFileCache(item.file);
+      }
+      return [];
+    });
+    setFolderLabel("");
+    setDetecting(false);
+    setPostUploadMinimalUi(true);
+  }, []);
+
+  const commitDeliverableUploadResult = useCallback(
+    (outcome) => {
+      setResult(outcome);
+      if ((outcome.registered || []).length > 0) {
+        clearQueueAfterSuccessfulUpload();
+      }
+    },
+    [clearQueueAfterSuccessfulUpload],
+  );
+
+  const onDownloadManualTemplate = useCallback(async (downloadPath) => {
+    try {
+      await downloadDeliverableManualTemplate(downloadPath, newRequestId());
+    } catch (err) {
+      setBannerAlert({
+        summary: "Could not download the universal CSV template.",
+        technical: err?.message || String(err),
+      });
+    }
   }, []);
 
   const updateQueueItem = useCallback((itemKey, patch) => {
@@ -579,6 +614,7 @@ export function useDeliverableUpload({
     (rawItems, label) => {
       if (!rawItems.length) return;
       resetUploadSession();
+      setPostUploadMinimalUi(false);
       const deduped = deduplicateRelativePaths(rawItems);
       const additions = [];
       const rejected = [];
@@ -764,6 +800,7 @@ export function useDeliverableUpload({
     setFolderLabel("");
     setFileItems([]);
     setDetecting(false);
+    setPostUploadMinimalUi(false);
     resetUploadSession();
   };
 
@@ -820,7 +857,7 @@ export function useDeliverableUpload({
           } else {
             setUploadProgress({ done: totalOutcomeCount, total: totalOutcomeCount, phase: "done" });
           }
-          setResult({
+          commitDeliverableUploadResult({
             registered: skippedDuplicates,
             parseErrors: priorFailures,
             skipped,
@@ -920,7 +957,7 @@ export function useDeliverableUpload({
           setUploadProgress({ done: totalOutcomeCount, total: totalOutcomeCount, phase: "done" });
         }
 
-        setResult({
+        commitDeliverableUploadResult({
           registered,
           parseErrors,
           skipped,
@@ -939,7 +976,7 @@ export function useDeliverableUpload({
         setLoading(false);
       }
     },
-    [fileItems.length, fallbackAsSupportingFile]
+    [commitDeliverableUploadResult, fileItems.length, fallbackAsSupportingFile]
   );
 
   const continueAfterDuplicateCheck = useCallback(
@@ -1421,7 +1458,8 @@ export function useDeliverableUpload({
     onUpload,
     uploadWaitingForReconnect: false,
     hasActiveSession,
-    postUploadMinimalUi: false,
+    postUploadMinimalUi,
+    onDownloadManualTemplate,
     showDbValidationTab: false,
     showBtDataVisualTab: false,
     dbValidationOpen: false,

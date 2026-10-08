@@ -224,8 +224,10 @@ export default function RawUploadWorkspace({
 }) {
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
   const hideUploadFormAfterSuccess =
-    (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
-  const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
+    (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload || u.isDeliverableUpload)
+    && Boolean(u.postUploadMinimalUi);
+  const showRawPostUploadHeader =
+    u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload || u.isDeliverableUpload;
   const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length ?? 0;
   const trjSelectedFolderCount = u.trjSourcePrefixes?.length ?? 0;
   const canConfirmTrjFolderSelection = Boolean(u.canConfirmTrjFolderSelection);
@@ -701,7 +703,7 @@ export default function RawUploadWorkspace({
             </div>
             ) : null}
 
-            {u.isDeliverableUpload && (
+            {u.isDeliverableUpload && !u.postUploadMinimalUi && (
             <div>
               <label className={u.labelCls}>Upload Final Deliverable file(s)</label>
               <input
@@ -880,15 +882,20 @@ export default function RawUploadWorkspace({
                                     {item.detectError || "This file type is not recognized."}
                                   </p>
                                   {item.manualTemplateAvailable ? (
-                                    <a
-                                      href={item.manualTemplateDownloadPath || "/api/deliverable/template?format=csv&include_examples=0"}
+                                    <button
+                                      type="button"
                                       className={`mt-1 inline-block text-[11px] font-semibold underline-offset-2 hover:underline ${
                                         u.d ? "text-blue-300" : "text-blue-600"
                                       }`}
-                                      download
+                                      onClick={() =>
+                                        void u.onDownloadManualTemplate?.(
+                                          item.manualTemplateDownloadPath
+                                            || "/api/deliverable/template?format=csv&include_examples=0",
+                                        )
+                                      }
                                     >
                                       Download universal CSV template
-                                    </a>
+                                    </button>
                                   ) : null}
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1858,7 +1865,7 @@ export default function RawUploadWorkspace({
                         {u.bannerAlert.technical ? (
                           <details className={`text-xs ${u.theme.textMuted}`}>
                             <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                              Technical details (for support)
+                              Details
                             </summary>
                             <pre
                               className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
@@ -2313,7 +2320,7 @@ export default function RawUploadWorkspace({
                               {item.technical ? (
                                 <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                                   <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                                    Technical details (for support)
+                                    Details
                                   </summary>
                                   <pre
                                     className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${
@@ -2770,7 +2777,7 @@ export default function RawUploadWorkspace({
                       {item.technical ? (
                         <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                           <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                            Technical details (for support)
+                            Details
                           </summary>
                           <pre
                             className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${

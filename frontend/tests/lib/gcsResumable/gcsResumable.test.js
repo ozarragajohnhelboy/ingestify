@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mapPool, uploadFileResumable } from "@/lib/gcsResumable.js";
 
 describe("mapPool", () => {
+  it("returns an empty array for empty input", async () => {
+    await expect(mapPool([], 2, async () => 1)).resolves.toEqual([]);
+  });
+
   it("runs workers with a concurrency cap and preserves order", async () => {
     let inflight = 0;
     let maxInflight = 0;
@@ -23,6 +27,19 @@ describe("uploadFileResumable", () => {
     vi.unstubAllGlobals();
   });
 
+  it("retries transient HTTP statuses then completes", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File([new Uint8Array(8)], "a.bin");
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("retries GCS 429 responses then completes", async () => {
     const file = new File([new Uint8Array(8)], "a.bin");
     let calls = 0;
@@ -34,6 +51,27 @@ describe("uploadFileResumable", () => {
           return new Response("slow down", {
             status: 429,
             headers: { "Retry-After": "0" },
+          });
+        }
+        return new Response(null, { status: 200 });
+      }),
+    );
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+    expect(calls).toBe(2);
+  });
+
+  it("uses Retry-After values above 99 as milliseconds", async () => {
+    const file = new File([new Uint8Array(8)], "a.bin");
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response("slow down", {
+            status: 429,
+            headers: { "Retry-After": "120" },
           });
         }
         return new Response(null, { status: 200 });
@@ -157,6 +195,44 @@ describe("uploadFileResumable", () => {
       code: "NETWORK_INTERRUPTED",
       message: expect.stringMatching(/Network interruption detected/i),
     });
+  });
+
+  it("advances offset when 308 Range header is not bytes=0-N", async () => {
+    const file = new File([new Uint8Array(16)], "chunked.bin");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 308, headers: { Range: "bytes=7-7" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(fetchMock.mock.calls[1][1].headers["Content-Range"]).toBe("bytes 8-15/16");
+  });
+
+  it("rethrows non-network fetch failures", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("boom");
+      }),
+    );
+
+    await expect(
+      uploadFileResumable("https://example.test/upload", new File([new Uint8Array(4)], "a.bin"), {
+        chunkSize: 4,
+      }),
+    ).rejects.toThrow("boom");
+  });
+
+  it("accepts HTTP 201 as a successful chunk completion", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File([new Uint8Array(8)], "one.bin");
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("advances offset when GCS returns 308 without a Range header", async () => {

@@ -22,6 +22,15 @@ _ALLOWED_CSV_PARENTS = (
     ("flowed",),
     ("data archive bt", "flowed"),
 )
+# Flowed/CSV is not canonical when Flowed sits under these folders (e.g. Export/Flowed/CSV).
+_NON_CANONICAL_FLOWED_PARENTS = frozenset(
+    {
+        "export",
+        "exports",
+        "processed",
+        "processed original",
+    }
+)
 
 
 def normalize_object_path(object_name: str) -> str:
@@ -50,41 +59,121 @@ def _is_day_count_folder(segment: str) -> bool:
     return bool(_DAY_FOLDER_RE.search(segment or ""))
 
 
-def is_bt_strict_count_csv_folder_path(path: str) -> bool:
-    """
-    Count-data CSV directory.
+def is_bt_canonical_flowed_directory_csv_path(path: str) -> bool:
+    """Path includes Flowed/CSV with CSV as the direct child of Flowed."""
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
+    for index in range(len(folders) - 1):
+        if folders[index].lower() != "flowed" or folders[index + 1].lower() != "csv":
+            continue
+        parent = folders[index - 1].strip().lower() if index > 0 else ""
+        if parent in _NON_CANONICAL_FLOWED_PARENTS:
+            continue
+        return True
+    return False
 
-    Allowed:
-      CSV/
-      Flowed/CSV/
-      Data Archive BT/Flowed/CSV/
-      Day 1 CSV/          (CSV is part of the folder name)
-      Day 3/CSV/          (a day folder directly above CSV/)
-    A leading project folder (26-120066, 26-120066 - Issues) may wrap those.
-    Processed/CSV/, Export/, and Flowed/Bikes/ are not count folders.
+
+def _is_day_named_count_folder_path(path: str) -> bool:
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
+    return any(
+        _CSV_IN_FOLDER_RE.search(part) and part.lower() != "csv"
+        for part in folders
+    )
+
+
+def _selection_has_canonical_flowed_csv_directory(object_names: list[str]) -> bool:
+    return any(is_bt_canonical_flowed_directory_csv_path(p) for p in object_names if p)
+
+
+def _batch_looks_like_csv_folder_pick(selection_paths: list[str]) -> bool:
+    if not selection_paths:
+        return False
+    for raw in selection_paths:
+        norm = normalize_object_path(raw)
+        if not norm:
+            continue
+        parts = [part for part in norm.split("/") if part]
+        if len(parts) <= 1:
+            if manual_count_folder_from_filename(parts[0] if parts else "") is None:
+                return False
+            continue
+        if parts[0].lower() != "csv":
+            return False
+    return True
+
+
+def _batch_is_csv_directory_upload(selection_paths: list[str]) -> bool:
+    """True when every manual-count CSV in the batch is a CSV/… or File(s)-pick basename."""
+    if not _batch_looks_like_csv_folder_pick(selection_paths):
+        return False
+    count_csvs: list[str] = []
+    for raw in selection_paths:
+        norm = normalize_object_path(raw)
+        if not norm.lower().endswith(".csv"):
+            continue
+        if manual_count_folder_from_filename(Path(norm).name) is None:
+            continue
+        count_csvs.append(norm)
+    if not count_csvs:
+        return False
+    return all(
+        is_bt_standalone_csv_directory_path(norm)
+        or is_bt_bare_file_pick_manual_count_csv_path(norm)
+        for norm in count_csvs
+    )
+
+
+def is_bt_standalone_csv_directory_path(path: str) -> bool:
+    """
+    CSV/… layout without a Flowed/ segment (Flowed or CSV folder pick storage).
+    Not used when the batch also contains canonical Flowed/CSV paths.
     """
     norm = normalize_object_path(path)
     if not norm.lower().endswith(".csv"):
         return False
     folders = [part for part in norm.split("/")[:-1] if part]
-    # "Day 1 CSV" / "Day 2 CSV" — the folder name itself contains CSV.
-    if any(
-        _CSV_IN_FOLDER_RE.search(part) and part.lower() != "csv"
-        for part in folders
-    ):
-        return True
+    if not folders or folders[0].lower() != "csv":
+        return False
+    return not any(part.lower() == "flowed" for part in folders)
+
+
+def _is_csv_directory_under_day_folder(path: str) -> bool:
+    norm = normalize_object_path(path)
+    folders = [part for part in norm.split("/")[:-1] if part]
     for index, segment in enumerate(folders):
         if segment.lower() != "csv":
             continue
         before = folders[:index]
-        while before and _PROJECT_WRAPPER_RE.match(before[0].strip()):
-            before = before[1:]
-        key = tuple(part.lower() for part in before)
-        if key in _ALLOWED_CSV_PARENTS:
-            return True
         if len(before) == 1 and _is_day_count_folder(before[0]):
             return True
     return False
+
+
+def is_bt_strict_count_csv_folder_path_for_selection(
+    path: str, selection_paths: list[str]
+) -> bool:
+    if is_bt_strict_count_csv_folder_path(path):
+        return True
+    if _selection_has_canonical_flowed_csv_directory(selection_paths):
+        return False
+    if not _batch_is_csv_directory_upload(selection_paths):
+        return False
+    return is_bt_standalone_csv_directory_path(path)
+
+
+def is_bt_strict_count_csv_folder_path(path: str) -> bool:
+    """
+    Manual-count CSV under any Flowed/CSV directory in the upload tree.
+
+    A leading project or site folder (26-120066, NorthGate, Data Archive BT, …)
+    may appear before Flowed/CSV. Export/Flowed/CSV, Processed/Flowed/CSV, and
+    CSV files outside a Flowed/CSV pair are not database scope.
+    """
+    norm = normalize_object_path(path)
+    if not norm.lower().endswith(".csv"):
+        return False
+    return is_bt_canonical_flowed_directory_csv_path(path)
 
 
 def is_bt_bare_file_pick_manual_count_csv_path(path: str) -> bool:
@@ -96,18 +185,31 @@ def is_bt_bare_file_pick_manual_count_csv_path(path: str) -> bool:
     return manual_count_folder_from_filename(parts[0]) is not None
 
 
-def is_bt_data_count_csv_path(path: str) -> bool:
+def is_bt_data_count_csv_path(
+    path: str,
+    *,
+    selection_object_names: list[str] | None = None,
+) -> bool:
     """Data-count CSV (YY-NNNNNN Type-loc.csv) in a strict count folder or File(s) pick."""
     name = Path(normalize_object_path(path)).name
     if manual_count_folder_from_filename(name) is None:
         return False
+    norms = (
+        [normalize_object_path(p) for p in selection_object_names if p]
+        if selection_object_names
+        else []
+    )
+    if norms:
+        if is_bt_strict_count_csv_folder_path_for_selection(path, norms):
+            return True
+        return is_bt_bare_file_pick_manual_count_csv_path(path)
     if is_bt_strict_count_csv_folder_path(path):
         return True
     return is_bt_bare_file_pick_manual_count_csv_path(path)
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
-    """CSV under CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, or a Day N CSV folder."""
+    """CSV under a Flowed/CSV directory (any depth, excluding Export/Processed parents)."""
     return is_bt_strict_count_csv_folder_path(path)
 
 
@@ -119,21 +221,22 @@ def is_bt_any_csv_path(path: str) -> bool:
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
     Scope for a batch of uploaded paths.
-    - flowed: at least one CSV under a folder whose name contains CSV
+    - flowed: at least one data-count CSV under a Flowed/CSV directory
     - files: File(s) pick with bare data-count basenames (no count folder in path)
     - none: no plottable manual-count CSV scope
     """
     norms = [normalize_object_path(p) for p in object_names if p]
-    if any(is_bt_flowed_csv_path(n) for n in norms):
+    if any(is_bt_strict_count_csv_folder_path_for_selection(n, norms) for n in norms):
         return "flowed"
     if any(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
         return "files"
     return "none"
 
 
-def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
+def is_bt_scoped_csv_path(path: str, scope: str, *, selection_paths: list[str] | None = None) -> bool:
     if scope == "flowed":
-        return is_bt_strict_count_csv_folder_path(path) and (
+        norms = selection_paths or [path]
+        return is_bt_strict_count_csv_folder_path_for_selection(path, norms) and (
             manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
         )
     if scope == "files":
@@ -142,11 +245,11 @@ def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
 
 
 def filter_bt_scoped_csv_paths(object_names: list[str]) -> list[str]:
-    scope = resolve_bt_manual_count_csv_scope(object_names)
+    norms = [normalize_object_path(p) for p in object_names if p]
+    scope = resolve_bt_manual_count_csv_scope(norms)
     out: list[str] = []
-    for raw in object_names:
-        norm = normalize_object_path(raw)
-        if is_bt_scoped_csv_path(norm, scope):
+    for norm in norms:
+        if is_bt_scoped_csv_path(norm, scope, selection_paths=norms):
             out.append(norm)
     return out
 
@@ -242,18 +345,19 @@ def classify_bt_plot_path(
 ) -> str | None:
     """Return 'excel' / 'kmz' / 'csv' for plottable BT paths, or None.
 
-    CSV rows are plotted only from CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/,
-    or a day folder such as Day 1 CSV/, and only when the basename is a
-    data-count file (26-120066 Cars-002.csv). Processed/CSV/ is not plotted.
-    ``selection_object_names`` is kept for callers and does not widen that set.
+    CSV rows are plotted only from every Flowed/CSV directory in the upload tree
+    when the basename is a data-count file (26-120066 Cars-002.csv).
+    ``selection_object_names`` applies CSV-folder and Flowed/CSV batch rules when set.
     """
-    _ = selection_object_names
     path = normalize_object_path(object_name)
     if is_bt_locations_list_path(path) or is_legacy_locations_list_path(path):
         return "excel"
     if is_bt_kmz_path(path):
         return "kmz"
-    if is_bt_data_count_csv_path(path):
+    if is_bt_data_count_csv_path(
+        path,
+        selection_object_names=selection_object_names,
+    ):
         return "csv"
     return None
 

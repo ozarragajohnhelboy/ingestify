@@ -34,8 +34,6 @@ import {
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
-  filterBtRestrictedFolderPickItems,
-  isBtRestrictedFolderPickRoot,
   buildBtDestinationPrefix,
   buildBtGeneratedUploadPlan,
   buildDestinationPrefix,
@@ -116,9 +114,14 @@ import {
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
+import {
+  findDisallowedBtUploadFiles,
+  formatDisallowedBtUploadFilesAlert,
+} from "../lib/btUploadExtensions.js";
 import {
   buildBtPreUploadLocationReport,
   uploadDayFoldersFromFileItems,
@@ -353,6 +356,8 @@ export function useBtUpload(shell = {}) {
 
   /** "folder" = whole-folder picker, "files" = individual file picker. */
   const [filePickMode, setFilePickMode] = useState("folder");
+  /** Same as filePickMode, updated synchronously on pick (React state can lag one render). */
+  const filePickModeRef = useRef("folder");
 
   const folderInputRef = useRef(null);
   /** Separate hidden input used for individual-file picking (no webkitdirectory). */
@@ -482,12 +487,16 @@ export function useBtUpload(shell = {}) {
         : buildGeneratedUploadPlan(fileItems),
     [isBtUpload, btUploadFileItems, fileItems, filePickMode, folderLabel]
   );
+  const btDbPlotOptions = useMemo(
+    () => ({ filePickMode, pickRoot: folderLabel }),
+    [filePickMode, folderLabel],
+  );
   const btPlotTypeFn = useMemo(
     () =>
       isBtUpload && generatedPlan.uploadItems.length > 0
-        ? createBtDbPlotTypeFn(generatedPlan.uploadItems, { filePickMode })
+        ? createBtDbPlotTypeFn(generatedPlan.uploadItems, btDbPlotOptions)
         : null,
-    [isBtUpload, generatedPlan.uploadItems, filePickMode]
+    [isBtUpload, generatedPlan.uploadItems, btDbPlotOptions]
   );
   const activeMetrocountBucket = useMemo(() => {
     if (!metrocountBuckets.length) return null;
@@ -640,7 +649,7 @@ export function useBtUpload(shell = {}) {
     () =>
       isBtUpload && btUploadFileItems.length > 0
         ? validateBtFolderStructure(btUploadFileItems, {
-            filePickMode,
+            filePickMode: filePickModeRef.current ?? filePickMode,
             pickRoot: folderLabel,
             requirePlottableCsv: btRequirePlottableCsv,
           })
@@ -688,6 +697,7 @@ export function useBtUpload(shell = {}) {
   useEffect(() => {
     if (!isBtUpload || !btUploadFileItems.length || !btFolderValid) return;
     if (btFolderValidation.plottableCsv > 0) return;
+    if ((btFolderValidation.csvFiles || 0) > 0) return;
     setCsvValidating(false);
     setCsvValidationOk(true);
     setBannerAlert((prev) => {
@@ -711,9 +721,9 @@ export function useBtUpload(shell = {}) {
   const plottableUploadedCsvs = useMemo(() => {
     const uploaded = result?.uploaded || [];
     if (!uploaded.length) return [];
-    if (isBtUpload) return filterBtPlottableCsvUploads(uploaded, { filePickMode });
+    if (isBtUpload) return filterBtPlottableCsvUploads(uploaded, btDbPlotOptions);
     return uploaded.filter((item) => dbPlotType(item.filename) === "csv");
-  }, [isBtUpload, result?.uploaded, filePickMode]);
+  }, [isBtUpload, result?.uploaded, btDbPlotOptions]);
 
   // File pick + nothing plotted → no DB Check / Data Vis (red banner only).
   const hidePostPlotTabsForFailedFileUpload =
@@ -824,7 +834,7 @@ export function useBtUpload(shell = {}) {
   const runDbValidation = async (uploadedList = plottableUploadedCsvs, plotFailuresArg = null) => {
     if (!BT_DB_CHECK_ENABLED) return;
     const csvFiles = isBtUpload
-      ? filterBtPlottableCsvUploads(uploadedList, { filePickMode })
+      ? filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions)
       : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
@@ -917,7 +927,7 @@ export function useBtUpload(shell = {}) {
   /** Kick off validate-job-trans as soon as BT upload finishes (do not wait for Analytics → Data Quality). */
   const startBtPostUploadDbValidation = (uploadedList, plotFailuresArg = null, plotStatsArg = null) => {
     if (!BT_DB_CHECK_ENABLED || !destinationPrefix || !projectPathSegments) return;
-    if (!filterBtPlottableCsvUploads(uploadedList, { filePickMode }).length) return;
+    if (!filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions).length) return;
     const hideDbCheck =
       filePickMode === "files" &&
       plotStatsArg &&
@@ -965,7 +975,7 @@ export function useBtUpload(shell = {}) {
   };
 
   const syncDataVisualAllowlist = (uploadedList) => {
-    const csvFiles = filterBtPlottableCsvUploads(uploadedList, { filePickMode });
+    const csvFiles = filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions);
     dataVisualAllowlistRef.current = new Set(
       csvFiles.map((item) => normalizeDataVisualObjectName(item.filename)),
     );
@@ -1058,7 +1068,7 @@ export function useBtUpload(shell = {}) {
 
   const seedDataVisualStubsForUpload = (uploadedList) => {
     if (!BT_DATA_VISUAL_ENABLED || !projectPathSegments?.length) return;
-    const csvFiles = filterBtPlottableCsvUploads(uploadedList, { filePickMode });
+    const csvFiles = filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions);
     if (!csvFiles.length) return;
     const stubs = buildDataVisualStubFiles(csvFiles);
     dataVisualDuringPlotMergedRef.current = stubs;
@@ -1094,7 +1104,7 @@ export function useBtUpload(shell = {}) {
   ) => {
     if (!BT_DATA_VISUAL_ENABLED) return;
     const csvFiles = isBtUpload
-      ? filterBtPlottableCsvUploads(uploadedList, { filePickMode })
+      ? filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions)
       : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
@@ -1505,6 +1515,7 @@ export function useBtUpload(shell = {}) {
         background: true,
         backgroundGen: bgGen,
         allItems,
+        filePickMode: filePickModeRef.current ?? filePickMode,
       });
     }
   };
@@ -1518,9 +1529,11 @@ export function useBtUpload(shell = {}) {
       signal: externalSignal = null,
       allItems = null,
       pickRoot: pickRootArg = null,
+      filePickMode: filePickModeArg = null,
     } = options;
     const pickRoot = pickRootArg ?? folderLabel;
-    const csvValidationOptions = { filePickMode, pickRoot };
+    const effectiveFilePickMode = filePickModeArg ?? filePickModeRef.current ?? filePickMode;
+    const csvValidationOptions = { filePickMode: effectiveFilePickMode, pickRoot };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
       if (projectCode && signature) {
@@ -1536,20 +1549,30 @@ export function useBtUpload(shell = {}) {
       skipCsvCheck(true);
       return;
     }
-    const structural = validateBtFolderStructure(items, {
-      filePickMode,
-      pickRoot: folderLabel,
+    const localScanItems = btCsvLocalPreflightFileItems(allItems, items);
+    const structuralOptions = {
+      filePickMode: effectiveFilePickMode,
+      pickRoot: pickRoot,
       requirePlottableCsv: btFolderRequiresPlottableCsv({
         projectIdValid: Boolean(parseProjectInput(projectId)),
         projectCode,
       }),
-    });
-    if (!structural.ok) {
-      skipCsvCheck(false, { summary: structural.summary, technical: structural.technical });
-      return;
-    }
-    if (structural.plottableCsv === 0) {
-      skipCsvCheck(true);
+    };
+    const structural = validateBtFolderStructure(items, structuralOptions);
+    const localScanStructural = validateBtFolderStructure(localScanItems, structuralOptions);
+    const structuralFallback = !structural.ok
+      ? { summary: structural.summary, technical: structural.technical || undefined }
+      : null;
+    const csvFilesInSelection = localScanStructural.csvFiles || 0;
+    const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
+    const needsLocalCsvPreflight = csvFilesInSelection > 0;
+
+    if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
+      if (!structural.ok) {
+        skipCsvCheck(false, structuralFallback);
+      } else {
+        skipCsvCheck(true);
+      }
       return;
     }
 
@@ -1609,7 +1632,7 @@ export function useBtUpload(shell = {}) {
       const classificationGaps = findMissingClassificationsAcrossLocations(items, csvValidationOptions);
       return { misspelledClassifications, classificationGaps };
     };
-    const withClassificationReport = (alert, extra = {}) => {
+    const withClassificationReport = (alert, extra = {}, reportItems = items) => {
       const { misspelledClassifications, classificationGaps } = classificationIssues();
       const merged = mergeUploadAlerts([
         alert,
@@ -1620,20 +1643,28 @@ export function useBtUpload(shell = {}) {
         misspellings: misspelledClassifications,
         gaps: classificationGaps,
         ...extra,
-      }, items);
+      }, reportItems);
     };
     const runValidationBody = async () => {
       try {
-        const localFailures = await validatePlottableCsvsLocally(items, { ...csvValidationOptions, signal });
+        const localFailures = await validatePlottableCsvsLocally(localScanItems, {
+          ...csvValidationOptions,
+          signal,
+        });
         if (isStale()) return;
         if (localFailures.length) {
           const localAlert = formatLocalCsvValidationAlert(localFailures);
           applyValidationResult(
             withClassificationReport(localAlert, {
               blockingCategories: localAlert?.categories,
-            }),
+            }, localScanItems),
             false,
           );
+          return;
+        }
+
+        if (!needsFullCsvValidation) {
+          applyValidationResult(structuralFallback, structural.ok);
           return;
         }
 
@@ -1740,10 +1771,13 @@ export function useBtUpload(shell = {}) {
     });
   };
 
-  const applyPickedItems = (items, rootName, { asTab } = {}) => {
+  const applyPickedItems = (items, rootName, { asTab, pickMode: pickModeOverride } = {}) => {
     const tab = asTab ?? activeUploadTab;
     const btMode = tab === "bt";
-    const pickMode = btMode ? filePickMode : "folder";
+    const pickMode = pickModeOverride ?? (btMode ? filePickMode : "folder");
+    if (btMode) {
+      filePickModeRef.current = pickMode;
+    }
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
     if (btMode) {
@@ -1789,31 +1823,20 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const queueItems =
-      btMode && pickMode === "folder"
-        ? filterBtRestrictedFolderPickItems(items, { filePickMode: pickMode, pickRoot: rootName })
-        : items;
-
-    if (
-      btMode &&
-      pickMode === "folder" &&
-      isBtRestrictedFolderPickRoot(rootName) &&
-      items.length > 0 &&
-      queueItems.length === 0
-    ) {
-      setFolderLabel(rootName);
-      setFileItems([]);
-      setClientHint("");
-      setCsvValidationOk(false);
-      setCsvValidating(false);
-      setBannerAlert({
-        summary:
-          String(rootName || "").trim().toLowerCase() === "flowed"
-            ? "No data-count CSV files were found under the CSV folder. Add at least one file such as 26-120066 Cars-002.csv under CSV/."
-            : "No data-count CSV files were found under Flowed/CSV. Add at least one file under Data Archive BT/Flowed/CSV/.",
-      });
-      return;
+    if (btMode) {
+      const disallowedOnPick = findDisallowedBtUploadFiles(items);
+      if (disallowedOnPick.length > 0) {
+        setFolderLabel(rootName);
+        setFileItems(items);
+        setClientHint("");
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        setBannerAlert(formatDisallowedBtUploadFilesAlert(disallowedOnPick));
+        return;
+      }
     }
+
+    const queueItems = items;
 
     const mixedOnPick = btMode ? getMixedProjectCodesSummary(queueItems) : null;
     const requirePlottableOnPick = btFolderRequiresPlottableCsv({
@@ -1825,6 +1848,13 @@ export function useBtUpload(shell = {}) {
       pickRoot: rootName,
       requirePlottableCsv: requirePlottableOnPick,
     });
+    const fullFolderStructural = btMode
+      ? validateBtFolderStructure(items, {
+          filePickMode: pickMode,
+          pickRoot: rootName,
+          requirePlottableCsv: requirePlottableOnPick,
+        })
+      : null;
 
     if (btMode && pickMode === "files") {
       const malformedProjectIds = findCsvFilesWithMalformedProjectId(items);
@@ -1878,6 +1908,20 @@ export function useBtUpload(shell = {}) {
         setCsvValidating(false);
         return;
       }
+      if (
+        btMode
+        && ((fullFolderStructural?.csvFiles || 0) > 0 || (structural.csvFiles || 0) > 0)
+      ) {
+        setBannerAlert(null);
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        void runBtCsvContentValidation(queueItems, {
+          pickRoot: rootName,
+          allItems: items,
+          filePickMode: pickMode,
+        });
+        return;
+      }
       setBannerAlert({
         summary: structural.summary,
         technical: structural.technical || undefined,
@@ -1900,14 +1944,19 @@ export function useBtUpload(shell = {}) {
       void runBtCsvContentValidation(defaultItems, {
         projectCode: defaultCode,
         signature: defaultSignature,
-        allItems: queueItems,
+        allItems: items,
         pickRoot: rootName,
+        filePickMode: pickMode,
       });
       return;
     }
 
     setBtSelectedProjectCode(null);
-    void runBtCsvContentValidation(queueItems, { pickRoot: rootName });
+    void runBtCsvContentValidation(queueItems, {
+      pickRoot: rootName,
+      allItems: items,
+      filePickMode: pickMode,
+    });
   };
 
   const selectBtProjectCode = useCallback(
@@ -1939,9 +1988,10 @@ export function useBtUpload(shell = {}) {
         signature,
         allItems: fileItems,
         pickRoot: folderLabel,
+        filePickMode: filePickModeRef.current ?? filePickMode,
       });
     },
-    [btSelectedProjectCode, btPrevalidationByProjectCode, fileItems]
+    [btSelectedProjectCode, btPrevalidationByProjectCode, fileItems, filePickMode]
   );
 
   const ingestFromHome = async ({ targetTab, items, pickMode = "folder", rootName = "upload", files, projectId: suggestedProjectId }) => {
@@ -1974,7 +2024,7 @@ export function useBtUpload(shell = {}) {
 
     if (targetTab === "bt") {
       setFilePickMode(pickMode);
-      applyPickedItems(items, rootName, { asTab: "bt" });
+      applyPickedItems(items, rootName, { asTab: "bt", pickMode });
     }
   };
 
@@ -2023,7 +2073,7 @@ export function useBtUpload(shell = {}) {
       relativePath: f.webkitRelativePath || f.name,
     }));
     if (activeUploadTab === "bt") setFilePickMode("folder");
-    applyPickedItems(items, root);
+    applyPickedItems(items, root, { pickMode: "folder" });
   };
 
   const onFolderDrop = async (e) => {
@@ -2103,7 +2153,7 @@ export function useBtUpload(shell = {}) {
         ? rootNames.join(", ")
         : `${rootNames.length} folders — ${allItems.length} files`;
     if (activeUploadTab === "bt") setFilePickMode("folder");
-    applyPickedItems(allItems, multiLabel);
+    applyPickedItems(allItems, multiLabel, { pickMode: "folder" });
   };
 
   const onSelectFolder = async () => {
@@ -2120,7 +2170,7 @@ export function useBtUpload(shell = {}) {
         const rootPrefix = `${dirHandle.name}/`;
         const { items } = await collectFilesFromDirectoryHandle(dirHandle, rootPrefix);
         if (activeUploadTab === "bt") setFilePickMode("folder");
-        applyPickedItems(items, dirHandle.name);
+        applyPickedItems(items, dirHandle.name, { pickMode: "folder" });
       } catch (err) {
         if (err?.name === "AbortError") return;
         setFolderLabel("");
@@ -2215,7 +2265,7 @@ export function useBtUpload(shell = {}) {
     const items = deduplicateRelativePaths(rawItems);
     const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
     setFilePickMode("files");
-    applyPickedItems(items, label);
+    applyPickedItems(items, label, { pickMode: "files" });
   };
 
   /** Open the individual-file picker dialog. */
@@ -2248,7 +2298,7 @@ export function useBtUpload(shell = {}) {
     const items = deduplicateRelativePaths(rawItems);
     const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
     setFilePickMode("files");
-    applyPickedItems(items, label);
+    applyPickedItems(items, label, { pickMode: "files" });
   };
 
   /**
@@ -2884,7 +2934,7 @@ export function useBtUpload(shell = {}) {
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const plotTypeFn =
         isBtUpload && tasks.length > 0
-          ? createBtDbPlotTypeFn(tasks, { filePickMode })
+          ? createBtDbPlotTypeFn(tasks, btDbPlotOptions)
           : btPlotTypeFn ?? dbPlotType;
       const btPlottableCount = isBtUpload
         ? tasks.filter((row) => plotTypeFn(gcsUploadObjectName(row))).length
@@ -2991,7 +3041,7 @@ export function useBtUpload(shell = {}) {
             technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
         } else {
-          const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded, { filePickMode }).length;
+          const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded, btDbPlotOptions).length;
           if (expectedCsvPlots > 0 && plotStats.plotted < expectedCsvPlots) {
             // File pick: keep the red banner and hide DB Check (handled via plot_* flags).
             // Folder pick: no red banner — surface failures inside DB Check instead.
@@ -3168,7 +3218,7 @@ export function useBtUpload(shell = {}) {
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
       const retryPlotTypeFn =
         isBtUpload && retryRows.length > 0
-          ? createBtDbPlotTypeFn(retryRows, { filePickMode })
+          ? createBtDbPlotTypeFn(retryRows, btDbPlotOptions)
           : btPlotTypeFn ?? dbPlotType;
       const retryPlottableCount = isBtUpload
         ? retryRows.filter((row) => retryPlotTypeFn(gcsUploadObjectName(row))).length

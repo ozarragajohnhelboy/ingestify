@@ -38,5 +38,6 @@ describe("deliverableExtensions", () => {
     expect(deliverableExtensionError("good.xlsx")).toBeNull();
     expect(deliverableExtensionError("bad.exe")).toMatch(/not a supported file type/i);
     expect(deliverableExtensionError("bad.exe")).toContain("bad.exe");
+    expect(deliverableExtensionError("README")).toMatch(/no extension/);
   });
 });

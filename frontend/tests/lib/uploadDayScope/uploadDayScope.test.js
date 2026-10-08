@@ -35,6 +35,11 @@ describe("uploadDayScope", () => {
     })).toBe("");
     expect(formatUploadDayLabel("Day 1 CSV")).toBe("Day 1");
     expect(formatUploadDayLabel("Counted Data Day 3")).toBe("Day 3");
+    expect(fileUploadDayFolder({
+      object_name: "26-020098/Day-2/001/26-020098 Cars-001.csv",
+      file_name: "26-020098 Cars-001.csv",
+    })).toBe("Day-2");
+    expect(formatUploadDayLabel("Day-2")).toBe("Day 2");
     expect(logicalCsvBaseName(dayFile("Day 1 CSV", "26-020098 Cars-001(8).csv")))
       .toBe("26-020098 cars-001.csv");
   });
