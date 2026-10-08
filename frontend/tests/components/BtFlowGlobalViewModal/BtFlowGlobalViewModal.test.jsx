@@ -97,6 +97,23 @@ describe("BtFlowGlobalViewModal", () => {
     expect(grid.style.paddingRight).toBe("");
   });
 
+  it("uses a blue location block on a light background and a white one on dark", () => {
+    const { unmount } = renderModal();
+    const lightCode = blockInput("001");
+    expect(lightCode.className).toContain("text-white");
+    expect(lightCode.parentElement.className).toContain("bg-blue-600");
+    const lightValue = screen.getAllByLabelText(/Loc 001 slot /)[0];
+    expect(lightValue.className).toContain("text-blue-700");
+    unmount();
+
+    renderModal({ d: true, theme: getUploadTheme(true) });
+    const darkCode = blockInput("001");
+    expect(darkCode.className).toContain("text-[#0b1730]");
+    expect(darkCode.parentElement.className).toContain("bg-white");
+    const darkValue = screen.getAllByLabelText(/Loc 001 slot /)[0];
+    expect(darkValue.className).toContain("text-white");
+  });
+
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
@@ -252,12 +269,15 @@ describe("BtFlowGlobalViewModal", () => {
     expect(blockInput("001").value).toBe("001");
   });
 
-  it("expands to a bigger visualization and back", () => {
+  it("fills the browser instead of sitting in a window", () => {
     renderModal();
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).not.toContain("p-3");
+    expect(dialog.firstElementChild.className).toContain("h-full");
+    expect(dialog.firstElementChild.className).toContain("w-full");
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Minimize" })).toBeNull();
   });
 
   it("zooms the schematic in and out and fits it back", () => {
@@ -335,15 +355,6 @@ describe("BtFlowGlobalViewModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
-  });
-
-  it("collapses instead of closing when Escape is pressed while expanded", () => {
-    const onClose = vi.fn();
-    renderModal({ onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
   });
 
   it("shows the collection date and switches the counts by period", () => {

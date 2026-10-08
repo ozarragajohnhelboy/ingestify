@@ -11,7 +11,6 @@ export function FlowSlotGrid({
   onValueChange,
   onMouseDown,
   onClick,
-  theme,
   d,
   width = 220,
   height = 200,
@@ -23,26 +22,31 @@ export function FlowSlotGrid({
   const highlightSet = new Set(
     (highlightSlots || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean),
   );
-  const inputCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm transition-shadow focus:outline-none focus:ring-2 focus:shadow ${theme.input} ${theme.inputFocus}`;
-  const staticCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm ${theme.input}`;
+  const valueCls = d
+    ? "bg-[#0b1730] border-white/80 text-white"
+    : "bg-white border-blue-400 text-blue-700";
+  const inputCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm transition-shadow focus:outline-none focus:ring-2 focus:shadow ${valueCls} ${
+    d ? "focus:border-white focus:ring-white/30" : "focus:border-blue-600 focus:ring-blue-500/30"
+  }`;
+  const staticCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm ${valueCls}`;
   const centerCls = `absolute flex items-center justify-center overflow-hidden rounded-xl border-2 px-1 text-center text-[11px] font-bold leading-tight break-words shadow-md ${
     d
-      ? "bg-gradient-to-br from-[#241d40] to-[#1d1733] border-violet-700/60 text-violet-200"
-      : "bg-gradient-to-br from-violet-50 to-violet-100 border-violet-300 text-violet-800"
+      ? "bg-white border-white text-[#0b1730]"
+      : "bg-blue-600 border-blue-700 text-white"
   }`;
   const shellCls = `relative overflow-hidden rounded-xl border shadow-inner ${
-    d ? "border-[#1e3052] bg-[#0d1a2e]/40" : "border-slate-200 bg-slate-50/80"
+    d ? "border-white bg-[#0b1730]" : "border-blue-200 bg-blue-50"
   }`;
 
   return (
     <div className={`mx-auto ${shellCls}`} style={{ width, height }}>
-      {/* Faint crosshair guides toward the center — reinforces the N/S/E/W intersection layout. */}
+      {/* Crosshair guides toward the center — reinforces the N/S/E/W intersection layout. */}
       <div
-        className={`pointer-events-none absolute left-1/2 top-0 h-full w-px ${d ? "bg-[#1e3052]/70" : "bg-slate-200/80"}`}
+        className={`pointer-events-none absolute left-1/2 top-0 h-full w-px ${d ? "bg-white" : "bg-blue-200"}`}
         aria-hidden
       />
       <div
-        className={`pointer-events-none absolute top-1/2 left-0 h-px w-full ${d ? "bg-[#1e3052]/70" : "bg-slate-200/80"}`}
+        className={`pointer-events-none absolute top-1/2 left-0 h-px w-full ${d ? "bg-white" : "bg-blue-200"}`}
         aria-hidden
       />
 

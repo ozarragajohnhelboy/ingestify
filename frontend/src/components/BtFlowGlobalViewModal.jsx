@@ -458,7 +458,7 @@ const LocationBlock = memo(function LocationBlock({
       }}
       onBlur={onCommit}
       className={`w-full select-text bg-transparent text-center text-[11px] font-bold outline-none ${
-        d ? "text-violet-200" : "text-violet-800"
+        d ? "text-[#0b1730]" : "text-white"
       }`}
       aria-label={`Location on this block, ${label}`}
       title={`${displayName || label}\nType the loc code that belongs here and press Enter`}
@@ -671,7 +671,6 @@ export function BtFlowGlobalViewModal({
   theme,
   d,
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [locQuery, setLocQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [tab, setTab] = useState("schematic");
@@ -714,12 +713,8 @@ export function BtFlowGlobalViewModal({
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
     onClose?.();
-  }, [expanded, onClose]);
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -729,7 +724,6 @@ export function BtFlowGlobalViewModal({
 
   useEffect(() => {
     if (open) return;
-    setExpanded(false);
     setTab("schematic");
     setDataReady(false);
     setShowIntervals(false);
@@ -920,7 +914,7 @@ export function BtFlowGlobalViewModal({
     const height = el.clientHeight;
     if (!width || !height) return;
     setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-  }, [open, tab, expanded]);
+  }, [open, tab]);
 
   const colCount = Math.max(1, editedLayout.colCount, dropRect.maxCol + 1);
   const rowCount = Math.max(1, editedLayout.rowCount, dropRect.maxRow + 1);
@@ -1261,16 +1255,13 @@ export function BtFlowGlobalViewModal({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-[1300] flex ${expanded ? "" : "items-center justify-center p-3 sm:p-6"}`}
-      style={{ background: "rgba(0,0,0,0.68)", backdropFilter: "blur(3px)" }}
+      className="fixed inset-0 z-[1300] flex"
       role="dialog"
       aria-modal="true"
       aria-labelledby="bt-flow-global-view-title"
     >
       <div
-        className={`flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden border shadow-2xl ${theme.card} ${
-          expanded ? "h-full w-full rounded-none" : "h-full max-h-full w-full max-w-[1700px] rounded-2xl"
-        }`}
+        className={`flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden ${theme.card}`}
       >
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 ${theme.divider}`}>
           <div className="min-w-0">
@@ -1313,15 +1304,6 @@ export function BtFlowGlobalViewModal({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setExpanded((prev) => !prev)}
-              className={toggleCls(expanded)}
-              aria-pressed={expanded}
-              title={expanded ? "Back to the windowed size" : "Fill the screen for a bigger visualization"}
-            >
-              {expanded ? "Minimize" : "Expand"}
-            </button>
             <button
               type="button"
               onClick={() => onClose?.()}
