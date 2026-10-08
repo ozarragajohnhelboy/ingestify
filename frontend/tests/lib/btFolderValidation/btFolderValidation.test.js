@@ -705,6 +705,14 @@ describe("allCsvUploadRows", () => {
       expect.arrayContaining(["CSV/Cars/26-430064 Cars-001.csv", "26-430064-Corrupted.csv"]),
     );
   });
+
+  it("dedupes csv rows already present in the upload plan", () => {
+    const good = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const item = { relativePath: "Flowed/CSV/26-430064 Cars-001.csv", file: good };
+    const rows = allCsvUploadRows([item], { filePickMode: "folder", pickRoot: "Flowed" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].generatedPath).toBe("CSV/26-430064 Cars-001.csv");
+  });
 });
 
 describe("validatePlottableCsvsLocally", () => {

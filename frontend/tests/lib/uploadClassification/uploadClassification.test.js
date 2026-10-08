@@ -36,8 +36,11 @@ import {
   inferDominantProjectCode,
   inferTrjProjectIdFromLocalFolder,
   isBtAnyCsvPath,
+  isBtBareFilePickManualCountCsvPath,
   isBtCanonicalFlowedDirectoryCsvPath,
+  isBtFlowedCsvDatabasePath,
   isBtFlowedCsvPath,
+  isBtStandaloneCsvDirectoryPath,
   isBtStrictCountCsvFolderPathForSelection,
   isBtLocationsListPath,
   isBtManualCountCsvFileName,
@@ -640,6 +643,36 @@ describe("resolveBtManualCountCsvScope", () => {
     expect(isBtStrictCountCsvFolderPathForSelection(onlyRootCsv[0], onlyRootCsv)).toBe(true);
   });
 
+  it("isBtStandaloneCsvDirectoryPath and isBtFlowedCsvDatabasePath cover CSV-folder picks", () => {
+    expect(isBtStandaloneCsvDirectoryPath("CSV/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtStandaloneCsvDirectoryPath("Flowed/CSV/26-120066 Bikes-001.csv")).toBe(false);
+    expect(isBtBareFilePickManualCountCsvPath("26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtBareFilePickManualCountCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(false);
+    expect(
+      isBtFlowedCsvDatabasePath("CSV/26-120066 Bikes-001.csv", null, {
+        selectionPaths: ["CSV/26-120066 Bikes-001.csv"],
+      }),
+    ).toBe(true);
+    expect(
+      isBtFlowedCsvDatabasePath("CSV/26-120066 Bikes-001.csv", null, {
+        selectionPaths: ["CSV/26-120066 Bikes-001.csv"],
+        pickRoot: "flowed",
+      }),
+    ).toBe(true);
+    expect(isBtFlowedCsvDatabasePath("notes.csv", null, { pickRoot: "csv" })).toBe(false);
+    expect(
+      isBtStrictCountCsvFolderPathForSelection("26-120066 Bikes-001.csv", [
+        "26-120066 Bikes-001.csv",
+        "26-120066 Cars-002.csv",
+      ]),
+    ).toBe(false);
+    expect(
+      isBtStrictCountCsvFolderPathForSelection("26-120066 Bikes-001.csv", [
+        "26-120066 Bikes-001.csv",
+      ], { pickRoot: "csv" }),
+    ).toBe(false);
+  });
+
   it("isBtManualCountCsvInScope files scope with file pick mode", () => {
     expect(
       isBtManualCountCsvInScope("26-120066 Cars-002.csv", "files", { filePickMode: "files" }),
@@ -915,6 +948,7 @@ describe("path and id helpers", () => {
     expect(isDayFolderSegment("Day 1 CSV")).toBe(true);
     expect(isDayFolderSegment("Day 2")).toBe(true);
     expect(isDayFolderSegment("Counted Data 26-510022 Day 3")).toBe(true);
+    expect(isDayFolderSegment("Day-2")).toBe(true);
     expect(isDayFolderSegment("Cars")).toBe(false);
     expect(isDayFolderSegment("26-020098 Test")).toBe(false);
 

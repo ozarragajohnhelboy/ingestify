@@ -342,6 +342,28 @@ describe("buildBtFileTree", () => {
     expect(loc001.children.map((n) => n.name)).toEqual(["26-510022 Bikes-001.csv"]);
   });
 
+  it("does not nest a collision branch that duplicates the day folder segment", () => {
+    const tree = buildBtFileTree(
+      [
+        {
+          file_name: "26-020098 Bikes-001.csv",
+          object_name: "Day-2/wednesday/Flowed/CSV/26-020098 Bikes-001.csv",
+        },
+        {
+          file_name: "26-020098 Bikes-001.csv",
+          object_name: "Day-2/thursday/Flowed/CSV/26-020098 Bikes-001.csv",
+        },
+      ],
+      { projectId: "26-020098" },
+    );
+    const day2 = tree.children[0].children.find((n) => n.name === "Day 2");
+    const loc001 = day2.children[0];
+    expect(loc001.name).toBe("001");
+    const branchNames = loc001.children.filter((n) => n.type === "folder").map((n) => n.name);
+    expect(branchNames.sort()).toEqual(["thursday", "wednesday"]);
+    expect(branchNames).not.toContain("Day 2");
+  });
+
   it("nests Day folders between project and locIndex from the upload path", () => {
     const tree = buildBtFileTree(
       [
@@ -412,6 +434,42 @@ describe("isBtFileTreeFlat", () => {
   it("treats missing or empty trees as flat", () => {
     expect(isBtFileTreeFlat(null)).toBe(true);
     expect(isBtFileTreeFlat({ children: [] })).toBe(true);
+  });
+
+  it("is false when a day folder has loc folders with branch nesting", () => {
+    const tree = buildBtFileTree(
+      [
+        {
+          file_name: "25-150018 Cars-001.csv",
+          object_name: "Day 1/NorthGate/Flowed/CSV/25-150018 Cars-001.csv",
+        },
+        {
+          file_name: "25-150018 Cars-001.csv",
+          object_name: "Day 1/SouthGate/Flowed/CSV/25-150018 Cars-001.csv",
+        },
+      ],
+      { projectId: "25-150018" },
+    );
+    expect(isBtFileTreeFlat(tree)).toBe(false);
+  });
+
+  it("is false when a non-loc folder sits under the project without day/loc layout", () => {
+    const tree = {
+      children: [
+        {
+          type: "folder",
+          name: "25-150018",
+          children: [
+            {
+              type: "folder",
+              name: "Reports",
+              children: [{ type: "folder", name: "2024", children: [] }],
+            },
+          ],
+        },
+      ],
+    };
+    expect(isBtFileTreeFlat(tree)).toBe(false);
   });
 
   it("builds an empty tree for non-array inputs and defaults first index to 0", () => {

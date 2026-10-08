@@ -363,11 +363,6 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
   return isBtManualCountCsvFileName(getBaseName(norm));
 }
 
-const PROJECT_WRAPPER_RE = /^\d{2}-\d{6}\b/i;
-/** "CSV", "Day 1 CSV", "Day 2 CSV" — not a substring inside an unrelated word. */
-const CSV_IN_FOLDER_RE = /\bcsv\b/i;
-/** Parents allowed directly above a folder named exactly CSV. */
-const ALLOWED_CSV_PARENT_KEYS = new Set(["", "flowed", "data archive bt/flowed"]);
 /** Flowed/CSV is not canonical when Flowed sits under these folders (e.g. Export/Flowed/CSV). */
 const BT_NON_CANONICAL_FLOWED_PARENTS = new Set([
   "export",
@@ -375,8 +370,6 @@ const BT_NON_CANONICAL_FLOWED_PARENTS = new Set([
   "processed",
   "processed original",
 ]);
-/** Data Archive BT/Flowed/CSV anywhere in an upload path (any depth). */
-const DATA_ARCHIVE_FLOWED_CSV_PATH_RE = /(?:^|\/)data archive bt\/flowed\/csv(?:\/|$)/i;
 
 /**
  * Path includes a Flowed/CSV directory pair (CSV is the direct child of Flowed).
@@ -396,19 +389,6 @@ export function isBtCanonicalFlowedDirectoryCsvPath(path) {
     return true;
   }
   return false;
-}
-
-/**
- * @param {string} path
- */
-function isBtDayNamedCountFolderPath(path) {
-  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-  const folders = norm.split("/").filter(Boolean);
-  if (folders.length) folders.pop();
-  return folders.some((part) => {
-    const text = String(part || "").trim();
-    return CSV_IN_FOLDER_RE.test(text) && text.toLowerCase() !== "csv";
-  });
 }
 
 /**
@@ -474,21 +454,6 @@ function batchIsCsvDirectoryUpload(selectionPaths, pickRoot) {
 }
 
 /**
- * @param {string} path
- */
-function isBtCsvDirectoryUnderDayFolder(path) {
-  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-  const folders = norm.split("/").filter(Boolean);
-  if (folders.length) folders.pop();
-  for (let i = 0; i < folders.length; i += 1) {
-    if (String(folders[i] || "").toLowerCase() !== "csv") continue;
-    const before = folders.slice(0, i);
-    if (before.length === 1 && isDayFolderSegment(before[0])) return true;
-  }
-  return false;
-}
-
-/**
  * Strict count-folder check; when the selection includes Flowed/CSV, ignore sibling CSV/ folders.
  *
  * @param {string} path
@@ -501,39 +466,6 @@ export function isBtStrictCountCsvFolderPathForSelection(path, selectionPaths, o
   return isBtStandaloneCsvDirectoryPath(path);
 }
 
-/**
- * Folders directly above a segment named CSV — allows nested project/extra folders
- * before Flowed/CSV or Data Archive BT/Flowed/CSV.
- *
- * @param {string[]} beforeFolders
- */
-function isAllowedCsvParentChain(beforeFolders) {
-  const before = [...beforeFolders];
-  while (before.length && PROJECT_WRAPPER_RE.test(String(before[0] || "").trim())) {
-    before.shift();
-  }
-  const key = before.map((part) => String(part || "").toLowerCase()).join("/");
-  if (ALLOWED_CSV_PARENT_KEYS.has(key)) return true;
-  const lower = before.map((part) => String(part || "").trim().toLowerCase());
-  if (lower.length >= 2 && lower[lower.length - 1] === "flowed" && lower[lower.length - 2] === "data archive bt") {
-    return true;
-  }
-  if (lower.length >= 1 && lower[lower.length - 1] === "flowed") {
-    const parentOfFlowed = lower.length >= 2 ? lower[lower.length - 2] : "";
-    if (BT_NON_CANONICAL_FLOWED_PARENTS.has(parentOfFlowed)) return false;
-    return true;
-  }
-  if (!lower.length) return true;
-  return false;
-}
-
-/**
- * Count-data CSV directory.
- * Allowed: CSV/, Flowed/CSV/, Data Archive BT/Flowed/CSV/, Day 1 CSV/, Day 3/CSV/.
- * A leading project folder may wrap those. Processed/CSV/ and Export/ do not match.
- *
- * @param {string} generatedPath
- */
 /** Folder pick roots that only queue data-count CSVs from a specific count directory. */
 const BT_RESTRICTED_FOLDER_PICK_ROOTS = new Set(["data archive bt", "flowed", "csv"]);
 
@@ -558,17 +490,6 @@ export function inferBtFolderPickRootFromItems(items) {
   }
   if (roots.size !== 1) return null;
   return [...roots][0];
-}
-
-/**
- * Manual-count CSV paths under Data Archive BT/Flowed/CSV (after {@link btGeneratedObjectPath}).
- *
- * @param {string} generatedPath
- */
-export function isBtDataArchiveFlowedCsvDatabasePath(path) {
-  const norm = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!norm) return false;
-  return DATA_ARCHIVE_FLOWED_CSV_PATH_RE.test(norm);
 }
 
 /**
@@ -737,9 +658,6 @@ export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
     });
   }
   if (scope === "files") {
-    if (options.filePickMode === "files") {
-      return isBtManualCountCsvFileName(fileName);
-    }
     return isBtBareFilePickManualCountCsvPath(generatedPath);
   }
   if (scope !== "flowed") return false;
