@@ -196,15 +196,13 @@ describe("buildBtFileTree", () => {
     ];
 
     const tree = buildBtFileTree(files, { projectId: "26-510022" });
-    const loc001 = tree.children[0].children[0];
-    expect(loc001.name).toBe("001");
-    expect(loc001.children.map((n) => n.name).sort()).toEqual([
-      "Counted Data 26-510022 Day 3",
-      "Counted Data 26-510022 Day 4",
-    ]);
+    const project = tree.children[0];
+    expect(project.name).toBe("26-510022");
+    expect(project.children.map((n) => n.name).sort()).toEqual(["Day 3", "Day 4"]);
 
-    const day3 = loc001.children.find((n) => n.name.includes("Day 3"));
-    expect(day3.children.map((n) => n.name).sort()).toEqual([
+    const day3 = project.children.find((n) => n.name === "Day 3");
+    expect(day3.children[0].name).toBe("001");
+    expect(day3.children[0].children.map((n) => n.name).sort()).toEqual([
       "26-510022 Bikes-001.csv",
       "26-510022 Other-001.csv",
       "26-510022 Peds Screenline-001.csv",
@@ -318,11 +316,11 @@ describe("buildBtFileTree", () => {
       },
     ];
     const tree = buildBtFileTree(files, { projectId: "25-480042" });
-    const loc001 = tree.children[0].children[0];
-    expect(loc001.children.map((n) => n.name).sort()).toEqual(["Day 1", "Day 2"]);
-    expect(loc001.children.every((n) => n.type === "folder")).toBe(true);
-    const day1 = loc001.children.find((n) => n.name === "Day 1");
-    expect(day1.children.map((n) => n.name).sort()).toEqual([
+    const project = tree.children[0];
+    expect(project.children.map((n) => n.name).sort()).toEqual(["Day 1", "Day 2"]);
+    const day1 = project.children.find((n) => n.name === "Day 1");
+    expect(day1.children[0].name).toBe("001");
+    expect(day1.children[0].children.map((n) => n.name).sort()).toEqual([
       "25-480042 Bobtail-001.csv",
       "25-480042 Cars-001.csv",
     ]);
@@ -339,8 +337,31 @@ describe("buildBtFileTree", () => {
       ],
       { projectId: "26-510022" },
     );
-    const loc001 = tree.children[0].children[0];
+    const loc001 = tree.children[0].children[0].children[0];
+    expect(loc001.name).toBe("001");
     expect(loc001.children.map((n) => n.name)).toEqual(["26-510022 Bikes-001.csv"]);
+  });
+
+  it("nests Day folders between project and locIndex from the upload path", () => {
+    const tree = buildBtFileTree(
+      [
+        {
+          file_name: "26-020098 Bikes-001.csv",
+          object_name: "26-020098/Day 1/001/Flowed/CSV/26-020098 Bikes-001.csv",
+        },
+        {
+          file_name: "26-020098 Bikes-001.csv",
+          object_name: "26-020098/Day-2/001/Flowed/CSV/26-020098 Bikes-001.csv",
+        },
+      ],
+      { projectId: "26-020098" },
+    );
+    const project = tree.children[0];
+    expect(project.name).toBe("26-020098");
+    expect(project.children.map((n) => n.name).sort()).toEqual(["Day 1", "Day 2"]);
+    const day1 = project.children.find((n) => n.name === "Day 1");
+    expect(day1.children[0].name).toBe("001");
+    expect(day1.children[0].children[0].name).toBe("26-020098 Bikes-001.csv");
   });
 
   it("falls back to index 0 when there are no files", () => {

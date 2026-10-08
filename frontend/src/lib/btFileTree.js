@@ -3,9 +3,10 @@
  *
  * Display structure (no CSV wrapper folder):
  *   {projectId}/
+ *     [{dayLabel}/]               when upload path includes a Day N folder
  *     {locIndex}/                 e.g. 001
- *       [{dayOrBranch}/]          only when same loc+filename collides
- *         file.csv                files sit directly under loc (or branch)
+ *       [{branch}/]               only when same loc+filename collides (non-day)
+ *         file.csv
  *
  * Vehicle-type folders from the upload (Bikes / Other / Peds Screenline) are
  * NOT re-created under a different detectFlowType name — that was splitting
@@ -17,6 +18,7 @@
 
 import { detectFlowType, normalizeClassificationTypeKey, normalizeLocIndex, parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { displayUploadFileName } from "./uploadHistory.js";
+import { fileUploadDayFolder, formatUploadDayLabel } from "./uploadDayScope.js";
 import { toSearchableToken } from "./textChars.js";
 
 const SKIP_FOLDER_NAMES = new Set([
@@ -199,6 +201,14 @@ function sortNodes(nodes) {
     });
 }
 
+function shouldNestCollisionBranch(branch, dayRaw, dayLabel) {
+  if (!branch) return false;
+  if (!dayRaw && !dayLabel) return true;
+  if (dayRaw && branch === dayRaw) return false;
+  if (dayLabel && formatUploadDayLabel(branch) === dayLabel) return false;
+  return true;
+}
+
 function insertPath(rootChildren, parts, index) {
   let bucket = rootChildren;
   for (let i = 0; i < parts.length - 1; i++) {
@@ -226,7 +236,9 @@ export function buildBtFileTree(files, options = {}) {
     const fileName = displayFileBaseName(file, index);
     const locIndex = extractLocIndexForTree(file, index);
     const branch = sidebarCollisionBranch(extractCollisionBranchFolder(file, index));
-    return { file, index, fileName, locIndex, branch };
+    const dayRaw = fileUploadDayFolder(file);
+    const dayLabel = dayRaw ? formatUploadDayLabel(dayRaw) : "";
+    return { file, index, fileName, locIndex, branch, dayRaw, dayLabel };
   });
 
   // Collision = same loc + same filename from different upload branches.
@@ -249,8 +261,13 @@ export function buildBtFileTree(files, options = {}) {
 
   const rootChildren = new Map();
   for (const entry of entries) {
-    const parts = [projectId, entry.locIndex];
-    if (needsBranch.has(entry.index) && entry.branch) {
+    const parts = [projectId];
+    if (entry.dayLabel) parts.push(entry.dayLabel);
+    parts.push(entry.locIndex);
+    if (
+      needsBranch.has(entry.index)
+      && shouldNestCollisionBranch(entry.branch, entry.dayRaw, entry.dayLabel)
+    ) {
       parts.push(entry.branch);
     }
     parts.push(entry.fileName);
@@ -280,11 +297,32 @@ export function firstBtFileTreeIndex(files, options = {}) {
   return idx ?? 0;
 }
 
-/** True when every loc folder only contains files (no day/branch nesting). */
+function isLocFolderNode(node) {
+  const name = String(node?.name || "");
+  return node?.type === "folder" && (/^\d{1,3}$/.test(name) || name === "unknown");
+}
+
+function locHasOnlyFileLeaves(locNode) {
+  return (locNode?.children || []).every((n) => n.type === "file");
+}
+
+/** True when loc folders only contain files (no branch nesting under loc). Day → loc → files is still flat. */
 export function isBtFileTreeFlat(tree) {
-  const root = tree?.children?.[0];
-  if (!root || root.type !== "folder") return true;
-  return (root.children || []).every(
-    (loc) => loc.type === "folder" && (loc.children || []).every((n) => n.type === "file"),
-  );
+  const project = tree?.children?.[0];
+  if (!project || project.type !== "folder") return true;
+
+  for (const child of project.children || []) {
+    if (child.type !== "folder") continue;
+    if (isLocFolderNode(child)) {
+      if (!locHasOnlyFileLeaves(child)) return false;
+      continue;
+    }
+    const locsUnderDay = (child.children || []).filter(isLocFolderNode);
+    if (locsUnderDay.length) {
+      if (!locsUnderDay.every(locHasOnlyFileLeaves)) return false;
+      continue;
+    }
+    if ((child.children || []).some((n) => n.type === "folder")) return false;
+  }
+  return true;
 }

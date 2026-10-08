@@ -1664,7 +1664,7 @@ export function useBtUpload(shell = {}) {
         }
 
         if (!needsFullCsvValidation) {
-          applyValidationResult(structuralFallback, false);
+          applyValidationResult(structuralFallback, structural.ok);
           return;
         }
 

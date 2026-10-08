@@ -11,7 +11,7 @@ import {
   getBaseName,
   getExtension,
   isBtLocationsListPath,
-  isBtStrictCountCsvFolderPath,
+  isBtFlowedCsvDatabasePath,
   isBtManualCountCsvInScope,
   normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
@@ -117,17 +117,21 @@ export function validateBtFolderStructure(fileItems, options = {}) {
   }
 
   const scopeOptions = {
-    filePickMode: options.filePickMode,
+    filePickMode: options.filePickMode ?? (options.pickRoot ? "folder" : undefined),
     pickRoot: options.pickRoot,
   };
   const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
-  const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
+  const scopeProbePaths = plan.uploadItems.flatMap((row) => {
+    const paths = [row.generatedPath, row.relativePath].filter(Boolean);
+    return [...new Set(paths.map((p) => String(p).replace(/\\/g, "/")))];
+  });
+  const csvScope = resolveBtManualCountCsvScope(scopeProbePaths, scopeOptions);
   for (const row of plan.uploadItems) {
     if (
       isBtManualCountCsvInScope(row.generatedPath, csvScope, {
         ...scopeOptions,
         relativePath: row.relativePath,
-        selectionPaths: generatedPaths,
+        selectionPaths: scopeProbePaths,
       })
     ) {
       plottableCsv += 1;
@@ -154,7 +158,7 @@ export function validateBtFolderStructure(fileItems, options = {}) {
   }
 
   if (plottableCsv === 0) {
-    // Mixed-project queue: a sibling project may only have xlsx/xls supporting files.
+    // Supporting-only / GCS-only picks (Excel, Processed/CSV, Export, etc.).
     if (options.requirePlottableCsv === false && csvFiles === 0) {
       return {
         ok: true,
@@ -165,13 +169,20 @@ export function validateBtFolderStructure(fileItems, options = {}) {
         plan,
       };
     }
-    const csvHint =
-      csvFiles > 0
-        ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
-        : "No manual-count CSV files were found in this folder.";
+    if (csvFiles > 0) {
+      return {
+        ok: true,
+        summary: null,
+        plottableCsv: 0,
+        plottableExcel,
+        csvFiles,
+        plan,
+        gcsOnlyCsv: true,
+      };
+    }
     return {
       ok: false,
-      summary: csvHint,
+      summary: "No manual-count CSV files were found in this folder.",
       plottableCsv: 0,
       plottableExcel,
       csvFiles,
@@ -548,7 +559,7 @@ function classificationScopeFromPath(path, options = {}) {
   const fileName = getBaseName(normalized);
   const pickRoot = String(options.pickRoot || "").trim().toLowerCase();
   if (pickRoot === "data archive bt" || pickRoot === "flowed") {
-    if (isBtStrictCountCsvFolderPath(normalized)) return "";
+    if (isBtFlowedCsvDatabasePath(normalized, path, { pickRoot: options.pickRoot })) return "";
   }
   const dayFolder = fileUploadDayFolder({ object_name: normalized });
   if (dayFolder) return dayFolder;

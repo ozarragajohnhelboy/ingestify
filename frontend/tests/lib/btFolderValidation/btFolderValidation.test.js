@@ -189,7 +189,7 @@ describe("validateBtFolderStructure", () => {
     expect(relaxed.csvFiles).toBe(0);
   });
 
-  it("still rejects out-of-scope CSVs when plottable CSV is not required", async () => {
+  it("allows GCS-only upload when CSVs are not DB plottable and plottable CSV is not required", async () => {
     const uploadClassification = await import("@/lib/uploadClassification.js");
     const scopeSpy = vi
       .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
@@ -204,8 +204,9 @@ describe("validateBtFolderStructure", () => {
         ],
         { requirePlottableCsv: false },
       );
-      expect(result.ok).toBe(false);
-      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+      expect(result.ok).toBe(true);
+      expect(result.plottableCsv).toBe(0);
+      expect(result.gcsOnlyCsv).toBe(true);
     } finally {
       scopeSpy.mockRestore();
     }
@@ -279,15 +280,16 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(1);
   });
 
-  it("still rejects loose CSVs under Flowed/Export on folder pick", () => {
+  it("allows GCS-only upload for loose CSVs under Flowed/Export on folder pick", () => {
     const folderOnly = validateBtFolderStructure([
       {
         relativePath: "Flowed/Export/26-120066 Cars-002.csv",
         file: { name: "26-120066 Cars-002.csv" },
       },
     ]);
-    expect(folderOnly.ok).toBe(false);
-    expect(folderOnly.summary).toMatch(/none are valid manual-count/i);
+    expect(folderOnly.ok).toBe(true);
+    expect(folderOnly.plottableCsv).toBe(0);
+    expect(folderOnly.gcsOnlyCsv).toBe(true);
   });
 
   it("accepts excel-only with supporting files when plottable CSV is not required", () => {
@@ -310,7 +312,7 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/No manual-count CSV/i);
   });
 
-  it("rejects when CSVs exist but none are in-scope manual-count files", async () => {
+  it("allows GCS-only when CSVs exist but none are in-scope manual-count files", async () => {
     const uploadClassification = await import("@/lib/uploadClassification.js");
     const scopeSpy = vi
       .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
@@ -322,20 +324,33 @@ describe("validateBtFolderStructure", () => {
           file: { name: "export.csv" },
         },
       ]);
-      expect(result.ok).toBe(false);
-      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+      expect(result.ok).toBe(true);
+      expect(result.plottableCsv).toBe(0);
+      expect(result.gcsOnlyCsv).toBe(true);
     } finally {
       scopeSpy.mockRestore();
     }
   });
 
-  it("rejects csvs that are outside CSV, Flowed/CSV, and Data Archive BT/Flowed/CSV", () => {
+  it("allows GCS-only csvs outside Flowed/CSV scope", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
     ]);
-    expect(result.ok).toBe(false);
+    expect(result.ok).toBe(true);
     expect(result.plottableCsv).toBe(0);
-    expect(result.summary).toMatch(/none are valid manual-count/i);
+    expect(result.gcsOnlyCsv).toBe(true);
+  });
+
+  it("accepts Processed/CSV folder pick with only GCS-bound CSVs", () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      relativePath: `Processed/CSV/26-120066 Cars-00${i + 1}.csv`,
+      file: { name: `26-120066 Cars-00${i + 1}.csv` },
+    }));
+    const result = validateBtFolderStructure(files, { pickRoot: "Processed" });
+    expect(result.ok).toBe(true);
+    expect(result.csvFiles).toBe(8);
+    expect(result.plottableCsv).toBe(0);
+    expect(result.gcsOnlyCsv).toBe(true);
   });
 
   it("rejects folder when csv filenames use invalid project id format", () => {
@@ -362,7 +377,7 @@ describe("validateBtFolderStructure", () => {
         file: { name: "26-30014 Bikes-001.csv" },
       },
       {
-        relativePath: "CSV/25-010051 Cars-001.csv",
+        relativePath: "Flowed/CSV/25-010051 Cars-001.csv",
         file: { name: "25-010051 Cars-001.csv" },
       },
     ]);
@@ -931,8 +946,13 @@ describe("plottableCsvUploadRows", () => {
       ],
       { filePickMode: "folder", pickRoot: "26-430064" },
     );
-    expect(rows).toHaveLength(1);
-    expect(rows[0].relativePath).toContain("Data Archive BT/Flowed/CSV/");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.relativePath)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Data Archive BT/Flowed/CSV/"),
+        expect.stringContaining("Flowed/csv/"),
+      ]),
+    );
   });
 });
 

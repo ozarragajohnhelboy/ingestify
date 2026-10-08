@@ -73,6 +73,16 @@ function ExplorerLoadingSpinner({ className }) {
   );
 }
 
+/** Full upload path (GCS object_name) for sidebar tooltips. */
+function uploadDisplayPath(files, index) {
+  const file = files?.[index];
+  if (!file) return "";
+  const path = String(file.object_name ?? file.file_name ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+  return path || String(file.file_name ?? "").trim();
+}
+
 function collectFolderPaths(nodes, parentPath = "", out = []) {
   for (const node of nodes || []) {
     if (node.type !== "folder") continue;
@@ -119,12 +129,14 @@ function FolderRow({ name, depth, open, onToggle, d }) {
   );
 }
 
-function FileRow({ name, depth, selected, onSelect, d }) {
+function FileRow({ name, fullPath, depth, selected, onSelect, d }) {
+  const hoverTitle = fullPath || name;
   return (
     <button
       type="button"
       onClick={onSelect}
-      title={name}
+      title={hoverTitle}
+      aria-label={hoverTitle !== name ? `${name}, ${hoverTitle}` : name}
       aria-current={selected ? "true" : undefined}
       style={{ paddingLeft: `${depth * 12 + 4 + 20}px` }}
       className={`flex w-full items-center gap-1.5 truncate rounded-md py-1 pr-2 text-left text-[12px] transition-colors ${
@@ -143,13 +155,24 @@ function FileRow({ name, depth, selected, onSelect, d }) {
   );
 }
 
-function TreeNodes({ nodes, depth, parentPath, collapsed, onToggleFolder, selectedIndex, onSelect, d }) {
+function TreeNodes({
+  nodes,
+  depth,
+  parentPath,
+  collapsed,
+  onToggleFolder,
+  selectedIndex,
+  onSelect,
+  d,
+  files,
+}) {
   return nodes.map((node) => {
     if (node.type === "file") {
       return (
         <FileRow
           key={`f-${node.index}`}
           name={node.name}
+          fullPath={uploadDisplayPath(files, node.index)}
           depth={depth}
           selected={node.index === selectedIndex}
           onSelect={() => onSelect(node.index)}
@@ -172,6 +195,7 @@ function TreeNodes({ nodes, depth, parentPath, collapsed, onToggleFolder, select
             selectedIndex={selectedIndex}
             onSelect={onSelect}
             d={d}
+            files={files}
           />
         ) : null}
       </div>
@@ -322,6 +346,7 @@ export function BtFileExplorerTree({
             selectedIndex={selectedIndex}
             onSelect={onSelect}
             d={d}
+            files={files}
           />
         )}
       </div>

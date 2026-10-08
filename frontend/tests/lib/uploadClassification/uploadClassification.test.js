@@ -544,9 +544,9 @@ describe("folder upload without embedded project codes", () => {
 });
 
 describe("isBtFlowedCsvPath", () => {
-  it("recognizes Flowed/csv and pick-root CSV/ manual-count paths", () => {
+  it("recognizes Flowed/CSV manual-count paths only", () => {
     expect(isBtFlowedCsvPath("Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-001.csv")).toBe(true);
-    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Flowed/CSV/26-120066 Cars-002.csv")).toBe(true);
   });
 
@@ -570,12 +570,15 @@ describe("resolveBtManualCountCsvScope", () => {
 
   it("prefers flowed scope when Flowed is the pick root (CSV/ subfolder only)", () => {
     expect(
-      resolveBtManualCountCsvScope([
-        "26-120066Synchro_AM.csv",
-        "CSV/26-120066 Bikes-001.csv",
-      ]),
+      resolveBtManualCountCsvScope(["CSV/26-120066 Bikes-001.csv"], {
+        filePickMode: "folder",
+        pickRoot: "Flowed",
+      }),
     ).toBe("flowed");
-    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(true);
+    expect(
+      resolveBtManualCountCsvScope(["26-120066Synchro_AM.csv", "CSV/26-120066 Bikes-001.csv"]),
+    ).toBe("none");
+    expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("26-120066Synchro_AM.csv")).toBe(false);
     expect(
       isBtManualCountCsvInScope("26-120066Synchro_AM.csv", "flowed"),
@@ -584,8 +587,8 @@ describe("resolveBtManualCountCsvScope", () => {
 
   it("does not plot CSVs outside folders whose names contain CSV", () => {
     expect(resolveBtManualCountCsvScope(["26-430064/Manual-counts/Cars/a.csv"])).toBe("none");
-    expect(isBtFlowedCsvPath("Day 1 CSV/26-120066 Cars-002.csv")).toBe(true);
-    expect(isBtFlowedCsvPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv")).toBe(true);
+    expect(isBtFlowedCsvPath("Day 1 CSV/26-120066 Cars-002.csv")).toBe(false);
+    expect(isBtFlowedCsvPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Day 1/Cars/26-120066 Cars-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Data Archive BT/Processed/CSV/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("Processed/CSV/26-120066 Cars-002.csv")).toBe(false);
@@ -605,13 +608,14 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(false);
   });
 
-  it("isBtStrictCountCsvFolderPathForSelection keeps day CSV folders when Flowed/CSV is in the batch", () => {
+  it("isBtStrictCountCsvFolderPathForSelection allows only Flowed/CSV paths", () => {
     const selection = [
       "Flowed/CSV/26-120066 Cars-002.csv",
       "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
       "CSV/26-120066 Bikes-001.csv",
     ];
-    expect(isBtStrictCountCsvFolderPathForSelection(selection[1], selection)).toBe(true);
+    expect(isBtStrictCountCsvFolderPathForSelection(selection[0], selection)).toBe(true);
+    expect(isBtStrictCountCsvFolderPathForSelection(selection[1], selection)).toBe(false);
     expect(isBtStrictCountCsvFolderPathForSelection(selection[2], selection)).toBe(false);
   });
 
@@ -623,7 +627,7 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(true);
     expect(
       shouldQueueBtFolderUploadDatabasePath("Flowed/CSV/26-430064 Cars-001.csv", "Day 1 CSV"),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       shouldQueueBtFolderUploadDatabasePath("Export/26-430064 Cars-001.csv", "26-430064", {
         relativePath: "26-430064/Export/26-430064 Cars-001.csv",
@@ -631,7 +635,7 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(false);
   });
 
-  it("isBtStrictCountCsvFolderPathForSelection allows root CSV/ when Flowed/CSV is absent", () => {
+  it("isBtStrictCountCsvFolderPathForSelection allows CSV/ when the batch is a CSV-folder pick", () => {
     const onlyRootCsv = ["CSV/26-120066 Bikes-001.csv"];
     expect(isBtStrictCountCsvFolderPathForSelection(onlyRootCsv[0], onlyRootCsv)).toBe(true);
   });
@@ -654,7 +658,7 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe(true);
   });
 
-  it("restrictDbExtractToDataArchiveFlowedCsv limits folder scope without a pick root", () => {
+  it("plots every Flowed/CSV path in a folder pick without a pick root", () => {
     const items = [
       {
         generatedPath: "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
@@ -667,14 +671,7 @@ describe("resolveBtManualCountCsvScope", () => {
     ];
     const plotFn = createBtDbPlotTypeFn(items, { filePickMode: "folder" });
     expect(plotFn(items[0].generatedPath)).toBe("csv");
-    expect(plotFn(items[1].generatedPath)).toBe(null);
-    expect(
-      isBtManualCountCsvInScope(items[1].generatedPath, "flowed", {
-        filePickMode: "folder",
-        restrictDbExtractToDataArchiveFlowedCsv: true,
-        selectionPaths: items.map((row) => row.generatedPath),
-      }),
-    ).toBe(false);
+    expect(plotFn(items[1].generatedPath)).toBe("csv");
   });
 
   it("rejects Flowed/CSV when Flowed is under Processed Original", () => {
@@ -719,13 +716,13 @@ describe("resolveBtManualCountCsvScope", () => {
         filePickMode: "folder",
         pickRoot: "Day 1 CSV",
       }),
-    ).toBe("flowed");
+    ).toBe("none");
     expect(resolveBtManualCountCsvScope(["26-120066 Cars-002.csv"], { filePickMode: "files" })).toBe(
       "files",
     );
   });
 
-  it("filterBtPlottableCsvUploads restricts to Data Archive BT/Flowed/CSV without pickRoot", () => {
+  it("filterBtPlottableCsvUploads includes every Flowed/CSV path without pickRoot", () => {
     const plotted = filterBtPlottableCsvUploads(
       [
         { filename: "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv" },
@@ -736,6 +733,7 @@ describe("resolveBtManualCountCsvScope", () => {
     );
     expect(plotted.map((row) => row.filename)).toEqual([
       "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+      "Flowed/CSV/26-430064 Bikes-002.csv",
     ]);
   });
 
@@ -828,18 +826,24 @@ describe("isBtManualCountCsvInScope strict folders", () => {
     }
   });
 
-  it("plots data-count CSVs from CSV folders, including Day 1 CSV", () => {
+  it("plots data-count CSVs only under Flowed/CSV directories", () => {
     const allowed = [
-      "CSV/26-120066 Bikes-001.csv",
       "Flowed/CSV/26-120066 Cars-002.csv",
       "Data Archive BT/Flowed/CSV/Bikes/26-120066 Bikes-003.csv",
       "26-120066 - Issues/Data Archive BT/Flowed/CSV/26-120066 Cars-001.csv",
+    ];
+    const rejectedInBatch = [
+      "CSV/26-120066 Bikes-001.csv",
       "Day 1 CSV/26-120066 Cars-002.csv",
       "Day 2 CSV/Cars/26-120066 Bikes-001.csv",
     ];
-    expect(resolveBtManualCountCsvScope(allowed)).toBe("flowed");
+    expect(resolveBtManualCountCsvScope([...allowed, ...rejectedInBatch])).toBe("flowed");
     for (const p of allowed) {
       expect(isBtManualCountCsvInScope(p, "flowed")).toBe(true);
+    }
+    const fullBatch = [...allowed, ...rejectedInBatch];
+    for (const p of rejectedInBatch) {
+      expect(isBtManualCountCsvInScope(p, "flowed", { selectionPaths: fullBatch })).toBe(false);
     }
     expect(isBtManualCountCsvInScope("CSV/notes.csv", "flowed")).toBe(false);
     expect(
@@ -992,7 +996,8 @@ describe("locations list and plot helpers", () => {
     expect(dbPlotType("Day 1/Cars/a.csv")).toBeNull();
     expect(btDbPlotType("Manual-counts/Locations List.xlsx")).toBe("excel");
     expect(btDbPlotType("Day 1/Cars/a.csv")).toBeNull();
-    expect(btDbPlotType("CSV/26-120066 Bikes-001.csv")).toBe("csv");
+    expect(btDbPlotType("CSV/26-120066 Bikes-001.csv")).toBeNull();
+    expect(btDbPlotType("Flowed/CSV/26-120066 Bikes-001.csv")).toBe("csv");
     expect(btDbPlotType("notes.txt")).toBeNull();
 
     const plotFn = createBtDbPlotTypeFn([
@@ -1068,7 +1073,7 @@ describe("classify and generated upload plans", () => {
     expect(shouldQueueBtRestrictedFolderPickPath("Export/a.csv", "Flowed")).toBe(false);
     expect(
       shouldQueueBtRestrictedFolderPickPath("Day 1 CSV/26-020098 Cars-001.csv", "Day 1 CSV"),
-    ).toBe(true);
+    ).toBe(false);
 
     const barePick = [{ relativePath: "26-120066 Cars-002.csv" }];
     expect(filterBtRestrictedFolderPickItems(barePick, { filePickMode: "files", pickRoot: "Flowed" })).toBe(
