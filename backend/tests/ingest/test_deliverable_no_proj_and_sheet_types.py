@@ -9,6 +9,7 @@ from openpyxl import Workbook
 from app.ingest.extractors.registry import ExtractorRegistry
 from app.ingest.pipeline import IngestPipeline, _apply_deliv_type_override, _resolved_deliverable_type
 from app.ingest.readers import ReaderRegistry
+from app.deliverable.manual_template_parse import manual_template_csv_bytes
 from app.services.project_identity import NO_PROJECT_ID, parse_project_code
 from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 
@@ -41,6 +42,26 @@ def test_nds_tmc_sets_vehicle_class_from_data_sheet_name() -> None:
     by_sheet = {o.worksheet: o.vehicle_class for o in dataset.observations}
     assert by_sheet["Data - Cars"] == "BT-CARS"
     assert by_sheet["Data - Bikes"] == "BT-BIKES"
+
+
+def test_pipeline_extract_universal_manual_template_csv() -> None:
+    payload = manual_template_csv_bytes(include_examples=True)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("universal_deliverable_template.csv", payload)
+    dataset, _confidence, extractor_id = pipeline.extract(workbook, project_hint=NO_PROJECT_ID)
+    assert extractor_id == "manual_template"
+    assert dataset.row_count >= 1
+    assert dataset.metadata.deliverable_type == "Other Final Deliverable"
+
+
+def test_pipeline_extract_rejects_empty_universal_template() -> None:
+    import pytest
+
+    payload = manual_template_csv_bytes(include_examples=False)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("universal_deliverable_template.csv", payload)
+    with pytest.raises(ValueError, match="no plottable count data"):
+        pipeline.extract(workbook, project_hint=NO_PROJECT_ID)
 
 
 def test_pipeline_run_accepts_no_proj_id(monkeypatch) -> None:

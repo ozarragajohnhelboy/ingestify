@@ -57,6 +57,8 @@ class DeliverableUploadResult(BaseModel):
     ok: bool = True
     uploaded_filename: str
     size_bytes: int = 0
+    manual_template_available: bool = False
+    manual_template_download_path: str | None = None
     project_code: str | None = None
     deliv_type_name: str | None = None
     parsed_format: str | None = None
@@ -104,6 +106,8 @@ class DeliverableDetectResult(BaseModel):
     ok: bool = True
     uploaded_filename: str
     size_bytes: int = 0
+    manual_template_available: bool = False
+    manual_template_download_path: str | None = None
     deliv_type_name: str | None = None
     interval_type_name: str | None = None
     interval_minutes: int | None = None
@@ -239,6 +243,36 @@ def get_deliverable_dimensions(request: Request) -> DeliverableDimensionsRespons
     del request
     payload = deliverable_store.get_deliverable_dimensions(None)
     return DeliverableDimensionsResponse(**payload)
+
+
+@router.get("/template")
+@limiter.limit(_RL_READ)
+def download_deliverable_template(
+    request: Request,
+    format: Literal["csv", "xlsx"] = Query("csv"),
+    include_examples: bool = Query(True),
+) -> Response:
+    """Universal count template when no automated parser matches a deliverable upload."""
+    del request
+    from app.deliverable.manual_template_parse import (
+        manual_template_csv_bytes,
+        manual_template_xlsx_bytes,
+        template_download_filename,
+    )
+
+    if format == "xlsx":
+        body = manual_template_xlsx_bytes(include_examples=include_examples)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = template_download_filename(ext="xlsx")
+    else:
+        body = manual_template_csv_bytes(include_examples=include_examples)
+        media = "text/csv; charset=utf-8"
+        filename = template_download_filename(ext="csv")
+    return Response(
+        content=body,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/detect", response_model=DeliverableDetectResponse)

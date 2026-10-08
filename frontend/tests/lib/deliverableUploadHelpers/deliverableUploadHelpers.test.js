@@ -9,6 +9,7 @@ import {
   friendlyDeliverableFailure,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
+  partitionDeliverableUploadOutcome,
   suggestDeliverableStudyTypeId,
 } from "@/lib/deliverableUploadHelpers.js";
 import { getDeliverableStudyType } from "@/lib/deliverableStudyTypes.js";
@@ -254,6 +255,19 @@ describe("friendlyDeliverableFailure", () => {
     expect(friendlyDeliverableFailure("could not read file")).toBe("Could not read this file.");
     const long = "x".repeat(200);
     expect(friendlyDeliverableFailure(long)).toBe(`${"x".repeat(157)}…`);
+  });
+
+  it("preserves universal manual template empty-data guidance", () => {
+    const msg = "Universal count template has no plottable count data. Add rows below the header.";
+    expect(friendlyDeliverableFailure(msg)).toBe(msg);
+    const long = `Universal count template has no plottable count data. ${"Keep the sample row. ".repeat(20)}`;
+    expect(friendlyDeliverableFailure(long).endsWith("…")).toBe(true);
+  });
+
+  it("passes through raw-upload misroute messages", () => {
+    expect(friendlyDeliverableFailure("Upload from Raw file upload (BT), not Final Deliverable.")).toContain(
+      "Raw file upload (BT)",
+    );
   });
 });
 
@@ -742,5 +756,22 @@ describe("deliverable study type catalog", () => {
     expect(getDeliverableStudyType("private-nrt-kloa-peak-traffix")?.id).toBe("tmc-traffix");
     expect(getDeliverableStudyType("special-parking-study")?.region).toBe("Special Projects");
     expect(getDeliverableStudyType("private-specials-parking")?.region).toBe("Private");
+  });
+});
+
+describe("partitionDeliverableUploadOutcome", () => {
+  it("splits newly uploaded rows from duplicate-skipped rows", () => {
+    const outcome = partitionDeliverableUploadOutcome({
+      registered: [
+        { uploaded_filename: "new.csv", ingest_id: "1" },
+        { uploaded_filename: "old.csv", duplicate_skipped: true, etl_status: "duplicate" },
+        { uploaded_filename: "legacy.dup", etl_status: "duplicate" },
+      ],
+      parseErrors: [],
+    });
+    expect(outcome.registered).toHaveLength(1);
+    expect(outcome.registered[0].uploaded_filename).toBe("new.csv");
+    expect(outcome.duplicateSkipped).toHaveLength(2);
+    expect(outcome.parseErrors).toEqual([]);
   });
 });

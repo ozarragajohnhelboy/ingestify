@@ -1,9 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import * as uploadClassification from "@/lib/uploadClassification.js";
 import {
-  blockedMediaKind,
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
-  findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
   formatBtPreUploadDataQualityAlert,
@@ -23,15 +22,23 @@ import {
   uploadAlertFindingLines,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
+  allCsvUploadRows,
   interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
+  btCsvLocalPreflightFileItems,
   btFolderRequiresPlottableCsv,
   validateBtFolderStructure,
+  validatePlottableCsvPathNames,
   validatePlottableCsvsLocally,
 } from "@/lib/btFolderValidation.js";
+import {
+  findDisallowedBtUploadFiles,
+  formatDisallowedBtUploadFilesAlert,
+  isAllowedBtUploadExtension,
+} from "@/lib/btUploadExtensions.js";
 
 import { validateUploadCsvs } from "@/api/upload.js";
 
@@ -47,40 +54,31 @@ vi.mock("@/api/upload.js", () => ({
   })),
 }));
 
-describe("blockedMediaKind", () => {
-  it("flags video extension", () => {
-    expect(blockedMediaKind({ relativePath: "clip.mp4" })).toBe("video");
+describe("BT upload extension allowlist", () => {
+  it("rejects video and audio extensions", () => {
+    expect(isAllowedBtUploadExtension("clip.mp4")).toBe(false);
+    expect(isAllowedBtUploadExtension("song.mp3")).toBe(false);
   });
 
-  it("flags audio mime", () => {
-    expect(blockedMediaKind({ relativePath: "song", file: { type: "audio/mpeg" } })).toBe("audio");
+  it("allows csv, excel, pdf, images, kmz, txt, and doc", () => {
+    expect(isAllowedBtUploadExtension("26-430064 Cars-001.csv")).toBe(true);
+    expect(isAllowedBtUploadExtension("notes.txt")).toBe(true);
+    expect(isAllowedBtUploadExtension("map.kmz")).toBe(true);
+    expect(isAllowedBtUploadExtension("report.pdf")).toBe(true);
+    expect(isAllowedBtUploadExtension("photo.jpeg")).toBe(true);
+    expect(isAllowedBtUploadExtension("photo.jpg")).toBe(true);
+    expect(isAllowedBtUploadExtension("scan.png")).toBe(true);
+    expect(isAllowedBtUploadExtension("25-010052 Loc.xlsx")).toBe(true);
+    expect(isAllowedBtUploadExtension("memo.docx")).toBe(true);
   });
 
-  it("flags audio extension", () => {
-    expect(blockedMediaKind({ relativePath: "song.mp3" })).toBe("audio");
-  });
-
-  it("flags video mime", () => {
-    expect(blockedMediaKind({ relativePath: "clip", file: { type: "video/mp4" } })).toBe("video");
-  });
-
-  it("allows csv", () => {
-    expect(blockedMediaKind({ relativePath: "26-430064 Cars-001.csv" })).toBeNull();
-  });
-});
-
-describe("findBlockedMediaInSelection", () => {
-  it("returns empty for no items", () => {
-    expect(findBlockedMediaInSelection([])).toEqual([]);
-  });
-
-  it("returns blocked items with paths", () => {
-    const out = findBlockedMediaInSelection([
+  it("findDisallowedBtUploadFiles skips allowed paths", () => {
+    const out = findDisallowedBtUploadFiles([
       { relativePath: "a.mp4" },
       { relativePath: "26-430064 Cars-001.csv" },
     ]);
     expect(out).toHaveLength(1);
-    expect(out[0].kind).toBe("video");
+    expect(out[0].fileName).toBe("a.mp4");
   });
 });
 
@@ -91,36 +89,46 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/No files/i);
   });
 
-  it("rejects video files", () => {
+  it("rejects disallowed file types such as video", () => {
     const result = validateBtFolderStructure([{ relativePath: "folder/clip.mp4", file: {} }]);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/video or audio/i);
+    expect(result.summary).toMatch(/does not allow \(\.mp4\)/i);
+    expect(result.technical).toMatch(/clip\.mp4.*\.mp4/i);
   });
 
-  it("rejects mixed video and audio in one summary", () => {
+  it("formatDisallowedBtUploadFilesAlert names disallowed extensions", () => {
+    const alert = formatDisallowedBtUploadFilesAlert([
+      { fileName: "clip.mp4", relativePath: "clip.mp4", extension: ".mp4" },
+    ]);
+    expect(alert.summary).toMatch(/\.mp4/);
+    expect(alert.technical).toContain("clip.mp4: .mp4");
+  });
+
+  it("rejects multiple disallowed files in one summary", () => {
     const result = validateBtFolderStructure([
       { relativePath: "folder/clip.mp4", file: {} },
       { relativePath: "folder/track.mp3", file: {} },
     ]);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/1 video, 1 audio/);
+    expect(result.summary).toMatch(/2 selected files/);
+    expect(result.summary).toMatch(/\.mp4, \.mp3/);
   });
 
-  it("rejects audio files and truncates technical preview", () => {
+  it("rejects disallowed files and truncates technical preview", () => {
     const files = Array.from({ length: 8 }, (_, i) => ({
       relativePath: `folder/track-${i}.mp3`,
       file: {},
     }));
     const result = validateBtFolderStructure(files);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/8 audio/);
+    expect(result.summary).toMatch(/8 selected files/);
+    expect(result.summary).toMatch(/\.mp3/);
     expect(result.technical).toMatch(/\+2 more/);
   });
 
-  it("falls back to file.name when relativePath is missing for blocked media", () => {
-    expect(blockedMediaKind({ file: { name: "clip.mov", type: "" } })).toBe("video");
+  it("falls back to file.name when relativePath is missing for disallowed types", () => {
     expect(
-      findBlockedMediaInSelection([{ file: { name: "song.wav", type: "" } }])[0].fileName,
+      findDisallowedBtUploadFiles([{ file: { name: "song.wav", type: "" } }])[0].fileName,
     ).toBe("song.wav");
   });
 
@@ -138,6 +146,19 @@ describe("validateBtFolderStructure", () => {
       { relativePath: "25-010052/25-010052 Loc.xlsx", file: { name: "25-010052 Loc.xlsx" } },
     ]);
     expect(result.ok).toBe(false);
+  });
+
+  it("accepts File(s) picks with valid manual-count basenames regardless of pickRoot label", () => {
+    const items = [
+      { relativePath: "26-480110 Totals-001.csv", file: { name: "26-480110 Totals-001.csv" } },
+      { relativePath: "26-480110 Totals-002.csv", file: { name: "26-480110 Totals-002.csv" } },
+    ];
+    const result = validateBtFolderStructure(items, {
+      filePickMode: "files",
+      pickRoot: "4 files selected",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(2);
   });
 
   it("btFolderRequiresPlottableCsv is false when project is known", () => {
@@ -168,7 +189,7 @@ describe("validateBtFolderStructure", () => {
     expect(relaxed.csvFiles).toBe(0);
   });
 
-  it("still rejects out-of-scope CSVs when plottable CSV is not required", async () => {
+  it("allows GCS-only upload when CSVs are not DB plottable and plottable CSV is not required", async () => {
     const uploadClassification = await import("@/lib/uploadClassification.js");
     const scopeSpy = vi
       .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
@@ -183,8 +204,9 @@ describe("validateBtFolderStructure", () => {
         ],
         { requirePlottableCsv: false },
       );
-      expect(result.ok).toBe(false);
-      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+      expect(result.ok).toBe(true);
+      expect(result.plottableCsv).toBe(0);
+      expect(result.gcsOnlyCsv).toBe(true);
     } finally {
       scopeSpy.mockRestore();
     }
@@ -258,15 +280,16 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(1);
   });
 
-  it("still rejects loose CSVs under Flowed/Export on folder pick", () => {
+  it("allows GCS-only upload for loose CSVs under Flowed/Export on folder pick", () => {
     const folderOnly = validateBtFolderStructure([
       {
         relativePath: "Flowed/Export/26-120066 Cars-002.csv",
         file: { name: "26-120066 Cars-002.csv" },
       },
     ]);
-    expect(folderOnly.ok).toBe(false);
-    expect(folderOnly.summary).toMatch(/none are valid manual-count/i);
+    expect(folderOnly.ok).toBe(true);
+    expect(folderOnly.plottableCsv).toBe(0);
+    expect(folderOnly.gcsOnlyCsv).toBe(true);
   });
 
   it("accepts excel-only with supporting files when plottable CSV is not required", () => {
@@ -289,7 +312,7 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/No manual-count CSV/i);
   });
 
-  it("rejects when CSVs exist but none are in-scope manual-count files", async () => {
+  it("allows GCS-only when CSVs exist but none are in-scope manual-count files", async () => {
     const uploadClassification = await import("@/lib/uploadClassification.js");
     const scopeSpy = vi
       .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
@@ -301,20 +324,33 @@ describe("validateBtFolderStructure", () => {
           file: { name: "export.csv" },
         },
       ]);
-      expect(result.ok).toBe(false);
-      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+      expect(result.ok).toBe(true);
+      expect(result.plottableCsv).toBe(0);
+      expect(result.gcsOnlyCsv).toBe(true);
     } finally {
       scopeSpy.mockRestore();
     }
   });
 
-  it("rejects csvs that are outside CSV, Flowed/CSV, and Data Archive BT/Flowed/CSV", () => {
+  it("allows GCS-only csvs outside Flowed/CSV scope", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
     ]);
-    expect(result.ok).toBe(false);
+    expect(result.ok).toBe(true);
     expect(result.plottableCsv).toBe(0);
-    expect(result.summary).toMatch(/none are valid manual-count/i);
+    expect(result.gcsOnlyCsv).toBe(true);
+  });
+
+  it("accepts Processed/CSV folder pick with only GCS-bound CSVs", () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      relativePath: `Processed/CSV/26-120066 Cars-00${i + 1}.csv`,
+      file: { name: `26-120066 Cars-00${i + 1}.csv` },
+    }));
+    const result = validateBtFolderStructure(files, { pickRoot: "Processed" });
+    expect(result.ok).toBe(true);
+    expect(result.csvFiles).toBe(8);
+    expect(result.plottableCsv).toBe(0);
+    expect(result.gcsOnlyCsv).toBe(true);
   });
 
   it("rejects folder when csv filenames use invalid project id format", () => {
@@ -341,7 +377,7 @@ describe("validateBtFolderStructure", () => {
         file: { name: "26-30014 Bikes-001.csv" },
       },
       {
-        relativePath: "CSV/25-010051 Cars-001.csv",
+        relativePath: "Flowed/CSV/25-010051 Cars-001.csv",
         file: { name: "25-010051 Cars-001.csv" },
       },
     ]);
@@ -450,7 +486,7 @@ describe("formatLocalCsvValidationAlert", () => {
 
   it("summarizes failures", () => {
     const alert = formatLocalCsvValidationAlert([{ label: "a.csv", error: "File is empty." }]);
-    expect(alert.summary).toMatch(/1 manual-count CSV/);
+    expect(alert.summary).toMatch(/1 CSV file\(s\) are empty or corrupted/i);
     expect(alert.technical).toContain("a.csv");
   });
 
@@ -654,6 +690,31 @@ describe("looksLikeBinaryCsvBytes / csvTextHasTimeHeader", () => {
   });
 });
 
+describe("allCsvUploadRows", () => {
+  it("includes csv files outside the restricted Flowed upload queue", () => {
+    const good = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const rows = allCsvUploadRows(
+      [
+        { relativePath: "Flowed/CSV/Cars/26-430064 Cars-001.csv", file: good },
+        { relativePath: "Flowed/26-430064-Corrupted.csv", file: good },
+      ],
+      { filePickMode: "folder", pickRoot: "Flowed" },
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.generatedPath || r.relativePath)).toEqual(
+      expect.arrayContaining(["CSV/Cars/26-430064 Cars-001.csv", "26-430064-Corrupted.csv"]),
+    );
+  });
+
+  it("dedupes csv rows already present in the upload plan", () => {
+    const good = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const item = { relativePath: "Flowed/CSV/26-430064 Cars-001.csv", file: good };
+    const rows = allCsvUploadRows([item], { filePickMode: "folder", pickRoot: "Flowed" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].generatedPath).toBe("CSV/26-430064 Cars-001.csv");
+  });
+});
+
 describe("validatePlottableCsvsLocally", () => {
   const csvItem = (file) => ({
     relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
@@ -695,6 +756,18 @@ describe("validatePlottableCsvsLocally", () => {
       },
     ]);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("flags non-plottable corrupted csv by filename alone (no manual-count name shape)", async () => {
+    const bad = new File([new Uint8Array([0x76, 0x2b, 0x00, 0xcb, ...new Array(200).fill(0xab)])], "24-140415-Corrupted.csv", {
+      type: "text/csv",
+    });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "24-140415-Corrupted.csv", file: bad },
+    ]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].error).toMatch(/binary content detected/i);
+    expect(failures[0].label).toBe("24-140415-Corrupted.csv");
   });
 
   it("flags root corrupted csv even when Flowed/csv plot scope exists (DEV-175)", async () => {
@@ -865,6 +938,101 @@ describe("plottableCsvUploadRows", () => {
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0].generatedPath).toMatch(/Cars\/26-430064 Cars-001\.csv$/);
+  });
+
+  it("plots only Data Archive BT/Flowed/CSV for a project folder pick", () => {
+    const rows = plottableCsvUploadRows(
+      [
+        {
+          relativePath: "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+          file: { name: "26-430064 Cars-001.csv" },
+        },
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-002.csv",
+          file: { name: "26-430064 Cars-002.csv" },
+        },
+      ],
+      { filePickMode: "folder", pickRoot: "26-430064" },
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.relativePath)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Data Archive BT/Flowed/CSV/"),
+        expect.stringContaining("Flowed/csv/"),
+      ]),
+    );
+  });
+});
+
+describe("btCsvLocalPreflightFileItems", () => {
+  it("uses the full queue when allItems is non-empty", () => {
+    const allItems = [{ relativePath: "a.csv" }];
+    const items = [{ relativePath: "b.csv" }];
+    expect(btCsvLocalPreflightFileItems(allItems, items)).toBe(allItems);
+    expect(btCsvLocalPreflightFileItems([], items)).toEqual(items);
+    expect(btCsvLocalPreflightFileItems(null, items)).toEqual(items);
+  });
+});
+
+describe("validatePlottableCsvPathNames", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("flags a project id mismatch against the typed project", () => {
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, {
+      filePickMode: "folder",
+      projectCode: "26-999999",
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/does not match 26-999999/);
+  });
+
+  it("accepts plottable paths that match the typed project", () => {
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, {
+      filePickMode: "folder",
+      projectCode: "26-430064",
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(true);
+  });
+
+  it("flags malformed project ids in plottable paths", () => {
+    const items = [
+      {
+        relativePath: "26-430064/Flowed/csv/26-30014/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, { filePickMode: "folder" });
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/Invalid Project ID/i);
+  });
+
+  it("flags plottable CSV paths with no detectable project id", () => {
+    vi.spyOn(uploadClassification, "extractProjectCodeFromPath").mockReturnValue(null);
+    const items = [
+      {
+        relativePath: "Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ];
+    const { results } = validatePlottableCsvPathNames(items, { filePickMode: "folder" });
+    expect(results[0].ok).toBe(false);
+    expect(results[0].errors[0]).toMatch(/No project ID/i);
   });
 });
 

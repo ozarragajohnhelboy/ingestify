@@ -238,8 +238,20 @@ export default function RawUploadWorkspace({
     }
   };
 
+  const showPostUploadRetryProgress =
+    hideUploadFormAfterSuccess && u.loading && Boolean(uploadProgressPanel);
+
   return (
     <>
+        {showPostUploadRetryProgress ? (
+          <section
+            className={`rounded-2xl border p-6 ${u.theme.card}`}
+            aria-live="polite"
+            aria-busy="true"
+          >
+            {uploadProgressPanel}
+          </section>
+        ) : null}
         <section
           className={`relative overflow-visible rounded-2xl border p-6 transition-all duration-200 ${u.theme.card} ${
             hideUploadFormAfterSuccess ? "hidden" : ""
@@ -879,6 +891,22 @@ export default function RawUploadWorkspace({
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
                                     {item.detectError || "This file type is not recognized."}
                                   </p>
+                                  {item.manualTemplateAvailable ? (
+                                    <button
+                                      type="button"
+                                      className={`mt-1 inline-block text-[11px] font-semibold underline-offset-2 hover:underline ${
+                                        u.d ? "text-blue-300" : "text-blue-600"
+                                      }`}
+                                      onClick={() =>
+                                        void u.onDownloadManualTemplate?.(
+                                          item.manualTemplateDownloadPath
+                                            || "/api/deliverable/template?format=csv&include_examples=1",
+                                        )
+                                      }
+                                    >
+                                      Download universal CSV template
+                                    </button>
+                                  ) : null}
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
                                       <p className={`text-[11px] ${u.theme.textMuted}`}>
@@ -1847,7 +1875,7 @@ export default function RawUploadWorkspace({
                         {u.bannerAlert.technical ? (
                           <details className={`text-xs ${u.theme.textMuted}`}>
                             <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                              Technical details (for support)
+                              Details
                             </summary>
                             <pre
                               className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
@@ -2221,6 +2249,32 @@ export default function RawUploadWorkspace({
                 </ul>
               </div>
             )}
+            {u.isDeliverableUpload && u.result?.duplicateSkipped?.length > 0 && (
+              <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-1">
+                  Skipped — already in database
+                </p>
+                <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
+                  These files match an earlier upload (same content hash) and were not sent again.
+                </p>
+                <ul className="space-y-2 text-sm max-h-64 overflow-y-auto">
+                  {u.result.duplicateSkipped.map((row) => (
+                    <li
+                      key={row.uploaded_filename}
+                      className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}
+                    >
+                      <p className={`font-mono text-xs break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
+                      <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                        {row.etl_message || "Already uploaded (duplicate skipped)."}
+                        {Number(row.existing_count) > 0
+                          ? ` ${row.existing_count} matching record(s) in the database.`
+                          : null}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
@@ -2302,7 +2356,7 @@ export default function RawUploadWorkspace({
                               {item.technical ? (
                                 <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                                   <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                                    Technical details (for support)
+                                    Details
                                   </summary>
                                   <pre
                                     className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${
@@ -2759,7 +2813,7 @@ export default function RawUploadWorkspace({
                       {item.technical ? (
                         <details className={`mt-2 text-xs ${u.theme.textMuted}`}>
                           <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
-                            Technical details (for support)
+                            Details
                           </summary>
                           <pre
                             className={`mt-1.5 whitespace-pre-wrap break-all rounded border p-2 font-mono text-[11px] ${

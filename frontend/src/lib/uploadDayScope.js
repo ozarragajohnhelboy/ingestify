@@ -41,12 +41,19 @@ export function fileUploadDayFolder(file) {
 /** "Day 1 CSV" → "Day 1" for the picker label; unknown folders stay as-is. */
 export function formatUploadDayLabel(folder) {
   const text = String(folder || "").trim();
-  const match = text.match(/day\s*(\d+)/i) || text.match(/^day(\d+)/i);
+  const match =
+    text.match(/day\s*(\d+)/i)
+    || text.match(/^day(\d+)/i)
+    || text.match(/^day[-_\s]+(\d+)/i);
   return match ? `Day ${match[1]}` : text;
 }
 
 function dayNumber(folder) {
-  const match = String(folder || "").match(/day\s*(\d+)/i) || String(folder || "").match(/^day(\d+)/i);
+  const text = String(folder || "");
+  const match =
+    text.match(/day\s*(\d+)/i)
+    || text.match(/^day(\d+)/i)
+    || text.match(/^day[-_\s]+(\d+)/i);
   return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
 }
 
