@@ -252,12 +252,19 @@ describe("BtFlowGlobalViewModal", () => {
     expect(blockInput("001").value).toBe("001");
   });
 
-  it("expands to a bigger visualization and back", () => {
+  it("minimizes over the map and restores the same view", () => {
     renderModal();
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const level = screen.getByLabelText("Zoom level").textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
+    expect(screen.queryByTestId("global-view-viewport")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const restore = screen.getByRole("button", { name: "Restore Global View" });
+    expect(restore.style.right).toBe("64px");
+    expect(restore.style.left).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Restore Global View" }));
+    expect(screen.getByTestId("global-view-viewport")).toBeTruthy();
+    expect(screen.getByLabelText("Zoom level").textContent).toBe(level);
   });
 
   it("zooms the schematic in and out and fits it back", () => {
@@ -337,13 +344,13 @@ describe("BtFlowGlobalViewModal", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("collapses instead of closing when Escape is pressed while expanded", () => {
+  it("does not close when Escape is pressed while minimized", () => {
     const onClose = vi.fn();
     renderModal({ onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore Global View" })).toBeTruthy();
   });
 
   it("shows the collection date and switches the counts by period", () => {

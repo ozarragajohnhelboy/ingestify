@@ -1760,6 +1760,7 @@ function MapIteratePanel({
   if (minimized) {
     return (
       <div
+        data-iterate-minimized="1"
         className={`${shellCls} w-auto`}
         style={{ pointerEvents: "auto", background: panelBg, ...panelPositionStyle }}
       >
