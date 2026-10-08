@@ -114,6 +114,29 @@ describe("BtFlowGlobalViewModal", () => {
     expect(darkValue.className).toContain("text-white");
   });
 
+  it("draws each connection clearer than a hairline without covering the gap", () => {
+    renderModal();
+    const lines = [...screen.getByTestId("global-view-sheet").querySelectorAll("line")];
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    const widths = lines.map((node) => Number(node.getAttribute("stroke-width")));
+    expect(Math.min(...widths)).toBeGreaterThan(1.25);
+    expect(lines.every((node) => node.getAttribute("stroke-opacity") == null)).toBe(true);
+    const first = lines[0];
+    const second = lines[1];
+    expect(first.getAttribute("x1")).toBe(second.getAttribute("x1"));
+    expect(first.getAttribute("y1")).toBe(second.getAttribute("y1"));
+    expect(first.getAttribute("x2")).toBe(second.getAttribute("x2"));
+    expect(first.getAttribute("y2")).toBe(second.getAttribute("y2"));
+  });
+
+  it("keeps percentage chips on a solid plate so the connection line does not cut them", () => {
+    renderModal({ d: true, theme: getUploadTheme(true) });
+    const chips = [...document.querySelectorAll("[data-link-chips]")];
+    expect(chips.length).toBeGreaterThan(0);
+    expect(chips.every((node) => node.className.includes("bg-[#0e1829]"))).toBe(true);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+  });
+
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
