@@ -650,6 +650,47 @@ const ConnectionCard = memo(function ConnectionCard({
   );
 });
 
+/** Same corner as the Iterate panel (bottom-right of the map). */
+const GLOBAL_VIEW_CHIP_ANCHOR = { right: 64, bottom: 12 };
+
+function GlobalViewRestoreChip({ onRestore, theme }) {
+  const [bottom, setBottom] = useState(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const iterate = document.querySelector("[data-iterate-minimized]");
+      if (!iterate) {
+        setBottom(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
+        return;
+      }
+      const rect = iterate.getBoundingClientRect();
+      setBottom(Math.max(GLOBAL_VIEW_CHIP_ANCHOR.bottom, window.innerHeight - rect.top + 8));
+    };
+    place();
+    const observer = new MutationObserver(place);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={onRestore}
+      className={`pointer-events-auto fixed z-[1300] flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-2xl ${theme.card} ${theme.text}`}
+      style={{ right: GLOBAL_VIEW_CHIP_ANCHOR.right, bottom }}
+      title="Restore Global View"
+      aria-label="Restore Global View"
+    >
+      <span>Global View</span>
+      <span aria-hidden>▲</span>
+    </button>
+  );
+}
+
 /**
  * All Flow Global View (DEV-351): a Schematic tab with connected locations
  * packed into corridor rows, and a Data tab with one flagged comparison table
@@ -671,6 +712,7 @@ export function BtFlowGlobalViewModal({
   theme,
   d,
 }) {
+  const [minimized, setMinimized] = useState(false);
   const [locQuery, setLocQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [tab, setTab] = useState("schematic");
@@ -713,8 +755,10 @@ export function BtFlowGlobalViewModal({
 
   const handleEscape = useCallback((event) => {
     if (event.key !== "Escape") return;
+    // The map is in use. Escape must not close Global View while it is minimized.
+    if (minimized) return;
     onClose?.();
-  }, [onClose]);
+  }, [minimized, onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -724,6 +768,7 @@ export function BtFlowGlobalViewModal({
 
   useEffect(() => {
     if (open) return;
+    setMinimized(false);
     setTab("schematic");
     setDataReady(false);
     setShowIntervals(false);
@@ -914,7 +959,7 @@ export function BtFlowGlobalViewModal({
     const height = el.clientHeight;
     if (!width || !height) return;
     setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-  }, [open, tab]);
+  }, [open, tab, minimized]);
 
   const colCount = Math.max(1, editedLayout.colCount, dropRect.maxCol + 1);
   const rowCount = Math.max(1, editedLayout.rowCount, dropRect.maxRow + 1);
@@ -1253,6 +1298,13 @@ export function BtFlowGlobalViewModal({
       : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-blue-400/50" : "border-slate-300 bg-white text-slate-700 hover:border-blue-400")
   }`;
 
+  if (minimized) {
+    return createPortal(
+      <GlobalViewRestoreChip onRestore={() => setMinimized(false)} theme={theme} />,
+      document.body,
+    );
+  }
+
   return createPortal(
     <div
       className="fixed inset-0 z-[1300] flex"
@@ -1304,6 +1356,16 @@ export function BtFlowGlobalViewModal({
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => setMinimized(true)}
+              className={toggleCls(false)}
+              title="Minimize"
+              aria-label="Minimize Global View"
+            >
+              <span aria-hidden>▼</span>
+              Minimize
+            </button>
             <button
               type="button"
               onClick={() => onClose?.()}
