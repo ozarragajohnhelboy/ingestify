@@ -1195,6 +1195,37 @@ export function globalViewLinkSegments(cells = [], links = [], {
   return out;
 }
 
+/**
+ * Width of one percentage chip. A long count, such as 125% | +4283 | -56%,
+ * is wider than the default gap and would cover the location blocks.
+ */
+export function globalViewComparisonChipWidth(entry) {
+  const text = String(entry?.text || "");
+  const bound = String(entry?.bound || "");
+  const textPx = text.length * 8;
+  const boundPx = bound ? bound.length * 7 + 4 : 0;
+  return Math.ceil(textPx + boundPx + 24);
+}
+
+/**
+ * Horizontal gap between location blocks. Stays at the minimum until a
+ * side-by-side percentage is wider than that gap, then opens up to fit it.
+ */
+export function globalViewGutterX(links = [], { minGap = 148 } = {}) {
+  let gap = minGap;
+  for (const link of links || []) {
+    if (link?.direction === "v") continue;
+    const aCol = link?.aCell?.col;
+    const bCol = link?.bCell?.col;
+    if (Number.isFinite(aCol) && Number.isFinite(bCol) && Math.abs(aCol - bCol) > 1) continue;
+    for (const entry of link?.comparisons || []) {
+      const width = globalViewComparisonChipWidth(entry);
+      if (width > gap) gap = width;
+    }
+  }
+  return gap;
+}
+
 /** Screen pixels. Slim enough that a percentage chip stays readable on top. */
 const CONNECTION_CORE_PX = 2.5;
 const CONNECTION_CASING_PX = 3.75;

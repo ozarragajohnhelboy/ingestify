@@ -97,6 +97,23 @@ describe("BtFlowGlobalViewModal", () => {
     expect(grid.style.paddingRight).toBe("");
   });
 
+  it("uses a blue location block on a light background and a white one on dark", () => {
+    const { unmount } = renderModal();
+    const lightCode = blockInput("001");
+    expect(lightCode.className).toContain("text-white");
+    expect(lightCode.parentElement.className).toContain("bg-[#0B0B45]");
+    const lightValue = screen.getAllByLabelText(/Loc 001 slot /)[0];
+    expect(lightValue.className).toContain("text-[#0B0B45]");
+    unmount();
+
+    renderModal({ d: true, theme: getUploadTheme(true) });
+    const darkCode = blockInput("001");
+    expect(darkCode.className).toContain("text-[#0b1730]");
+    expect(darkCode.parentElement.className).toContain("bg-white");
+    const darkValue = screen.getAllByLabelText(/Loc 001 slot /)[0];
+    expect(darkValue.className).toContain("text-white");
+  });
+
   it("draws each connection clearer than a hairline without covering the gap", () => {
     renderModal();
     const lines = [...screen.getByTestId("global-view-sheet").querySelectorAll("line")];
@@ -275,6 +292,16 @@ describe("BtFlowGlobalViewModal", () => {
     expect(blockInput("001").value).toBe("001");
   });
 
+  it("fills the browser instead of sitting in a window", () => {
+    renderModal();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).not.toContain("p-3");
+    expect(dialog.firstElementChild.className).toContain("h-full");
+    expect(dialog.firstElementChild.className).toContain("w-full");
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+  });
+
   it("minimizes over the map and restores the same view", () => {
     renderModal();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
@@ -356,6 +383,30 @@ describe("BtFlowGlobalViewModal", () => {
     point("pointerup", 46, 40);
     expect(sheet.style.transform).not.toBe(before);
     expect(sheet.style.transform).toBe("translate(36px, 28px)");
+  });
+
+  it("still zooms with the scroll wheel after minimize and a theme change", () => {
+    const { rerender } = renderModal();
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
+    rerender(
+      <BtFlowGlobalViewModal
+        open
+        onClose={() => {}}
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={corridorPairs}
+        projectId="P-1"
+        theme={getUploadTheme(true)}
+        d
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore Global View" }));
+    const view = screen.getByTestId("global-view-viewport");
+    const start = parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+    fireEvent.wheel(view, { deltaY: -120, clientX: 40, clientY: 30 });
+    expect(parseInt(screen.getByLabelText("Zoom level").textContent, 10)).toBeGreaterThan(start);
   });
 
   it("closes from the header button and from Escape", () => {
