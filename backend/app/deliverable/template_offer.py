@@ -8,7 +8,7 @@ NO_EXTRACTOR_MESSAGE = (
 )
 
 # Relative API path — frontend prepends the API base URL.
-MANUAL_TEMPLATE_DOWNLOAD_PATH = "/api/deliverable/template?format=csv&include_examples=0"
+MANUAL_TEMPLATE_DOWNLOAD_PATH = "/api/deliverable/template?format=csv&include_examples=1"
 
 
 def is_no_extractor_message(text: str | None) -> bool:

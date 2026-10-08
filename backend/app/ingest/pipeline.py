@@ -263,6 +263,43 @@ class IngestPipeline:
             ],
         }
 
+    @staticmethod
+    def _try_extract_manual_template_workbook(
+        workbook: RawWorkbook,
+        *,
+        project_hint: str | None,
+    ) -> tuple[CanonicalDataset, float, str] | None:
+        from pathlib import Path
+
+        if Path(str(workbook.filename or "")).suffix.lower() != ".csv":
+            return None
+        payload = workbook.payload
+        if not payload:
+            return None
+        from app.deliverable.manual_template_parse import (
+            count_manual_template_plottable_rows,
+            empty_universal_manual_template_error,
+            parse_manual_template_file,
+        )
+        from app.ingest.extractors.adapters.parsed_bridge import canonical_from_parsed
+
+        if count_manual_template_plottable_rows(workbook.filename, payload) is None:
+            return None
+        empty_err = empty_universal_manual_template_error(workbook.filename, payload)
+        if empty_err:
+            raise ValueError(empty_err)
+        try:
+            parsed = parse_manual_template_file(workbook.filename, payload, project_hint)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        dataset = canonical_from_parsed(
+            parsed,
+            filename=workbook.filename,
+            extractor_id="manual_template",
+            project_hint=project_hint,
+        )
+        return dataset, 0.95, "manual_template"
+
     def extract(
         self,
         workbook: RawWorkbook,
@@ -271,6 +308,10 @@ class IngestPipeline:
         deliv_type_override: str | None = None,
         extractor_hints: list[str] | None = None,
     ) -> tuple[CanonicalDataset, float, str]:
+        manual = self._try_extract_manual_template_workbook(workbook, project_hint=project_hint)
+        if manual is not None:
+            return manual
+
         ranked = self._rank_extractors(
             workbook,
             extractor_hints=extractor_hints,

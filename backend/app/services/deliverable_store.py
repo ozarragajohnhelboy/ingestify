@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.bt.bt_parse import parse_location_index
 from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, normalize_location_index
 from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable_type_catalog
+from app.deliverable.manual_template_parse import empty_universal_manual_template_error
 from app.deliverable.raw_upload_guard import deliverable_raw_upload_error
 from app.deliverable.template_offer import attach_manual_template_offer, is_no_extractor_message
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
@@ -457,6 +458,16 @@ def detect_deliverable_files(
                 existing_count=0,
                 project_code_hint=project_code,
                 error=raw_err,
+            )
+        empty_template_err = empty_universal_manual_template_error(name, payload)
+        if empty_template_err:
+            return _reject_unparsed_detect_row(
+                name,
+                payload,
+                file_hash=file_hash,
+                existing_count=0,
+                project_code_hint=project_code,
+                error=empty_template_err,
             )
         existing_count = _existing_hash_count(db, file_hash) if db is not None and file_hash else 0
         hint_parser = extractor_hints[index] if extractor_hints and index < len(extractor_hints) else None
@@ -1093,6 +1104,16 @@ def plot_deliverable_files(
                 filename,
                 payload,
                 raw_err,
+                file_role="primary",
+                request_id=request_id,
+            )
+            continue
+        empty_template_err = empty_universal_manual_template_error(filename, payload)
+        if empty_template_err:
+            results_by_index[index] = _upload_failure_row(
+                filename,
+                payload,
+                empty_template_err,
                 file_role="primary",
                 request_id=request_id,
             )

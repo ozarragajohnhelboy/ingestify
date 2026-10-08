@@ -471,6 +471,9 @@ export function friendlyDeliverableFailure(error) {
   if (lower.includes("could not read") || lower.includes("could not parse")) {
     return "Could not read this file.";
   }
+  if (lower.includes("no plottable count data") || lower.includes("universal count template")) {
+    return text.length > 220 ? `${text.slice(0, 217)}…` : text;
+  }
   return text.length > 160 ? `${text.slice(0, 157)}…` : text;
 }
 
@@ -528,4 +531,18 @@ export function deliverableMovementForItem(item) {
     normalizeDeliverablePrnMovement(item?.movementOverride) ||
     ""
   );
+}
+
+/** @param {{ registered?: Array<Record<string, unknown>> }} outcome */
+export function partitionDeliverableUploadOutcome(outcome) {
+  const registered = [];
+  const duplicateSkipped = [];
+  for (const row of outcome?.registered || []) {
+    if (row?.duplicate_skipped || row?.etl_status === "duplicate") {
+      duplicateSkipped.push(row);
+    } else {
+      registered.push(row);
+    }
+  }
+  return { ...outcome, registered, duplicateSkipped };
 }

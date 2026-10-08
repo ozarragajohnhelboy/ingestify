@@ -7,6 +7,7 @@ import io
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from app.deliverable.deliverable_parse import ParsedDeliverable, _interval_type_name, _truncate_appendix_rows
@@ -81,7 +82,7 @@ def manual_template_xlsx_bytes(*, include_examples: bool = True) -> bytes:
     for line in (
         "Line 1–2: Project ID and Location ID (optional if set in the upload form).",
         "One row per interval: date, time, direction (turn or approach), count.",
-        "Direction examples: NBL, NBT, NB, EB. Delete the sample row before uploading.",
+        "Direction examples: NBL, NBT, NB, EB. Replace the sample row with your counts (or add rows).",
         "Save as CSV or XLSX. PDF/images/KMZ still upload as project files without this template.",
     ):
         ws_help.append([line])
@@ -210,27 +211,164 @@ def _infer_metric_name(*, speed_val: Decimal | None, count_val: Decimal | None, 
     return "Volume Count"
 
 
-def looks_like_manual_template(payload: bytes) -> bool:
+EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE = (
+    "Universal count template has no plottable count data. "
+    "Add at least one row with date, time, direction, and count below the header "
+    "(or keep the sample row from the downloaded template)."
+)
+
+
+def _is_universal_deliverable_count_template(filename: str, matrix: list[list[str]]) -> bool:
+    if "universal_deliverable_template" in Path(str(filename or "")).name.lower():
+        return True
+    for row in matrix[:10]:
+        if not row:
+            continue
+        head = str(row[0] or "").strip().lower().rstrip(":")
+        if head in {"project id", "location id"}:
+            return True
+    if matrix:
+        cols = _header_keys(matrix[0])
+        if _LEGACY_TEMPLATE_HEADERS.issubset(cols):
+            return True
+    return False
+
+
+def _matrix_looks_like_manual_template(matrix: list[list[str]]) -> bool:
+    if not matrix:
+        return False
+    for row in matrix:
+        if _header_keys(row) >= {"date", "count"}:
+            return True
+        field_map = _resolve_field_map(row)
+        if "date" in field_map and ("count" in field_map or "speed" in field_map):
+            return True
+    first = matrix[0]
+    cols = _header_keys(first)
+    if _LEGACY_TEMPLATE_HEADERS.issubset(cols):
+        return True
+    field_map = _resolve_field_map(first)
+    return "date" in field_map and ("count" in field_map or "speed" in field_map)
+
+
+def manual_template_matrix_from_payload(filename: str, payload: bytes) -> list[list[str]] | None:
+    ext = Path(str(filename or "")).suffix.lower()
+    if ext == ".csv":
+        try:
+            text = payload.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return None
+        return _read_csv_matrix(text)
+    if ext in {".xlsx", ".xlsm"}:
+        try:
+            from openpyxl import load_workbook
+
+            wb = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+            ws = wb["Counts"] if "Counts" in wb.sheetnames else wb.active
+            matrix = [
+                [str(c if c is not None else "").strip() for c in row]
+                for row in ws.iter_rows(values_only=True)
+            ]
+            wb.close()
+            return matrix
+        except Exception:
+            return None
+    return None
+
+
+def _locate_manual_template_header(
+    matrix: list[list[str]],
+) -> tuple[int, dict[str, str], list[list[str]]] | None:
+    for idx, row in enumerate(matrix):
+        candidate = _resolve_field_map(row)
+        if "date" in candidate and ("count" in candidate or "speed" in candidate):
+            return idx, candidate, matrix[:idx]
+    if not matrix:
+        return None
+    field_map = _resolve_field_map(matrix[0])
+    if "date" in field_map and ("count" in field_map or "speed" in field_map):
+        return 0, field_map, []
+    return None
+
+
+def _count_plottable_manual_template_rows(
+    matrix: list[list[str]],
+    header_idx: int,
+    field_map: dict[str, str],
+) -> int:
+    data_rows = matrix[header_idx + 1 :] if header_idx else matrix[1:]
+    header_cells = matrix[header_idx]
+    total = 0
+
+    def cell(row_map: dict[str, str], logical: str) -> str:
+        src = field_map.get(logical)
+        if not src:
+            return ""
+        return str(row_map.get(src) or "").strip()
+
+    for raw in data_rows:
+        if not any(str(v or "").strip() for v in raw):
+            continue
+        row_map = {
+            header_cells[i]: raw[i] if i < len(raw) else ""
+            for i in range(len(header_cells))
+        }
+        notes = cell(row_map, "notes")
+        if notes.upper().startswith("EXAMPLE"):
+            continue
+        ts = _combine_date_time(cell(row_map, "date"), cell(row_map, "time"))
+        count_val = _parse_decimal(cell(row_map, "count"))
+        speed_val = _parse_decimal(cell(row_map, "speed"))
+        value = count_val if count_val is not None else speed_val
+        if ts is None or value is None:
+            continue
+        total += 1
+    return total
+
+
+def count_manual_template_plottable_rows(filename: str, payload: bytes) -> int | None:
+    """Return plottable row count, or None when the file is not a universal manual template."""
+    matrix = manual_template_matrix_from_payload(filename, payload)
+    if not matrix or not _matrix_looks_like_manual_template(matrix):
+        return None
+    if not _is_universal_deliverable_count_template(filename, matrix):
+        return None
+    located = _locate_manual_template_header(matrix)
+    if not located:
+        return None
+    header_idx, field_map, _preamble = located
+    return _count_plottable_manual_template_rows(matrix, header_idx, field_map)
+
+
+def empty_universal_manual_template_error(filename: str, payload: bytes) -> str | None:
+    count = count_manual_template_plottable_rows(filename, payload)
+    if count is None:
+        return None
+    if count < 1:
+        return EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE
+    return None
+
+
+def looks_like_manual_template(payload: bytes, *, filename: str = "") -> bool:
     try:
         text = payload.decode("utf-8-sig")
     except UnicodeDecodeError:
         return False
     matrix = _read_csv_matrix(text)
+    if not _matrix_looks_like_manual_template(matrix):
+        return False
+    return _is_universal_deliverable_count_template(filename, matrix)
+
+
+def parse_manual_template_file(
+    filename: str,
+    payload: bytes,
+    project_hint: str | None,
+) -> ParsedDeliverable:
+    matrix = manual_template_matrix_from_payload(filename, payload)
     if not matrix:
-        return False
-    header_row = next((row for row in matrix if _header_keys(row) >= {"date", "count"}), None)
-    if header_row is not None:
-        return True
-    reader = csv.reader(io.StringIO(text))
-    try:
-        header = next(reader)
-    except StopIteration:
-        return False
-    cols = _header_keys(header)
-    if _LEGACY_TEMPLATE_HEADERS.issubset(cols):
-        return True
-    field_map = _resolve_field_map(header)
-    return "date" in field_map and ("count" in field_map or "speed" in field_map)
+        raise ValueError("Manual template file is missing rows.")
+    return _parse_manual_template_matrix(filename, matrix, project_hint)
 
 
 def parse_manual_template_csv(
@@ -238,29 +376,21 @@ def parse_manual_template_csv(
     payload: bytes,
     project_hint: str | None,
 ) -> ParsedDeliverable:
-    text = payload.decode("utf-8-sig")
-    matrix = _read_csv_matrix(text)
+    return parse_manual_template_file(filename, payload, project_hint)
+
+
+def _parse_manual_template_matrix(
+    filename: str,
+    matrix: list[list[str]],
+    project_hint: str | None,
+) -> ParsedDeliverable:
     if not matrix:
         raise ValueError("Manual template CSV is missing rows.")
 
-    preamble = matrix
-    header_idx = 0
-    field_map: dict[str, str] = {}
-    for idx, row in enumerate(matrix):
-        candidate = _resolve_field_map(row)
-        if "date" in candidate and ("count" in candidate or "speed" in candidate):
-            header_idx = idx
-            field_map = candidate
-            preamble = matrix[:idx]
-            break
-
-    if not field_map:
-        reader = csv.DictReader(io.StringIO(text))
-        if not reader.fieldnames:
-            raise ValueError("Manual template CSV is missing a header row.")
-        field_map = _resolve_field_map(reader.fieldnames)
-        if "date" not in field_map or ("count" not in field_map and "speed" not in field_map):
-            raise ValueError("Manual template CSV missing date and count (or speed) columns.")
+    located = _locate_manual_template_header(matrix)
+    if not located:
+        raise ValueError("Manual template CSV missing date and count (or speed) columns.")
+    header_idx, field_map, preamble = located
 
     study_meta: dict[str, Any] = {}
     project_id = _preamble_value(preamble, "Project ID") or _preamble_value(preamble, "project_id")
@@ -274,8 +404,7 @@ def parse_manual_template_csv(
         study_meta["location_name"] = location_name
         study_meta["location_on"] = location_name
 
-    headers = [field_map[key] for key in field_map]
-    data_rows = matrix[header_idx + 1 :] if header_idx else []
+    data_rows = matrix[header_idx + 1 :] if header_idx else matrix[1:]
 
     def cell(row_map: dict[str, str], logical: str) -> str:
         src = field_map.get(logical)
@@ -289,9 +418,10 @@ def parse_manual_template_csv(
     for source_row, raw in enumerate(data_rows, start=header_idx + 2):
         if not any(str(v or "").strip() for v in raw):
             continue
-        row_map = {}
-        for i, header in enumerate(matrix[header_idx]):
-            row_map[header] = raw[i] if i < len(raw) else ""
+        row_map = {
+            matrix[header_idx][i]: raw[i] if i < len(raw) else ""
+            for i in range(len(matrix[header_idx]))
+        }
 
         notes = cell(row_map, "notes")
         if notes.upper().startswith("EXAMPLE"):
@@ -335,7 +465,7 @@ def parse_manual_template_csv(
         )
 
     if not interval_rows:
-        raise ValueError("Manual template CSV has no data rows with date/time and count (or speed).")
+        raise ValueError(EMPTY_UNIVERSAL_MANUAL_TEMPLATE_MESSAGE)
 
     deliv_type = study_meta.get("deliverable_type") or "Other Final Deliverable"
     rows_out, truncated = _truncate_appendix_rows(interval_rows)

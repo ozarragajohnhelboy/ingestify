@@ -35,6 +35,7 @@ import {
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
 import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
+import { emptyUniversalManualTemplateMessageFromFile } from "../lib/deliverableManualTemplateValidation.js";
 import {
   deliverableMovementFromFilename,
   deliverableMovementForItem,
@@ -42,6 +43,7 @@ import {
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   friendlyDeliverableFailure,
+  partitionDeliverableUploadOutcome,
   isDeliverablePrnFile,
   isDeliverableQueueItemReady,
   suggestDeliverableStudyTypeId,
@@ -286,12 +288,8 @@ export function useDeliverableUpload({
   const [detecting, setDetecting] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
-  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
-  const [duplicateFiles, setDuplicateFiles] = useState([]);
-  const [duplicateNewFileCount, setDuplicateNewFileCount] = useState(0);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
   const fileInputRef = useRef(null);
@@ -299,9 +297,6 @@ export function useDeliverableUpload({
   const detectRequestRef = useRef(0);
   const detectAbortRef = useRef(null);
   const uploadBusyRef = useRef(false);
-  const pendingUploadRef = useRef(null);
-  const awaitingDuplicateConfirmRef = useRef(false);
-
   const supportsDirectoryPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
   const autoDetectStudyType = DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED;
   const fallbackAsSupportingFile = DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED;
@@ -330,8 +325,7 @@ export function useDeliverableUpload({
     !loading &&
     !checkingDuplicates &&
     !detecting &&
-    !queueDetecting &&
-    !showDuplicateConfirm;
+    !queueDetecting;
 
   const hasActiveSession =
     isDeliverableUpload && (loading || fileItems.length > 0 || Boolean(result));
@@ -351,13 +345,16 @@ export function useDeliverableUpload({
     });
     setFolderLabel("");
     setDetecting(false);
-    setPostUploadMinimalUi(true);
   }, []);
 
   const commitDeliverableUploadResult = useCallback(
     (outcome) => {
-      setResult(outcome);
-      if ((outcome.registered || []).length > 0) {
+      const next = partitionDeliverableUploadOutcome(outcome);
+      setResult(next);
+      if (
+        (next.registered || []).length > 0
+        || (next.duplicateSkipped || []).length > 0
+      ) {
         clearQueueAfterSuccessfulUpload();
       }
     },
@@ -442,6 +439,21 @@ export function useDeliverableUpload({
                 : item
             )
           );
+
+          const emptyTemplateMessage = await emptyUniversalManualTemplateMessageFromFile(cachedFile);
+          if (emptyTemplateMessage) {
+            const blocked = {
+              ...task,
+              detectStatus: "error",
+              detectError: emptyTemplateMessage,
+              studyTypeMismatch: !autoAssign,
+              suggestedStudyTypeId: "",
+              manualTemplateAvailable: true,
+            };
+            updatedTasks.push(blocked);
+            updateQueueItem(task.itemKey, blocked);
+            continue;
+          }
 
           // One detect call per file — never fire a second unhinted detect on failure
           // (that doubled Excel load and crashed CPU/memory on wrong study types).
@@ -614,7 +626,6 @@ export function useDeliverableUpload({
     (rawItems, label) => {
       if (!rawItems.length) return;
       resetUploadSession();
-      setPostUploadMinimalUi(false);
       const deduped = deduplicateRelativePaths(rawItems);
       const additions = [];
       const rejected = [];
@@ -800,7 +811,6 @@ export function useDeliverableUpload({
     setFolderLabel("");
     setFileItems([]);
     setDetecting(false);
-    setPostUploadMinimalUi(false);
     resetUploadSession();
   };
 
@@ -829,8 +839,6 @@ export function useDeliverableUpload({
       detectFailures = [],
       allowDuplicateReingest = false,
     }) => {
-      setShowDuplicateConfirm(false);
-      pendingUploadRef.current = null;
       setLoading(true);
 
       const skippedDuplicates = Array.isArray(duplicateResults) ? duplicateResults : [];
@@ -986,12 +994,11 @@ export function useDeliverableUpload({
       requestId,
       reportProgress,
       totalBytes,
-      includeDuplicates = false,
       uploadTasks: initialUploadTasks = null,
       duplicateResults: initialDuplicateResults = [],
     }) => {
-      let uploadTasks = includeDuplicates ? tasks : (initialUploadTasks ?? tasks);
-      let duplicateResults = includeDuplicates ? [] : initialDuplicateResults;
+      let uploadTasks = initialUploadTasks ?? tasks;
+      const duplicateResults = initialDuplicateResults;
       let detectFailures = [];
 
       const emitProgress = (phases) => {
@@ -1012,120 +1019,68 @@ export function useDeliverableUpload({
         return validation;
       };
 
-      if (!includeDuplicates) {
-        const needsValidation = uploadTasks.length
-          ? autoDetectStudyType
-            ? uploadTasks.some((item) => !isAutoDetectReady(item))
-            : true
-          : false;
-        if (needsValidation) {
-          const validation = await runValidation(uploadTasks, { reading: 100, parsing: 24, writing: 0 });
-          if (validation.cancelled) {
-            setBannerAlert({ summary: "Upload was cancelled. Click Upload to try again." });
-            return;
-          }
-          emitProgress({ reading: 100, parsing: 45, writing: 0 });
-          if (autoDetectStudyType) {
-            const ready = validation.tasks.filter(isAutoDetectReady);
-            detectFailures = validation.tasks
-              .filter((item) => !isAutoDetectReady(item))
-              .map(buildDetectFailureResult);
-            uploadTasks = ready;
-            if (!ready.length && detectFailures.length) {
-              await executeUpload({
-                tasks: [],
-                skipped,
-                requestId,
-                reportProgress,
-                totalBytes: 1,
-                duplicateResults,
-                detectFailures,
-                allowDuplicateReingest: includeDuplicates,
-              });
-              return;
-            }
-          } else if (!validation.ok) {
-            setBannerAlert({
-              summary: "Upload blocked: one or more files do not match the selected study type.",
-              detail: "Fix the study type selection, use a suggestion, or remove mismatched files.",
-            });
-            return;
-          } else {
-            uploadTasks = validation.tasks;
-          }
-        } else if (uploadTasks.length) {
-          emitProgress({ reading: 100, parsing: 45, writing: 0 });
+      const needsValidation = uploadTasks.length
+        ? autoDetectStudyType
+          ? uploadTasks.some((item) => !isAutoDetectReady(item))
+          : true
+        : false;
+      if (needsValidation) {
+        const validation = await runValidation(uploadTasks, { reading: 100, parsing: 24, writing: 0 });
+        if (validation.cancelled) {
+          setBannerAlert({ summary: "Upload was cancelled. Click Upload to try again." });
+          return;
         }
-      } else {
-        const needsValidation = autoDetectStudyType
-          ? tasks.some((item) => !isAutoDetectReady(item))
-          : true;
-        if (needsValidation) {
-          const validation = await runValidation(tasks, { reading: 20, parsing: 8, writing: 0 });
-          if (validation.cancelled) {
-            setBannerAlert({ summary: "Upload was cancelled. Click Upload to try again." });
-            return;
-          }
-          emitProgress({ reading: 100, parsing: 45, writing: 0 });
-          if (autoDetectStudyType) {
-            const ready = validation.tasks.filter(isAutoDetectReady);
-            detectFailures = validation.tasks
-              .filter((item) => !isAutoDetectReady(item))
-              .map(buildDetectFailureResult);
-            uploadTasks = ready;
-            if (!ready.length && detectFailures.length) {
-              await executeUpload({
-                tasks: [],
-                skipped,
-                requestId,
-                reportProgress,
-                totalBytes: 1,
-                duplicateResults: [],
-                detectFailures,
-                allowDuplicateReingest: includeDuplicates,
-              });
-              return;
-            }
-          } else if (!validation.ok) {
-            setBannerAlert({
-              summary: "Upload blocked: one or more files do not match the selected study type.",
-              detail: "Fix the study type selection, use a suggestion, or remove mismatched files.",
+        emitProgress({ reading: 100, parsing: 45, writing: 0 });
+        if (autoDetectStudyType) {
+          const ready = validation.tasks.filter(isAutoDetectReady);
+          detectFailures = validation.tasks
+            .filter((item) => !isAutoDetectReady(item))
+            .map(buildDetectFailureResult);
+          uploadTasks = ready;
+          if (!ready.length && detectFailures.length) {
+            await executeUpload({
+              tasks: [],
+              skipped,
+              requestId,
+              reportProgress,
+              totalBytes: 1,
+              duplicateResults,
+              detectFailures,
+              allowDuplicateReingest: false,
             });
             return;
-          } else {
-            uploadTasks = validation.tasks;
           }
+        } else if (!validation.ok) {
+          setBannerAlert({
+            summary: "Upload blocked: one or more files do not match the selected study type.",
+            detail: "Fix the study type selection, use a suggestion, or remove mismatched files.",
+          });
+          return;
         } else {
-          emitProgress({ reading: 100, parsing: 45, writing: 0 });
+          uploadTasks = validation.tasks;
         }
-        duplicateResults = [];
+      } else if (uploadTasks.length) {
+        emitProgress({ reading: 100, parsing: 45, writing: 0 });
       }
 
       const uploadBytes = uploadTasks.reduce((acc, item) => acc + item.file.size, 0);
       await executeUpload({
         tasks: uploadTasks,
-        skipped: [
-          ...skipped,
-          ...duplicateResults.map(
-            (row) => `${row.uploaded_filename}: already uploaded (duplicate skipped)`
-          ),
-        ],
+        skipped,
         requestId,
         reportProgress,
-        totalBytes: includeDuplicates ? totalBytes : uploadBytes || 1,
+        totalBytes: uploadBytes || 1,
         duplicateResults,
         detectFailures,
-        allowDuplicateReingest: includeDuplicates,
+        allowDuplicateReingest: false,
       });
     },
     [autoDetectStudyType, executeUpload, validateTasksForUpload]
   );
 
   const onUpload = useCallback(
-    async (forceDuplicateUpload = false) => {
-      const force = forceDuplicateUpload === true;
-      if ((!force && !canUpload) || uploadBusyRef.current) return;
-      awaitingDuplicateConfirmRef.current = false;
+    async () => {
+      if (!canUpload || uploadBusyRef.current) return;
 
       if (!autoDetectStudyType && fileItems.some((item) => !itemHasStudyType(item))) {
         setBannerAlert({
@@ -1223,75 +1178,45 @@ export function useDeliverableUpload({
         let uploadTasks = tasks;
 
         // Hash + duplicate check first — skip network upload when content already exists.
-        if (!force) {
-          setCheckingDuplicates(true);
-          reportProgress({ reading: 12, parsing: 4, writing: 0 });
-          try {
-            const tasksWithHash = await attachHashesToTasks(tasks);
-            tasks.splice(0, tasks.length, ...tasksWithHash);
+        setCheckingDuplicates(true);
+        reportProgress({ reading: 12, parsing: 4, writing: 0 });
+        try {
+          const tasksWithHash = await attachHashesToTasks(tasks);
+          tasks.splice(0, tasks.length, ...tasksWithHash);
 
-            const checkItems = tasks.map((task) => ({
-              uploaded_filename: task.relativePath || task.file.name,
-              file_hash_sha256: task.fileHashSha256 || "",
-            }));
-            const duplicateCheck = await checkDeliverableDuplicatesByHash(checkItems, requestId);
-            const rows = duplicateCheck?.files || [];
+          const checkItems = tasks.map((task) => ({
+            uploaded_filename: task.relativePath || task.file.name,
+            file_hash_sha256: task.fileHashSha256 || "",
+          }));
+          const duplicateCheck = await checkDeliverableDuplicatesByHash(checkItems, requestId);
+          const rows = duplicateCheck?.files || [];
 
-            setFileItems((prev) =>
-              prev.map((item) => {
-                const task = tasks.find((candidate) => candidate.itemKey === item.itemKey);
-                if (!task) return item;
-                return applyDuplicateState(item, duplicateRowForTask(rows, task));
-              })
-            );
+          setFileItems((prev) =>
+            prev.map((item) => {
+              const task = tasks.find((candidate) => candidate.itemKey === item.itemKey);
+              if (!task) return item;
+              return applyDuplicateState(item, duplicateRowForTask(rows, task));
+            })
+          );
 
-            const duplicateTasks = tasks.filter((task) => {
-              const row = duplicateRowForTask(rows, task);
-              return !!row?.is_previously_uploaded;
-            });
-            uploadTasks = tasks.filter((task) => !duplicateTasks.includes(task));
-            duplicateResults = duplicateTasks.map((task) =>
-              buildSkippedDuplicateResult(task, duplicateRowForTask(rows, task))
-            );
+          const duplicateTasks = tasks.filter((task) => {
+            const row = duplicateRowForTask(rows, task);
+            return !!row?.is_previously_uploaded;
+          });
+          uploadTasks = tasks.filter((task) => !duplicateTasks.includes(task));
+          duplicateResults = duplicateTasks.map((task) =>
+            buildSkippedDuplicateResult(task, duplicateRowForTask(rows, task))
+          );
 
-            reportProgress({ reading: 100, parsing: 18, writing: 0 });
-
-            if (duplicateTasks.length > 0) {
-              awaitingDuplicateConfirmRef.current = true;
-              pendingUploadRef.current = {
-                tasks,
-                skipped,
-                requestId,
-                reportProgress,
-                totalBytes,
-                uploadTasks,
-                duplicateResults,
-              };
-              setDuplicateNewFileCount(uploadTasks.length);
-              setDuplicateFiles(
-                duplicateTasks.map((task) => ({
-                  itemKey: task.itemKey,
-                  relativePath: task.relativePath || task.file?.name,
-                  existingCount: Number(
-                    duplicateRowForTask(rows, task)?.existing_count || task.existingCount || 0
-                  ),
-                }))
-              );
-              // Stop active progress immediately while the duplicate modal is on-screen.
-              setLoading(false);
-              setUploadProgress(null);
-              setShowDuplicateConfirm(true);
-              return;
-            }
-          } catch (err) {
-            setBannerAlert({
-              summary: "Could not verify whether these files were uploaded before.",
-              technical: err?.message || "",
-            });
-            return;
-          } finally {
-            setCheckingDuplicates(false);
-          }
+          reportProgress({ reading: 100, parsing: 18, writing: 0 });
+        } catch (err) {
+          setBannerAlert({
+            summary: "Could not verify whether these files were uploaded before.",
+            technical: err?.message || "",
+          });
+          return;
+        } finally {
+          setCheckingDuplicates(false);
         }
 
         await continueAfterDuplicateCheck({
@@ -1300,9 +1225,8 @@ export function useDeliverableUpload({
           requestId,
           reportProgress,
           totalBytes,
-          uploadTasks: force ? tasks : uploadTasks,
-          duplicateResults: force ? [] : duplicateResults,
-          includeDuplicates: force,
+          uploadTasks,
+          duplicateResults,
         });
       } catch (err) {
         setBannerAlert({
@@ -1311,83 +1235,12 @@ export function useDeliverableUpload({
         });
       } finally {
         uploadBusyRef.current = false;
-        if (awaitingDuplicateConfirmRef.current) return;
         setLoading(false);
         window.setTimeout(() => setUploadProgress(null), 500);
       }
     },
     [autoDetectStudyType, canUpload, continueAfterDuplicateCheck, fileItems, uploadLimits]
   );
-
-  const resumePendingDuplicateUpload = useCallback(
-    (includeDuplicates) => {
-      const pending = pendingUploadRef.current;
-      awaitingDuplicateConfirmRef.current = false;
-      setShowDuplicateConfirm(false);
-      setDuplicateNewFileCount(0);
-      pendingUploadRef.current = null;
-      if (!pending) {
-        if (includeDuplicates) void onUpload(true);
-        return;
-      }
-
-      const tasksForUpload = includeDuplicates ? pending.tasks : pending.uploadTasks || [];
-      const progressBytes = includeDuplicates
-        ? pending.totalBytes
-        : tasksForUpload.reduce((acc, item) => acc + item.file.size, 0) || 1;
-
-      uploadBusyRef.current = true;
-      setBannerAlert(null);
-      setResult(null);
-      setLoading(true);
-      const reportProgress = createPhasedProgressReporter(setUploadProgress, progressBytes);
-      reportProgress({ reading: 100, parsing: 20, writing: 0 });
-      const confirmRequestId = newRequestId();
-
-      void continueAfterDuplicateCheck({
-        tasks: pending.tasks,
-        skipped: pending.skipped,
-        totalBytes: progressBytes,
-        requestId: confirmRequestId,
-        reportProgress,
-        includeDuplicates,
-        uploadTasks: includeDuplicates ? undefined : pending.uploadTasks,
-        duplicateResults: includeDuplicates ? [] : pending.duplicateResults,
-      })
-        .catch((err) => {
-          setBannerAlert({
-            summary: includeDuplicates
-              ? "Upload failed after confirming duplicates."
-              : "Upload failed after skipping duplicates.",
-            technical: err?.message || String(err),
-          });
-        })
-        .finally(() => {
-          uploadBusyRef.current = false;
-          setLoading(false);
-          window.setTimeout(() => setUploadProgress(null), 500);
-        });
-    },
-    [continueAfterDuplicateCheck, onUpload]
-  );
-
-  const onConfirmDuplicateUpload = useCallback(() => {
-    resumePendingDuplicateUpload(true);
-  }, [resumePendingDuplicateUpload]);
-
-  const onSkipDuplicateUpload = useCallback(() => {
-    resumePendingDuplicateUpload(false);
-  }, [resumePendingDuplicateUpload]);
-
-  const onCancelDuplicateUpload = useCallback(() => {
-    awaitingDuplicateConfirmRef.current = false;
-    setShowDuplicateConfirm(false);
-    setDuplicateFiles([]);
-    setDuplicateNewFileCount(0);
-    pendingUploadRef.current = null;
-    setLoading(false);
-    setUploadProgress(null);
-  }, []);
 
   return {
     d,
@@ -1458,18 +1311,12 @@ export function useDeliverableUpload({
     onUpload,
     uploadWaitingForReconnect: false,
     hasActiveSession,
-    postUploadMinimalUi,
+    postUploadMinimalUi: false,
     onDownloadManualTemplate,
     showDbValidationTab: false,
     showBtDataVisualTab: false,
     dbValidationOpen: false,
     dataVisualOpen: false,
-    showDuplicateConfirm,
-    duplicateFiles,
-    duplicateNewFileCount,
-    onConfirmDuplicateUpload,
-    onSkipDuplicateUpload,
-    onCancelDuplicateUpload,
     deliverableFileKey,
     removeQueueItem,
   };

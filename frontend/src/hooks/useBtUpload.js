@@ -3185,9 +3185,22 @@ export function useBtUpload(shell = {}) {
     if (!destinationReady || !destinationPrefix) return;
 
     const requestId = newRequestId();
+    const retried = [...retryQueue];
     setLoading(true);
     setBannerAlert(null);
-    const retried = [...retryQueue];
+    const retryTotalBytesEarly = retried.reduce(
+      (sum, item) => sum + (Number(item.file?.size) || 0),
+      0,
+    );
+    if (retryTotalBytesEarly > 0) {
+      setUploadProgress({
+        total: retryTotalBytesEarly,
+        done: 0,
+        phases: { reading: 0, parsing: 0, writing: 0 },
+        activePhase: "reading",
+        activeLabel: "Reading data...",
+      });
+    }
     const uploadSession = beginBtUploadSession();
     const uploadSignal = uploadSession.signal;
     const uploadRunId = uploadSession.runId;

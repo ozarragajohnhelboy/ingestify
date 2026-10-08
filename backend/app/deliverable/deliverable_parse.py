@@ -688,10 +688,10 @@ def parse_deliverable_file(
     hint = (project_code_hint or "").strip() or None
 
     if ext in {".csv"}:
-        from app.deliverable.manual_template_parse import looks_like_manual_template, parse_manual_template_csv
+        from app.deliverable.manual_template_parse import looks_like_manual_template, parse_manual_template_file
 
-        if looks_like_manual_template(payload):
-            return parse_manual_template_csv(name, payload, hint)
+        if looks_like_manual_template(payload, filename=name):
+            return parse_manual_template_file(name, payload, hint)
         if _looks_like_synchro_csv(payload):
             return _parse_synchro_csv(name, payload, hint)
         if _looks_like_bt_csv(payload):

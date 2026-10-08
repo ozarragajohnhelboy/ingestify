@@ -15,7 +15,6 @@ import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import TrjProcessConfirmModal from "./components/TrjProcessConfirmModal.jsx";
 import TrjExistingConfirmModal from "./components/TrjExistingConfirmModal.jsx";
 import TrjCancelConfirmModal from "./components/TrjCancelConfirmModal.jsx";
-import DeliverableDuplicateConfirmModal from "./components/DeliverableDuplicateConfirmModal.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useDeliverableUpload } from "./hooks/useDeliverableUpload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
@@ -347,7 +346,12 @@ export default function App() {
     rawUploadNetworkPanelActive(u)
     || (
       u.loading
-      && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
+      && (
+        u.isTrjUpload
+        || u.isBtUpload
+        || u.isMetrocountUpload
+        || Boolean(u.uploadProgress?.total > 0)
+      )
     );
   const uploadProgressPanel = showUploadProgressPanel ? (
     <McUploadProgressPanel
@@ -441,17 +445,6 @@ export default function App() {
             void u.onCancelUpload();
           }}
           onCancel={() => setShowTrjCancelConfirm(false)}
-          d={u.d}
-          theme={u.theme}
-        />
-      )}
-      {u.isDeliverableUpload && u.showDuplicateConfirm && (
-        <DeliverableDuplicateConfirmModal
-          files={u.duplicateFiles}
-          newFileCount={u.duplicateNewFileCount}
-          onConfirm={u.onConfirmDuplicateUpload}
-          onSkipDuplicates={u.onSkipDuplicateUpload}
-          onCancel={u.onCancelDuplicateUpload}
           d={u.d}
           theme={u.theme}
         />

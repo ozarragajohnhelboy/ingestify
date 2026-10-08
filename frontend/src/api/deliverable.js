@@ -37,7 +37,8 @@ export function computeDeliverableUploadTimeoutMs(files = []) {
 export function deliverableManualTemplateDownloadUrl(options = {}) {
   const params = new URLSearchParams();
   params.set("format", options.format || "csv");
-  params.set("include_examples", options.includeExamples ? "1" : "0");
+  const includeExamples = options.includeExamples !== false;
+  params.set("include_examples", includeExamples ? "1" : "0");
   const base = String(api.defaults.baseURL || "/api").replace(/\/$/, "");
   return `${base}/deliverable/template?${params.toString()}`;
 }

@@ -224,10 +224,8 @@ export default function RawUploadWorkspace({
 }) {
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
   const hideUploadFormAfterSuccess =
-    (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload || u.isDeliverableUpload)
-    && Boolean(u.postUploadMinimalUi);
-  const showRawPostUploadHeader =
-    u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload || u.isDeliverableUpload;
+    (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
+  const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
   const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length ?? 0;
   const trjSelectedFolderCount = u.trjSourcePrefixes?.length ?? 0;
   const canConfirmTrjFolderSelection = Boolean(u.canConfirmTrjFolderSelection);
@@ -240,8 +238,20 @@ export default function RawUploadWorkspace({
     }
   };
 
+  const showPostUploadRetryProgress =
+    hideUploadFormAfterSuccess && u.loading && Boolean(uploadProgressPanel);
+
   return (
     <>
+        {showPostUploadRetryProgress ? (
+          <section
+            className={`rounded-2xl border p-6 ${u.theme.card}`}
+            aria-live="polite"
+            aria-busy="true"
+          >
+            {uploadProgressPanel}
+          </section>
+        ) : null}
         <section
           className={`relative overflow-visible rounded-2xl border p-6 transition-all duration-200 ${u.theme.card} ${
             hideUploadFormAfterSuccess ? "hidden" : ""
@@ -703,7 +713,7 @@ export default function RawUploadWorkspace({
             </div>
             ) : null}
 
-            {u.isDeliverableUpload && !u.postUploadMinimalUi && (
+            {u.isDeliverableUpload && (
             <div>
               <label className={u.labelCls}>Upload Final Deliverable file(s)</label>
               <input
@@ -890,7 +900,7 @@ export default function RawUploadWorkspace({
                                       onClick={() =>
                                         void u.onDownloadManualTemplate?.(
                                           item.manualTemplateDownloadPath
-                                            || "/api/deliverable/template?format=csv&include_examples=0",
+                                            || "/api/deliverable/template?format=csv&include_examples=1",
                                         )
                                       }
                                     >
@@ -2234,6 +2244,32 @@ export default function RawUploadWorkspace({
                           {row.location_index ? `Location ID ${row.location_index}` : null}
                         </p>
                       ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {u.isDeliverableUpload && u.result?.duplicateSkipped?.length > 0 && (
+              <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-1">
+                  Skipped — already in database
+                </p>
+                <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
+                  These files match an earlier upload (same content hash) and were not sent again.
+                </p>
+                <ul className="space-y-2 text-sm max-h-64 overflow-y-auto">
+                  {u.result.duplicateSkipped.map((row) => (
+                    <li
+                      key={row.uploaded_filename}
+                      className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}
+                    >
+                      <p className={`font-mono text-xs break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
+                      <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                        {row.etl_message || "Already uploaded (duplicate skipped)."}
+                        {Number(row.existing_count) > 0
+                          ? ` ${row.existing_count} matching record(s) in the database.`
+                          : null}
+                      </p>
                     </li>
                   ))}
                 </ul>

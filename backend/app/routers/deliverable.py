@@ -250,7 +250,7 @@ def get_deliverable_dimensions(request: Request) -> DeliverableDimensionsRespons
 def download_deliverable_template(
     request: Request,
     format: Literal["csv", "xlsx"] = Query("csv"),
-    include_examples: bool = Query(False),
+    include_examples: bool = Query(True),
 ) -> Response:
     """Universal count template when no automated parser matches a deliverable upload."""
     del request
