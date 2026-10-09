@@ -28,7 +28,13 @@ export const TRJ_INGEST_TIMINGS_ENABLED = false;
  * See backend/rust-ingest/README.md for a simple walkthrough.
  */
 export const TRJ_RUST_INGEST_ENABLED = true;
-export const TRJ_INGEST_ENGINE = TRJ_RUST_INGEST_ENABLED ? "rust" : "python";
+
+/** @param {boolean} [rustEnabled] */
+export function resolveTrjIngestEngine(rustEnabled = TRJ_RUST_INGEST_ENABLED) {
+  return rustEnabled ? "rust" : "python";
+}
+
+export const TRJ_INGEST_ENGINE = resolveTrjIngestEngine();
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = true;
@@ -73,7 +79,7 @@ export const DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST = [
 ];
 
 /** Deliverable tab inside Data Analytics Explorer. */
-export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = true;
+export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;

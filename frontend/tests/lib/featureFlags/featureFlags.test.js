@@ -20,6 +20,7 @@ import {
   SIDEBAR_TAB_RAW_FILES_ENABLED,
   TRJ_INGEST_ENGINE,
   TRJ_RUST_INGEST_ENABLED,
+  resolveTrjIngestEngine,
   getEnabledSidebarNavTabs,
   isSidebarNavTabEnabled,
 } from "@/lib/featureFlags.js";
@@ -89,5 +90,7 @@ describe("featureFlags", () => {
   it("derives the TRJ ingest engine hint from the Rust flag", () => {
     expect(typeof TRJ_RUST_INGEST_ENABLED).toBe("boolean");
     expect(TRJ_INGEST_ENGINE).toBe(TRJ_RUST_INGEST_ENABLED ? "rust" : "python");
+    expect(resolveTrjIngestEngine(true)).toBe("rust");
+    expect(resolveTrjIngestEngine(false)).toBe("python");
   });
 });
