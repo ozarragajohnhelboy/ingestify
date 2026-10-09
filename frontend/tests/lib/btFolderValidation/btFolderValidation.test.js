@@ -882,10 +882,11 @@ describe("validatePlottableCsvsLocally", () => {
   });
 
   it("flags comma-only csv outside Flowed plot scope", async () => {
-    const file = new File([",\r\n,\r\n"], "25-140415 Bikes-001_Empty_Data.csv", { type: "text/csv" });
+    const file = new File([",\r\n,\r\n"], "25-140415 Bikes-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([
-      { relativePath: "25-140415 Bikes-001_Empty_Data.csv", file },
+      { relativePath: "25-140415 Bikes-001.csv", file },
     ]);
+    expect(failures).toHaveLength(1);
     expect(failures[0].error).toMatch(/empty/i);
   });
 
