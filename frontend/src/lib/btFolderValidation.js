@@ -11,8 +11,11 @@ import {
   getBaseName,
   getExtension,
   isBtLocationsListPath,
+  isBtCanonicalFlowedDirectoryCsvPath,
   isBtFlowedCsvDatabasePath,
+  btMixedFolderPickRequiresFlowedCsvLayout,
   isBtManualCountCsvInScope,
+  selectionPathsIncludeFlowedFolder,
   normalizeTypedProjectBase,
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
@@ -75,6 +78,110 @@ export function btFolderRequiresPlottableCsv(ctx = {}) {
   return true;
 }
 
+export const BT_FLOWED_MISSING_CSV_FOLDER_SUMMARY =
+  "No folder named 'CSV' for data to be extracted.";
+
+export const BT_MIXED_FOLDER_REQUIRES_FLOWED_CSV_SUMMARY =
+  "This folder includes files other than valid traffic count CSVs. Upload requires a Flowed/CSV folder layout.";
+
+/**
+ * Flowed folder pick must include a direct child folder named exactly CSV (case-insensitive).
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {string | null | undefined} pickRoot
+ */
+export function btFlowedFolderPickLacksCsvSubfolder(fileItems, pickRoot) {
+  if (String(pickRoot || "").trim().toLowerCase() !== "flowed") return false;
+  if (!fileItems?.length) return true;
+  return !fileItems.some((item) => {
+    const candidates = [item.relativePath, item.file?.name].filter(Boolean);
+    return candidates.some((raw) => {
+      const norm = String(raw).replace(/\\/g, "/").replace(/^\/+/, "");
+      if (isBtCanonicalFlowedDirectoryCsvPath(norm)) return true;
+      const parts = norm.split("/").filter(Boolean);
+      return parts.length >= 2 && String(parts[0]).toLowerCase() === "csv";
+    });
+  });
+}
+
+export function formatBtFlowedMissingCsvFolderAlert() {
+  return {
+    severity: "warning",
+    summary: BT_FLOWED_MISSING_CSV_FOLDER_SUMMARY,
+  };
+}
+
+export function formatBtMixedFolderRequiresFlowedCsvAlert() {
+  return {
+    severity: "warning",
+    summary: BT_MIXED_FOLDER_REQUIRES_FLOWED_CSV_SUMMARY,
+  };
+}
+
+export const BT_CSV_FOLDER_NO_VALID_COUNTS_SUMMARY =
+  "This CSV folder has no valid traffic count CSV files. Upload is disabled until files use valid manual-count filenames (for example 26-030014 Cars-001.csv).";
+
+export function formatBtCsvFolderNoValidCountsAlert() {
+  return { summary: BT_CSV_FOLDER_NO_VALID_COUNTS_SUMMARY };
+}
+
+/**
+ * Warning when CSVs are present but none qualify for database plotting (GCS-only upload).
+ * Direct CSV folder picks with no plottable counts are blocked in validateBtFolderStructure instead.
+ *
+ * @param {{ pickRoot?: string | null; plottableCsv?: number; csvFiles?: number }} options
+ */
+export function formatBtGcsOnlyNoDatabasePlotAlert(options = {}) {
+  const plottableCsv = Number(options.plottableCsv || 0);
+  const csvFiles = Number(options.csvFiles || 0);
+  if (plottableCsv > 0 || csvFiles <= 0) return null;
+  if (String(options.pickRoot || "").trim().toLowerCase() === "csv") return null;
+  return {
+    severity: "warning",
+    summary:
+      "Files will upload to cloud storage, but traffic counts will not be saved to the database. No valid manual-count CSVs were found for database plotting. Traffic data files must be in Flowed/CSV.",
+  };
+}
+
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function btSelectionIncludesFlowedOrCsvFolder(fileItems) {
+  for (const item of fileItems || []) {
+    for (const raw of [item.relativePath, item.file?.name].filter(Boolean)) { 
+      const norm = String(raw).replace(/\\/g, "/");
+      if (isBtCanonicalFlowedDirectoryCsvPath(norm)) return true;
+      const parts = norm.split("/").filter(Boolean);
+      for (const part of parts) {
+        const key = String(part).toLowerCase();
+        if (key === "flowed" || key === "csv") return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function formatBtMissingFlowedCsvLayoutWarning() {
+  return {
+    severity: "warning",
+    summary:
+      "This folder does not include Flowed or CSV folders. Files can upload to cloud storage, but traffic counts will not be saved to the database and Analytics will not be available unless you use a Flowed/CSV layout or valid count CSVs that plot successfully.",
+  };
+}
+
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ ok?: boolean; plottableCsv?: number }} structural
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
+ */
+export function formatBtMissingFlowedCsvLayoutWarningIfNeeded(fileItems, structural, options = {}) {
+  if (options.filePickMode === "files") return null;
+  if (!structural?.ok) return null;
+  if (Number(structural.plottableCsv || 0) > 0) return null;
+  if (btSelectionIncludesFlowedOrCsvFolder(fileItems)) return null;
+  return formatBtMissingFlowedCsvLayoutWarning();
+}
+
 /**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files"; requirePlottableCsv?: boolean; pickRoot?: string | null }} [options]
@@ -104,6 +211,42 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     };
   }
 
+  if (
+    options.requirePlottableCsv !== false
+    && options.filePickMode !== "files"
+    && btMixedFolderPickRequiresFlowedCsvLayout(fileItems, {
+      filePickMode: options.filePickMode,
+      pickRoot: options.pickRoot,
+    })
+  ) {
+    const alert = formatBtMixedFolderRequiresFlowedCsvAlert();
+    return {
+      ok: false,
+      summary: alert.summary,
+      severity: alert.severity,
+      plottableCsv: 0,
+      plottableExcel: 0,
+      csvFiles: 0,
+      mixedFolderRequiresFlowedCsv: true,
+    };
+  }
+
+  if (
+    options.filePickMode !== "files"
+    && btFlowedFolderPickLacksCsvSubfolder(fileItems, options.pickRoot)
+  ) {
+    const alert = formatBtFlowedMissingCsvFolderAlert();
+    return {
+      ok: false,
+      summary: alert.summary,
+      severity: alert.severity,
+      plottableCsv: 0,
+      plottableExcel: 0,
+      csvFiles: 0,
+      missingFlowedCsvFolder: true,
+    };
+  }
+
   const plan = buildBtGeneratedUploadPlan(fileItems, {
     filePickMode: options.filePickMode,
     pickRoot: options.pickRoot,
@@ -125,13 +268,22 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     const paths = [row.generatedPath, row.relativePath].filter(Boolean);
     return [...new Set(paths.map((p) => String(p).replace(/\\/g, "/")))];
   });
+  const mixedFolderRequiresFlowedCsvLayout = btMixedFolderPickRequiresFlowedCsvLayout(fileItems, {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  });
   const csvScope = resolveBtManualCountCsvScope(scopeProbePaths, scopeOptions);
+  const bucketExtras = {
+    mixedFolderRequiresFlowedCsvLayout,
+    selectionHasFlowed: selectionPathsIncludeFlowedFolder(scopeProbePaths),
+  };
   for (const row of plan.uploadItems) {
     if (
       isBtManualCountCsvInScope(row.generatedPath, csvScope, {
         ...scopeOptions,
         relativePath: row.relativePath,
         selectionPaths: scopeProbePaths,
+        ...bucketExtras,
       })
     ) {
       plottableCsv += 1;
@@ -170,6 +322,21 @@ export function validateBtFolderStructure(fileItems, options = {}) {
       };
     }
     if (csvFiles > 0) {
+      if (
+        options.filePickMode !== "files"
+        && String(options.pickRoot || "").trim().toLowerCase() === "csv"
+      ) {
+        const alert = formatBtCsvFolderNoValidCountsAlert();
+        return {
+          ok: false,
+          summary: alert.summary,
+          plottableCsv: 0,
+          plottableExcel,
+          csvFiles,
+          plan,
+          csvFolderNoValidCounts: true,
+        };
+      }
       return {
         ok: true,
         summary: null,
@@ -211,12 +378,15 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
     pickRoot: options.pickRoot,
   };
   const generatedPaths = plan.uploadItems.map((r) => r.generatedPath);
+  const mixedFolderRequiresFlowedCsvLayout = btMixedFolderPickRequiresFlowedCsvLayout(fileItems, scopeOptions);
   const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
   return plan.uploadItems.filter((row) =>
     isBtManualCountCsvInScope(row.generatedPath, csvScope, {
       ...scopeOptions,
       relativePath: row.relativePath,
       selectionPaths: generatedPaths,
+      mixedFolderRequiresFlowedCsvLayout,
+      selectionHasFlowed: selectionPathsIncludeFlowedFolder(generatedPaths),
     }),
   );
 }
@@ -369,22 +539,16 @@ export function csvTextHasTimeHeader(text) {
 
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
- * Scans every selected .csv — not only Flowed/csv plottable ones — so batch folders
- * that mix a root corrupted CSV with Flowed counts still get blocked (DEV-175 / REG21).
+ * Content checks apply only to the plot bucket (see classifyBtUploadFileBucket).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const allRows = allCsvUploadRows(fileItems, options);
-  const plottablePaths = new Set(
-    plottableCsvUploadRows(fileItems, options).map((row) =>
-      String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
-    ),
-  );
+  const rowsToScan = plottableCsvUploadRows(fileItems, options);
 
   const rowFailures = await mapWithConcurrency(
-    allRows,
+    rowsToScan,
     CSV_PREFLIGHT_READ_CONCURRENCY,
     async (row) => {
       const label =
@@ -416,7 +580,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         return { label, error: "File is empty." };
       }
 
-      if (plottablePaths.has(pathKey) && !csvTextHasTimeHeader(text)) {
+      if (!csvTextHasTimeHeader(text)) {
         return { label, error: "Missing required TIME header row." };
       }
       return null;
@@ -1245,7 +1409,11 @@ export function mergeUploadAlerts(alerts) {
  * @param {{ results?: { object_name: string; ok: boolean; errors: string[] }[] }} data
  */
 export function formatCsvValidationAlert(data) {
-  const bad = (data?.results || []).filter((r) => !r.ok);
+  const bad = (data?.results || []).filter((r) => {
+    if (r.ok) return false;
+    const errors = r.errors || [];
+    return !errors.some((err) => /not in scope for validation/i.test(String(err)));
+  });
   if (!bad.length) return null;
   const lines = bad.slice(0, 5).map((r) => {
     const name = displayBtValidationFileLabel(r.object_name, r.file_name);

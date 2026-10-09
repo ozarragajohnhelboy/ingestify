@@ -45,6 +45,11 @@ describe("isMissingFileGapPoint", () => {
 });
 
 describe("buildMissingFileGapLineValues", () => {
+  it("returns an empty list for empty or non-array input", () => {
+    expect(buildMissingFileGapLineValues([])).toEqual([]);
+    expect(buildMissingFileGapLineValues(null)).toEqual([]);
+  });
+
   it("extends the previous interval one step into the first gray slot", () => {
     const data = [
       { label: "7:30 PM", count: 191, missingFile: false },
@@ -89,6 +94,15 @@ describe("buildMissingFileGapLineValues", () => {
       { label: "11:00 PM", missingFile: true },
     ];
     expect(buildMissingFileGapLineValues(data, "count")).toEqual([18, 18, null]);
+  });
+
+  it("keeps the bridged previous value when a single gray slot already has a line anchor", () => {
+    const data = [
+      { label: "8:00 PM", count: 120, missingFile: false },
+      { label: "8:15 PM", missingFile: true },
+      { label: "8:30 PM", count: 999, missingFile: false },
+    ];
+    expect(buildMissingFileGapLineValues(data, "count")).toEqual([120, 120, 999]);
   });
 });
 

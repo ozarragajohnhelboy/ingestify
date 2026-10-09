@@ -469,6 +469,33 @@ export function isBtStrictCountCsvFolderPathForSelection(path, selectionPaths, o
 /** Folder pick roots that only queue data-count CSVs from a specific count directory. */
 const BT_RESTRICTED_FOLDER_PICK_ROOTS = new Set(["data archive bt", "flowed", "csv"]);
 
+const BT_NON_PLOT_PATH_SEGMENTS = new Set([
+  "export",
+  "exports",
+  "processed",
+  "processed original",
+]);
+
+/** @param {string | null | undefined} path */
+export function pathHasBtNonPlotSegment(path) {
+  return String(path || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((seg) => BT_NON_PLOT_PATH_SEGMENTS.has(String(seg || "").trim().toLowerCase()));
+}
+
+/**
+ * Manual-count CSV under Flowed/ but not in a Flowed/CSV/ directory (GCS-only siblings).
+ *
+ * @param {string | null | undefined} path
+ */
+export function isBtFlowedNonCsvSiblingCountPath(path) {
+  const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  const flowedIndex = parts.findIndex((seg) => String(seg || "").toLowerCase() === "flowed");
+  if (flowedIndex < 0) return false;
+  return String(parts[flowedIndex + 1] || "").toLowerCase() !== "csv";
+}
+
 /**
  * @param {string | null | undefined} root
  */
@@ -541,17 +568,153 @@ export function shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot, o
  * @param {string} generatedPath
  * @param {string} pickRoot
  */
-export function shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, options = {}) {
-  const relativePath = String(options.relativePath || "").replace(/\\/g, "/");
+export const BT_UPLOAD_FILE_BUCKET = {
+  PLOT: "plot",
+  ARCHIVE: "archive",
+};
+
+/**
+ * @param {string[]} paths
+ */
+export function selectionPathsIncludeFlowedFolder(paths) {
+  for (const raw of paths || []) {
+    const norm = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.some((seg) => String(seg || "").toLowerCase() === "flowed")) return true;
+  }
+  return false;
+}
+
+/** Valid traffic-count CSV basename (manual-count filename shape). */
+export function isBtManualCountPlottableCsvPath(path) {
+  const fileName = getBaseName(String(path || "").replace(/\\/g, "/"));
+  return getExtension(fileName) === ".csv" && isBtManualCountCsvFileName(fileName);
+}
+
+/**
+ * Folder pick contains only traffic-count CSV files (no Excel, notes, or other CSV names).
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function btFolderPickIsPlottableCsvOnly(fileItems) {
+  const items = fileItems || [];
+  if (!items.length) return false;
+  return items.every((item) => {
+    const path = item.relativePath || item.file?.name || "";
+    return path && isBtManualCountPlottableCsvPath(path);
+  });
+}
+
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function btFolderPickIncludesCanonicalFlowedCsv(fileItems) {
+  return (fileItems || []).some((item) => {
+    const path = item.relativePath || item.file?.name || "";
+    return isBtCanonicalFlowedDirectoryCsvPath(path);
+  });
+}
+
+/**
+ * Mixed folder picks (non-count files present) require a Flowed/CSV path in the selection.
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
+ */
+export function btMixedFolderPickRequiresFlowedCsvLayout(fileItems, options = {}) {
+  if (options.filePickMode === "files") return false;
+  if (isBtRestrictedFolderPickRoot(options.pickRoot)) return false;
+  if (btFolderPickIsPlottableCsvOnly(fileItems)) return false;
+  return !btFolderPickIncludesCanonicalFlowedCsv(fileItems);
+}
+
+/**
+ * Plot (DB + validate) vs archive (GCS only) for one manual-count CSV path.
+ *
+ * @param {string} generatedPath
+ * @param {{
+ *   relativePath?: string;
+ *   filePickMode?: "folder" | "files";
+ *   pickRoot?: string | null;
+ *   selectionHasFlowed?: boolean;
+ *   selectionPaths?: string[];
+ * }} options
+ * @returns {"plot" | "archive"}
+ */
+export function classifyBtUploadFileBucket(generatedPath, options = {}) {
+  const norm = String(generatedPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const relativePath = String(options.relativePath || generatedPath || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+  const fileName = getBaseName(norm);
+  if (getExtension(fileName) !== ".csv") return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  if (!isBtManualCountCsvFileName(fileName)) return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+
+  if (options.filePickMode === "files") {
+    return isBtManualCountCsvFileName(fileName)
+      ? BT_UPLOAD_FILE_BUCKET.PLOT
+      : BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  }
+
+  const pickRoot = options.pickRoot;
+  if (isDayFolderSegment(pickRoot)) {
+    const pickKey = String(pickRoot || "").trim().toLowerCase();
+    const firstSeg = relativePath.split("/").filter(Boolean)[0]?.toLowerCase();
+    if (firstSeg !== pickKey) return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  }
+
   const key = String(pickRoot || "").trim().toLowerCase();
   if (key === "data archive bt" || key === "flowed" || key === "csv") {
-    return shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot, { relativePath });
+    return shouldQueueBtRestrictedFolderPickPath(generatedPath, pickRoot, { relativePath })
+      ? BT_UPLOAD_FILE_BUCKET.PLOT
+      : BT_UPLOAD_FILE_BUCKET.ARCHIVE;
   }
-  if (!isBtManualCountCsvFileName(getBaseName(String(generatedPath || "").replace(/\\/g, "/")))) {
-    return false;
+
+  if (pathHasBtNonPlotSegment(relativePath) || pathHasBtNonPlotSegment(norm)) {
+    return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
   }
-  if (isDayFolderSegment(pickRoot) && !relativePath) return false;
-  return isBtFlowedCsvDatabasePath(generatedPath, relativePath);
+  if (isBtFlowedNonCsvSiblingCountPath(relativePath) || isBtFlowedNonCsvSiblingCountPath(norm)) {
+    return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  }
+
+  const probePaths = options.selectionPaths || [relativePath, norm];
+  const selectionHasFlowed =
+    options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(probePaths);
+  if (options.mixedFolderRequiresFlowedCsvLayout) {
+    return isBtCanonicalFlowedDirectoryCsvPath(relativePath)
+      || isBtCanonicalFlowedDirectoryCsvPath(norm)
+      ? BT_UPLOAD_FILE_BUCKET.PLOT
+      : BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  }
+  if (selectionHasFlowed) {
+    return isBtCanonicalFlowedDirectoryCsvPath(relativePath)
+      || isBtCanonicalFlowedDirectoryCsvPath(norm)
+      ? BT_UPLOAD_FILE_BUCKET.PLOT
+      : BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  }
+
+  if (norm.toLowerCase().startsWith("manual-counts/")) return BT_UPLOAD_FILE_BUCKET.ARCHIVE;
+  return BT_UPLOAD_FILE_BUCKET.PLOT;
+}
+
+/**
+ * @param {string} generatedPath
+ * @param {object} options
+ */
+export function isBtUploadPlotBucket(generatedPath, options = {}) {
+  return classifyBtUploadFileBucket(generatedPath, options) === BT_UPLOAD_FILE_BUCKET.PLOT;
+}
+
+export function shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, options = {}) {
+  const relativePath = String(options.relativePath || "").replace(/\\/g, "/");
+  const selectionPaths = options.selectionPaths;
+  return isBtUploadPlotBucket(generatedPath, {
+    relativePath,
+    pickRoot,
+    filePickMode: options.filePickMode,
+    selectionHasFlowed: options.selectionHasFlowed,
+    selectionPaths,
+  });
 }
 
 /**
@@ -614,26 +777,29 @@ export function isBtBareFilePickManualCountCsvPath(generatedPath) {
  * @returns {"flowed" | "files" | "none"}
  */
 export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
-  const paths = generatedPaths || [];
-  const { filePickMode, pickRoot } = options;
-  if (filePickMode === "folder" && pickRoot) {
-    const key = String(pickRoot || "").trim().toLowerCase();
-    if (key === "data archive bt" || key === "flowed" || key === "csv") {
-      if (paths.some((p) => isBtFlowedCsvDatabasePath(p, null, { pickRoot }))) return "flowed";
-      return "none";
-    }
-    if (paths.some((p) => isBtCanonicalFlowedDirectoryCsvPath(p))) return "flowed";
-    return "none";
-  }
-  if (paths.some((p) => isBtStrictCountCsvFolderPathForSelection(p, paths, options))) return "flowed";
-  if (filePickMode === "files") {
-    const hasManualCountBasename = paths.some((p) =>
-      isBtManualCountCsvFileName(getBaseName(String(p || "").replace(/\\/g, "/"))),
+  const paths = (generatedPaths || []).map((p) => String(p || "").replace(/\\/g, "/"));
+  const { filePickMode, pickRoot, mixedFolderRequiresFlowedCsvLayout } = options;
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(paths);
+  const mixedLayout =
+    mixedFolderRequiresFlowedCsvLayout
+    ?? btMixedFolderPickRequiresFlowedCsvLayout(
+      paths.map((relativePath) => ({ relativePath })),
+      { filePickMode, pickRoot },
     );
-    return hasManualCountBasename ? "files" : "none";
-  }
-  if (paths.some((p) => isBtBareFilePickManualCountCsvPath(p))) return "files";
-  return "none";
+  const bucketCtx = {
+    filePickMode,
+    pickRoot,
+    selectionHasFlowed,
+    selectionPaths: paths,
+    mixedFolderRequiresFlowedCsvLayout: mixedLayout,
+  };
+  const hasPlot = paths.some((p) =>
+    classifyBtUploadFileBucket(p, { ...bucketCtx, relativePath: p }) === BT_UPLOAD_FILE_BUCKET.PLOT,
+  );
+  if (!hasPlot) return "none";
+  if (filePickMode === "files") return "files";
+  if (paths.length > 0 && paths.every((p) => isBtBareFilePickManualCountCsvPath(p))) return "files";
+  return "flowed";
 }
 
 /**
@@ -646,30 +812,27 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
  * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
 export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
-  const fileName = getBaseName(String(generatedPath || "").replace(/\\/g, "/"));
-  const { filePickMode, pickRoot, relativePath } = options;
+  const norm = String(generatedPath || "").replace(/\\/g, "/");
+  const fileName = getBaseName(norm);
+  const { filePickMode, pickRoot, relativePath, selectionPaths } = options;
+  const paths = (selectionPaths || [norm]).map((p) => String(p || "").replace(/\\/g, "/"));
+  const bucketOpts = {
+    relativePath: relativePath || norm,
+    filePickMode,
+    pickRoot,
+    selectionPaths: paths,
+    selectionHasFlowed: options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(paths),
+    mixedFolderRequiresFlowedCsvLayout: options.mixedFolderRequiresFlowedCsvLayout,
+  };
   if (filePickMode === "files") {
-    return isBtManualCountCsvFileName(fileName);
+    return classifyBtUploadFileBucket(norm, bucketOpts) === BT_UPLOAD_FILE_BUCKET.PLOT;
   }
-  if (filePickMode === "folder" && pickRoot) {
-    if (!isBtManualCountCsvFileName(fileName)) return false;
-    return shouldQueueBtFolderUploadDatabasePath(generatedPath, pickRoot, {
-      relativePath: relativePath || generatedPath,
-    });
-  }
+  if (scope === "none") return false;
   if (scope === "files") {
-    return isBtBareFilePickManualCountCsvPath(generatedPath);
+    return isBtBareFilePickManualCountCsvPath(norm) && isBtManualCountCsvFileName(fileName);
   }
   if (scope !== "flowed") return false;
-  if (
-    !isBtFlowedCsvDatabasePath(generatedPath, relativePath, {
-      pickRoot: options.pickRoot,
-      selectionPaths: options.selectionPaths,
-    })
-  ) {
-    return false;
-  }
-  return isBtManualCountCsvFileName(fileName);
+  return classifyBtUploadFileBucket(norm, bucketOpts) === BT_UPLOAD_FILE_BUCKET.PLOT;
 }
 
 /**

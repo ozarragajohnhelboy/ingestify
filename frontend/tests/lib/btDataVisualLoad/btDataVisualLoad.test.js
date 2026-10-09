@@ -10,6 +10,7 @@ import {
   dataVisualFileHasSeries,
   mergeDataVisualFileRows,
   objectNamesMissingSeries,
+  btDataVisualHasChartData,
   filterBtPlottableDataVisualFiles,
   allFlowFilesCacheHasSeries,
   keepHydratedSeries,
@@ -49,6 +50,21 @@ describe("btDataVisualLoad", () => {
     expect(stubs).toHaveLength(1);
     expect(stubs[0].object_name).toBe("proj/loc/Cars-001.csv");
     expect(stubs[0]._stub).toBe(true);
+  });
+
+  it("btDataVisualHasChartData is false for empty or stub-only results", () => {
+    expect(btDataVisualHasChartData(null)).toBe(false);
+    expect(btDataVisualHasChartData({ files: [] })).toBe(false);
+    expect(
+      btDataVisualHasChartData({
+        files: [{ object_name: "26-120066 Cars-001.csv", _stub: true, series: {} }],
+      }),
+    ).toBe(false);
+    expect(
+      btDataVisualHasChartData({
+        files: [{ object_name: "26-120066 Cars-001.csv", series: { NB: { values: [1] } } }],
+      }),
+    ).toBe(true);
   });
 
   it("keeps File(s) pick basenames for analytics", () => {
