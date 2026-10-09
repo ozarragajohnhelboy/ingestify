@@ -79,7 +79,7 @@ export const DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST = [
 ];
 
 /** Deliverable tab inside Data Analytics Explorer. */
-export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = true;
+export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
