@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from app.bt.bt_parse import (
+    csv_bytes_have_meaningful_cell_content,
     find_blank_column_header_issues,
     find_duplicate_time_rows,
     find_empty_count_cells,
@@ -253,6 +254,8 @@ def validate_manual_count_csv_bytes(
     if not name.lower().endswith(".csv"):
         return False, ["Not a CSV file."], 0
     if not file_bytes.strip():
+        return False, ["File is empty."], 0
+    if not csv_bytes_have_meaningful_cell_content(file_bytes):
         return False, ["File is empty."], 0
 
     corrupt = _binary_corruption_message(file_bytes)

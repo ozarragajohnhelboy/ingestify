@@ -748,6 +748,23 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures[0].error).toMatch(/empty/i);
   });
 
+  it("flags comma-only csv with no cell values", async () => {
+    const file = new File([",\r\n,\r\n,\r\n"], "25-140415 Bikes-001_Empty_Data.csv", {
+      type: "text/csv",
+    });
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("flags comma-only csv outside Flowed plot scope", async () => {
+    const file = new File([",\r\n,\r\n"], "25-140415 Bikes-001_Empty_Data.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "25-140415 Bikes-001_Empty_Data.csv", file },
+    ]);
+    expect(failures[0].error).toMatch(/empty/i);
+  });
+
   it("flags missing file handle as empty", async () => {
     const failures = await validatePlottableCsvsLocally([
       {

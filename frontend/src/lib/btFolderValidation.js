@@ -368,6 +368,24 @@ export function csvTextHasTimeHeader(text) {
 }
 
 /**
+ * True when at least one CSV cell has non-whitespace text (headers or data).
+ * Comma/tab/semicolon-only rows with no real values are treated as empty.
+ * @param {string} text
+ */
+export function csvTextHasMeaningfulCellContent(text) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) continue;
+    for (const cell of trimmedLine.split(/[,;\t]/)) {
+      if (cell.trim()) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
  * Scans every selected .csv — not only Flowed/csv plottable ones — so batch folders
  * that mix a root corrupted CSV with Flowed counts still get blocked (DEV-175 / REG21).
@@ -412,7 +430,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         return { label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." };
       }
 
-      if (!text.trim()) {
+      if (!text.trim() || !csvTextHasMeaningfulCellContent(text)) {
         return { label, error: "File is empty." };
       }
 
