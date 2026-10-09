@@ -55,7 +55,7 @@ def test_standalone_csv_directory_plotted_when_no_flowed_csv_in_batch() -> None:
     assert filter_bt_scoped_csv_paths([path]) == [path]
 
 
-def test_csv_outside_flowed_directory_is_not_plotted() -> None:
+def test_mixed_batch_without_flowed_csv_does_not_plot_loose_counts() -> None:
     synchro = "26-120066Synchro_AM.csv"
     manual = "CSV/26-120066 Bikes-001.csv"
     bikes_copy = "Bikes/26-120066 Bikes-001.csv"
@@ -65,6 +65,15 @@ def test_csv_outside_flowed_directory_is_not_plotted() -> None:
     assert classify_bt_plot_path(synchro, selection_object_names=selection) is None
     assert classify_bt_plot_path(bikes_copy, selection_object_names=selection) is None
     assert filter_bt_scoped_csv_paths(selection) == []
+
+
+def test_manual_count_csv_only_batch_plots_without_flowed_folder() -> None:
+    manual = "CSV/26-120066 Bikes-001.csv"
+    bikes_copy = "Bikes/26-120066 Bikes-001.csv"
+    selection = [manual, bikes_copy]
+    assert resolve_bt_manual_count_csv_scope(selection) == "flowed"
+    assert classify_bt_plot_path(manual, selection_object_names=selection) == "csv"
+    assert classify_bt_plot_path(bikes_copy, selection_object_names=selection) == "csv"
 
 
 def test_flowed_csv_scope_excludes_export_and_flow_notes() -> None:
@@ -79,7 +88,7 @@ def test_flowed_csv_scope_excludes_export_and_flow_notes() -> None:
     assert filter_bt_scoped_csv_paths(selection) == [flowed_csv]
 
 
-def test_no_db_scope_when_csv_is_outside_strict_count_folders() -> None:
+def test_mixed_batch_without_flowed_csv_blocks_loose_day_counts() -> None:
     export_path = "Data Archive BT/Export/26-120066 Bikes-001.csv"
     other = "Data Archive BT/Export/random.csv"
     day_path = "Day 1/Cars/25-480042 Cars-001.csv"
@@ -118,9 +127,9 @@ def test_file_pick_single_unit_csv_without_count_folder_is_plotted() -> None:
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
 
 
-def test_nested_folder_cars_csv_outside_strict_folders_is_not_plotted() -> None:
+def test_nested_folder_cars_csv_plotted_when_selection_has_no_flowed() -> None:
     path = "25-150018/25-150018 Cars-001.csv"
-    assert classify_bt_plot_path(path, selection_object_names=[path]) is None
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
 
 
 def test_only_flowed_csv_directories_are_plotted() -> None:
@@ -146,10 +155,11 @@ def test_only_flowed_csv_directories_are_plotted() -> None:
     ]
     assert resolve_bt_manual_count_csv_scope(counted + rejected) == "flowed"
     assert filter_bt_scoped_csv_paths(counted + rejected) == counted
+    full = counted + rejected
     for path in counted:
-        assert classify_bt_plot_path(path) == "csv"
+        assert classify_bt_plot_path(path, selection_object_names=full) == "csv"
     for path in rejected:
-        assert classify_bt_plot_path(path) is None
+        assert classify_bt_plot_path(path, selection_object_names=full) is None
 
 
 def test_normalize_plot_object_name() -> None:

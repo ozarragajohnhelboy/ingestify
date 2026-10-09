@@ -98,4 +98,8 @@ describe("mapSlicedBrushRange", () => {
   it("zooms further when the user drags travellers inward", () => {
     expect(mapSlicedBrushRange(29, 1, 3)).toEqual({ start: 30, end: 32 });
   });
+
+  it("treats missing brush indices as zero", () => {
+    expect(mapSlicedBrushRange(undefined, undefined, undefined)).toEqual({ start: 0, end: 0 });
+  });
 });

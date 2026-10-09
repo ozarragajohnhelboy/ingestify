@@ -31,6 +31,8 @@ class TableSheet:
     rows: list[dict[str, str]]
     raw_rows: list[list[str]] = field(default_factory=list)
     preamble_rows: list[list[Any]] = field(default_factory=list)
+    # 0-based index of the header row in the source matrix (for Excel/CSV row audit).
+    header_row_index: int = 0
 
 
 @dataclass(slots=True)
@@ -253,6 +255,7 @@ def _rows_from_matrix(
         rows=rows,
         raw_rows=raw_rows,
         preamble_rows=preamble_rows,
+        header_row_index=header_idx,
     )
 
 

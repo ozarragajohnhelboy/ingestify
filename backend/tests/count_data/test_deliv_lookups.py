@@ -188,6 +188,103 @@ def test_interval_payload_gap_bin_falls_back_to_vehicle_class() -> None:
     assert "safe_gap_time_seconds" not in payload
 
 
+@patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_vehicle_type_skips_gap_study_bins(_mock_ready) -> None:
+    import uuid
+
+    auto_id = uuid.uuid4()
+
+    class _Row:
+        vehicle_type_id = auto_id
+        type_code = "BT-AUTO"
+        manual_count_folder = "AUTO"
+        legacy_codes = ["AUTO"]
+
+    class _ScalarResult:
+        def all(self):
+            return [_Row()]
+
+    class _FakeSession:
+        def connection(self):
+            return object()
+
+        def scalars(self, _stmt):
+            return _ScalarResult()
+
+    resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
+    gap_obs = Observation(
+        obs_timestamp=datetime(2026, 2, 25, 7, 0),
+        metric="Gap Bin Count",
+        value=Decimal("2"),
+        movement="EB",
+        vehicle_class="1-5",
+        dimensions={"gap_bin_seconds": "1-5"},
+    )
+    assert resolve_vehicle_type(_FakeSession(), gap_obs, filename="gap.xls", resolver=resolver) is None
+
+    # Hour-like bin labels must not map to FHWA vehicle classes.
+    hour_bin = Observation(
+        obs_timestamp=datetime(2026, 2, 25, 7, 0),
+        metric="Gap Bin Count",
+        value=Decimal("1"),
+        movement="EB",
+        vehicle_class="7",
+        dimensions={"gap_bin_seconds": "7"},
+    )
+    assert resolve_vehicle_type(_FakeSession(), hour_bin, filename="gap.xls", resolver=resolver) is None
+
+    unlabeled_gap = Observation(
+        obs_timestamp=datetime(2026, 2, 25, 7, 0),
+        metric="Gap Bin Count",
+        value=Decimal("1"),
+        movement="EB",
+    )
+    assert resolve_vehicle_type(_FakeSession(), unlabeled_gap, filename="gap.xls", resolver=resolver) is None
+
+    paste_gap = Observation(
+        obs_timestamp=datetime(2026, 2, 25, 7, 0),
+        metric="Gap Seconds",
+        value=Decimal("4.5"),
+        movement="NBL",
+    )
+    assert resolve_vehicle_type(_FakeSession(), paste_gap, filename="gap.xls", resolver=resolver) is None
+
+
+@patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_vehicle_type_speed_bin_without_class_still_defaults_auto(_mock_ready) -> None:
+    import uuid
+
+    auto_id = uuid.uuid4()
+
+    class _Row:
+        vehicle_type_id = auto_id
+        type_code = "BT-AUTO"
+        manual_count_folder = "AUTO"
+        legacy_codes = ["AUTO"]
+
+    class _ScalarResult:
+        def all(self):
+            return [_Row()]
+
+    class _FakeSession:
+        def connection(self):
+            return object()
+
+        def scalars(self, _stmt):
+            return _ScalarResult()
+
+    obs = Observation(
+        obs_timestamp=datetime(2026, 2, 25, 7, 0),
+        metric="Speed Bin Count",
+        value=Decimal("3"),
+        movement="EB",
+        lane="5-15",
+        dimensions={"speed_bin": "5-15"},
+    )
+    resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
+    assert resolve_vehicle_type(_FakeSession(), obs, filename="speed.xlsx", resolver=resolver) == auto_id
+
+
 def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
     from app.services.vehicle_type_constants import vehicle_type_code_from_label
 
@@ -202,6 +299,20 @@ def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
 
 def test_interval_payload_empty_observations_returns_none() -> None:
     assert interval_payload(worksheet=None, observations=[]) is None
+
+
+def test_interval_payload_includes_source_cells() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Volume Count",
+        value=Decimal("3"),
+        movement="NL",
+        dimensions={"source_row": 42, "source_column": "NL"},
+    )
+    payload = json.loads(interval_payload(worksheet="Bikes", observations=[obs]) or "{}")
+    assert payload["source_cells"] == [
+        {"row": 42, "column": "NL", "movement": "NL", "value": 3.0}
+    ]
 
 
 @patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)

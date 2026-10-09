@@ -19,6 +19,7 @@ from app.ingest.numeric import is_present_obs_value, parse_decimal
 from app.ingest.extractors.config_schema import ColumnMap, ExtractorConfig
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook, TableSheet
+from app.ingest.source_provenance import stamp_from_sheet_row
 from app.services.project_identity import parse_project_code
 from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 
@@ -428,24 +429,37 @@ class ConfigDrivenExtractor:
                 continue
             if mph_only and not _is_mph_sheet_name(sheet.name):
                 continue
-            sheet_obs, sheet_warnings = self._extract_sheet(
-                sheet,
-                cols=cols,
-                meta=meta,
-                project_hint=project_hint,
-                source_file=source_file,
+            from app.ingest.extractors.adapters.nds_crosswalk import (
+                extract_nds_crosswalk_sheet,
+                sheet_has_nds_crosswalk_layout,
             )
-            # NDS ALG workbooks mix NL/NT TMC tabs with NORTH LEG ped/crosswalk tabs.
-            if not sheet_obs:
-                from app.ingest.extractors.adapters.nds_crosswalk import extract_nds_crosswalk_sheet
 
-                sheet_obs, crosswalk_warnings = extract_nds_crosswalk_sheet(
+            # NDS ALG workbooks mix NL/NT TMC tabs with NORTH LEG ped/crosswalk tabs.
+            # Crosswalk sheets must win over the generic TMC path: a TIME + TOTAL row
+            # otherwise yields one movement-less fact per interval.
+            if self.id == "nds_tmc" and sheet_has_nds_crosswalk_layout(sheet):
+                sheet_obs, sheet_warnings = extract_nds_crosswalk_sheet(
                     sheet,
                     meta=meta,
                     source_file=source_file,
                     project_hint=project_hint,
                 )
-                sheet_warnings = list(sheet_warnings) + list(crosswalk_warnings)
+            else:
+                sheet_obs, sheet_warnings = self._extract_sheet(
+                    sheet,
+                    cols=cols,
+                    meta=meta,
+                    project_hint=project_hint,
+                    source_file=source_file,
+                )
+                if self.id == "nds_tmc" and not sheet_obs:
+                    sheet_obs, crosswalk_warnings = extract_nds_crosswalk_sheet(
+                        sheet,
+                        meta=meta,
+                        source_file=source_file,
+                        project_hint=project_hint,
+                    )
+                    sheet_warnings = list(sheet_warnings) + list(crosswalk_warnings)
             if sheet_obs:
                 sheets_used.append(sheet.name)
                 observations.extend(sheet_obs)
@@ -514,7 +528,7 @@ class ConfigDrivenExtractor:
         )
         sheet_direction = _direction_from_preamble(sheet)
 
-        for row in sheet.rows:
+        for row_index, row in enumerate(sheet.rows):
             if notes_col:
                 note = str(row.get(notes_col) or "").strip().upper()
                 if note.startswith("EXAMPLE"):
@@ -577,6 +591,7 @@ class ConfigDrivenExtractor:
                     if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                         continue
                     sync_obs_movement(obs)
+                    stamp_from_sheet_row(obs, sheet, row_index, source_column=header)
                     observations.append(obs)
                 continue
 
@@ -618,6 +633,8 @@ class ConfigDrivenExtractor:
             sync_obs_movement(obs)
             if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                 continue
+            value_column = val_col or movement_col or direction_col
+            stamp_from_sheet_row(obs, sheet, row_index, source_column=value_column)
             observations.append(obs)
 
         return observations, warnings
@@ -651,26 +668,26 @@ class ConfigDrivenExtractor:
             or vehicle_type_code_from_worksheet(sheet.name)
         )
         sheet_direction = _direction_from_preamble(sheet)
-        for row in sheet.rows:
+        for row_index, row in enumerate(sheet.rows):
             segment = (row.get(segment_col) or "").strip() if segment_col else None
             for header, t in time_cols:
                 value = _dec(row.get(header))
                 if not is_present_obs_value(value):
                     continue
-                observations.append(
-                    Observation(
-                        obs_timestamp=datetime.combine(study_date, t),
-                        metric=self.config.default_metric,
-                        value=value,
-                        segment=segment or None,
-                        vehicle_class=sheet_vehicle_class,
-                        fhwa_class_number=fhwa_class_number_from_text(sheet_vehicle_class),
-                        movement=sheet_direction,
-                        direction=sheet_direction,
-                        worksheet=sheet.name,
-                        source_file=source_file,
-                    )
+                obs = Observation(
+                    obs_timestamp=datetime.combine(study_date, t),
+                    metric=self.config.default_metric,
+                    value=value,
+                    segment=segment or None,
+                    vehicle_class=sheet_vehicle_class,
+                    fhwa_class_number=fhwa_class_number_from_text(sheet_vehicle_class),
+                    movement=sheet_direction,
+                    direction=sheet_direction,
+                    worksheet=sheet.name,
+                    source_file=source_file,
                 )
+                stamp_from_sheet_row(obs, sheet, row_index, source_column=header)
+                observations.append(obs)
         return observations, []
 
     def _resolve_wide_columns(self, headers: list[str], cols: ColumnMap) -> list[tuple[str, str]]:

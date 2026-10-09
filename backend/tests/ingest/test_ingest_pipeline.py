@@ -1066,6 +1066,38 @@ def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
         assert obs.value is not None
 
 
+def test_nds_peds_bikes_crosswalk_sheet_with_time_header_row_maps_movements() -> None:
+    """CoD-style ped tabs label the matrix with TIME; do not treat TOTAL as the only value column."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import resolve_fact_movement_fields
+
+    wb = Workbook()
+    peds = wb.active
+    peds.title = "Pedestrian"
+    peds.append(["Location:", "Delmar Ave & Monticello Ave", None, None, None, None, "Date:", datetime(2026, 5, 14)])
+    peds.append(["TIME", "PEDESTRIAN CROSSWALK COUNTS"])
+    peds.append([None, "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    peds.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    peds.append([time(4, 30), 1, 0, 0, 0, 1, 0, 0, 0, 2])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("delmar-peds-time-header.xlsx", buf.getvalue())
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="26-000017")
+    assert extractor_id == "nds_tmc"
+    ped_obs = [o for o in dataset.observations if o.worksheet == "Pedestrian"]
+    assert len(ped_obs) == 8
+    for obs in ped_obs:
+        entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
+        assert movement
+        assert entry_name
+        assert exit_name
+
+
 def test_nds_peds_bikes_special_crosswalk_only_workbook_is_detected() -> None:
     """Special contracts may contain only leg/direction matrices (no NL/NT headers)."""
     from datetime import datetime, time

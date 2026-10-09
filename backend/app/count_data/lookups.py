@@ -610,6 +610,17 @@ class VehicleTypeResolver:
 DelivVehicleTypeResolver = VehicleTypeResolver
 
 
+def _is_gap_study_observation(obs: Observation) -> bool:
+    """Gap studies store bin seconds in payload — never dim_vehicle_type."""
+    metric = str(obs.metric or "").strip().lower()
+    if metric in {"gap bin count", "gap seconds"}:
+        return True
+    dims = obs.dimensions or {}
+    if dims.get("gap_bin_seconds") is not None:
+        return True
+    return False
+
+
 def resolve_vehicle_type(
     db: Session,
     obs: Observation,
@@ -618,6 +629,8 @@ def resolve_vehicle_type(
     resolver: VehicleTypeResolver | None = None,
 ) -> uuid.UUID | None:
     del filename
+    if _is_gap_study_observation(obs):
+        return None
     active = resolver or VehicleTypeResolver(db, auto_register=True)
     tokens = _type_tokens(obs)
     resolved = active.resolve(tokens)
@@ -627,7 +640,7 @@ def resolve_vehicle_type(
     # Only speed-bin / ped counts without class tokens fall back to Auto when seeded.
     metric = str(obs.metric or "").lower()
     if (not tokens or not any(str(t).strip() for t in tokens)) and (
-        "bin" in metric or metric == "pedestrian count"
+        "speed bin" in metric or metric == "pedestrian count"
     ):
         return active.resolve(["AUTO", "BT-AUTO", "Auto"])
     return None
@@ -662,6 +675,8 @@ def speed_float(value: Decimal | float | int) -> float | None:
 
 
 def interval_payload(*, worksheet: str | None, observations: list[Observation]) -> str | None:
+    from app.ingest.source_provenance import source_cells_for_observations
+
     payload: dict[str, Any] = {}
     if worksheet:
         payload["worksheet"] = worksheet
@@ -710,6 +725,10 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
         payload["gap_bins"] = gap_bins
     if safe_gap_values:
         payload["safe_gap_time_seconds"] = safe_gap_values[0]
+
+    source_cells = source_cells_for_observations(observations)
+    if source_cells:
+        payload["source_cells"] = source_cells
 
     return json_dumps_db(payload) if payload else None
 

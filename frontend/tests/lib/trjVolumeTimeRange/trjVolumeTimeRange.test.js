@@ -54,6 +54,20 @@ describe("trjDate range helpers", () => {
       startDate: "",
       endDate: "",
     });
+    expect(trjDateStartFromIndex(["2025-01-01", undefined, "2025-01-03"], 1)).toBe("");
+    expect(trjDateEndFromIndex(["2025-01-01", undefined, "2025-01-03"], 1)).toBe("");
+    expect(trjDateRangeAfterFromChange(0, 0, null)).toEqual({
+      startIndex: 0,
+      endIndex: 0,
+      startDate: "",
+      endDate: "",
+    });
+    expect(trjDateRangeAfterToChange(0, 0, null)).toEqual({
+      startIndex: 0,
+      endIndex: 0,
+      startDate: "",
+      endDate: "",
+    });
   });
 
   it("keeps From/To ranges valid after changes", () => {

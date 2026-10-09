@@ -30,6 +30,13 @@ import {
   validateAllPlottableCsvs,
   btCsvLocalPreflightFileItems,
   btFolderRequiresPlottableCsv,
+  btFlowedFolderPickLacksCsvSubfolder,
+  btSelectionIncludesFlowedOrCsvFolder,
+  formatBtCsvFolderNoValidCountsAlert,
+  formatBtFlowedMissingCsvFolderAlert,
+  formatBtMixedFolderRequiresFlowedCsvAlert,
+  formatBtMissingFlowedCsvLayoutWarningIfNeeded,
+  formatBtGcsOnlyNoDatabasePlotAlert,
   validateBtFolderStructure,
   validatePlottableCsvPathNames,
   validatePlottableCsvsLocally,
@@ -280,6 +287,98 @@ describe("validateBtFolderStructure", () => {
     expect(result.plottableCsv).toBe(1);
   });
 
+  it("rejects Flowed folder pick when no CSV subfolder is present", () => {
+    expect(
+      btFlowedFolderPickLacksCsvSubfolder(
+        [{ relativePath: "Export/26-120066 Cars-002.csv", file: {} }],
+        "Flowed",
+      ),
+    ).toBe(true);
+    const result = validateBtFolderStructure(
+      [{ relativePath: "Export/26-120066 Cars-002.csv", file: { name: "26-120066 Cars-002.csv" } }],
+      { pickRoot: "Flowed" },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.summary).toBe(formatBtFlowedMissingCsvFolderAlert().summary);
+    expect(result.severity).toBe("warning");
+  });
+
+  it("accepts Flowed folder pick when CSV is the direct subfolder", () => {
+    expect(
+      btFlowedFolderPickLacksCsvSubfolder(
+        [{ relativePath: "CSV/26-120066 Cars-001.csv", file: {} }],
+        "Flowed",
+      ),
+    ).toBe(false);
+    const result = validateBtFolderStructure(
+      [{ relativePath: "CSV/26-120066 Cars-001.csv", file: { name: "26-120066 Cars-001.csv" } }],
+      { pickRoot: "Flowed" },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+  });
+
+  it("formatBtGcsOnlyNoDatabasePlotAlert warns for non-CSV folder picks only", () => {
+    expect(
+      formatBtGcsOnlyNoDatabasePlotAlert({ pickRoot: "CSV", plottableCsv: 0, csvFiles: 3 }),
+    ).toBeNull();
+    const alert = formatBtGcsOnlyNoDatabasePlotAlert({
+      pickRoot: "Processed",
+      plottableCsv: 0,
+      csvFiles: 3,
+    });
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/will upload to cloud storage/i);
+    expect(formatBtGcsOnlyNoDatabasePlotAlert({ plottableCsv: 2, csvFiles: 2 })).toBeNull();
+  });
+
+  it("rejects direct CSV folder pick when no valid traffic-count CSVs are present", () => {
+    const result = validateBtFolderStructure(
+      [{ relativePath: "CSV/export.csv", file: { name: "export.csv" } }],
+      { pickRoot: "CSV" },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.summary).toBe(formatBtCsvFolderNoValidCountsAlert().summary);
+    expect(result.gcsOnlyCsv).toBeUndefined();
+  });
+
+  it("warns when folder pick lacks Flowed or CSV folders and no plottable counts", () => {
+    expect(
+      btSelectionIncludesFlowedOrCsvFolder([
+        { relativePath: "26-020098 Test/notes.txt" },
+        { relativePath: "26-020098 Test/export.csv" },
+      ]),
+    ).toBe(false);
+    const alert = formatBtMissingFlowedCsvLayoutWarningIfNeeded(
+      [{ relativePath: "26-020098 Test/readme.txt", file: {} }],
+      { ok: true, plottableCsv: 0 },
+      { filePickMode: "folder" },
+    );
+    expect(alert?.severity).toBe("warning");
+    expect(alert?.summary).toMatch(/does not include Flowed or CSV/i);
+    expect(
+      formatBtMissingFlowedCsvLayoutWarningIfNeeded(
+        [{ relativePath: "Flowed/CSV/26-120066 Cars-001.csv", file: {} }],
+        { ok: true, plottableCsv: 0 },
+        { filePickMode: "folder" },
+      ),
+    ).toBeNull();
+  });
+
+  it("plots valid traffic-count CSVs when folder pick root is not named CSV", () => {
+    const result = validateBtFolderStructure(
+      [
+        {
+          relativePath: "Day 1 CSV/26-020098 Cars-001.csv",
+          file: { name: "26-020098 Cars-001.csv" },
+        },
+      ],
+      { pickRoot: "Day 1 CSV" },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+  });
+
   it("allows GCS-only upload for loose CSVs under Flowed/Export on folder pick", () => {
     const folderOnly = validateBtFolderStructure([
       {
@@ -292,7 +391,7 @@ describe("validateBtFolderStructure", () => {
     expect(folderOnly.gcsOnlyCsv).toBe(true);
   });
 
-  it("accepts excel-only with supporting files when plottable CSV is not required", () => {
+  it("still allows excel-only folder pick when plottable CSV is not required", () => {
     const result = validateBtFolderStructure(
       [
         { relativePath: "26-430064/readme.txt", file: { name: "readme.txt" } },
@@ -301,6 +400,7 @@ describe("validateBtFolderStructure", () => {
       { requirePlottableCsv: false },
     );
     expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(0);
   });
 
   it("rejects folder with no plottable manual-count csv when CSV is required", () => {
@@ -309,36 +409,59 @@ describe("validateBtFolderStructure", () => {
       { relativePath: "26-430064/notes.xlsx", file: { name: "notes.xlsx" } },
     ]);
     expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/No manual-count CSV/i);
+    expect(result.mixedFolderRequiresFlowedCsv).toBe(true);
   });
 
-  it("allows GCS-only when CSVs exist but none are in-scope manual-count files", async () => {
-    const uploadClassification = await import("@/lib/uploadClassification.js");
-    const scopeSpy = vi
-      .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
-      .mockReturnValue("flowed");
-    try {
-      const result = validateBtFolderStructure([
-        {
-          relativePath: "26-430064/other/export.csv",
-          file: { name: "export.csv" },
-        },
-      ]);
-      expect(result.ok).toBe(true);
-      expect(result.plottableCsv).toBe(0);
-      expect(result.gcsOnlyCsv).toBe(true);
-    } finally {
-      scopeSpy.mockRestore();
-    }
+  it("accepts folder pick when every file is a valid traffic count CSV", () => {
+    const result = validateBtFolderStructure([
+      {
+        relativePath: "Day 1 CSV/26-020098 Cars-001.csv",
+        file: { name: "26-020098 Cars-001.csv" },
+      },
+      {
+        relativePath: "Day 2 CSV/26-020098 Bikes-001.csv",
+        file: { name: "26-020098 Bikes-001.csv" },
+      },
+    ]);
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(2);
   });
 
-  it("allows GCS-only csvs outside Flowed/CSV scope", () => {
+  it("allows mixed folder pick when Flowed/CSV is present", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "26-430064/readme.txt", file: { name: "readme.txt" } },
+      {
+        relativePath: "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+    ]);
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
+  });
+
+  it("formatBtMixedFolderRequiresFlowedCsvAlert describes the mixed-folder rule", () => {
+    const alert = formatBtMixedFolderRequiresFlowedCsvAlert();
+    expect(alert.severity).toBe("warning");
+    expect(alert.summary).toMatch(/Flowed\/CSV/i);
+  });
+
+  it("blocks mixed folder pick when Flowed/CSV layout is missing", () => {
+    const result = validateBtFolderStructure([
+      {
+        relativePath: "26-430064/other/export.csv",
+        file: { name: "export.csv" },
+      },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.mixedFolderRequiresFlowedCsv).toBe(true);
+  });
+
+  it("blocks folder with invalid csv names and no Flowed/CSV layout", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
     ]);
-    expect(result.ok).toBe(true);
-    expect(result.plottableCsv).toBe(0);
-    expect(result.gcsOnlyCsv).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.mixedFolderRequiresFlowedCsv).toBe(true);
   });
 
   it("accepts Processed/CSV folder pick with only GCS-bound CSVs", () => {
@@ -713,6 +836,7 @@ describe("allCsvUploadRows", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].generatedPath).toBe("CSV/26-430064 Cars-001.csv");
   });
+
 });
 
 describe("validatePlottableCsvsLocally", () => {
@@ -775,19 +899,17 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures[0].error).toMatch(/empty/i);
   });
 
-  it("flags non-plottable corrupted csv by filename alone (no manual-count name shape)", async () => {
+  it("skips archive-bucket corrupted csv (no manual-count name shape)", async () => {
     const bad = new File([new Uint8Array([0x76, 0x2b, 0x00, 0xcb, ...new Array(200).fill(0xab)])], "24-140415-Corrupted.csv", {
       type: "text/csv",
     });
     const failures = await validatePlottableCsvsLocally([
       { relativePath: "24-140415-Corrupted.csv", file: bad },
     ]);
-    expect(failures).toHaveLength(1);
-    expect(failures[0].error).toMatch(/binary content detected/i);
-    expect(failures[0].label).toBe("24-140415-Corrupted.csv");
+    expect(failures).toHaveLength(0);
   });
 
-  it("flags root corrupted csv even when Flowed/csv plot scope exists (DEV-175)", async () => {
+  it("does not preflight archive csv siblings when Flowed/csv plot files exist", async () => {
     const good = new File(
       ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
       "26-430064 Cars-001.csv",
@@ -800,8 +922,7 @@ describe("validatePlottableCsvsLocally", () => {
       { relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv", file: good },
       { relativePath: "26-430064/26-430064-Corrupted.csv", file: bad },
     ]);
-    expect(failures.some((f) => /corrupt|binary/i.test(f.error))).toBe(true);
-    expect(failures.some((f) => /Corrupted/i.test(f.label))).toBe(true);
+    expect(failures).toHaveLength(0);
   });
 
   it("flags missing TIME header on plottable csv", async () => {
@@ -902,12 +1023,12 @@ describe("validatePlottableCsvsLocally", () => {
   it("falls back to basename label for empty-sized plottable csv", async () => {
     const emptyHandle = await validatePlottableCsvsLocally([
       {
-        relativePath: "Flowed/csv/Cars/only-generated.csv",
+        relativePath: "Flowed/csv/Cars/26-430064 Cars-001.csv",
         file: { size: 0, slice: async () => ({ arrayBuffer: async () => new ArrayBuffer(0) }) },
       },
     ]);
     expect(emptyHandle).toHaveLength(1);
-    expect(emptyHandle[0].label).toBe("only-generated.csv");
+    expect(emptyHandle[0].label).toBe("26-430064 Cars-001.csv");
     expect(emptyHandle[0].error).toMatch(/empty/i);
   });
 
