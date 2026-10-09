@@ -301,6 +301,20 @@ def test_interval_payload_empty_observations_returns_none() -> None:
     assert interval_payload(worksheet=None, observations=[]) is None
 
 
+def test_interval_payload_includes_source_cells() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Volume Count",
+        value=Decimal("3"),
+        movement="NL",
+        dimensions={"source_row": 42, "source_column": "NL"},
+    )
+    payload = json.loads(interval_payload(worksheet="Bikes", observations=[obs]) or "{}")
+    assert payload["source_cells"] == [
+        {"row": 42, "column": "NL", "movement": "NL", "value": 3.0}
+    ]
+
+
 @patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
 def test_deliv_vehicle_type_resolver_auto_registers_unknown_class(_mock_ready) -> None:
     import uuid

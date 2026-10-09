@@ -21,6 +21,7 @@ from app.ingest.extractors.config_extractor import (
 from app.ingest.model.canonical import Observation, StudyMetadata
 from app.ingest.numeric import is_present_obs_value
 from app.ingest.readers import TableSheet
+from app.ingest.source_provenance import stamp_source_cell
 from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 
 _LEG_DIR_TO_PED = {
@@ -216,7 +217,8 @@ def extract_nds_crosswalk_sheet(
             idx += 1
             continue
 
-        col_map = _column_map(row, matrix[idx + 1])
+        dir_row = matrix[idx + 1]
+        col_map = _column_map(row, dir_row)
         if not col_map:
             idx += 2
             continue
@@ -258,6 +260,14 @@ def extract_nds_crosswalk_sheet(
                     source_file=source_file,
                 )
                 sync_obs_movement(obs)
+                col_label = (
+                    str(dir_row[col_idx] if col_idx < len(dir_row) else "").strip() or movement
+                )
+                stamp_source_cell(
+                    obs,
+                    source_row=data_idx + 1,
+                    source_column=col_label,
+                )
                 observations.append(obs)
             data_idx += 1
         idx = data_idx

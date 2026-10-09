@@ -73,6 +73,8 @@ def test_contract_upload_bikes_extracts_movement_and_entry_exit() -> None:
         assert movement in {"EB", "WB"}
         assert entry_name
         assert exit_name
+        assert obs.dimensions.get("source_row")
+        assert obs.dimensions.get("source_column")
 
 
 def test_contract_upload_bikes_real_fixture() -> None:
