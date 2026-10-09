@@ -1736,6 +1736,7 @@ describe("findMissingClassificationsAcrossLocations", () => {
         loc: "002",
         type: "Buses",
         exampleFileName: "25-010051 Buses-002.csv",
+        exampleGeneratedPath: "Flowed/CSV/25-010051 Buses-002.csv",
       }),
     ]);
   });
@@ -1783,16 +1784,24 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ loc: "002", type: "Buses" });
     expect(gaps[0].exampleFileName).toBe("26-340108 Buses-002.csv");
+    expect(gaps[0].exampleGeneratedPath).toBe("002/26-340108 Buses-002.csv");
   });
 
   it("formats a user-facing warning", () => {
     const alert = formatMissingClassificationAlert([
-      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
+      {
+        loc: "002",
+        type: "Buses",
+        exampleFileName: "26-340108 Buses-002.csv",
+        exampleGeneratedPath: "002/26-340108 Buses-002.csv",
+      },
     ]);
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
     expect(alert?.categories?.[0]?.name).toBe("Missing Class File");
-    expect(alert?.technical).toMatch(/Missing Class File: 26-340108 Buses-002\.csv/);
+    expect(alert?.technical).toMatch(
+      /Missing Class File: 002\/26-340108 Buses-002\.csv/,
+    );
   });
 
   it("treats singular and plural class names as the same type", () => {

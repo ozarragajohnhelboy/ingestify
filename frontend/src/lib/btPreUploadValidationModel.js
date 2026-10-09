@@ -3,7 +3,10 @@
 import { extractLocIndexForTree } from "./btFileTree.js";
 import { getBaseName } from "./uploadClassification.js";
 import { btClassificationScopeFromUploadPath } from "./btFolderValidation.js";
-import { displayBtValidationFileLabel } from "./btDbValidationModel.js";
+import {
+  displayBtValidationFileLabel,
+  formatMissingClassFileDisplayLabel,
+} from "./btDbValidationModel.js";
 import { inspectUploadDayScope } from "./uploadDayScope.js";
 
 const INTRO = {
@@ -20,6 +23,14 @@ function fileNameInDaySection(fileName, sourceFolder) {
   const folder = String(sourceFolder || "");
   if (!folder || !label.startsWith(`${folder}/`)) return label;
   return label.slice(folder.length + 1);
+}
+
+function preUploadFileDisplayLabel(pathOrName, sourceFolder) {
+  const raw = String(pathOrName || "").trim();
+  if (!raw) return "—";
+  const norm = raw.replace(/\\/g, "/");
+  const label = displayBtValidationFileLabel(norm, getBaseName(norm));
+  return fileNameInDaySection(label, sourceFolder);
 }
 
 function pushIssue(byDay, sourceFolder, loc, issue) {
@@ -77,10 +88,10 @@ function parseLocFileAlertItem(item) {
   };
 }
 
-function missingClassFileDescription(fileName, loc, sourceFolder) {
+function missingClassFileDescription(gap, loc, sourceFolder) {
   const locLabel = loc ? `Location ${loc}` : "this location";
-  const label = fileNameInDaySection(fileName, sourceFolder);
-  return `\`${label}\` is missing from ${locLabel}. Since this file type is included in your other locations, please upload it here to complete the set.`;
+  const label = preUploadFileDisplayLabel(formatMissingClassFileDisplayLabel(gap), sourceFolder);
+  return `\`${label}\` is missing from ${locLabel}. Since this class file is included in your other locations, please upload it here to complete the set.`;
 }
 
 function misspellingFileLabel(row) {
@@ -90,7 +101,7 @@ function misspellingFileLabel(row) {
 }
 
 function misspellingDescription(row) {
-  const label = fileNameInDaySection(misspellingFileLabel(row), row.sourceFolder);
+  const label = preUploadFileDisplayLabel(misspellingFileLabel(row), row.sourceFolder);
   return `\`${label}\` contains an unknown vehicle class, which may trigger extra missing-file warnings.`;
 }
 
@@ -156,7 +167,7 @@ export function uploadDayFoldersFromFileItems(fileItems) {
 /**
  * @param {{
  *   misspellings?: { loc: string; fileName: string; token: string; expected: string; generatedPath?: string; sourceFolder?: string; displayLabel?: string }[];
- *   gaps?: { loc: string; type: string; exampleFileName: string; sourceFolder?: string }[];
+ *   gaps?: { loc: string; type: string; exampleFileName: string; exampleGeneratedPath?: string; sourceFolder?: string }[];
  *   duplicateGroups?: { files: string[] }[];
  *   dataQualityCategories?: { name: string; items: string[] }[];
  *   blockingCategories?: { name: string; items: string[] }[];
@@ -175,7 +186,7 @@ export function buildBtPreUploadLocationReport(input = {}) {
       tag: "FIX FILENAME",
       title: "Misspelled classification",
       loc: row.loc,
-      fileName: fileNameInDaySection(misspellingFileLabel(row), sourceFolder),
+      fileName: preUploadFileDisplayLabel(misspellingFileLabel(row), sourceFolder),
       token: row.token,
       expected: row.expected,
       description: misspellingDescription(row),
@@ -190,8 +201,8 @@ export function buildBtPreUploadLocationReport(input = {}) {
       tag: "NOT FOUND",
       title: "Missing Class File",
       loc: gap.loc,
-      fileName: gap.exampleFileName,
-      description: missingClassFileDescription(gap.exampleFileName, gap.loc, sourceFolder),
+      fileName: preUploadFileDisplayLabel(formatMissingClassFileDisplayLabel(gap), sourceFolder),
+      description: missingClassFileDescription(gap, gap.loc, sourceFolder),
     });
   }
 
@@ -206,11 +217,11 @@ export function buildBtPreUploadLocationReport(input = {}) {
         tag: cat.name === "Invalid CSV" ? "INVALID CSV" : "FIX FILE",
         title: cat.name,
         loc: parsed.loc,
-        fileName: fileNameInDaySection(parsed.fileName, sourceFolder),
+        fileName: preUploadFileDisplayLabel(parsed.fileName, sourceFolder),
         detail: parsed.detail,
         description: parsed.detail
-          ? `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
-          : `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${cat.name}.`,
+          ? `\`${preUploadFileDisplayLabel(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
+          : `\`${preUploadFileDisplayLabel(parsed.fileName, sourceFolder)}\` — ${cat.name}.`,
       });
     }
   }
@@ -226,11 +237,11 @@ export function buildBtPreUploadLocationReport(input = {}) {
         tag: "REVIEW",
         title: cat.name,
         loc: parsed.loc,
-        fileName: fileNameInDaySection(parsed.fileName, sourceFolder),
+        fileName: preUploadFileDisplayLabel(parsed.fileName, sourceFolder),
         detail: parsed.detail,
         description: parsed.detail
-          ? `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
-          : `\`${fileNameInDaySection(parsed.fileName, sourceFolder)}\` — review before upload if needed.`,
+          ? `\`${preUploadFileDisplayLabel(parsed.fileName, sourceFolder)}\` — ${parsed.detail}`
+          : `\`${preUploadFileDisplayLabel(parsed.fileName, sourceFolder)}\` — review before upload if needed.`,
       });
     }
   }
@@ -246,8 +257,8 @@ export function buildBtPreUploadLocationReport(input = {}) {
         tag: "DUPLICATE",
         title: "Duplicate content",
         loc,
-        fileName: fileNameInDaySection(name, sourceFolder),
-        description: `\`${fileNameInDaySection(name, sourceFolder)}\` has the same data as \`${fileNameInDaySection(first, dayScopeFromPath(first))}\`.`,
+        fileName: preUploadFileDisplayLabel(name, sourceFolder),
+        description: `\`${preUploadFileDisplayLabel(name, sourceFolder)}\` has the same data as \`${preUploadFileDisplayLabel(first, dayScopeFromPath(first))}\`.`,
       });
     }
   }
