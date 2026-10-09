@@ -85,6 +85,7 @@ import {
   phasesFromBytes,
 } from "../lib/uploadProgress.js";
 import {
+  btDataVisualHasChartData,
   buildDataVisualStubFiles,
   fetchDataVisualInBatches,
   filterDataVisualFilesToAllowlist,
@@ -112,6 +113,8 @@ import {
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   btFolderRequiresPlottableCsv,
+  formatBtGcsOnlyNoDatabasePlotAlert,
+  formatBtMissingFlowedCsvLayoutWarningIfNeeded,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
   btCsvLocalPreflightFileItems,
@@ -732,22 +735,38 @@ export function useBtUpload(shell = {}) {
     Number(result?.plot_failed || 0) > 0 &&
     Number(result?.plot_plotted || 0) === 0;
 
+  const btHasPlottedCsvToDb = Number(result?.plot_plotted || 0) > 0;
   const showBtDbValidationTab =
     BT_DB_CHECK_ENABLED &&
     isBtUpload &&
     postUploadMinimalUi &&
-    plottableUploadedCsvs.length > 0 &&
+    btHasPlottedCsvToDb &&
     Boolean(destinationPrefix) &&
     !hidePostPlotTabsForFailedFileUpload;
-  const showBtDataVisualTab =
+  const showBtDataVisualTabEligible =
     BT_DATA_VISUAL_ENABLED &&
     isBtUpload &&
     postUploadMinimalUi &&
-    plottableUploadedCsvs.length > 0 &&
+    btHasPlottedCsvToDb &&
     Boolean(destinationPrefix) &&
     !hidePostPlotTabsForFailedFileUpload;
+  const btDataVisualHasCharts = useMemo(
+    () => btDataVisualHasChartData(dataVisualResult),
+    [dataVisualResult],
+  );
+  const showBtDataVisualTab =
+    showBtDataVisualTabEligible &&
+    (dataVisualLoading ||
+      btDataVisualHasCharts ||
+      (dataVisualResult == null && !dataVisualError));
   const showBtAnalyticsTab = showBtDbValidationTab || showBtDataVisualTab;
   const showDbValidationTab = showBtDbValidationTab;
+
+  useEffect(() => {
+    if (!showBtAnalyticsTab && dataVisualOpen) {
+      setDataVisualOpen(false);
+    }
+  }, [showBtAnalyticsTab, dataVisualOpen]);
 
   const hasActiveSession = useMemo(() => {
     if (loading || csvValidating || dbValidationLoading) return true;
@@ -1107,6 +1126,7 @@ export function useBtUpload(shell = {}) {
       ? filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions)
       : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
+    if (isBtUpload && Number(result?.plot_plotted || 0) <= 0) return;
 
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
@@ -1182,6 +1202,7 @@ export function useBtUpload(shell = {}) {
   };
 
   const startBtPostUploadAnalytics = (uploadedList, plotFailuresArg = null, plotStatsArg = null) => {
+    if (plotStatsArg && Number(plotStatsArg.plotted || 0) <= 0) return;
     startBtPostUploadDbValidation(uploadedList, plotFailuresArg, plotStatsArg);
     const csvFiles = syncDataVisualAllowlist(uploadedList);
     if (!BT_DATA_VISUAL_ENABLED || !csvFiles.length) return;
@@ -1664,7 +1685,22 @@ export function useBtUpload(shell = {}) {
         }
 
         if (!needsFullCsvValidation) {
-          applyValidationResult(structuralFallback, structural.ok);
+          const gcsOnlyAlert = structural.gcsOnlyCsv
+            ? formatBtGcsOnlyNoDatabasePlotAlert({
+                pickRoot,
+                plottableCsv: structural.plottableCsv,
+                csvFiles: localScanStructural.csvFiles ?? structural.csvFiles,
+              })
+            : null;
+          const layoutWarning = formatBtMissingFlowedCsvLayoutWarningIfNeeded(
+            localScanItems,
+            structural,
+            csvValidationOptions,
+          );
+          applyValidationResult(
+            mergeUploadAlerts([gcsOnlyAlert, layoutWarning, structuralFallback]),
+            structural.ok,
+          );
           return;
         }
 
@@ -1699,11 +1735,17 @@ export function useBtUpload(shell = {}) {
         if (isStale()) return;
         const { misspelledClassifications, classificationGaps } = classificationIssues();
         const dataQualityAlert = formatBtPreUploadDataQualityAlert(data);
+        const layoutWarning = formatBtMissingFlowedCsvLayoutWarningIfNeeded(
+          localScanItems,
+          structural,
+          csvValidationOptions,
+        );
         const merged = mergeUploadAlerts([
           formatMisspelledClassificationAlert(misspelledClassifications),
           formatMissingClassificationAlert(classificationGaps),
           dataQualityAlert,
           formatDuplicateContentAlert(duplicateGroups),
+          layoutWarning,
         ]);
         applyValidationResult(
           withBtLocationReport(merged, {
@@ -1925,6 +1967,7 @@ export function useBtUpload(shell = {}) {
       setBannerAlert({
         summary: structural.summary,
         technical: structural.technical || undefined,
+        severity: structural.severity,
       });
       setCsvValidationOk(false);
       setCsvValidating(false);
@@ -3076,8 +3119,10 @@ export function useBtUpload(shell = {}) {
           setDbValidationResult(null);
           setDbValidationError(null);
           resetDataVisual();
-        } else {
+        } else if (Number(plotStats.plotted || 0) > 0) {
           startBtPostUploadAnalytics(uploaded, plotStats.failures || null, plotStats);
+        } else {
+          resetDataVisual();
         }
         if (reportProgress) {
           await animateProgressToFull(reportProgress);

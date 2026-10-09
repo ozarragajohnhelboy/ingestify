@@ -185,27 +185,91 @@ def is_bt_bare_file_pick_manual_count_csv_path(path: str) -> bool:
     return manual_count_folder_from_filename(parts[0]) is not None
 
 
+def _selection_has_flowed_folder(object_names: list[str]) -> bool:
+    for raw in object_names:
+        norm = normalize_object_path(raw)
+        parts = [part for part in norm.split("/") if part]
+        if any(part.lower() == "flowed" for part in parts):
+            return True
+    return False
+
+
+def _path_has_non_plot_segment(path: str) -> bool:
+    return any(
+        part.strip().lower() in _NON_CANONICAL_FLOWED_PARENTS
+        for part in normalize_object_path(path).split("/")
+        if part
+    )
+
+
+def _batch_is_manual_count_csv_only(object_names: list[str]) -> bool:
+    if not object_names:
+        return False
+    for raw in object_names:
+        norm = normalize_object_path(raw)
+        name = Path(norm).name
+        if not norm.lower().endswith(".csv"):
+            return False
+        if manual_count_folder_from_filename(name) is None:
+            return False
+    return True
+
+
+def _batch_has_canonical_flowed_csv(object_names: list[str]) -> bool:
+    return any(is_bt_canonical_flowed_directory_csv_path(p) for p in object_names if p)
+
+
+def _batch_requires_flowed_csv_layout(object_names: list[str]) -> bool:
+    return not _batch_is_manual_count_csv_only(object_names)
+
+
+def _is_flowed_non_csv_sibling_count_path(path: str) -> bool:
+    norm = normalize_object_path(path)
+    parts = [part for part in norm.split("/") if part]
+    flowed_index = next(
+        (i for i, part in enumerate(parts) if part.lower() == "flowed"),
+        -1,
+    )
+    if flowed_index < 0:
+        return False
+    next_seg = parts[flowed_index + 1] if flowed_index + 1 < len(parts) else ""
+    return next_seg.lower() != "csv"
+
+
 def is_bt_data_count_csv_path(
     path: str,
     *,
     selection_object_names: list[str] | None = None,
 ) -> bool:
-    """Data-count CSV (YY-NNNNNN Type-loc.csv) in a strict count folder or File(s) pick."""
+    """Data-count CSV (YY-NNNNNN Type-loc.csv) — plot bucket (mirrors frontend classifyBtUploadFileBucket)."""
     name = Path(normalize_object_path(path)).name
     if manual_count_folder_from_filename(name) is None:
         return False
+    norm = normalize_object_path(path)
     norms = (
         [normalize_object_path(p) for p in selection_object_names if p]
         if selection_object_names
         else []
     )
-    if norms:
-        if is_bt_strict_count_csv_folder_path_for_selection(path, norms):
+    if norm.lower().startswith("manual-counts/"):
+        return False
+    if norms and all(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
+        return is_bt_bare_file_pick_manual_count_csv_path(norm)
+    if norms and _batch_requires_flowed_csv_layout(norms) and not _batch_has_canonical_flowed_csv(norms):
+        return False
+    if norms and _batch_requires_flowed_csv_layout(norms):
+        return is_bt_canonical_flowed_directory_csv_path(norm)
+    if not norms:
+        if is_bt_canonical_flowed_directory_csv_path(norm):
             return True
-        return is_bt_bare_file_pick_manual_count_csv_path(path)
-    if is_bt_strict_count_csv_folder_path(path):
-        return True
-    return is_bt_bare_file_pick_manual_count_csv_path(path)
+        if is_bt_bare_file_pick_manual_count_csv_path(norm):
+            return True
+        return False
+    if _selection_has_flowed_folder(norms):
+        return is_bt_canonical_flowed_directory_csv_path(norm)
+    if _path_has_non_plot_segment(norm) or _is_flowed_non_csv_sibling_count_path(norm):
+        return False
+    return True
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
@@ -221,26 +285,26 @@ def is_bt_any_csv_path(path: str) -> bool:
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
     Scope for a batch of uploaded paths.
-    - flowed: at least one data-count CSV under a Flowed/CSV directory
+    - flowed: at least one plot-bucket manual-count CSV
     - files: File(s) pick with bare data-count basenames (no count folder in path)
     - none: no plottable manual-count CSV scope
     """
     norms = [normalize_object_path(p) for p in object_names if p]
-    if any(is_bt_strict_count_csv_folder_path_for_selection(n, norms) for n in norms):
-        return "flowed"
-    if any(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
+    if not norms:
+        return "none"
+    if all(is_bt_bare_file_pick_manual_count_csv_path(n) for n in norms):
         return "files"
+    if any(is_bt_data_count_csv_path(n, selection_object_names=norms) for n in norms):
+        return "flowed"
     return "none"
 
 
 def is_bt_scoped_csv_path(path: str, scope: str, *, selection_paths: list[str] | None = None) -> bool:
-    if scope == "flowed":
-        norms = selection_paths or [path]
-        return is_bt_strict_count_csv_folder_path_for_selection(path, norms) and (
-            manual_count_folder_from_filename(Path(normalize_object_path(path)).name) is not None
-        )
+    norms = [normalize_object_path(p) for p in (selection_paths or [path]) if p]
     if scope == "files":
         return is_bt_bare_file_pick_manual_count_csv_path(path)
+    if scope == "flowed":
+        return is_bt_data_count_csv_path(path, selection_object_names=norms)
     return False
 
 
