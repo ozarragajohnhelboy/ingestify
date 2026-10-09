@@ -1,5 +1,9 @@
 import { fetchDataVisual } from "../api/upload.js";
-import { filterBtPlottableCsvUploads } from "./uploadClassification.js";
+import {
+  btMixedFolderPickRequiresFlowedCsvLayout,
+  filterBtPlottableCsvUploads,
+  isBtManualCountPlottableCsvPath,
+} from "./uploadClassification.js";
 
 /** Backend accepts up to 60 object_names per /upload/data-visual request. */
 export const DATA_VISUAL_BATCH_SIZE = 60;
@@ -125,25 +129,49 @@ export function filterDataVisualFilesToAllowlist(files, allowlist) {
  * Keep data-visual rows that match BT plottable manual-count scope (folder CSV/… or File(s) pick basenames).
  * @param {object[]} files API / stub file rows with object_name or file_name
  */
+function dataVisualObjectPath(file) {
+  return String(file?.object_name || file?.file_name || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .trim();
+}
+
 export function filterBtPlottableDataVisualFiles(files) {
   const list = Array.isArray(files) ? files : [];
   if (!list.length) return [];
+  const uploadItems = list
+    .map((file) => ({ file, filename: dataVisualObjectPath(file) }))
+    .filter((row) => row.filename);
+  const paths = uploadItems.map((row) => row.filename);
+  const scopeOptions = {
+    selectionPaths: paths,
+    mixedFolderRequiresFlowedCsvLayout: btMixedFolderPickRequiresFlowedCsvLayout(
+      uploadItems
+        .filter((row) => isBtManualCountPlottableCsvPath(row.filename))
+        .map((row) => ({ relativePath: row.filename })),
+    ),
+  };
   const allowed = new Set(
     filterBtPlottableCsvUploads(
-      list.map((file) => ({
-        filename: normalizeDataVisualObjectName(file?.object_name || file?.file_name || ""),
-      })),
+      uploadItems.map((row) => ({ filename: row.filename })),
+      scopeOptions,
     ).map((row) => normalizeDataVisualObjectName(row.filename)),
   );
-  return list.filter((file) =>
-    allowed.has(normalizeDataVisualObjectName(file?.object_name || file?.file_name || "")),
-  );
+  return uploadItems
+    .filter((row) => allowed.has(normalizeDataVisualObjectName(row.filename)))
+    .map((row) => row.file);
 }
 
 export function dataVisualFileHasSeries(file) {
   if (!file || file._stub) return false;
   const series = file.series;
   return Boolean(series && typeof series === "object" && Object.keys(series).length > 0);
+}
+
+/** True when at least one plottable upload file has chart series (not the empty Analytics state). */
+export function btDataVisualHasChartData(result) {
+  const files = filterBtPlottableDataVisualFiles(result?.files || []);
+  return files.some(dataVisualFileHasSeries);
 }
 
 /** Metadata-only row for All Flow localStorage. Keeps interval labels so From/To can reopen without the series payload. */
