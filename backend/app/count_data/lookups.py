@@ -662,6 +662,8 @@ def speed_float(value: Decimal | float | int) -> float | None:
 
 
 def interval_payload(*, worksheet: str | None, observations: list[Observation]) -> str | None:
+    from app.ingest.source_provenance import source_cells_for_observations
+
     payload: dict[str, Any] = {}
     if worksheet:
         payload["worksheet"] = worksheet
@@ -710,6 +712,10 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
         payload["gap_bins"] = gap_bins
     if safe_gap_values:
         payload["safe_gap_time_seconds"] = safe_gap_values[0]
+
+    source_cells = source_cells_for_observations(observations)
+    if source_cells:
+        payload["source_cells"] = source_cells
 
     return json_dumps_db(payload) if payload else None
 
