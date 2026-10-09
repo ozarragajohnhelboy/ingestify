@@ -13,6 +13,7 @@ import {
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
   isBtFlowedCsvDatabasePath,
+  isBtCountFolderCsvValidationPath,
   btMixedFolderPickRequiresFlowedCsvLayout,
   isBtManualCountCsvInScope,
   selectionPathsIncludeFlowedFolder,
@@ -391,6 +392,28 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
   );
 }
 
+/**
+ * CSV rows in Flowed/CSV or CSV count folders (includes paths omitted from the plot queue).
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function countFolderCsvPreflightRows(fileItems, options = {}) {
+  const plan = buildBtGeneratedUploadPlan(fileItems, options);
+  const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+    selectionPaths: generatedPaths,
+  };
+  return allCsvUploadRows(fileItems, options).filter((row) => {
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+    return isBtCountFolderCsvValidationPath(generatedPath, {
+      ...scopeOptions,
+      relativePath,
+    });
+  });
+}
+
 const MAX_VALIDATE_FILES = 30;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
 /** Parallel POST /validate-csvs batches during pre-upload (interleaved rows preserved per batch). */
@@ -563,7 +586,12 @@ export function csvTextHasMeaningfulCellContent(text) {
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const rowsToScan = plottableCsvUploadRows(fileItems, options);
+  const rowsToScan = countFolderCsvPreflightRows(fileItems, options);
+  const plottablePathKeys = new Set(
+    plottableCsvUploadRows(fileItems, options).map((row) =>
+      String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
+    ),
+  );
 
   const rowFailures = await mapWithConcurrency(
     rowsToScan,
@@ -598,7 +626,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         return { label, error: "File is empty." };
       }
 
-      if (!csvTextHasTimeHeader(text)) {
+      if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
         return { label, error: "Missing required TIME header row." };
       }
       return null;

@@ -414,6 +414,74 @@ export function isBtStandaloneCsvDirectoryPath(path) {
 }
 
 /**
+ * CSV under …/<day folder>/CSV/… (e.g. Day 1 CSV/… or Counted Data … Day 3/CSV/…).
+ *
+ * @param {string} path
+ */
+export function isBtDayFolderCsvDirectoryPath(path) {
+  const norm = normalizeBtUploadPath(path);
+  if (getExtension(getBaseName(norm)) !== ".csv") return false;
+  const folders = norm.split("/").filter(Boolean);
+  folders.pop();
+  for (let index = 0; index < folders.length; index += 1) {
+    if (String(folders[index] || "").toLowerCase() !== "csv") continue;
+    const before = folders.slice(0, index);
+    if (before.length === 1 && isDayFolderSegment(before[0])) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether empty/corrupt CSV preflight should run for this path.
+ * Folder picks: Flowed/CSV, CSV/, or day-folder CSV/ trees only — not sibling archive CSVs.
+ *
+ * @param {string} path Generated or relative upload path
+ * @param {{
+ *   relativePath?: string;
+ *   filePickMode?: "folder" | "files";
+ *   pickRoot?: string | null;
+ *   selectionPaths?: string[];
+ * }} [options]
+ */
+export function isBtCountFolderCsvValidationPath(path, options = {}) {
+  const norm = normalizeBtUploadPath(path);
+  if (getExtension(getBaseName(norm)) !== ".csv") return false;
+
+  if (options.filePickMode === "files") {
+    const segments = norm.split("/").filter(Boolean);
+    if (segments.length === 1) {
+      return isBtManualCountCsvFileName(getBaseName(norm));
+    }
+  }
+
+  const relativePath = options.relativePath
+    ? normalizeBtUploadPath(options.relativePath)
+    : norm;
+  const candidates = [norm, relativePath].filter((p, index, list) => list.indexOf(p) === index);
+  const selectionPaths = (options.selectionPaths || candidates).map((p) => normalizeBtUploadPath(p));
+
+  for (const candidate of candidates) {
+    if (isBtCanonicalFlowedDirectoryCsvPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtStandaloneCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtDayFolderCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (
+      isBtStrictCountCsvFolderPathForSelection(candidate, selectionPaths, {
+        pickRoot: options.pickRoot,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Selection looks like a CSV-folder pick (not a mixed project tree).
  *
  * @param {string[]} selectionPaths
