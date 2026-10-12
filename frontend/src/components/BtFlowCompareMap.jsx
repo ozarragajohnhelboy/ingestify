@@ -55,8 +55,8 @@ import {
   coordFocusPlan,
   fittedZoom,
   frameLocationsZoom,
-  mapBoundsContain,
-  mapViewportIsReady,
+  mapFramesLocations,
+  mapViewportCanFrame,
 } from "../lib/mapCameraFit.js";
 import {
   effectiveCorridorNeighborPairs,
@@ -3465,7 +3465,12 @@ export default function BtFlowCompareMap({
   const triggerMapResize = useCallback((mapInstance) => {
     // Recenter after resize so tiles refill. Skip during pan/zoom — resize +
     // panTo mid-gesture makes OverlayView pins and info boxes flicker.
-    refreshGoogleMapOverlays(mapInstance, { gestureActive: mapGestureRef.current });
+    // Also skip panTo while a fit is moving the camera: getCenter() is still
+    // the default view, and panTo cancels the jump onto the pins.
+    refreshGoogleMapOverlays(mapInstance, {
+      gestureActive: mapGestureRef.current,
+      skipPan: Boolean(cameraLockListenerRef.current),
+    });
   }, []);
 
   const handlePinInteractionStart = useCallback(() => {
@@ -3686,8 +3691,8 @@ export default function BtFlowCompareMap({
 
   const mapHasViewport = useCallback((mapInstance) => {
     const el = mapInstance?.getDiv?.() || mapContainerRef.current;
-    if (!el || typeof el.clientWidth !== "number") return true;
-    return mapViewportIsReady(el.clientWidth, el.clientHeight);
+    if (!el || typeof el.clientWidth !== "number") return false;
+    return mapViewportCanFrame(el.clientWidth, el.clientHeight, FIT_BOUNDS_PADDING);
   }, []);
 
   const syncSettledCamera = useCallback((mapInstance) => {
@@ -3707,7 +3712,9 @@ export default function BtFlowCompareMap({
   const placeAndWatch = useCallback((mapInstance, coords, { minZoom = null } = {}) => {
     const plan = coordFocusPlan(coords);
     if (!plan || !mapInstance?.addListener) return;
-    if (mapBoundsContain(mapInstance.getBounds?.(), plan.points)) {
+    // A just-opened map can report a world bounds that contains every pin
+    // while the camera is still on the default view. That is not a frame.
+    if (mapFramesLocations(mapInstance.getBounds?.(), plan)) {
       if (!cameraLockListenerRef.current) syncSettledCamera(mapInstance);
       return;
     }
@@ -3774,7 +3781,7 @@ export default function BtFlowCompareMap({
         return;
       }
       tries += 1;
-      if (mapBoundsContain(mapInstance.getBounds?.(), plan.points)) {
+      if (mapFramesLocations(mapInstance.getBounds?.(), plan)) {
         finish();
         return;
       }
@@ -4271,7 +4278,7 @@ export default function BtFlowCompareMap({
       const pending = pendingFitCoordsRef.current;
       if (!pending?.length) return;
       const el = map.getDiv?.() || mapContainerRef.current;
-      if (!mapViewportIsReady(el?.clientWidth, el?.clientHeight)) return;
+      if (!mapViewportCanFrame(el?.clientWidth, el?.clientHeight, FIT_BOUNDS_PADDING)) return;
       fitMapToCoordsRef.current?.(pending);
     };
     runResize();
