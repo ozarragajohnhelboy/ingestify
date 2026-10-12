@@ -1,4 +1,4 @@
-import { Component, Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
@@ -30,6 +30,7 @@ import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
+import { FILE_LIST_REVEAL_CHUNK, formatFilesRenderedLabel } from "../lib/pickProgress.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
 import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
@@ -205,6 +206,30 @@ class McFileResultsErrorBoundary extends Component {
   }
 }
 
+function useRevealedItemCount(items, enabled) {
+  const total = items?.length || 0;
+  const revealAll = !enabled || total <= FILE_LIST_REVEAL_CHUNK;
+  const [tracked, setTracked] = useState(items);
+  const [shown, setShown] = useState(revealAll ? total : 0);
+  if (tracked !== items) {
+    setTracked(items);
+    setShown(revealAll ? total : 0);
+  }
+  useEffect(() => {
+    if (revealAll) return undefined;
+    let current = 0;
+    let frame = 0;
+    const step = () => {
+      current = Math.min(total, current + FILE_LIST_REVEAL_CHUNK);
+      setShown(current);
+      if (current < total) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [items, revealAll, total]);
+  return Math.min(shown, total);
+}
+
 export default function RawUploadWorkspace({
   u,
   fromHomeUpload,
@@ -223,6 +248,10 @@ export default function RawUploadWorkspace({
   uploadProgressPanel,
 }) {
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
+  const btListedFiles = u.isBtUpload
+    ? (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems) || []
+    : [];
+  const btFilesShown = useRevealedItemCount(btListedFiles, u.isBtUpload);
   const hideUploadFormAfterSuccess =
     (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
   const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
@@ -1138,8 +1167,19 @@ export default function RawUploadWorkspace({
                   <p className={`mb-2 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                     Files ({(u.mixedProjectCodes ? u.btActiveFileItems?.length : u.fileItems.length) ?? 0})
                   </p>
+                  {btFilesShown < btListedFiles.length ? (
+                    <p
+                      className={`mb-2 flex items-center gap-2 text-xs ${u.theme.textSub}`}
+                      role="status"
+                      aria-live="polite"
+                      aria-busy="true"
+                    >
+                      <Spinner size={14} />
+                      {formatFilesRenderedLabel(btFilesShown, btListedFiles.length)}
+                    </p>
+                  ) : null}
                   <ul className="space-y-1.5 max-h-56 overflow-y-auto">
-                    {(u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems).map((item, index) => {
+                    {btListedFiles.slice(0, btFilesShown).map((item, index) => {
                       const fileName = getBaseName(item.relativePath || item.file?.name || "");
                       const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
                       const showPath = relativePath && relativePath !== fileName;

@@ -1554,7 +1554,11 @@ export function useBtUpload(shell = {}) {
     } = options;
     const pickRoot = pickRootArg ?? folderLabel;
     const effectiveFilePickMode = filePickModeArg ?? filePickModeRef.current ?? filePickMode;
-    const csvValidationOptions = { filePickMode: effectiveFilePickMode, pickRoot };
+    const csvValidationOptions = {
+      filePickMode: effectiveFilePickMode,
+      pickRoot,
+      preUploadScope: true,
+    };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
       if (projectCode && signature) {
@@ -1702,11 +1706,6 @@ export function useBtUpload(shell = {}) {
             structural.ok,
           );
           return;
-        }
-
-        // Local preflight passed — allow upload while server checks finish; hold banner until complete.
-        if (!background && !isStale()) {
-          setCsvValidationOk(true);
         }
 
         const data = await validateAllPlottableCsvs(items, requestId, {
@@ -2402,6 +2401,7 @@ export function useBtUpload(shell = {}) {
       || loading
       || uploadReviewChecking
       || !csvValidationOk
+      || csvValidating
       || !uploadOnlineReady
     ) {
       return;
@@ -3441,6 +3441,7 @@ export function useBtUpload(shell = {}) {
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
+        !csvValidating &&
         !uploadReviewChecking &&
         !busy &&
         uploadOnlineReady &&

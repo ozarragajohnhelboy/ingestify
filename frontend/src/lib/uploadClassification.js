@@ -767,6 +767,35 @@ export function isBtBareFilePickManualCountCsvPath(generatedPath) {
 }
 
 /**
+ * CSV that sits directly in the folder the user uploaded, or a loose File(s) pick.
+ * Nested paths (Day 1 CSV/, Bikes/, Export/, …) are not direct children.
+ *
+ * @param {string | null | undefined} relativePath webkit/drop path, including the selected root
+ */
+export function isBtDirectChildOfUploadedFolder(relativePath) {
+  const norm = String(relativePath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!norm || getExtension(getBaseName(norm)) !== ".csv") return false;
+  const inside = getPathInsideSelectedRoot(norm);
+  return Boolean(inside) && !inside.includes("/");
+}
+
+/**
+ * Pre-upload checks run only on plottable DB CSVs in Flowed/CSV, or CSVs that are
+ * direct children of the uploaded folder. Other files are left unchecked.
+ *
+ * @param {string | null | undefined} relativePath
+ * @param {string | null | undefined} [generatedPath]
+ */
+export function isBtPreUploadCheckCsvPath(relativePath, generatedPath = "") {
+  const rel = String(relativePath || "").replace(/\\/g, "/");
+  const gen = String(generatedPath || "").replace(/\\/g, "/");
+  if (isBtCanonicalFlowedDirectoryCsvPath(rel) || isBtCanonicalFlowedDirectoryCsvPath(gen)) {
+    return true;
+  }
+  return isBtDirectChildOfUploadedFolder(rel);
+}
+
+/**
  * Strict count-folder scope for a folder/file selection.
  * - "flowed" → at least one CSV under a folder whose name contains CSV
  * - "files"  → File(s) pick with bare data-count basenames only (no count folder in path)

@@ -13,6 +13,7 @@ import {
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
   isBtFlowedCsvDatabasePath,
+  isBtPreUploadCheckCsvPath,
   btMixedFolderPickRequiresFlowedCsvLayout,
   isBtManualCountCsvInScope,
   selectionPathsIncludeFlowedFolder,
@@ -391,6 +392,19 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
   );
 }
 
+/**
+ * Plottable DB CSVs that pre-upload actually checks: Flowed/CSV, or a CSV that is a
+ * direct child of the uploaded folder. Nested class/day/export files stay unchecked.
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
+ */
+export function preUploadCheckCsvRows(fileItems, options = {}) {
+  return plottableCsvUploadRows(fileItems, options).filter((row) =>
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+  );
+}
+
 const MAX_VALIDATE_FILES = 30;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
 /** Parallel POST /validate-csvs batches during pre-upload (interleaved rows preserved per batch). */
@@ -557,13 +571,13 @@ export function csvTextHasMeaningfulCellContent(text) {
 
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
- * Content checks apply only to the plot bucket (see classifyBtUploadFileBucket).
+ * Content checks apply only to plottable DB CSVs in Flowed/CSV or directly in the uploaded folder.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const rowsToScan = plottableCsvUploadRows(fileItems, options);
+  const rowsToScan = preUploadCheckCsvRows(fileItems, options);
 
   const rowFailures = await mapWithConcurrency(
     rowsToScan,
@@ -629,7 +643,7 @@ export function formatLocalCsvValidationAlert(failures) {
  */
 export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
   const { signal } = options;
-  const rows = plottableCsvUploadRows(fileItems, options);
+  const rows = preUploadCheckCsvRows(fileItems, options);
   if (rows.length < 2) return [];
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
@@ -764,10 +778,13 @@ function matchesClassificationScope(scope, filter) {
 
 /** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
 function forEachClassificationCsvType(fileItems, options, fn) {
-  // Filename classification applies to every manual-count CSV in the selection,
-  // not only Flowed/csv plot scope (Day 1–3 folders must still be checked).
+  // Pre-upload only checks plottable Flowed/CSV files and direct children of the
+  // uploaded folder. Post-upload and All Flow keep the wider manual-count scan.
   const scopeFilter = options.sourceFolder;
-  for (const row of allCsvUploadRows(fileItems, options)) {
+  const rows = options.preUploadScope
+    ? preUploadCheckCsvRows(fileItems, options)
+    : allCsvUploadRows(fileItems, options);
+  for (const row of rows) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
     const loc = extractLocIndexForClassification({ object_name: generatedPath, file_name: fileName });
@@ -1074,7 +1091,7 @@ export async function buildCsvValidationPayloadFromRows(rows, options = {}) {
 /** @param {import("./uploadClassification.js").FileItem[]} fileItems */
 export async function buildCsvValidationPayload(fileItems) {
   return buildCsvValidationPayloadFromRows(
-    plottableCsvUploadRows(fileItems).slice(0, MAX_VALIDATE_FILES)
+    preUploadCheckCsvRows(fileItems).slice(0, MAX_VALIDATE_FILES)
   );
 }
 
@@ -1088,7 +1105,7 @@ export function validatePlottableCsvPathNames(fileItems, options = {}) {
   const { filePickMode, pickRoot, projectCode, typedProjectId, signal } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode, pickRoot }));
+  const rows = interleaveRowsBySourceFolder(preUploadCheckCsvRows(fileItems, { filePickMode, pickRoot }));
   const expected = normalizeTypedProjectBase(projectCode || typedProjectId || "");
 
   const results = [];
@@ -1152,7 +1169,7 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
     pathData.results.map((row) => [String(row.object_name || "").replace(/\\/g, "/"), row]),
   );
 
-  const rows = interleaveRowsBySourceFolder(plottableCsvUploadRows(fileItems, { filePickMode, pickRoot }));
+  const rows = interleaveRowsBySourceFolder(preUploadCheckCsvRows(fileItems, { filePickMode, pickRoot }));
   if (!rows.length) return { results: [] };
 
   const apiRows = rows.filter((row) => {

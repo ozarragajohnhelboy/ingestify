@@ -1,18 +1,25 @@
 /** @typedef {{ file: File; relativePath: string }} FileItem */
 
+/** @param {{ onFile?: () => void | Promise<void> } | undefined} options */
+async function noteCollectedFile(options) {
+  if (typeof options?.onFile === "function") await options.onFile();
+}
+
 /**
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} basePath
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
  */
-export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "") {
+export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", options) {
   const items = [];
   for await (const [name, handle] of dirHandle.entries()) {
     const path = basePath + name;
     if (handle.kind === "file") {
       const file = await handle.getFile();
       items.push({ file, relativePath: path });
+      await noteCollectedFile(options);
     } else if (handle.kind === "directory") {
-      const sub = await collectFilesFromDirectoryHandle(handle, `${path}/`);
+      const sub = await collectFilesFromDirectoryHandle(handle, `${path}/`, options);
       items.push(...sub.items);
     }
   }
@@ -22,9 +29,10 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "") 
 /**
  * @param {FileSystemDirectoryEntry} dirEntry
  * @param {string} basePath
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
-export async function collectFilesFromDropDirectory(dirEntry, basePath) {
+export async function collectFilesFromDropDirectory(dirEntry, basePath, options) {
   const items = [];
   const reader = dirEntry.createReader();
 
@@ -41,10 +49,12 @@ export async function collectFilesFromDropDirectory(dirEntry, basePath) {
           /** @type {FileSystemFileEntry} */ (entry).file(resolve, reject);
         });
         items.push({ file, relativePath: path });
+        await noteCollectedFile(options);
       } else if (entry.isDirectory) {
         const nested = await collectFilesFromDropDirectory(
           /** @type {FileSystemDirectoryEntry} */ (entry),
-          `${path}/`
+          `${path}/`,
+          options,
         );
         items.push(...nested);
       }
@@ -57,9 +67,10 @@ export async function collectFilesFromDropDirectory(dirEntry, basePath) {
 /**
  * Collect files from a drag-and-drop DataTransfer, auto-detecting folders and loose files.
  * @param {DataTransfer | null | undefined} dataTransfer
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
-export async function collectItemsFromDataTransfer(dataTransfer) {
+export async function collectItemsFromDataTransfer(dataTransfer, options) {
   const dtItems = [...(dataTransfer?.items || [])];
   const collected = [];
 
@@ -69,22 +80,31 @@ export async function collectItemsFromDataTransfer(dataTransfer) {
       const nested = await collectFilesFromDropDirectory(
         /** @type {FileSystemDirectoryEntry} */ (entry),
         `${entry.name}/`,
+        options,
       );
       collected.push(...nested);
       continue;
     }
     if (entry?.isFile || typeof dtItem.getAsFile === "function") {
       const file = typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
-      if (file) collected.push({ file, relativePath: file.name });
+      if (file) {
+        collected.push({ file, relativePath: file.name });
+        await noteCollectedFile(options);
+      }
     }
   }
 
   if (collected.length) return collected;
 
-  return Array.from(dataTransfer?.files || []).map((file) => ({
-    file,
-    relativePath: file.webkitRelativePath || file.name,
-  }));
+  const fallback = [];
+  for (const file of Array.from(dataTransfer?.files || [])) {
+    fallback.push({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    });
+    await noteCollectedFile(options);
+  }
+  return fallback;
 }
 
 /** @param {FileItem[]} items */
