@@ -98,6 +98,40 @@ export function sanitizeIterateBound(value, availableBounds, fallback) {
   return available[0] || "NB";
 }
 
+/**
+ * True when the two chosen bounds are the approaches that link these locations.
+ * Order does not matter: EB+WB matches an east–west link, NB+WB matches a
+ * north leg tied to a west leg. A missing link does not connect.
+ */
+export function iterateChosenBoundsConnect(boundA, boundB, sideA, sideB) {
+  const linkA = iterateBoundForConnectionSide(sideA);
+  const linkB = iterateBoundForConnectionSide(sideB);
+  const a = normalizeIterateBound(boundA);
+  const b = normalizeIterateBound(boundB);
+  if (!linkA || !linkB || !a || !b) return false;
+  return [a, b].sort().join("|") === [linkA, linkB].sort().join("|");
+}
+
+/**
+ * Iterate panel tables for one pair.
+ * Connecting bounds show two tables (EB/WB, NB/SB, or a mixed pair such as
+ * NB/WB and its swap). Bounds that do not connect stay on one table.
+ */
+export function iteratePanelSections(boundA, boundB, connected) {
+  const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
+  const b = sanitizeIterateBound(boundB, ITER_BOUNDS, "NB");
+  if (connected && a !== b && OPPOSITE_BOUND[a] === b) {
+    return iterateDirectionSections(a, b);
+  }
+  if (connected && a !== b) {
+    return [
+      sectionForDirections(`${a} / ${b}`, a, b),
+      sectionForDirections(`${b} / ${a}`, b, a),
+    ];
+  }
+  return [sectionForDirections(a === b ? a : "", a, b)];
+}
+
 export function iterateSectionTitle(boundA, boundB) {
   const a = normalizeIterateBound(boundA);
   const b = normalizeIterateBound(boundB);

@@ -6,8 +6,10 @@ import {
   iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
   dataTabConnectionEndBound,
+  iterateChosenBoundsConnect,
   iterateDirectionSections,
   iterateDisplayedDif,
+  iteratePanelSections,
   iterateSectionForBounds,
   iterateSectionTitle,
   iterateStreamSlots,
@@ -167,6 +169,34 @@ describe("iterateDirectionCompare", () => {
     const south = { id: "003", lat: 34.06, lng: -118.02 };
     expect(iterateStreamSlots("SB", "EB", north, south)).toEqual({ slotA: "SL", slotB: "WT" });
     expect(iterateStreamSlots("SB", "SB", south, north)).toEqual({ slotA: "NL", slotB: "SL" });
+  });
+
+  it("treats chosen bounds as connected only when they are the linked approaches", () => {
+    expect(iterateChosenBoundsConnect("EB", "WB", "east", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("WB", "EB", "east", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("NB", "WB", "north", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("NB", "SB", "east", "west")).toBe(false);
+    expect(iterateChosenBoundsConnect("NB", "WB", "east", "west")).toBe(false);
+    expect(iterateChosenBoundsConnect("EB", "WB", "", "")).toBe(false);
+  });
+
+  it("shows two iterate tables when the chosen bounds connect and one when they do not", () => {
+    expect(iteratePanelSections("EB", "WB", true)).toEqual(iterateDirectionSections("EB", "WB"));
+    expect(iteratePanelSections("NB", "SB", true)).toEqual(iterateDirectionSections("NB", "SB"));
+    expect(iteratePanelSections("NB", "WB", true).map((section) => section.boundA + section.boundB)).toEqual([
+      "NBWB",
+      "WBNB",
+    ]);
+    expect(iteratePanelSections("EB", "WB", false)).toHaveLength(1);
+    expect(iteratePanelSections("NB", "WB", false)).toEqual([{
+      stream: "NB|WB",
+      boundA: "NB",
+      boundB: "WB",
+      title: "",
+      slotA: "ST",
+      slotB: "WL",
+    }]);
+    expect(iteratePanelSections("NB", "NB", true)).toHaveLength(1);
   });
 
   it("signs a same-bound Dif like iterate_2025 and keeps mixed bounds as loc B minus loc A", () => {
