@@ -56,7 +56,17 @@ def primary_type_token(types: list[str] | None) -> str | None:
     return token or None
 
 
+def _is_ebike_token(token: str) -> bool:
+    """E-Bike / Ebike / BT-E-BIKES — not the plain BT Bikes class."""
+    compact = "".join(ch for ch in str(token or "").upper() if ch.isalnum())
+    if compact.startswith("BT"):
+        compact = compact[2:]
+    return compact in {"EBIKE", "EBIKES"}
+
+
 def _is_bike_token(token: str) -> bool:
+    if _is_ebike_token(token):
+        return False
     t = str(token or "").strip().upper()
     return t in {"BIKE", "BIKES", "BT-BIKES", "BICYCLE", "BICYCLES"} or "BIKE" in t
 

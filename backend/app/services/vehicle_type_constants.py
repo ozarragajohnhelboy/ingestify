@@ -35,8 +35,17 @@ _CSV_BT_SEED: list[dict] = [
         "source_system": "csv",
         "category": "bike",
         "manual_count_folder": "Bikes",
-        "legacy_codes": ["BIKES", "BIKE"],
+        "legacy_codes": ["BIKES", "BIKE", "BICYCLE", "BICYCLES"],
         "sort_order": 101,
+    },
+    {
+        "type_code": "BT-E-BIKES",
+        "display_name": "BT E-Bikes",
+        "source_system": "csv",
+        "category": "bike",
+        "manual_count_folder": "E-Bikes",
+        "legacy_codes": ["E-BIKES", "E-BIKE", "EBIKES", "EBIKE", "E BIKE", "E BIKES"],
+        "sort_order": 108,
     },
     {
         "type_code": "BT-PEDS",
@@ -236,8 +245,11 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     # Common worksheet wording not always in legacy_codes.
     mapping.setdefault(_norm_type_key("Pedestrians"), "BT-PEDS")
     mapping.setdefault(_norm_type_key("Pedestrian"), "BT-PEDS")
-    mapping.setdefault(_norm_type_key("E Bike"), "BT-BIKES")
-    mapping.setdefault(_norm_type_key("Ebike"), "BT-BIKES")
+    # NYCDOT bikes sheets count Ebike in its own columns. Those must not roll into BT-BIKES.
+    mapping[_norm_type_key("E Bike")] = "BT-E-BIKES"
+    mapping[_norm_type_key("Ebike")] = "BT-E-BIKES"
+    mapping[_norm_type_key("E-Bikes")] = "BT-E-BIKES"
+    mapping[_norm_type_key("Ebikes")] = "BT-E-BIKES"
     mapping.setdefault(_norm_type_key("Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non-Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non Motorized Scooter"), "BT-SCOOTER")

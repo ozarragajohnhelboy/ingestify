@@ -28,7 +28,7 @@ from app.services.trans_object_store import (
     type_tokens,
 )
 from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
-from app.services.vehicle_type_lookup import VehicleTypeResolver
+from app.services.vehicle_type_lookup import VehicleTypeResolver, _is_bike_token
 
 
 def _now() -> datetime:
@@ -842,8 +842,7 @@ def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans |
 
 
 def _is_bike_type_token(token: str) -> bool:
-    token = str(token or "").strip().upper()
-    return token in {"BIKE", "BIKES", "BT-BIKES", "BICYCLE", "BICYCLES"} or "BIKE" in token
+    return _is_bike_token(token)
 
 
 def _resolve_vehicle_type_fields(

@@ -583,7 +583,9 @@ class VehicleTypeResolver:
             if alias_key in self._by_token:
                 return self._by_token[alias_key]
 
-        type_code = normalize_bt_type_code(label)
+        # Keep E-Bike on BT-E-BIKES even when that seed row is not loaded yet.
+        # Normalizing the raw label would store "EBIKE" as BT-EBIKE instead.
+        type_code = alias if alias == "BT-E-BIKES" else normalize_bt_type_code(label)
         if not type_code:
             return None
         if re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", type_code):

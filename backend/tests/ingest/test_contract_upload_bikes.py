@@ -124,6 +124,73 @@ def test_offstreet_pedestrian_jogger_movement_is_null() -> None:
     assert movement is None
 
 
+def test_offstreet_ebike_totals_stay_out_of_bt_bikes() -> None:
+    """Ebike columns must resolve to BT-E-BIKES and must not inflate BT-BIKES."""
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    path = Path(r"C:\Users\nds-25217\Downloads\26-360066-164847 Weekday.xlsx")
+    if not path.is_file():
+        return
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    dataset, _, extractor_id = pipeline.extract(
+        workbook,
+        project_hint="26-360066",
+        extractor_hints=["contract_upload_bikes", "bikes_peds_modes"],
+    )
+    assert extractor_id == "bikes_peds_modes"
+
+    totals: dict[str, int] = {}
+    for obs in dataset.observations:
+        if obs.vehicle_class not in {"BIKE", "EBIKE"}:
+            continue
+        code = vehicle_type_code_from_label(obs.vehicle_class)
+        assert code == ("BT-E-BIKES" if obs.vehicle_class == "EBIKE" else "BT-BIKES")
+        totals[code] = totals.get(code, 0) + int(obs.value)
+
+    sheet_totals = _sheet_class_totals(path)
+    assert totals["BT-BIKES"] == sheet_totals["Bike"]
+    assert totals["BT-E-BIKES"] == sheet_totals["Ebike"]
+    assert totals["BT-BIKES"] != sheet_totals["Bike"] + sheet_totals["Ebike"]
+    assert sheet_totals["Ebike"] > 0
+    assert all(
+        vehicle_type_code_from_label(obs.vehicle_class) == "BT-E-BIKES"
+        for obs in dataset.observations
+        if obs.vehicle_class == "EBIKE"
+    )
+
+
+def _sheet_class_totals(path: Path) -> dict[str, int]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, data_only=True, read_only=True)
+    try:
+        ws = wb.active
+        rows = ws.iter_rows(values_only=True)
+        header = None
+        for row in rows:
+            cells = ["" if cell is None else str(cell).strip() for cell in row]
+            if "Pedestrian/Jogger" in cells and "Ebike" in cells:
+                header = cells
+                break
+        assert header is not None
+        indexes = {
+            name: [i for i, cell in enumerate(header) if cell == name]
+            for name in ("Bike", "Ebike")
+        }
+        totals = {name: 0 for name in indexes}
+        for row in rows:
+            cells = list(row)
+            for name, cols in indexes.items():
+                for col in cols:
+                    if col < len(cells) and isinstance(cells[col], (int, float)):
+                        totals[name] += int(cells[col])
+        return totals
+    finally:
+        wb.close()
+
+
 def test_contract_upload_bikes_real_fixture() -> None:
     path = Path(r"C:\Users\nds-25217\Documents\MS3\26-360072-164188 Bikes Weekday 1.xlsx")
     if not path.is_file():
