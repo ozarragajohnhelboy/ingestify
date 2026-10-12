@@ -180,6 +180,26 @@ def test_register_bt_csv_vehicle_type_inserts_bt_prefix(_mock_ready):
     assert vehicle_type_id == "vt-1"
 
 
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_legacy_codes_keep_unicode_literal(_mock_ready):
+    """SQL_ASCII jsonb rejects \\uXXXX escapes such as a curly apostrophe."""
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = ("vt-1", "BT-DESPINO")
+    conn.execute.return_value = insert_result
+
+    register_bt_csv_vehicle_type(
+        conn,
+        type_code="Despino",
+        legacy_tokens=["N MACARTHUR DR E BET DESPINO\u2019S"],
+    )
+
+    params = conn.execute.call_args.args[1]
+    legacy = params["legacy_codes"]
+    assert "\u2019" in legacy
+    assert "\\u2019" not in legacy
+
+
 def test_primary_type_token_empty_and_blank():
     assert primary_type_token(None) is None
     assert primary_type_token([]) is None
