@@ -3,6 +3,17 @@ import { createPortal } from "react-dom";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import { FLOW_COMPARE_PERIOD_OPTIONS, flowCompare } from "../lib/flowCompareCore.js";
+import {
+  ITER_BOUNDS,
+  dataTabConnectionEndBound,
+  iterateBoundsForApproaches,
+  iterateDirectionSections,
+  iterateDisplayedDif,
+  iterateMacroEnd,
+  iterateStreamSlots,
+  sanitizeIterateBound,
+} from "../lib/iterateDirectionCompare.js";
+import { locationTravelApproaches } from "../lib/pinDirectionList.js";
 import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -28,8 +39,8 @@ import {
   globalViewPeriodWindow,
   globalViewStatusChipClass,
   globalViewStatusForCmp,
+  globalViewStatusRowClass,
   globalViewStatusText,
-  globalViewStreamLabels,
   globalViewSummary,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
@@ -66,10 +77,8 @@ function statusChipCls(status, d) {
   return globalViewStatusChipClass(status, d);
 }
 
-function dataTabRowCls(status) {
-  return status === GLOBAL_VIEW_GOOD
-    ? "bg-emerald-500/20 text-white"
-    : "bg-amber-400/20 text-white";
+function statusRowCls(status, d) {
+  return globalViewStatusRowClass(status, d);
 }
 
 function statusLabel(status) {
@@ -192,7 +201,7 @@ function globalViewDataCellKey(connectionKey, comparisonId, entryKey) {
   return `${connectionKey}|${comparisonId}|${entryKey}`;
 }
 
-function resolveGlobalViewDataEntry(entry, adjRow) {
+function resolveGlobalViewDataEntry(entry, adjRow, boundA, boundB, endA) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
   const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(entry?.valA);
@@ -200,41 +209,45 @@ function resolveGlobalViewDataEntry(entry, adjRow) {
   const valA = Number.isFinite(numA) ? numA : null;
   const valB = Number.isFinite(numB) ? numB : null;
   const cmp = flowCompare(valA, valB);
+  const signed = iterateDisplayedDif(boundA, boundB, valA, valB, endA);
   return {
     ...entry,
     valA,
     valB,
-    diff: cmp.diff,
+    diff: signed == null ? cmp.diff : signed,
     status: globalViewStatusForCmp(cmp),
   };
 }
 
-/** Period view counts one row per movement. Interval view counts each interval row. */
-function displayedReviewCount(connection, {
+/** Period view counts one row per section. Interval view counts each interval row. */
+function displayedReviewCount(connection, sections, {
   showIntervals,
   pinFileMap,
   periodWindow,
   dataTabAdjByKey,
 }) {
-  if (!showIntervals) return connection.reviewCount || 0;
+  if (!showIntervals) return sections.filter((row) => row.periodStatus !== GLOBAL_VIEW_GOOD).length;
   let count = 0;
-  for (const row of connection.comparisons || []) {
+  for (const row of sections) {
     const intervals = globalViewIntervalRows(
       pinFileMap?.[connection.aPinId],
       pinFileMap?.[connection.bPinId],
-      row.aSlot,
-      row.bSlot,
+      row.slotA,
+      row.slotB,
       periodWindow?.from,
       periodWindow?.to,
     );
     if (!intervals.length) {
-      if (row.status !== GLOBAL_VIEW_GOOD) count += 1;
+      if (row.periodStatus !== GLOBAL_VIEW_GOOD) count += 1;
       continue;
     }
     for (const entry of intervals) {
       const resolved = resolveGlobalViewDataEntry(
         entry,
         dataTabAdjByKey?.[globalViewDataCellKey(connection.key, row.id, entry.key)],
+        row.boundA,
+        row.boundB,
+        row.endA,
       );
       if (resolved.status !== GLOBAL_VIEW_GOOD) count += 1;
     }
@@ -242,7 +255,40 @@ function displayedReviewCount(connection, {
   return count;
 }
 
-function globalViewDataTotals(resolvedBody) {
+function LocationBoundChoices({ label, pinId, bound, bounds, onChange, d }) {
+  const list = bounds?.length ? bounds : ITER_BOUNDS;
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <span className={`truncate text-[11px] font-semibold ${d ? "text-slate-100" : "text-slate-800"}`} title={label}>{label}</span>
+      <span className="flex shrink-0 gap-0.5" role="group" aria-label={`Direction for ${label}`}>
+        {list.map((item) => {
+          const on = item === bound;
+          return (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={on}
+              disabled={list.length < 2 && on}
+              title={`${label} ${item}`}
+              onClick={() => onChange?.(pinId, item)}
+              className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                on
+                  ? (d ? "bg-amber-500/25 text-amber-200" : "bg-amber-100 text-amber-800")
+                  : (d
+                    ? "bg-[#0b1730] text-slate-400 hover:text-slate-200"
+                    : "bg-slate-100 text-slate-500 hover:text-slate-800")
+              }`}
+            >
+              {item}
+            </button>
+          );
+        })}
+      </span>
+    </div>
+  );
+}
+
+function globalViewDataTotals(resolvedBody, boundA, boundB, endA) {
   let sumA = 0;
   let sumB = 0;
   let any = false;
@@ -253,12 +299,45 @@ function globalViewDataTotals(resolvedBody) {
     any = true;
   }
   const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
+  const signed = any ? iterateDisplayedDif(boundA, boundB, sumA, sumB, endA) : null;
   return {
     valA: any ? sumA : null,
     valB: any ? sumB : null,
-    diff: cmp.diff,
+    diff: signed == null ? cmp.diff : signed,
     status: any ? globalViewStatusForCmp(cmp) : GLOBAL_VIEW_GOOD,
   };
+}
+
+function boundsForLocation(file) {
+  const found = iterateBoundsForApproaches(locationTravelApproaches(file));
+  return found.length ? found : ITER_BOUNDS;
+}
+
+function connectionEndPins(connection, pinById) {
+  const a = pinById?.[connection?.aPinId];
+  const b = pinById?.[connection?.bPinId];
+  if (Number.isFinite(Number(a?.lat)) && Number.isFinite(Number(a?.lng))
+    && Number.isFinite(Number(b?.lat)) && Number.isFinite(Number(b?.lng))) {
+    return { pinA: a, pinB: b };
+  }
+  if (connection?.direction === "v") {
+    return {
+      pinA: { id: connection?.aPinId, lat: 1, lng: 0 },
+      pinB: { id: connection?.bPinId, lat: 0, lng: 0 },
+    };
+  }
+  return {
+    pinA: { id: connection?.aPinId, lat: 0, lng: 0 },
+    pinB: { id: connection?.bPinId, lat: 0, lng: 1 },
+  };
+}
+
+function chosenLocationBound(pinId, file, direction, end, boundByPinId) {
+  return sanitizeIterateBound(
+    boundByPinId?.[pinId],
+    boundsForLocation(file),
+    dataTabConnectionEndBound(direction, end),
+  );
 }
 
 function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, d, onJump, onHold, onRelease }) {
@@ -488,16 +567,44 @@ const LocationBlock = memo(function LocationBlock({
 const ConnectionCard = memo(function ConnectionCard({
   connection,
   pinFileMap,
+  pinById = {},
+  cells = {},
+  boundByPinId = {},
+  onBoundChange = null,
   periodWindow,
   periodLabel,
   showIntervals = false,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
+  theme,
   d,
 }) {
   const aHead = locHeading(connection.aCode);
   const bHead = locHeading(connection.bCode);
-  const reviewCount = displayedReviewCount(connection, {
+  const fileA = pinFileMap?.[connection.aPinId];
+  const fileB = pinFileMap?.[connection.bPinId];
+  const boundsA = boundsForLocation(fileA);
+  const boundsB = boundsForLocation(fileB);
+  const boundA = chosenLocationBound(connection.aPinId, fileA, connection.direction, "a", boundByPinId);
+  const boundB = chosenLocationBound(connection.bPinId, fileB, connection.direction, "b", boundByPinId);
+  const { pinA, pinB } = connectionEndPins(connection, pinById);
+  const sections = iterateDirectionSections(boundA, boundB).map((stream) => {
+    const slots = iterateStreamSlots(stream.boundA, stream.boundB, pinA, pinB);
+    const endA = iterateMacroEnd(stream.boundA, pinA, pinB);
+    const periodA = cells?.[connection.aPinId]?.[slots.slotA];
+    const periodB = cells?.[connection.bPinId]?.[slots.slotB];
+    const periodCmp = flowCompare(periodA, periodB);
+    return {
+      ...stream,
+      ...slots,
+      endA,
+      id: stream.stream || `${stream.boundA}|${stream.boundB}`,
+      periodA,
+      periodB,
+      periodStatus: globalViewStatusForCmp(periodCmp),
+    };
+  });
+  const reviewCount = displayedReviewCount(connection, sections, {
     showIntervals,
     pinFileMap,
     periodWindow,
@@ -505,45 +612,69 @@ const ConnectionCard = memo(function ConnectionCard({
   });
   // The card follows the period total. Interval rows can still say Review
   // without turning a green total into Needs review.
-  const flagged = connection.comparisons.length === 0
-    || connection.status !== GLOBAL_VIEW_GOOD;
-  const thCls = "border border-white/15 bg-white/5 px-2 py-1 text-right text-[10px] font-semibold uppercase text-white";
+  const flagged = sections.length === 0
+    || sections.some((row) => row.periodStatus !== GLOBAL_VIEW_GOOD);
+  const cardStatus = flagged ? "review" : GLOBAL_VIEW_GOOD;
+  const thCls = `border px-2 py-1 text-right text-[10px] font-semibold uppercase ${
+    d ? "border-[#1e3052]/80 bg-[#0d1a2e]/70 text-slate-400" : "border-slate-200/80 bg-slate-50/70 text-slate-500"
+  }`;
   const thTime = `${thCls} text-left`;
-  const tdCls = "border border-white/10 px-2 py-0.5 text-right font-mono text-[11px] tabular-nums text-white";
+  const tdCls = `border px-2 py-0.5 text-right font-mono text-[11px] tabular-nums ${
+    d ? "border-[#1e3052]/80" : "border-slate-200/80"
+  }`;
   const tdTime = `${tdCls} text-left whitespace-nowrap`;
+  const arrow = connection.direction === "v" ? "↕" : "↔";
   return (
-    <div className="flex flex-col overflow-hidden rounded-lg border border-white/15 bg-[#0B0B45] text-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 px-2.5 py-1.5">
+    <div className={`flex flex-col overflow-hidden rounded-lg border ${
+      d ? "border-[#1e3052]/80 bg-[#0d1a2e]/40" : "border-slate-200/80 bg-white/40"
+    }`}
+    >
+      <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 ${theme.divider}`}>
         <div className="min-w-0">
-          <div className="truncate text-[11px] font-semibold text-white">
-            {`${aHead} ${connection.direction === "v" ? "↕" : "↔"} ${bHead}`}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <LocationBoundChoices
+              label={aHead}
+              pinId={connection.aPinId}
+              bound={boundA}
+              bounds={boundsA}
+              onChange={onBoundChange}
+              d={d}
+            />
+            <span className={`text-[11px] ${theme.textSub}`} aria-hidden>{arrow}</span>
+            <LocationBoundChoices
+              label={bHead}
+              pinId={connection.bPinId}
+              bound={boundB}
+              bounds={boundsB}
+              onChange={onBoundChange}
+              d={d}
+            />
           </div>
-          <div className="truncate text-[10px] text-white/70">
+          <div className={`truncate text-[10px] ${theme.textSub}`}>
             {connection.street || (connection.direction === "v" ? "North / south corridor" : "East / west corridor")}
           </div>
         </div>
         <span
-          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusChipCls(connection.status, d)}`}
+          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusChipCls(cardStatus, d)}`}
         >
           {flagged
             ? `Needs review${reviewCount ? ` (${reviewCount})` : ""}`
             : "Good"}
         </span>
       </div>
-      {connection.comparisons.length === 0 ? (
-        <div className="px-2.5 py-2 text-[11px] text-white">
+      {sections.length === 0 ? (
+        <div className={`px-2.5 py-2 text-[11px] ${d ? "text-amber-200" : "text-amber-900"}`}>
           No shared counts on this connection yet.
         </div>
       ) : (
         <div className="space-y-2 p-2">
-          {connection.comparisons.map((row) => {
-            const ends = globalViewStreamLabels(row.bound);
+          {sections.map((row) => {
             const intervals = showIntervals
               ? globalViewIntervalRows(
-                pinFileMap?.[connection.aPinId],
-                pinFileMap?.[connection.bPinId],
-                row.aSlot,
-                row.bSlot,
+                fileA,
+                fileB,
+                row.slotA,
+                row.slotB,
                 periodWindow?.from,
                 periodWindow?.to,
               )
@@ -553,36 +684,42 @@ const ConnectionCard = memo(function ConnectionCard({
               : [{
                 key: "period",
                 time: periodLabel,
-                valA: row.valA,
-                valB: row.valB,
-                diff: row.diff,
-                status: row.status,
+                valA: row.periodA ?? "",
+                valB: row.periodB ?? "",
+                status: row.periodStatus,
               }];
             const resolvedBody = body.map((entry) => resolveGlobalViewDataEntry(
               entry,
               dataTabAdjByKey[globalViewDataCellKey(connection.key, row.id, entry.key)],
+              row.boundA,
+              row.boundB,
+              row.endA,
             ));
-            const totals = intervals.length ? globalViewDataTotals(resolvedBody) : null;
+            const totals = intervals.length
+              ? globalViewDataTotals(resolvedBody, row.boundA, row.boundB, row.endA)
+              : null;
             return (
             <div key={row.id}>
-              <p className="mb-1 text-[9px] font-bold uppercase tracking-wide text-white/80">
-                {ends.title}
-              </p>
-              <table className="w-full border-collapse border border-white/15">
+              {row.title ? (
+                <p className={`mb-1 text-[9px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+                  {row.title}
+                </p>
+              ) : null}
+              <table className={`w-full border-collapse ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
                 <thead>
                   <tr>
                     <th className={thTime}>Time</th>
                     <th className={thCls}>Dif</th>
-                    <th className={thCls} title={`${row.aSlot} @ ${aHead}`}>
+                    <th className={thCls} title={`${row.slotA} @ ${aHead}`}>
                       {aHead}
-                      {ends.boundA ? (
-                        <span className="mt-0.5 block font-bold">{ends.boundA}</span>
+                      {row.boundA ? (
+                        <span className="mt-0.5 block font-bold">{row.boundA}</span>
                       ) : null}
                     </th>
-                    <th className={thCls} title={`${row.bSlot} @ ${bHead}`}>
+                    <th className={thCls} title={`${row.slotB} @ ${bHead}`}>
                       {bHead}
-                      {ends.boundB ? (
-                        <span className="mt-0.5 block font-bold">{ends.boundB}</span>
+                      {row.boundB ? (
+                        <span className="mt-0.5 block font-bold">{row.boundB}</span>
                       ) : null}
                     </th>
                     <th className={thCls}>Status</th>
@@ -590,7 +727,7 @@ const ConnectionCard = memo(function ConnectionCard({
                 </thead>
                 <tbody>
                   {resolvedBody.map((entry) => (
-                    <tr key={entry.key} className={dataTabRowCls(entry.status)}>
+                    <tr key={entry.key} className={statusRowCls(entry.status, d)}>
                       <td className={tdTime}>{entry.time}</td>
                       <td className={`${tdCls} font-bold`}>{signedText(entry.diff)}</td>
                       <td className={tdCls}>
@@ -602,7 +739,7 @@ const ConnectionCard = memo(function ConnectionCard({
                             "a",
                             raw,
                           )}
-                          ariaLabel={`${aHead} ${ends.boundA || ""} at ${entry.time}`.trim()}
+                          ariaLabel={`${aHead} ${row.boundA || ""} at ${entry.time}`.trim()}
                         />
                       </td>
                       <td className={tdCls}>
@@ -614,7 +751,7 @@ const ConnectionCard = memo(function ConnectionCard({
                             "b",
                             raw,
                           )}
-                          ariaLabel={`${bHead} ${ends.boundB || ""} at ${entry.time}`.trim()}
+                          ariaLabel={`${bHead} ${row.boundB || ""} at ${entry.time}`.trim()}
                         />
                       </td>
                       <td className={tdCls}>
@@ -625,7 +762,7 @@ const ConnectionCard = memo(function ConnectionCard({
                     </tr>
                   ))}
                   {totals ? (
-                    <tr className={dataTabRowCls(totals.status)}>
+                    <tr className={statusRowCls(totals.status, d)}>
                       <td className={`${tdTime} font-bold`}>Total</td>
                       <td className={`${tdCls} font-bold`}>{signedText(totals.diff)}</td>
                       <td className={`${tdCls} font-bold`}>{countText(totals.valA)}</td>
@@ -767,6 +904,8 @@ export function BtFlowGlobalViewModal({
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
+  /** One bound per location on the Data tab. Shared by every card that shows that location. */
+  const [dataTabBoundByPinId, setDataTabBoundByPinId] = useState({});
   const viewportRef = useRef(null);
   /** null = fit the whole sheet on screen; a number = the user's own zoom. */
   const [zoom, setZoom] = useState(null);
@@ -820,7 +959,13 @@ export function BtFlowGlobalViewModal({
     setConnectHoverKeys(null);
     setDraft(null);
     setDataTabAdjByKey({});
+    setDataTabBoundByPinId({});
   }, [open]);
+
+  const handleDataTabBoundChange = useCallback((pinId, bound) => {
+    if (pinId == null || !bound) return;
+    setDataTabBoundByPinId((prev) => ({ ...prev, [pinId]: bound }));
+  }, []);
 
   const handleDataTabCellChange = useCallback((cellKey, side, raw) => {
     const digits = sanitizeSignedDigitsInput(raw);
@@ -878,6 +1023,13 @@ export function BtFlowGlobalViewModal({
     () => (hasFiles ? globalViewCellsForPeriod(viewPinFileMap, period) : cells),
     [hasFiles, viewPinFileMap, period, cells],
   );
+  const pinById = useMemo(() => {
+    const map = {};
+    for (const pin of pins || []) {
+      if (pin?.id != null) map[pin.id] = pin;
+    }
+    return map;
+  }, [pins]);
   const collectionLabel = useMemo(
     () => formatCollectionDateLabel(globalViewCollectionDates(viewPinFileMap)),
     [viewPinFileMap],
@@ -1698,13 +1850,15 @@ export function BtFlowGlobalViewModal({
               ) : null}
             </div>
             {dataReady ? (
-              <div className={`min-h-0 min-w-0 flex-1 overflow-auto bg-[#0B0B45] px-4 py-4 text-white ${tab === "data" ? "" : "hidden"}`}>
+              <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4 ${tab === "data" ? "" : "hidden"}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Status"
                     value={statusFilter}
                     onChange={(event) => setStatusFilter(event.target.value)}
-                    className="rounded-lg border border-white/20 bg-[#0B0B45] px-2.5 py-1 text-[11px] font-semibold text-white outline-none"
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold outline-none ${
+                      d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
+                    }`}
                   >
                     <option value="all">All statuses</option>
                     <option value="good">Good</option>
@@ -1714,7 +1868,7 @@ export function BtFlowGlobalViewModal({
                     <button
                       type="button"
                       onClick={() => setShowIntervals((prev) => !prev)}
-                      className="rounded-lg border border-white/20 bg-[#0B0B45] px-2.5 py-1 text-[11px] font-semibold text-white"
+                      className={toggleCls(showIntervals)}
                       aria-pressed={showIntervals}
                     >
                       {showIntervals ? "Hide intervals" : "Show intervals"}
@@ -1722,7 +1876,7 @@ export function BtFlowGlobalViewModal({
                   ) : null}
                 </div>
                 {shownLinks.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-white">
+                  <div className={`py-6 text-center text-xs ${theme.textSub}`}>
                     {links.length === 0
                       ? "No connected locations yet — connect locations to compare their counts."
                       : "No connections match that search."}
@@ -1734,6 +1888,10 @@ export function BtFlowGlobalViewModal({
                         key={link.key}
                         connection={link}
                         pinFileMap={viewPinFileMap}
+                        pinById={pinById}
+                        cells={viewCells}
+                        boundByPinId={dataTabBoundByPinId}
+                        onBoundChange={handleDataTabBoundChange}
                         periodWindow={periodWindow}
                         periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
                         showIntervals={showIntervals}

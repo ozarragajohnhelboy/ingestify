@@ -39,6 +39,7 @@ import {
   globalViewStatusRowClass,
   globalViewStatusText,
 } from "../lib/globalView.js";
+import { iterateDisplayedDif } from "../lib/iterateDirectionCompare.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
 import {
   mergeKmzOverridesIntoCoords,
@@ -1252,7 +1253,7 @@ function iterateCount(value) {
   return Number.isFinite(n) ? String(n) : "—";
 }
 
-function resolveIterateSegment(seg, adjRow) {
+function resolveIterateSegment(seg, adjRow, boundA, boundB, endA) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
   const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(seg?.valA);
@@ -1263,22 +1264,28 @@ function resolveIterateSegment(seg, adjRow) {
   return {
     valA,
     valB,
-    dif: cmp.diff,
+    dif: iterateDisplayedDif(boundA, boundB, valA, valB, endA),
     status: globalViewStatusForCmp(cmp),
   };
 }
 
-function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey) {
+function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey, segments = []) {
   return (rows || []).map((row) => {
     const minutesKey = String(intervalMinutes(row.label));
     const adjRow = iterateAdjByPairKey?.[pairKey]?.[sectionKey]?.[minutesKey];
-    const segments = (row.segments || []).map((seg) => resolveIterateSegment(seg, adjRow));
-    return { ...row, minutesKey, segments };
+    const resolved = (row.segments || []).map((seg, index) => resolveIterateSegment(
+      seg,
+      adjRow,
+      segments[index]?.boundA,
+      segments[index]?.boundB,
+      segments[index]?.endA,
+    ));
+    return { ...row, minutesKey, segments: resolved };
   });
 }
 
 function iterateTotals(segments, rows) {
-  return segments.map((_, index) => {
+  return segments.map((segment, index) => {
     let sumA = 0;
     let sumB = 0;
     let any = false;
@@ -1292,7 +1299,10 @@ function iterateTotals(segments, rows) {
       any = true;
     }
     const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
-    return { dif: cmp.diff, status: globalViewStatusForCmp(cmp) };
+    return {
+      dif: any ? iterateDisplayedDif(segment?.boundA, segment?.boundB, sumA, sumB, segment?.endA) : null,
+      status: globalViewStatusForCmp(cmp),
+    };
   });
 }
 
@@ -1315,7 +1325,7 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
   const tdCls = `border px-[0.65em] py-[0.28em] text-right font-mono text-[1em] tabular-nums ${
     d ? "border-[#1e3052]/80" : "border-slate-200/80"
   }`;
-  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey);
+  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey, segments);
   const totals = iterateTotals(segments, resolvedRows);
 
   return (
@@ -1848,7 +1858,7 @@ function MapIteratePanel({
                   <div className="flex min-w-0 max-w-[16rem] items-center gap-1">
                     <span className="truncate" title={pin.label}>{pin.label}</span>
                     {pin.bounds?.length ? (
-                      <span className="flex shrink-0 gap-0.5" role="group" aria-label={`Direction for ${pin.label}`}>
+                      <span className="flex shrink-0 gap-1" role="group" aria-label={`Direction for ${pin.label}`}>
                         {pin.bounds.map((bound) => {
                           const on = pin.bound === bound;
                           return (
@@ -1857,9 +1867,9 @@ function MapIteratePanel({
                               type="button"
                               aria-pressed={on}
                               disabled={!onIterateBoundChange || (pin.bounds.length < 2 && on)}
-                              title={`Compare ${pin.label} ${bound}`}
+                              title={pin.unlinked ? `${bound} does not connect` : `Compare ${pin.label} ${bound}`}
                               onClick={() => onIterateBoundChange?.(pin.id, bound)}
-                              className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                              className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                                 on
                                   ? (d ? "bg-amber-500/25 text-amber-200" : "bg-amber-100 text-amber-800")
                                   : (d
@@ -1877,6 +1887,17 @@ function MapIteratePanel({
                 </Fragment>
               ))}
             </div>
+            {chain.boundNotices?.length ? (
+              <div
+                className={`shrink-0 space-y-1 border-b px-2.5 py-1.5 text-[10px] font-semibold leading-snug ${
+                  d ? "border-[#1e3052] bg-amber-500/10 text-amber-200" : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                {chain.boundNotices.map((text) => (
+                  <p key={text} role="status">{text}</p>
+                ))}
+              </div>
+            ) : null}
             <div
               className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2"
               style={{ fontSize: `${contentFontPx}px` }}
@@ -4840,6 +4861,21 @@ export default function BtFlowCompareMap({
             d={d}
           />
         </div>
+
+        {iterateMode && (iteratePairs || []).some((chain) => chain.locationNotices?.length) ? (
+          <div className="pointer-events-none absolute left-1/2 top-3 z-30 w-[min(28rem,calc(100%-1.5rem))] -translate-x-1/2">
+            <div
+              role="status"
+              className={`space-y-1 rounded-lg border px-3 py-2 text-center text-xs font-semibold shadow-lg ${
+                d ? "border-amber-500/40 bg-[#0d1a2e]/95 text-amber-200" : "border-amber-300 bg-amber-50/95 text-amber-950"
+              }`}
+            >
+              {[...new Set((iteratePairs || []).flatMap((chain) => chain.locationNotices || []))].map((text) => (
+                <p key={text}>{text}</p>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {viewMode === "map" && pins.length > 0 ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
