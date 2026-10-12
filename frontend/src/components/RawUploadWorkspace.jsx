@@ -209,12 +209,10 @@ class McFileResultsErrorBoundary extends Component {
 function useRevealedItemCount(items, enabled) {
   const total = items?.length || 0;
   const revealAll = !enabled || total <= FILE_LIST_REVEAL_CHUNK;
-  const [tracked, setTracked] = useState(items);
   const [shown, setShown] = useState(revealAll ? total : 0);
-  if (tracked !== items) {
-    setTracked(items);
+  useEffect(() => {
     setShown(revealAll ? total : 0);
-  }
+  }, [items, revealAll, total]);
   useEffect(() => {
     if (revealAll) return undefined;
     let current = 0;

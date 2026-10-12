@@ -80,7 +80,12 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     e.target.value = "";
     if (!list.length) return;
     beginPick();
-    await runRouting(await itemsFromFileList(list));
+    try {
+      await runRouting(await itemsFromFileList(list));
+    } catch (err) {
+      setBusy(false);
+      setError(err?.message || "Could not read the selected files.");
+    }
   };
 
   const onPickFolder = async (e) => {
@@ -91,7 +96,12 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       return;
     }
     beginPick();
-    await runRouting(await itemsFromFileList(list));
+    try {
+      await runRouting(await itemsFromFileList(list));
+    } catch (err) {
+      setBusy(false);
+      setError(err?.message || "Could not read the selected folder.");
+    }
   };
 
   const onDrop = async (e) => {
