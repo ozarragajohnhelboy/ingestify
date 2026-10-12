@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sha256HexOfFile, sha256HexOfFiles } from "@/lib/fileHash.js";
+import { HASH_SLICE_BYTES, sha256HexOfBuffer, sha256HexOfFile, sha256HexOfFiles } from "@/lib/fileHash.js";
 
 const HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -20,6 +20,19 @@ describe("sha256HexOfFile", () => {
   it("returns null when hashing throws", async () => {
     const badFile = { arrayBuffer: () => Promise.reject(new Error("read failed")) };
     expect(await sha256HexOfFile(badFile)).toBeNull();
+  });
+
+  it("hashes files larger than one slice without loading them as one buffer", async () => {
+    const bytes = new Uint8Array(HASH_SLICE_BYTES + 64);
+    bytes[0] = 7;
+    bytes[1000] = 9;
+    bytes[HASH_SLICE_BYTES] = 3;
+    bytes[bytes.length - 1] = 11;
+    const file = new File([bytes], "large.bin");
+    const expected = await crypto.subtle.digest("SHA-256", bytes);
+    const expectedHex = [...new Uint8Array(expected)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    expect(await sha256HexOfFile(file)).toBe(expectedHex);
+    expect(sha256HexOfBuffer(bytes)).toBe(expectedHex);
   });
 
   it("falls back when subtle digest is unavailable", async () => {

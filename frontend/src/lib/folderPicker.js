@@ -1,22 +1,56 @@
 /** @typedef {{ file: File; relativePath: string }} FileItem */
 
+import { yieldToMain } from "./yieldToMain.js";
+
+const FILE_LIST_CHUNK = 400;
+const READ_PROGRESS_EVERY = 100;
+
+/**
+ * Copy a folder `<input>` FileList in slices so a large pick can paint progress.
+ * @param {FileList | ArrayLike<File> | null | undefined} fileList
+ * @param {(progress: { done: number, total: number, unit: "files" }) => void} [onProgress]
+ * @returns {Promise<FileItem[]>}
+ */
+export async function fileItemsFromFileList(fileList, onProgress) {
+  const total = fileList?.length || 0;
+  const items = new Array(total);
+  for (let offset = 0; offset < total; offset += FILE_LIST_CHUNK) {
+    const end = Math.min(total, offset + FILE_LIST_CHUNK);
+    for (let i = offset; i < end; i += 1) {
+      const file = fileList[i];
+      items[i] = { file, relativePath: file.webkitRelativePath || file.name };
+    }
+    onProgress?.({ done: end, total, unit: "files" });
+    if (end < total) await yieldToMain();
+  }
+  return items;
+}
+
 /**
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} basePath
+ * @param {{ onProgress?: (progress: { done: number, total: number, unit: "files" }) => void }} [options]
  */
-export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "") {
+export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", options = {}) {
   const items = [];
+  await walkDirectoryHandle(dirHandle, basePath, items, options);
+  return { items };
+}
+
+async function walkDirectoryHandle(dirHandle, basePath, items, options) {
   for await (const [name, handle] of dirHandle.entries()) {
     const path = basePath + name;
     if (handle.kind === "file") {
       const file = await handle.getFile();
       items.push({ file, relativePath: path });
+      if (options.onProgress && items.length % READ_PROGRESS_EVERY === 0) {
+        options.onProgress({ done: items.length, total: 0, unit: "files" });
+        await yieldToMain();
+      }
     } else if (handle.kind === "directory") {
-      const sub = await collectFilesFromDirectoryHandle(handle, `${path}/`);
-      items.push(...sub.items);
+      await walkDirectoryHandle(handle, `${path}/`, items, options);
     }
   }
-  return { items };
 }
 
 /**
@@ -24,7 +58,7 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "") 
  * @param {string} basePath
  * @returns {Promise<FileItem[]>}
  */
-export async function collectFilesFromDropDirectory(dirEntry, basePath) {
+export async function collectFilesFromDropDirectory(dirEntry, basePath, options = {}) {
   const items = [];
   const reader = dirEntry.createReader();
 
@@ -44,11 +78,14 @@ export async function collectFilesFromDropDirectory(dirEntry, basePath) {
       } else if (entry.isDirectory) {
         const nested = await collectFilesFromDropDirectory(
           /** @type {FileSystemDirectoryEntry} */ (entry),
-          `${path}/`
+          `${path}/`,
+          options,
         );
         items.push(...nested);
       }
     }
+    options.onProgress?.({ done: items.length, total: 0, unit: "files" });
+    await yieldToMain();
   }
 
   return items;
@@ -89,49 +126,50 @@ export async function collectItemsFromDataTransfer(dataTransfer) {
 
 /** @param {FileItem[]} items */
 export function computeFolderSelectionSummary(items) {
-  if (!items.length) return null;
+  if (!items?.length) return null;
   const byExt = new Map();
-  const dirPrefixes = new Set();
-  const firstPath = items[0].relativePath.replace(/\\/g, "/");
+  /** @type {Map<string, number>} */
+  const dirFileCounts = new Map();
+  const firstPath = String(items[0].relativePath || "").replace(/\\/g, "/");
   const rootSeg = firstPath.split("/").filter(Boolean)[0] || "";
+  const rootPrefix = rootSeg ? `${rootSeg}/` : "";
 
   for (const { relativePath } of items) {
-    const norm = relativePath.replace(/\\/g, "/");
+    const norm = String(relativePath || "").replace(/\\/g, "/");
     const parts = norm.split("/").filter(Boolean);
     if (!parts.length) continue;
     const fileName = parts[parts.length - 1];
     const dotIx = fileName.lastIndexOf(".");
     const ext = dotIx > 0 ? fileName.slice(dotIx).toLowerCase() : "(no extension)";
     byExt.set(ext, (byExt.get(ext) || 0) + 1);
-    for (let i = 1; i < parts.length; i++) {
-      dirPrefixes.add(`${parts.slice(0, i).join("/")}/`);
+    let prefix = "";
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      prefix += `${parts[i]}/`;
+      dirFileCounts.set(prefix, (dirFileCounts.get(prefix) || 0) + 1);
     }
   }
 
-  const rootPrefix = rootSeg ? `${rootSeg}/` : "";
-  const nestedFull = Array.from(dirPrefixes)
-    .filter((p) => (rootPrefix ? p.length > rootPrefix.length && p.startsWith(rootPrefix) : p.split("/").filter(Boolean).length > 1))
+  const nestedFull = [...dirFileCounts.keys()]
+    .filter((p) => (
+      rootPrefix
+        ? p.length > rootPrefix.length && p.startsWith(rootPrefix)
+        : p.split("/").filter(Boolean).length > 1
+    ))
     .sort();
 
   const nestedRelative = nestedFull.map((p) =>
     rootPrefix && p.startsWith(rootPrefix) ? p.slice(rootPrefix.length) : p
   );
 
-  const byExtSorted = Array.from(byExt.entries()).sort(
+  const byExtSorted = [...byExt.entries()].sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
   );
 
-  const rootPrefixForCount = rootSeg ? `${rootSeg}/` : "";
   const nestedFoldersWithCounts = nestedRelative
-    .map((rel) => {
-      const absPrefix = rootPrefixForCount + rel;
-      let fileCount = 0;
-      for (const { relativePath } of items) {
-        const norm = relativePath.replace(/\\/g, "/");
-        if (norm.startsWith(absPrefix)) fileCount += 1;
-      }
-      return { path: rel, fileCount };
-    })
+    .map((rel) => ({
+      path: rel,
+      fileCount: dirFileCounts.get(`${rootPrefix}${rel}`) || 0,
+    }))
     .sort((a, b) => a.path.localeCompare(b.path));
 
   return {

@@ -43,6 +43,8 @@ import {
 import { BtPreUploadValidationLoading, BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
 import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
+const BT_FILE_LIST_PREVIEW = 100;
+
 function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
   if (!files?.length) return null;
   const allInvalid = !validCount;
@@ -1139,7 +1141,13 @@ export default function RawUploadWorkspace({
                     Files ({(u.mixedProjectCodes ? u.btActiveFileItems?.length : u.fileItems.length) ?? 0})
                   </p>
                   <ul className="space-y-1.5 max-h-56 overflow-y-auto">
-                    {(u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems).map((item, index) => {
+                    {(() => {
+                      const queuedFiles = u.mixedProjectCodes ? (u.btActiveFileItems || []) : u.fileItems;
+                      const visibleFiles = queuedFiles.length > BT_FILE_LIST_PREVIEW
+                        ? queuedFiles.slice(0, BT_FILE_LIST_PREVIEW)
+                        : queuedFiles;
+                      return visibleFiles;
+                    })().map((item, index) => {
                       const fileName = getBaseName(item.relativePath || item.file?.name || "");
                       const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
                       const showPath = relativePath && relativePath !== fileName;
@@ -1160,6 +1168,16 @@ export default function RawUploadWorkspace({
                         </li>
                       );
                     })}
+                    {(() => {
+                      const queuedCount = (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems)?.length || 0;
+                      if (queuedCount <= BT_FILE_LIST_PREVIEW) return null;
+                      return (
+                        <li className={`px-2.5 py-2 text-[11px] leading-relaxed ${u.theme.textMuted}`}>
+                          Showing {BT_FILE_LIST_PREVIEW.toLocaleString()} of {queuedCount.toLocaleString()} files.
+                          Every file is still included in validation and upload.
+                        </li>
+                      );
+                    })()}
                   </ul>
                 </div>
               </div>
@@ -1809,7 +1827,7 @@ export default function RawUploadWorkspace({
             )}
 
             {shouldShowBtPreUploadValidationLoading(u) ? (
-              <BtPreUploadValidationLoading isDark={u.d} />
+              <BtPreUploadValidationLoading isDark={u.d} progress={u.btPrecheckProgress} />
             ) : null}
 
             {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
@@ -2100,9 +2118,12 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.fileItems.length > 0 && u.csvValidating && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && (u.fileItems.length > 0 || u.btPrecheckProgress) && u.csvValidating && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Checking manual-count CSV files for corruption and data quality issues…
+                    {u.btPrecheckProgress?.label || "Checking manual-count CSV files for corruption and data quality issues…"}
+                    {u.btPrecheckProgress?.total > 0
+                      ? ` (${Math.min(100, Math.round((u.btPrecheckProgress.done / u.btPrecheckProgress.total) * 100))}%)`
+                      : ""}
                   </p>
                 )}
                 {!u.isMetrocountUpload &&
