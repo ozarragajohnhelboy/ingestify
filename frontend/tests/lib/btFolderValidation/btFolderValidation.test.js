@@ -25,6 +25,7 @@ import {
   allCsvUploadRows,
   interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
+  mapWithConcurrency,
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
@@ -545,6 +546,26 @@ describe("duplicate content among plottable CSVs", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("reports byte progress while comparing duplicate CSV contents", async () => {
+    const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
+    const onProgress = vi.fn();
+    await findDuplicateContentGroupsAmongPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001.csv",
+          file: new File([bytes], "25-140415 Bikes-001.csv", { type: "text/csv" }),
+        },
+        {
+          relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-002.csv",
+          file: new File([bytes], "25-140415 Bikes-002.csv", { type: "text/csv" }),
+        },
+      ],
+      { onProgress },
+    );
+    expect(onProgress).toHaveBeenCalled();
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Comparing CSV contents…")).toBe(true);
+  });
+
   it("groups plottable CSVs with identical bytes and different filenames", async () => {
     const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
     const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
@@ -839,6 +860,22 @@ describe("allCsvUploadRows", () => {
 
 });
 
+describe("mapWithConcurrency", () => {
+  it("invokes onProgress as workers finish", async () => {
+    const onProgress = vi.fn();
+    const out = await mapWithConcurrency(
+      [1, 2, 3],
+      2,
+      async (n) => n * 2,
+      undefined,
+      { onProgress },
+    );
+    expect(out).toEqual([2, 4, 6]);
+    expect(onProgress).toHaveBeenCalled();
+    expect(onProgress.mock.calls.at(-1)?.[0]).toEqual({ done: 3, total: 3 });
+  });
+});
+
 describe("validatePlottableCsvsLocally", () => {
   const csvItem = (file) => ({
     relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
@@ -850,6 +887,14 @@ describe("validatePlottableCsvsLocally", () => {
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("reports local preflight progress", async () => {
+    const file = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const onProgress = vi.fn();
+    const failures = await validatePlottableCsvsLocally([csvItem(file)], { onProgress });
+    expect(failures).toEqual([]);
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Checking CSV files for corruption…")).toBe(true);
   });
 
   it("flags binary csv", async () => {
@@ -1314,6 +1359,21 @@ describe("validateAllPlottableCsvs", () => {
       undefined,
       { project_code: "26-430064" },
     );
+  });
+
+  it("reports API validation progress while building payloads", async () => {
+    const onProgress = vi.fn();
+    await validateAllPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        },
+      ],
+      "req-progress",
+      { projectCode: "26-430064", onProgress },
+    );
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Checking CSV data quality…")).toBe(true);
   });
 
   it("uses a default incomplete message when the API error has no text", async () => {

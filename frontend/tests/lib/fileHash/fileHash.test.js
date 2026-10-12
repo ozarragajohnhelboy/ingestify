@@ -1,11 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { HASH_SLICE_BYTES, sha256HexOfBuffer, sha256HexOfFile, sha256HexOfFiles } from "@/lib/fileHash.js";
+import {
+  HASH_SLICE_BYTES,
+  createSha256Hasher,
+  sha256HexOfBuffer,
+  sha256HexOfFile,
+  sha256HexOfFiles,
+} from "@/lib/fileHash.js";
 
 const HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
 function helloFile() {
   return new File([new TextEncoder().encode("hello")], "hello.txt", { type: "text/plain" });
 }
+
+describe("createSha256Hasher", () => {
+  it("merges pending bytes on the next update", () => {
+    const head = new Uint8Array(65);
+    head[0] = 1;
+    const tail = new Uint8Array(10);
+    tail[0] = 2;
+    const hasher = createSha256Hasher();
+    hasher.update(head);
+    hasher.update(tail);
+    const merged = new Uint8Array(head.length + tail.length);
+    merged.set(head);
+    merged.set(tail, head.length);
+    expect(hasher.digest()).toBe(sha256HexOfBuffer(merged));
+  });
+});
 
 describe("sha256HexOfFile", () => {
   it("hashes file bytes", async () => {
@@ -45,6 +67,39 @@ describe("sha256HexOfFile", () => {
       Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true });
     }
   });
+
+  it("hashes from a preloaded buffer", async () => {
+    const buffer = new TextEncoder().encode("hello").buffer;
+    expect(await sha256HexOfFile(null, buffer)).toBe(HELLO_SHA256);
+  });
+
+  it("reports slice progress via onSlice", async () => {
+    let sliced = 0;
+    await sha256HexOfFile(helloFile(), null, {
+      onSlice: (n) => {
+        sliced += n;
+      },
+    });
+    expect(sliced).toBe(5);
+  });
+
+  it("rethrows AbortError", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(sha256HexOfFile(helloFile(), null, { signal: ac.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
+
+  it("rethrows AbortError while streaming a large file", async () => {
+    const bytes = new Uint8Array(HASH_SLICE_BYTES + 1);
+    const file = new File([bytes], "large.bin");
+    const ac = new AbortController();
+    ac.abort();
+    await expect(sha256HexOfFile(file, null, { signal: ac.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
 });
 
 describe("sha256HexOfFiles", () => {
@@ -78,5 +133,13 @@ describe("sha256HexOfFiles", () => {
     const serial = [];
     for (const file of files) serial.push(await sha256HexOfFile(file));
     expect(hashes).toEqual(serial);
+  });
+
+  it("rethrows AbortError when the batch is aborted", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(sha256HexOfFiles([helloFile()], { signal: ac.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
   });
 });
