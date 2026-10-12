@@ -262,6 +262,11 @@ export function shouldShowBtPreUploadValidationReport(u) {
   );
 }
 
+/** BT Upload stays disabled until pre-upload validation finishes (review panel can render). */
+export function shouldBlockBtUploadWhileCsvValidating(u) {
+  return Boolean(u?.isBtUpload && u?.csvValidating);
+}
+
 /**
  * Retry `attemptFn` while the network is down, up to `windowMs` per outage.
  * Resumes immediately when the browser fires `online` during the wait.

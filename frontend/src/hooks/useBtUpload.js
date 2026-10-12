@@ -74,6 +74,7 @@ import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   createNetworkWaitProgressHandler,
   isRawUploadNetworkFailure,
+  shouldBlockBtUploadWhileCsvValidating,
 } from "../lib/networkRetry.js";
 import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
@@ -2401,7 +2402,7 @@ export function useBtUpload(shell = {}) {
       || loading
       || uploadReviewChecking
       || !csvValidationOk
-      || csvValidating
+      || shouldBlockBtUploadWhileCsvValidating({ isBtUpload: true, csvValidating })
       || !uploadOnlineReady
     ) {
       return;
@@ -3441,7 +3442,7 @@ export function useBtUpload(shell = {}) {
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
-        !csvValidating &&
+        !shouldBlockBtUploadWhileCsvValidating({ isBtUpload, csvValidating }) &&
         !uploadReviewChecking &&
         !busy &&
         uploadOnlineReady &&

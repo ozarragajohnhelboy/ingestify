@@ -15,6 +15,17 @@ describe("pick progress labels", () => {
   });
 });
 
+describe("yieldForPaint", () => {
+  it("falls back to setTimeout when requestAnimationFrame is unavailable", async () => {
+    const original = globalThis.requestAnimationFrame;
+    // @ts-expect-error test shim
+    globalThis.requestAnimationFrame = undefined;
+    const { yieldForPaint } = await import("@/lib/pickProgress.js");
+    await yieldForPaint();
+    globalThis.requestAnimationFrame = original;
+  });
+});
+
 describe("createPickProgressReporter", () => {
   const originalFrame = globalThis.requestAnimationFrame;
 
