@@ -1,21 +1,19 @@
 /**
  * Iterate Mode: each location picks one bound (NB, SB, EB, WB) so a
  * northbound loc can be compared to an eastbound neighbor on a curve.
+ *
+ * The number under a bound is the Excel iterate_2025 facing total for that
+ * end of the pair. Loc A is the west end of an E/W bound and the north end
+ * of an N/S bound.
+ *   WB: west in (EL) at the west loc, east out (WL) at the east loc
+ *   EB: west out (ET) at the west loc, east in (WT) at the east loc
+ *   NB: north in (ST) at the north loc, south out (NT) at the south loc
+ *   SB: north out (SL) at the north loc, south in (NL) at the south loc
  */
+
+import { iterateSlotDif } from "./flowCompareCore.js";
 
 export const ITER_BOUNDS = ["NB", "SB", "EB", "WB"];
-
-/**
- * The slot that holds this direction's own volume at a location.
- * NB is the N movements (drawn on the south edge), not the facing pair
- * ST at one loc and NT at the other.
- */
-export const ITER_DIRECTION_SLOT = {
-  NB: "ST",
-  SB: "NL",
-  EB: "WT",
-  WB: "EL",
-};
 
 /** Facing slots from Excel iterate_2025 (loc A = west/north of the pair). */
 export const ITER_BOUND_SLOTS = {
@@ -46,6 +44,17 @@ export function normalizeIterateBound(value) {
 
 export function iterateBoundForConnectionSide(side) {
   return APPROACH_TO_BOUND[String(side || "").trim().toLowerCase()] || "";
+}
+
+/**
+ * Default bound for one end of a Global View connection.
+ * End "a" is the west location on an east/west link and the north location
+ * on a north/south link. Each end faces the other, so the west loc starts
+ * on EB and the north loc starts on SB.
+ */
+export function dataTabConnectionEndBound(direction, end) {
+  if (direction === "v") return end === "b" ? "NB" : "SB";
+  return end === "b" ? "WB" : "EB";
 }
 
 /** Bounds that have volume at this loc. */
@@ -98,7 +107,67 @@ export function iterateSectionTitle(boundA, boundB) {
   return "";
 }
 
-function sectionForDirections(label, boundOnA, boundOnB) {
+/** "a" is the west/north end of this bound. "b" is the east/south end. */
+export function iterateMacroSlot(bound, end) {
+  const slots = ITER_BOUND_SLOTS[normalizeIterateBound(bound)];
+  if (!slots) return "";
+  return end === "b" ? slots.slotB : slots.slotA;
+}
+
+function tieEnd(pin, other) {
+  const id = String(pin?.id ?? "");
+  const oid = String(other?.id ?? "");
+  if (id === oid) return "a";
+  return id < oid ? "a" : "b";
+}
+
+/**
+ * Which end of this bound the pin sits on, from the two pins' coordinates.
+ * E/W bounds use longitude. N/S bounds use latitude.
+ */
+export function iterateMacroEnd(bound, pin, other) {
+  const horizontal = normalizeIterateBound(bound) === "EB" || normalizeIterateBound(bound) === "WB";
+  const lat = Number(pin?.lat);
+  const lng = Number(pin?.lng);
+  const olat = Number(other?.lat);
+  const olng = Number(other?.lng);
+  if (horizontal) {
+    if (!Number.isFinite(lng) || !Number.isFinite(olng) || lng === olng) return tieEnd(pin, other);
+    return lng < olng ? "a" : "b";
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(olat) || lat === olat) return tieEnd(pin, other);
+  return lat > olat ? "a" : "b";
+}
+
+/** Slots for the two columns, from where each pin sits on that bound's axis. */
+export function iterateStreamSlots(boundA, boundB, pinA, pinB) {
+  return {
+    slotA: iterateMacroSlot(boundA, iterateMacroEnd(boundA, pinA, pinB)),
+    slotB: iterateMacroSlot(boundB, iterateMacroEnd(boundB, pinB, pinA)),
+  };
+}
+
+/**
+ * Dif for one iterate row. A same-bound pair uses the Excel sign with the
+ * west/north volume first (WB/NB = that end − the other, EB/SB = the other − that end).
+ * `endA` says which end the first column sits on. Mixed bounds stay second − first.
+ */
+export function iterateDisplayedDif(boundA, boundB, valA, valB, endA = "a") {
+  const a = normalizeIterateBound(boundA);
+  const b = normalizeIterateBound(boundB);
+  if (a && b && a === b) {
+    return endA === "b" ? iterateSlotDif(a, valB, valA) : iterateSlotDif(a, valA, valB);
+  }
+  if (valA == null || valB == null || valA === "" || valB === "" || valA === "null" || valB === "null") {
+    return null;
+  }
+  const na = Number(valA);
+  const nb = Number(valB);
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) return null;
+  return nb - na;
+}
+
+function sectionForDirections(label, boundOnA, boundOnB, endA = "a", endB = "b") {
   const a = normalizeIterateBound(boundOnA);
   const b = normalizeIterateBound(boundOnB);
   return {
@@ -106,8 +175,8 @@ function sectionForDirections(label, boundOnA, boundOnB) {
     boundA: a,
     boundB: b,
     title: label,
-    slotA: ITER_DIRECTION_SLOT[a],
-    slotB: ITER_DIRECTION_SLOT[b],
+    slotA: iterateMacroSlot(a, endA),
+    slotB: iterateMacroSlot(b, endB),
   };
 }
 
@@ -134,8 +203,8 @@ export function iterateDirectionSections(boundA, boundB) {
 }
 
 /**
- * One comparison of the two chosen bounds, using each bound's own volume.
- * Same bound reads that direction at both locations.
+ * One comparison of the two chosen bounds.
+ * Column A is the west/north end and column B is the east/south end.
  */
 export function iterateSectionForBounds(boundA, boundB) {
   const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");

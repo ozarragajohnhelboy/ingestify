@@ -36,6 +36,7 @@ import {
   globalViewStatusRowClass,
   globalViewStatusText,
 } from "../lib/globalView.js";
+import { iterateDisplayedDif } from "../lib/iterateDirectionCompare.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
 import {
   mergeKmzOverridesIntoCoords,
@@ -1243,7 +1244,7 @@ function iterateCount(value) {
   return Number.isFinite(n) ? String(n) : "—";
 }
 
-function resolveIterateSegment(seg, adjRow) {
+function resolveIterateSegment(seg, adjRow, boundA, boundB, endA) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
   const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(seg?.valA);
@@ -1254,22 +1255,28 @@ function resolveIterateSegment(seg, adjRow) {
   return {
     valA,
     valB,
-    dif: cmp.diff,
+    dif: iterateDisplayedDif(boundA, boundB, valA, valB, endA),
     status: globalViewStatusForCmp(cmp),
   };
 }
 
-function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey) {
+function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey, segments = []) {
   return (rows || []).map((row) => {
     const minutesKey = String(intervalMinutes(row.label));
     const adjRow = iterateAdjByPairKey?.[pairKey]?.[sectionKey]?.[minutesKey];
-    const segments = (row.segments || []).map((seg) => resolveIterateSegment(seg, adjRow));
-    return { ...row, minutesKey, segments };
+    const resolved = (row.segments || []).map((seg, index) => resolveIterateSegment(
+      seg,
+      adjRow,
+      segments[index]?.boundA,
+      segments[index]?.boundB,
+      segments[index]?.endA,
+    ));
+    return { ...row, minutesKey, segments: resolved };
   });
 }
 
 function iterateTotals(segments, rows) {
-  return segments.map((_, index) => {
+  return segments.map((segment, index) => {
     let sumA = 0;
     let sumB = 0;
     let any = false;
@@ -1283,7 +1290,10 @@ function iterateTotals(segments, rows) {
       any = true;
     }
     const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
-    return { dif: cmp.diff, status: globalViewStatusForCmp(cmp) };
+    return {
+      dif: any ? iterateDisplayedDif(segment?.boundA, segment?.boundB, sumA, sumB, segment?.endA) : null,
+      status: globalViewStatusForCmp(cmp),
+    };
   });
 }
 
@@ -1306,7 +1316,7 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
   const tdCls = `border px-[0.65em] py-[0.28em] text-right font-mono text-[1em] tabular-nums ${
     d ? "border-[#1e3052]/80" : "border-slate-200/80"
   }`;
-  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey);
+  const resolvedRows = resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey, segments);
   const totals = iterateTotals(segments, resolvedRows);
 
   return (
