@@ -453,6 +453,20 @@ describe("google road corridors", () => {
     expect(routes[0].approachB).toBe("west");
   });
 
+  it("rejects a fatal Directions error instead of keeping the routes already found", async () => {
+    await expect(loadGoogleRoadCorridors([A, B, C], {
+      routeBetween: async (from, to) => {
+        const key = [from.id, to.id].sort().join("|");
+        if (key === "b|c") {
+          const err = new Error("Directions OVER_QUERY_LIMIT");
+          err.code = "OVER_QUERY_LIMIT";
+          throw err;
+        }
+        return straightRoute(from, to);
+      },
+    })).rejects.toThrow(/OVER_QUERY_LIMIT/);
+  });
+
   it("stops when Directions is not enabled on the key", async () => {
     await expect(loadGoogleRoadCorridors([A, B], {
       routeBetween: async () => {

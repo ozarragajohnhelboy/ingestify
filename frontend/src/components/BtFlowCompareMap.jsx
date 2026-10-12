@@ -70,6 +70,7 @@ import {
 } from "../lib/corridorOverrides.js";
 import { roadNetworkCacheKey } from "../lib/roadNetwork.js";
 import {
+  clearGoogleDirectionsCache,
   corridorsFromGoogleRoutes,
   loadGoogleRoadCorridors,
   pairsFromFacingStreets,
@@ -3328,6 +3329,7 @@ export default function BtFlowCompareMap({
   });
   const [roadRetry, setRoadRetry] = useState(0);
   const retryRoadNetwork = useCallback(() => {
+    clearGoogleDirectionsCache();
     setRoadRetry((n) => n + 1);
   }, []);
   useEffect(() => {

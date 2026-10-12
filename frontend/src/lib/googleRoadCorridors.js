@@ -865,9 +865,10 @@ export async function loadGoogleRoadCorridors(pins, options = {}) {
     if (fatal) break;
     await runQueue(wave);
   }
-  // A later quota error should keep the routes that already came back.
+  // A denied key or quota failure is not a usable corridor set, even when
+  // some pairs already came back. Drop those cached drives so Retry asks again.
   if (fatal) {
-    if (found.length) return found;
+    clearGoogleDirectionsCache();
     throw fatal;
   }
   if (!found.length && errors.length && attempts > 0) throw errors[0];
