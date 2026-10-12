@@ -536,6 +536,25 @@ def cell_has_meaningful_count(raw: Any) -> bool:
         return True
 
 
+def csv_bytes_have_meaningful_cell_content(file_bytes: bytes) -> bool:
+    """True when at least one CSV cell has non-whitespace text.
+
+    Comma-, tab-, or semicolon-only rows (no headers or data) are treated as empty.
+    """
+    if not file_bytes.strip():
+        return False
+    try:
+        text_data = file_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return True
+    reader = csv.reader(io.StringIO(text_data))
+    for raw_row in reader:
+        for cell in raw_row:
+            if (cell or "").strip():
+                return True
+    return False
+
+
 def excel_column_label(index_1based: int) -> str:
     """1-based spreadsheet column number → A, B, …, AG."""
     n = int(index_1based)
