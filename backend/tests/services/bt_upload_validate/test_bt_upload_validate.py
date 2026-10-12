@@ -37,6 +37,14 @@ def test_validate_manual_count_csv_empty_file() -> None:
     assert row_count == 0
 
 
+def test_validate_manual_count_csv_comma_only_rows() -> None:
+    comma_only = b",\r\n,\r\n,\r\n"
+    ok, errors, row_count = validate_manual_count_csv_bytes(comma_only, object_name=OBJECT_NAME)
+    assert ok is False
+    assert "empty" in errors[0].lower()
+    assert row_count == 0
+
+
 def test_validate_manual_count_csv_header_only() -> None:
     header_only = b"""Location,start
 Test,01/01/2024
