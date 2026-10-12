@@ -5,6 +5,8 @@ import {
   fittedZoom,
   frameLocationsZoom,
   mapBoundsContain,
+  mapFramesLocations,
+  mapViewportCanFrame,
   mapViewportIsReady,
   zoomAfterLocationsFit,
 } from "../../../src/lib/mapCameraFit.js";
@@ -62,6 +64,39 @@ describe("mapCameraFit", () => {
     expect(frameLocationsZoom(12, 16)).toBe(12);
     expect(frameLocationsZoom(18, 16)).toBe(18);
     expect(frameLocationsZoom(14, null)).toBe(14);
+  });
+
+  it("does not invent a close zoom when the map size is unknown", () => {
+    expect(frameLocationsZoom(null, 16)).toBeNull();
+    expect(frameLocationsZoom(Number.NaN, 16)).toBeNull();
+  });
+
+  it("waits until the map is large enough to frame pins", () => {
+    expect(mapViewportCanFrame(0, 0)).toBe(false);
+    expect(mapViewportCanFrame(40, 400)).toBe(false);
+    expect(mapViewportCanFrame(800, 600)).toBe(true);
+  });
+
+  it("does not treat a world view that contains the pins as a frame", () => {
+    const plan = coordFocusPlan([
+      { lat: 40.71, lng: -74.0 },
+      { lat: 40.75, lng: -73.98 },
+    ]);
+    const world = {
+      contains: () => true,
+      getCenter: () => ({ lat: () => 0, lng: () => 0 }),
+      getNorthEast: () => ({ lat: () => 85, lng: () => 180 }),
+      getSouthWest: () => ({ lat: () => -85, lng: () => -180 }),
+    };
+    const framed = {
+      contains: () => true,
+      getCenter: () => ({ lat: () => plan.lat, lng: () => plan.lng }),
+      getNorthEast: () => ({ lat: () => plan.lat + 0.03, lng: () => plan.lng + 0.03 }),
+      getSouthWest: () => ({ lat: () => plan.lat - 0.03, lng: () => plan.lng - 0.03 }),
+    };
+    expect(mapFramesLocations(world, plan)).toBe(false);
+    expect(mapFramesLocations(framed, plan)).toBe(true);
+    expect(mapFramesLocations(null, plan)).toBe(false);
   });
 
   it("frames a wide project further out than the all-locations minimum", () => {

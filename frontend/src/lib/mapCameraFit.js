@@ -71,12 +71,20 @@ export function zoomAfterLocationsFit(zoom, minZoom) {
  * The minimum is a floor, not a second zoom. Raising past the zoom that
  * already frames every pin crops the outer ones, and the next fit zooms
  * back out — that is the jitter.
+ * A missing fit zoom stays missing. Turning it into the minimum zoom parks
+ * the camera on the centroid and leaves the outer pins off screen.
  */
 export function frameLocationsZoom(fitZoom, minZoom) {
+  if (!Number.isFinite(fitZoom)) return null;
   const floored = zoomAfterLocationsFit(fitZoom, minZoom);
-  if (!Number.isFinite(fitZoom)) return floored;
   if (floored == null) return fitZoom;
   return Math.min(floored, fitZoom);
+}
+
+/** Smaller than this, padding eats the viewport and the fitted zoom is a guess. */
+export function mapViewportCanFrame(width, height, padding = 24) {
+  const min = Math.max(Number(padding) * 2 + 64, 112);
+  return Number(width) >= min && Number(height) >= min;
 }
 
 function latMercator(lat) {
@@ -125,4 +133,33 @@ export function mapBoundsContain(bounds, points) {
       && Number.isFinite(point?.lng)
       && bounds.contains({ lat: point.lat, lng: point.lng }),
   );
+}
+
+/**
+ * True when the camera is actually on the pins, not merely when a still-loading
+ * world bounds happens to contain them. That false "already framed" is what
+ * leaves All Flow on the default view.
+ */
+export function mapFramesLocations(bounds, plan) {
+  const points = plan?.points;
+  if (!mapBoundsContain(bounds, points)) return false;
+  const center = bounds.getCenter?.();
+  const ne = bounds.getNorthEast?.();
+  const sw = bounds.getSouthWest?.();
+  if (
+    !center || typeof center.lat !== "function"
+    || !ne || typeof ne.lat !== "function"
+    || !sw || typeof sw.lat !== "function"
+  ) {
+    return false;
+  }
+  const latSlack = Math.max(Number(plan.latSpan) || 0, 0.02);
+  const lngSlack = Math.max(Number(plan.lngSpan) || 0, 0.02);
+  if (Math.abs(center.lat() - plan.lat) > latSlack * 2) return false;
+  if (Math.abs(center.lng() - plan.lng) > lngSlack * 2) return false;
+  const viewLat = Math.abs(ne.lat() - sw.lat());
+  const viewLng = Math.abs(ne.lng() - sw.lng());
+  const maxLat = Math.max((Number(plan.latSpan) || 0) * 12, 0.5);
+  const maxLng = Math.max((Number(plan.lngSpan) || 0) * 12, 0.5);
+  return viewLat <= maxLat && viewLng <= maxLng;
 }
