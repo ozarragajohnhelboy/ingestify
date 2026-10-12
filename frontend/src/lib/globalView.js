@@ -561,6 +561,8 @@ function latticeForCluster(ids, edges, located) {
     taken.add(`${spot.row}|${spot.col}`);
   }
 
+  closeSharedAxisGaps(positions, edges);
+
   const spots = [...positions.values()];
   if (!spots.length) return { positions, width: 0, height: 0 };
   const minRow = Math.min(...spots.map((spot) => spot.row));
@@ -573,6 +575,66 @@ function latticeForCluster(ids, edges, located) {
     width: Math.max(...spots.map((spot) => spot.col)) - minCol + 1,
     height: Math.max(...spots.map((spot) => spot.row)) - minRow + 1,
   };
+}
+
+/**
+ * A corridor partner that landed a few blank blocks away slides into the next
+ * free cell on that same row or column. 004 was sitting a blank row under 003,
+ * so the grid's connection never shared a side and Global View dropped it.
+ */
+function closeSharedAxisGaps(positions, edges) {
+  const axes = new Map();
+  for (const edge of edges || []) {
+    for (const id of [edge.a, edge.b]) {
+      if (!axes.has(id)) axes.set(id, new Set());
+      axes.get(id).add(edge.dir);
+    }
+  }
+  // A location that also sits on the other axis has to stay put, or closing
+  // one gap pulls it off the row or column it shares with its other partner.
+  const canSlide = (id, dir) => {
+    const used = axes.get(id);
+    return Boolean(used?.has(dir) && used.size === 1);
+  };
+  const occupied = () => {
+    const at = new Set();
+    for (const spot of positions.values()) at.add(`${spot.row}|${spot.col}`);
+    return at;
+  };
+  for (let guard = 0; guard < 40; guard += 1) {
+    const at = occupied();
+    let moved = false;
+    for (const edge of edges || []) {
+      const a = positions.get(edge.a);
+      const b = positions.get(edge.b);
+      if (!a || !b) continue;
+      if (edge.dir === "v" && a.col === b.col && Math.abs(a.row - b.row) > 1) {
+        const northId = a.row < b.row ? edge.a : edge.b;
+        const southId = northId === edge.a ? edge.b : edge.a;
+        if (!canSlide(southId, "v")) continue;
+        const north = positions.get(northId);
+        const south = positions.get(southId);
+        const row = north.row + 1;
+        if (at.has(`${row}|${south.col}`)) continue;
+        positions.set(southId, { row, col: south.col });
+        moved = true;
+        break;
+      }
+      if (edge.dir === "h" && a.row === b.row && Math.abs(a.col - b.col) > 1) {
+        const westId = a.col < b.col ? edge.a : edge.b;
+        const eastId = westId === edge.a ? edge.b : edge.a;
+        if (!canSlide(eastId, "h")) continue;
+        const west = positions.get(westId);
+        const east = positions.get(eastId);
+        const col = west.col + 1;
+        if (at.has(`${east.row}|${col}`)) continue;
+        positions.set(eastId, { row: east.row, col });
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) return;
+  }
 }
 
 /**
@@ -766,6 +828,10 @@ export function buildGlobalViewLayout({
       // False when a blank cell sits between them. Order on the sheet does not
       // matter: a north/south pair can end up with the "north" end lower.
       adjacent: cellsShareSide(direction, cellA, cellB),
+      // Same row or same column. A blank gap still follows the grid. A line
+      // that would pass through another location does not.
+      aligned: cellsShareAxis(direction, cellA, cellB)
+        && !cellSitsBetween(direction, cellA, cellB, cells),
       street: streets.get(pairKeyOf(a, b)) || "",
     });
   };
@@ -803,6 +869,32 @@ function cellsShareSide(direction, a, b) {
   return a.col === b.col && Math.abs(a.row - b.row) === 1;
 }
 
+function cellsShareAxis(direction, a, b) {
+  if (!a || !b) return false;
+  if (direction === "h") return a.row === b.row;
+  return a.col === b.col;
+}
+
+/** Another location already occupies the row or column between these two. */
+function cellSitsBetween(direction, a, b, cells) {
+  if (!a || !b) return false;
+  if (direction === "h" && a.row === b.row) {
+    const lo = Math.min(a.col, b.col);
+    const hi = Math.max(a.col, b.col);
+    return (cells || []).some((cell) => (
+      cell.key !== a.key && cell.key !== b.key && cell.row === a.row && cell.col > lo && cell.col < hi
+    ));
+  }
+  if (direction === "v" && a.col === b.col) {
+    const lo = Math.min(a.row, b.row);
+    const hi = Math.max(a.row, b.row);
+    return (cells || []).some((cell) => (
+      cell.key !== a.key && cell.key !== b.key && cell.col === a.col && cell.row > lo && cell.row < hi
+    ));
+  }
+  return false;
+}
+
 function refreshLinkAdjacent(cells, links = []) {
   const at = new Map(cells.map((cell) => [cell.key, cell]));
   return (links || []).map((link) => {
@@ -812,6 +904,8 @@ function refreshLinkAdjacent(cells, links = []) {
     return {
       ...link,
       adjacent: cellsShareSide(link.direction, a, b),
+      aligned: cellsShareAxis(link.direction, a, b)
+        && !cellSitsBetween(link.direction, a, b, cells),
     };
   });
 }
@@ -1167,6 +1261,28 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
 }
 
 /**
+ * Links the sheet should draw. A pair on the same row or column follows the
+ * grid even when a blank block sits between them. A diagonal, which shares
+ * neither, is the chord that cuts across other locations.
+ */
+export function globalViewDrawnLinks(links = []) {
+  return (links || []).filter((link) => {
+    if (link?.aligned === true) return true;
+    if (link?.aligned === false) return false;
+    return link?.adjacent !== false;
+  });
+}
+
+/**
+ * Links whose blocks share a side. A pair the lattice could not seat together
+ * is still in the data, but a straight line between those blocks cuts across
+ * other locations. The grid never draws that chord.
+ */
+export function globalViewFaceLinks(links = []) {
+  return (links || []).filter((link) => link?.adjacent !== false);
+}
+
+/**
  * A straight segment between two connected blocks. The percentage chip sits
  * in the gap, but on a big project that chip shrinks to a speck, so the line
  * is what still shows the Grid View connection when the sheet is fit to the screen.
@@ -1183,12 +1299,26 @@ export function globalViewLinkSegments(cells = [], links = [], {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
+    const x1 = a.col * pitchX + tileW / 2;
+    const y1 = a.row * pitchY + tileH / 2;
+    const x2 = b.col * pitchX + tileW / 2;
+    const y2 = b.row * pitchY + tileH / 2;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const inset = Math.abs(ux) >= Math.abs(uy)
+      ? (tileW / 2) / Math.max(Math.abs(ux), 1e-6)
+      : (tileH / 2) / Math.max(Math.abs(uy), 1e-6);
+    if (inset * 2 >= len - 1) continue;
     out.push({
       key: link.key,
-      x1: a.col * pitchX + tileW / 2,
-      y1: a.row * pitchY + tileH / 2,
-      x2: b.col * pitchX + tileW / 2,
-      y2: b.row * pitchY + tileH / 2,
+      x1: x1 + ux * inset,
+      y1: y1 + uy * inset,
+      x2: x2 - ux * inset,
+      y2: y2 - uy * inset,
       status: link.status || "",
     });
   }

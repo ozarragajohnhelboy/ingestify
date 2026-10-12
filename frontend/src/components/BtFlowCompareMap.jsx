@@ -22,6 +22,9 @@ import {
   mergeProjectLocations,
   minutesToHHMM,
   flowCompare,
+  geocodeStreetFitsApproach,
+  lookupLocationRow,
+  streetNameForPinApproach,
   normalizeLocIndex,
   resolvePinLocDisplay,
   isAutoFlowPinLabel,
@@ -41,7 +44,11 @@ import {
   mergeKmzOverridesIntoCoords,
 } from "../lib/kmzPinCoords.js";
 import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
-import { notifyGoogleGeocoderReady } from "../lib/reverseGeocodeStreet.js";
+import {
+  legStreetSamplePoint,
+  notifyGoogleGeocoderReady,
+  reverseGeocodeStreetBatch,
+} from "../lib/reverseGeocodeStreet.js";
 import {
   mapBoundsForGridView,
   normalizeLatLngBounds,
@@ -61,11 +68,12 @@ import {
   effectiveCorridorNeighborPairs,
   occupiedSidesByLocCode,
 } from "../lib/corridorOverrides.js";
+import { roadNetworkCacheKey } from "../lib/roadNetwork.js";
 import {
-  analyzeRoadCorridors,
-  loadRoadGraphForPins,
-  roadNetworkCacheKey,
-} from "../lib/roadNetwork.js";
+  corridorsFromGoogleRoutes,
+  loadGoogleRoadCorridors,
+  pairsFromFacingStreets,
+} from "../lib/googleRoadCorridors.js";
 import {
   BtFlowGridMapModal,
   GRID_ARROW_SIZE,
@@ -3302,58 +3310,195 @@ export default function BtFlowCompareMap({
   );
 
   /**
-   * Real road network (OSM) around the pins. Corridor dashes, leg street names
-   * and default schematic tilt all derive from it; geometric heuristics are
-   * only the fallback while loading or when Overpass is unreachable.
+   * Corridor dashes follow Google driving routes between nearby pins. Directions
+   * is a separate call from the map display. There is no OpenStreetMap fallback:
+   * if Directions refuses the key, the grid keeps approximate links and says so.
    */
   const roadPinKey = useMemo(() => roadNetworkCacheKey(pins), [pins]);
   const roadPinsRef = useRef(pins);
   roadPinsRef.current = pins;
-  const [roadGraphState, setRoadGraphState] = useState({ key: "", graph: null, status: "idle" });
+  const roadLabelsRef = useRef(labels);
+  roadLabelsRef.current = labels;
+  const locByIndexRef = useRef(locByIndex);
+  locByIndexRef.current = locByIndex;
+  const [roadGraphState, setRoadGraphState] = useState({
+    key: "",
+    googleRoutes: null,
+    status: "idle",
+  });
+  const [roadRetry, setRoadRetry] = useState(0);
+  const retryRoadNetwork = useCallback(() => {
+    setRoadRetry((n) => n + 1);
+  }, []);
   useEffect(() => {
     if (!roadPinKey) {
-      setRoadGraphState({ key: "", graph: null, status: "idle" });
+      setRoadGraphState({ key: "", googleRoutes: null, status: "idle" });
+      return undefined;
+    }
+    if (apiKey && !isLoaded && !loadError) {
+      setRoadGraphState((prev) => ({
+        key: roadPinKey,
+        googleRoutes: prev.key === roadPinKey ? prev.googleRoutes : null,
+        status: "loading",
+      }));
       return undefined;
     }
     let cancelled = false;
-    setRoadGraphState((prev) => (prev.key === roadPinKey ? prev : { ...prev, status: "loading" }));
+    setRoadGraphState((prev) => ({
+      key: roadPinKey,
+      googleRoutes: prev.key === roadPinKey ? prev.googleRoutes : null,
+      status: "loading",
+    }));
     const timer = window.setTimeout(async () => {
+      if (!isLoaded || loadError) {
+        if (!cancelled) {
+          setRoadGraphState({ key: roadPinKey, googleRoutes: null, status: "error" });
+        }
+        return;
+      }
       try {
-        const graph = await loadRoadGraphForPins(roadPinsRef.current, {
-          // Roads arrive in batches; showing each one keeps the locations
-          // resolving instead of holding the whole view until the last request.
-          onPartial: (partial) => {
-            if (!cancelled) setRoadGraphState({ key: roadPinKey, graph: partial, status: "loading" });
+          const routes = await loadGoogleRoadCorridors(roadPinsRef.current, {
+            locByIndex,
+            onPartial: (partial) => {
+            if (!cancelled) {
+              setRoadGraphState({
+                key: roadPinKey,
+                googleRoutes: partial,
+                status: "loading",
+              });
+            }
           },
         });
-        if (!cancelled) setRoadGraphState({ key: roadPinKey, graph, status: "ready" });
-      } catch (err) {
         if (!cancelled) {
-          setRoadGraphState((prev) => ({ key: roadPinKey, graph: prev.graph, status: "error" }));
+          setRoadGraphState({
+            key: roadPinKey,
+            googleRoutes: routes,
+            status: "ready",
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setRoadGraphState({ key: roadPinKey, googleRoutes: null, status: "error" });
         }
       }
-    }, 400);
+    }, roadRetry ? 0 : 400);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [roadPinKey]);
+  }, [roadPinKey, roadRetry, isLoaded, loadError, apiKey, locByIndex]);
+
+  const enrichedRoadPins = useMemo(() => pins.map((pin) => {
+    if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+    const fromLabel = labels?.[pin.id];
+    return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
+  }), [pins, labels]);
+
+  const googleCorridors = useMemo(() => {
+    if (!Array.isArray(roadGraphState.googleRoutes)) return null;
+    return corridorsFromGoogleRoutes(enrichedRoadPins, roadGraphState.googleRoutes, {
+      headingOverrides: gridHeadingOffsetByPinId,
+      locByIndex,
+    });
+  }, [enrichedRoadPins, roadGraphState.googleRoutes, gridHeadingOffsetByPinId, locByIndex]);
+
+  // Street names on the leg tips are geocoded along these headings. Facing
+  // pairs are added after that, and must not rotate the diamonds again.
+  const facingHeadings = useMemo(
+    () => resolveSchematicHeadings(pins, {
+      gridHeadingOffsetByPinId,
+      roadCorridors: googleCorridors,
+    }),
+    [pins, gridHeadingOffsetByPinId, googleCorridors],
+  );
+  const facingHeadingKey = useMemo(() => {
+    if (roadGraphState.status !== "ready" && roadGraphState.status !== "error") return "";
+    return pins
+      .map((pin) => `${pin.id}:${Math.round(Number(facingHeadings[pin.id]) || 0)}`)
+      .join("|");
+  }, [roadGraphState.status, pins, facingHeadings]);
+  const facingHeadingsRef = useRef(facingHeadings);
+  facingHeadingsRef.current = facingHeadings;
+  const googlePairsRef = useRef(googleCorridors?.pairs);
+  googlePairsRef.current = googleCorridors?.pairs;
+  const [facingRoutes, setFacingRoutes] = useState({ key: "", routes: [] });
+
+  useEffect(() => {
+    if (!facingHeadingKey || !isLoaded || !roadPinKey) return undefined;
+    let cancelled = false;
+    const key = `${roadPinKey}::${facingHeadingKey}`;
+    const timer = window.setTimeout(async () => {
+      const headingsNow = facingHeadingsRef.current;
+      const locNow = locByIndexRef.current;
+      const labelsNow = roadLabelsRef.current;
+      const enriched = (roadPinsRef.current || []).map((pin) => {
+        if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+        const fromLabel = labelsNow?.[pin.id];
+        return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
+      });
+      const points = [];
+      for (const pin of enriched) {
+        if (!pin || pin.id == null) continue;
+        const heading = headingsNow?.[pin.id] || 0;
+        for (const side of ["north", "east", "south", "west"]) {
+          const sample = legStreetSamplePoint(pin, side, 100, heading);
+          if (!sample) continue;
+          points.push({ key: `${pin.id}:${side}`, lat: sample.lat, lng: sample.lng });
+        }
+      }
+      const names = await reverseGeocodeStreetBatch(points, { googleOnly: true, concurrency: 4 });
+      if (cancelled) return;
+      const streets = {};
+      for (const pin of enriched) {
+        if (!pin || pin.id == null) continue;
+        streets[pin.id] = {};
+        const loc = lookupLocationRow(pin, locNow);
+        for (const side of ["north", "east", "south", "west"]) {
+          // Name every leg, including one a drive already used, so two facing
+          // legs that show the same street can still connect.
+          const listed = streetNameForPinApproach(pin, side, locNow);
+          streets[pin.id][side] = listed
+            || geocodeStreetFitsApproach(names[`${pin.id}:${side}`], loc, side);
+        }
+      }
+      const proposed = pairsFromFacingStreets(enriched, streets, headingsNow);
+      if (cancelled) return;
+      setFacingRoutes({ key, routes: proposed });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [facingHeadingKey, isLoaded, roadPinKey]);
 
   const roadCorridors = useMemo(() => {
-    if (!roadGraphState.graph) return null;
-    const enriched = pins.map((pin) => {
-      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
-      const fromLabel = labels?.[pin.id];
-      return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
-    });
+    const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
+    const facingKey = `${roadPinKey}::${facingHeadingKey}`;
+    const extra = facingRoutes.key === facingKey ? facingRoutes.routes : [];
+    const known = new Set(googleList.map((route) => route?.key).filter(Boolean));
+    const merged = [
+      ...googleList,
+      ...extra.filter((route) => route?.key && !known.has(route.key)),
+    ];
+    if (!Array.isArray(roadGraphState.googleRoutes) && !extra.length) return null;
     return {
-      ...analyzeRoadCorridors(enriched, roadGraphState.graph, {
-        headingOverrides: gridHeadingOffsetByPinId,
+      ...corridorsFromGoogleRoutes(enrichedRoadPins, merged, {
+        headingOverrides: extra.length ? facingHeadings : gridHeadingOffsetByPinId,
         locByIndex,
       }),
       status: roadGraphState.status,
     };
-  }, [pins, labels, roadGraphState, gridHeadingOffsetByPinId, locByIndex]);
+  }, [
+    enrichedRoadPins,
+    roadGraphState.googleRoutes,
+    roadGraphState.status,
+    roadPinKey,
+    facingHeadingKey,
+    facingRoutes,
+    facingHeadings,
+    gridHeadingOffsetByPinId,
+    locByIndex,
+  ]);
 
   const schematicHeadingByPinId = useMemo(
     () => resolveSchematicHeadings(pins, {
@@ -4680,6 +4825,7 @@ export default function BtFlowCompareMap({
             projectLocations={projectLocations}
             roadCorridors={roadCorridors}
             roadNetworkStatus={roadGraphState.status}
+            onRetryRoadNetwork={retryRoadNetwork}
             mapsReady={isLoaded}
             theme={theme}
             d={d}

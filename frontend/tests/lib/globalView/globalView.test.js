@@ -24,6 +24,8 @@ import {
   makeGlobalViewLink,
   omitConnectsOnTakenSlots,
   globalViewConnectionPaint,
+  globalViewDrawnLinks,
+  globalViewFaceLinks,
   globalViewGutterX,
   globalViewLinkSegments,
   placeGlobalViewLinkChips,
@@ -682,7 +684,46 @@ describe("placeGlobalViewLinkChips", () => {
     expect(Math.abs(placed[0].top - placed[1].top)).toBeGreaterThanOrEqual(16 + comparisons.length * 22);
   });
 
-  it("draws a line between the centers of a pair that has a gap", () => {
+  it("seats 004 on the next cell under 003 so the grid connection is drawn", () => {
+    const p2 = { id: "p2", lat: 34.030, lng: -118.010 };
+    const p1 = { id: "p1", lat: 34.010, lng: -118.011 };
+    const p3 = { id: "p3", lat: 34.029, lng: -118.000 };
+    const p4 = { id: "p4", lat: 34.000, lng: -118.001 };
+    const placed = buildGlobalViewLayout({
+      pins: [p1, p2, p3, p4],
+      labels: { p1: "001", p2: "002", p3: "003", p4: "004" },
+      corridorPairs: [
+        { a: p2, b: p1, key: "p1|p2", approachA: "south", approachB: "north" },
+        { a: p2, b: p3, key: "p2|p3", approachA: "east", approachB: "west" },
+        { a: p3, b: p4, key: "p3|p4", approachA: "south", approachB: "north" },
+      ],
+    });
+    const at = (code) => placed.cells.find((cell) => cell.code === code);
+    const link = placed.links.find((item) => item.key.includes("p3") && item.key.includes("p4"));
+    expect(at("002").row).toBe(at("003").row);
+    expect(at("002").col).toBe(at("001").col);
+    expect(at("003").col).toBe(at("004").col);
+    expect(Math.abs(at("003").row - at("004").row)).toBe(1);
+    expect(link.adjacent).toBe(true);
+    expect(link.aligned).toBe(true);
+    expect(globalViewDrawnLinks(placed.links).some((item) => item.key === link.key)).toBe(true);
+  });
+
+  it("draws a same-column grid link and still hides a diagonal", () => {
+    const links = [
+      { key: "h-053-054", adjacent: true },
+      { key: "h-052-040", adjacent: false },
+      { key: "v-051-052" },
+    ];
+    expect(globalViewFaceLinks(links).map((link) => link.key)).toEqual(["h-053-054", "v-051-052"]);
+    const withGap = [
+      { key: "v-003-004", adjacent: false, aligned: true },
+      { key: "h-052-040", adjacent: false, aligned: false },
+    ];
+    expect(globalViewDrawnLinks(withGap).map((link) => link.key)).toEqual(["v-003-004"]);
+  });
+
+  it("draws a gap line from the edge of one block to the edge of the other", () => {
     const cells = [
       { key: "032", row: 15, col: 2 },
       { key: "033", row: 15, col: 5 },
@@ -692,11 +733,30 @@ describe("placeGlobalViewLinkChips", () => {
       [{ key: "h-032-033", direction: "h", aCellKey: "032", bCellKey: "033", status: "review" }],
       tile,
     );
-    expect(line.x1).toBe(2 * tile.pitchX + tile.tileW / 2);
-    expect(line.x2).toBe(5 * tile.pitchX + tile.tileW / 2);
+    expect(line.x1).toBe(2 * tile.pitchX + tile.tileW);
+    expect(line.x2).toBe(5 * tile.pitchX);
     expect(line.y1).toBe(15 * tile.pitchY + tile.tileH / 2);
     expect(line.y2).toBe(line.y1);
     expect(line.status).toBe("review");
+  });
+
+  it("does not draw a corridor line through a location seated between its ends", () => {
+    const a = { id: "a", lat: 34, lng: -118.03 };
+    const b = { id: "b", lat: 34, lng: -118.02 };
+    const c = { id: "c", lat: 34, lng: -118.01 };
+    const placed = buildGlobalViewLayout({
+      pins: [a, b, c],
+      labels: { a: "052", b: "053", c: "055" },
+      corridorPairs: [
+        { a, b, key: "a|b", approachA: "east", approachB: "west" },
+        { a: b, b: c, key: "b|c", approachA: "east", approachB: "west" },
+        { a, b: c, key: "a|c", approachA: "east", approachB: "west" },
+      ],
+    });
+    const drawn = globalViewDrawnLinks(placed.links).map((link) => link.key);
+    expect(drawn.some((key) => key.includes("a") && key.includes("c"))).toBe(false);
+    expect(drawn.some((key) => key.includes("a") && key.includes("b"))).toBe(true);
+    expect(drawn.some((key) => key.includes("b") && key.includes("c"))).toBe(true);
   });
 
   it("opens the gap when a side-by-side percentage is wider than the blocks", () => {

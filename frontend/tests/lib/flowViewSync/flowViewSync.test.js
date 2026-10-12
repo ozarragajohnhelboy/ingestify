@@ -396,20 +396,78 @@ describe("resolveCorridorPairSides", () => {
     expect(resolveCorridorPairSides(authored, [locX, locY], {})[0]).toBe(authored[0]);
   });
 
-  it("hands the second neighbor on one side its next closest free leg", () => {
+  it("drops a second neighbor once that leg is already connected", () => {
     const mid = { id: "m", lat: 34.07, lng: -118.02 };
     const upper = { id: "p", lat: 34.0705, lng: -118.018 };
     const lower = { id: "q", lat: 34.0695, lng: -118.018 };
     const resolved = resolveCorridorPairSides(
       [
-        { a: mid, b: upper, key: "m|p" },
-        { a: mid, b: lower, key: "m|q" },
+        { a: mid, b: upper, key: "m|p", dist: 100 },
+        { a: mid, b: lower, key: "m|q", dist: 140 },
       ],
       [mid, upper, lower],
       {},
     );
+    expect(resolved.map((pair) => pair.key)).toEqual(["m|p"]);
     expect(resolved[0].approachA).toBe("east");
-    expect(resolved[1].approachA).toBe("south");
+  });
+
+  it("drops a second pair whose leg is already taken", () => {
+    const mid = { id: "m", lat: 34.07, lng: -118.02 };
+    const east = { id: "e", lat: 34.07, lng: -118.019 };
+    const east2 = { id: "e2", lat: 34.0702, lng: -118.019 };
+    const first = { a: mid, b: east, key: "m|e", approachA: "east", approachB: "west", dist: 90 };
+    const resolved = resolveCorridorPairSides(
+      [first, { a: mid, b: east2, key: "m|e2", approachA: "east", approachB: "west", dist: 160 }],
+      [mid, east, east2],
+      {},
+    );
+    expect(resolved).toEqual([first]);
+  });
+
+  it("gives the shared leg to the nearer location", () => {
+    const mid = { id: "m", lat: 34.07, lng: -118.02 };
+    const near = { id: "e", lat: 34.07, lng: -118.019 };
+    const far = { id: "e2", lat: 34.07, lng: -118.016 };
+    const resolved = resolveCorridorPairSides(
+      [
+        { a: mid, b: far, key: "e2|m", approachA: "east", approachB: "west", dist: 400 },
+        { a: mid, b: near, key: "e|m", approachA: "east", approachB: "west", dist: 90 },
+      ],
+      [mid, near, far],
+      {},
+    );
+    expect(resolved.map((pair) => pair.key)).toEqual(["e|m"]);
+    expect(resolved[0].approachA).toBe("east");
+  });
+
+  it("leaves a neighbor unconnected once all four legs are taken", () => {
+    const mid = { id: "m", lat: 34.07, lng: -118.02 };
+    const pins = [
+      mid,
+      { id: "n", lat: 34.071, lng: -118.02 },
+      { id: "e", lat: 34.07, lng: -118.019 },
+      { id: "s", lat: 34.069, lng: -118.02 },
+      { id: "w", lat: 34.07, lng: -118.021 },
+      { id: "ne", lat: 34.0706, lng: -118.0194 },
+    ];
+    const preset = {
+      n: ["north", "south"],
+      e: ["east", "west"],
+      s: ["south", "north"],
+      w: ["west", "east"],
+      ne: ["east", "west"],
+    };
+    const pairs = ["n", "e", "s", "w", "ne"].map((id) => ({
+      a: mid,
+      b: pins.find((pin) => pin.id === id),
+      key: `m|${id}`,
+      approachA: preset[id][0],
+      approachB: preset[id][1],
+    }));
+    const resolved = resolveCorridorPairSides(pairs, pins, {});
+    expect(resolved.map((pair) => pair.key)).toEqual(["m|n", "m|e", "m|s", "m|w"]);
+    expect(new Set(resolved.map((pair) => pair.approachA)).size).toBe(4);
   });
 
   it("ranks all four legs and leaves unplottable pairs alone", () => {

@@ -20,6 +20,7 @@ import {
   globalViewCollectionDates,
   globalViewConnectCandidatesForKeys,
   globalViewConnectionPaint,
+  globalViewDrawnLinks,
   globalViewGutterX,
   globalViewLinkSegments,
   globalViewDropRect,
@@ -885,25 +886,28 @@ export function BtFlowGlobalViewModal({
     () => buildGlobalViewLinks({ layout: editedLayout, assignments, cells: viewCells, nodeSlots }),
     [editedLayout, assignments, viewCells, nodeSlots],
   );
+  // Same pairs as the grid. A pair on the same row or column is drawn even
+  // when a blank block sits between them. A diagonal is not.
+  const drawnLinks = useMemo(() => globalViewDrawnLinks(links), [links]);
   const summary = useMemo(
     () => globalViewSummary(links, editedLayout.cells.length),
     [links, editedLayout],
   );
   const tile = TILE;
   const gutterX = useMemo(
-    () => globalViewGutterX(links, { minGap: GUTTER_X }),
-    [links],
+    () => globalViewGutterX(drawnLinks, { minGap: GUTTER_X }),
+    [drawnLinks],
   );
   const pitchX = tile.width + gutterX;
   const pitchY = tile.height + GUTTER_Y;
   const linkPlacements = useMemo(
-    () => placeGlobalViewLinkChips(editedLayout.cells, links, {
+    () => placeGlobalViewLinkChips(editedLayout.cells, drawnLinks, {
       tileW: tile.width,
       tileH: tile.height,
       pitchX,
       pitchY,
     }),
-    [editedLayout.cells, links, tile.width, tile.height, pitchX, pitchY],
+    [editedLayout.cells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
   );
   const displayCells = useMemo(() => {
     if (!blockDrag) return editedLayout.cells;
@@ -918,13 +922,13 @@ export function BtFlowGlobalViewModal({
     return moved || editedLayout.cells;
   }, [editedLayout.cells, blockDrag]);
   const linkLines = useMemo(
-    () => globalViewLinkSegments(displayCells, links, {
+    () => globalViewLinkSegments(displayCells, drawnLinks, {
       tileW: tile.width,
       tileH: tile.height,
       pitchX,
       pitchY,
     }),
-    [displayCells, links, tile.width, tile.height, pitchX, pitchY],
+    [displayCells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
   );
   const dropRect = useMemo(
     () => globalViewDropRect(displayCells, 1),

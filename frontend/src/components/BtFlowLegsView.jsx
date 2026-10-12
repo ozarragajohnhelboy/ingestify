@@ -42,6 +42,7 @@ import {
   streetNameForApproach,
   streetNameForCorridorPair,
   streetNameForPinApproach,
+  streetsMatch,
 } from "../lib/flowCompareCore.js";
 import { remapBoundLabel, remapSlotValuesForOrientation } from "../lib/locationOrientation.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
@@ -502,10 +503,13 @@ function NeighborLegConnectors({
       const p2 = tipAt(b.id, toSide);
       if (!p1 || !p2) return null;
       const sample = corridorStreetSamplePoint(a, b);
-      // Keep a remembered street when reconnecting the same locs. Manual new
-      // links (never originally connected) stay unlabeled.
-      const streetHint = String(street || "").trim()
-        || (manual ? "" : streetNameForCorridorPair(a, b, locByIndex, approachA));
+      // The leg's locations-list street wins over a drive that stepped onto
+      // the cross street. Manual links keep the name the user already set.
+      const driven = String(street || "").trim();
+      const listed = manual ? "" : streetNameForCorridorPair(a, b, locByIndex, approachA);
+      const streetHint = manual
+        ? driven
+        : ((listed && (!driven || !streetsMatch(driven, listed))) ? listed : (driven || listed));
       return {
         key,
         aId: a.id,
@@ -790,17 +794,16 @@ function LegApproachStreetLabels({
       const withVolume = legsWithVolumeByPinId?.get(pin.id);
       const confirmed = new Set(confirmedLegsByPinId?.[pin.id] || []);
       const heading = Number(headingByPinId?.[pin.id]) || 0;
-      const snapped = Boolean(roadSnappedPinIds?.has?.(pin.id));
       const roadLegs = roadLegsByPinId?.[pin.id] || null;
       for (const side of ["north", "south", "east", "west"]) {
         if (withVolume && !withVolume.has(side) && !confirmed.has(side)) continue;
         const linkKey = `${pin.id}:${side}`;
         if (linked.has(linkKey)) continue;
-        // Road network knows this intersection: label only sides with a real
-        // road, named by that road; never reverse-geocode a guess onto it.
-        if (snapped && !roadLegs?.[side]) continue;
-        const streetHint = String(roadLegs?.[side]?.name || "").trim()
-          || streetNameForPinApproach(pin, side, locByIndex);
+        const listed = streetNameForPinApproach(pin, side, locByIndex);
+        const namedByRoad = String(roadLegs?.[side]?.name || "").trim();
+        const streetHint = (listed && (!namedByRoad || !streetsMatch(namedByRoad, listed)))
+          ? listed
+          : (namedByRoad || listed);
         const sample = legStreetSamplePoint(pin, side, 100, heading);
         const tip = tipAt(pin.id, side);
         if (!sample || !tip) continue;
@@ -815,7 +818,9 @@ function LegApproachStreetLabels({
           lat: sample.lat,
           lng: sample.lng,
           streetHint,
-          allowGeocode: !snapped,
+          // A connected leg already has its road. The other legs still need
+          // the street that actually leaves that side.
+          allowGeocode: !namedByRoad,
         });
       }
     }
@@ -829,7 +834,6 @@ function LegApproachStreetLabels({
     legsWithVolumeByPinId,
     confirmedLegsByPinId,
     roadLegsByPinId,
-    roadSnappedPinIds,
   ]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
@@ -1668,6 +1672,7 @@ export function BtFlowLegsView({
   projectLocations = [],
   roadCorridors = null,
   roadNetworkStatus = "idle",
+  onRetryRoadNetwork = null,
   mapsReady = false,
   mapSyncRequest = null,
   cameraApiRef = null,
@@ -3009,26 +3014,37 @@ export function BtFlowLegsView({
 
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-1.5">
         <LegsCompass />
-        <RoadNetworkStatus status={roadNetworkStatus} ready={roadReady} d={d} />
+        <RoadNetworkStatus
+          status={roadNetworkStatus}
+          ready={roadReady}
+          d={d}
+          onRetry={onRetryRoadNetwork}
+        />
       </div>
     </div>
   );
 }
 
 /** Tiny note so testers know whether dashes come from real roads or a fallback. */
-function RoadNetworkStatus({ status, ready, d }) {
+function RoadNetworkStatus({ status, ready, d, onRetry }) {
   let text = "";
-  if (status === "loading" && !ready) text = "Loading road network…";
-  else if (status === "error" && !ready) text = "Road network unavailable — links are approximate";
+  let canRetry = false;
+  if (status === "loading" && !ready) text = "Loading Google road routes…";
+  else if (status === "error" && !ready) {
+    text = onRetry
+      ? "Google routes unavailable — links are approximate. Retry"
+      : "Google routes unavailable — links are approximate";
+    canRetry = Boolean(onRetry);
+  }
   if (!text) return null;
+  const cls = `rounded-md border px-2 py-0.5 text-[10px] font-semibold shadow-sm ${
+    d ? "border-[#1e3052] bg-[#0b1730]/90 text-slate-300" : "border-slate-200 bg-white/90 text-slate-600"
+  }`;
+  if (!canRetry) return <span className={cls}>{text}</span>;
   return (
-    <span
-      className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold shadow-sm ${
-        d ? "border-[#1e3052] bg-[#0b1730]/90 text-slate-300" : "border-slate-200 bg-white/90 text-slate-600"
-      }`}
-    >
+    <button type="button" onClick={onRetry} className={`pointer-events-auto ${cls}`}>
       {text}
-    </span>
+    </button>
   );
 }
 
