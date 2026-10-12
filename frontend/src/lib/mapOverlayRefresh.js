@@ -10,7 +10,7 @@ export function mapGestureBlocksOverlayRefresh(gestureActive) {
 
 /**
  * @param {google.maps.Map | null | undefined} mapInstance
- * @param {{ gestureActive?: boolean, mapsEvent?: { trigger: Function } }} [options]
+ * @param {{ gestureActive?: boolean, skipPan?: boolean, mapsEvent?: { trigger: Function } }} [options]
  * @returns {boolean} true when resize/panTo ran
  */
 export function refreshGoogleMapOverlays(mapInstance, options = {}) {
@@ -20,6 +20,9 @@ export function refreshGoogleMapOverlays(mapInstance, options = {}) {
     || (typeof window !== "undefined" ? window.google?.maps?.event : null);
   if (typeof mapsEvent?.trigger !== "function") return false;
   mapsEvent.trigger(mapInstance, "resize");
+  // panTo(getCenter()) during a fit reads the previous camera and cancels
+  // the jump onto the pins.
+  if (options.skipPan) return true;
   if (typeof mapInstance.getCenter !== "function" || typeof mapInstance.panTo !== "function") {
     return true;
   }
