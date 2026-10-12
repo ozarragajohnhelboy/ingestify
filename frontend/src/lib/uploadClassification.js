@@ -414,19 +414,24 @@ export function isBtStandaloneCsvDirectoryPath(path) {
 }
 
 /**
- * CSV under …/<day folder>/CSV/… (e.g. Day 1 CSV/… or Counted Data … Day 3/CSV/…).
+ * CSV under a day-folder count tree (Day 1 CSV/…, …/Day N/CSV/…, Counted Data … Day 3/…).
  *
  * @param {string} path
  */
 export function isBtDayFolderCsvDirectoryPath(path) {
   const norm = normalizeBtUploadPath(path);
-  if (getExtension(getBaseName(norm)) !== ".csv") return false;
+  const fileName = getBaseName(norm);
+  if (getExtension(fileName) !== ".csv") return false;
   const folders = norm.split("/").filter(Boolean);
   folders.pop();
-  for (let index = 0; index < folders.length; index += 1) {
-    if (String(folders[index] || "").toLowerCase() !== "csv") continue;
-    const before = folders.slice(0, index);
-    if (before.length === 1 && isDayFolderSegment(before[0])) return true;
+  if (!folders.length) return false;
+
+  for (let d = 0; d < folders.length; d += 1) {
+    if (!isDayFolderSegment(folders[d])) continue;
+    const tail = folders.slice(d + 1);
+    if (!tail.length) return true;
+    if (String(tail[0] || "").toLowerCase() === "csv") return true;
+    if (tail.every((seg) => folderMatchesFileTypeToken(seg, fileName))) return true;
   }
   return false;
 }

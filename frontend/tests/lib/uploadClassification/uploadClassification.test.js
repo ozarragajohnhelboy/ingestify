@@ -626,6 +626,15 @@ describe("resolveBtManualCountCsvScope", () => {
     expect(
       isBtDayFolderCsvDirectoryPath("Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv"),
     ).toBe(true);
+    expect(isBtDayFolderCsvDirectoryPath("Day 1 CSV/26-020098 Cars-001.csv")).toBe(true);
+    expect(
+      isBtDayFolderCsvDirectoryPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv"),
+    ).toBe(true);
+    expect(
+      isBtCountFolderCsvValidationPath("Day 1 CSV/26-020098 Cars-001.csv", {
+        selectionPaths: ["Day 1 CSV/26-020098 Cars-001.csv"],
+      }),
+    ).toBe(true);
     expect(
       isBtCountFolderCsvValidationPath(
         "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
