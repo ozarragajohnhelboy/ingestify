@@ -17,7 +17,7 @@ from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, no
 from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable_type_catalog
 from app.deliverable.manual_template_parse import empty_universal_manual_template_error
 from app.deliverable.raw_upload_guard import deliverable_raw_upload_error
-from app.deliverable.template_offer import attach_manual_template_offer, is_no_extractor_message
+from app.db import json_dumps_db
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
@@ -28,7 +28,7 @@ from app.ingest.workbook_images import (
     extract_workbook_embedded_images,
     is_workbook_image_candidate,
 )
-from app.models.db import DelivAsset, DimJobTrans
+from app.models.db import DelivAsset, DelivJobTrans, DimJobTrans
 from app.services.project_identity import parse_project_code
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
@@ -44,6 +44,42 @@ _DETECT_FILE_TIMEOUT_MAX_SEC = 300
 _USABLE_COUNT_CONFIDENCE = 0.5
 
 UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+
+
+def uploaded_file_name(filename: str | None) -> str:
+    parts = [part for part in str(filename or "").replace("\\", "/").split("/") if part]
+    return parts[-1] if parts else "unknown"
+
+
+def log_failed_deliverable_file(db: Session, *, filename: str, created_by: str | None) -> None:
+    """One failed deliverable fact for a file that failed or matched no parser."""
+    name = uploaded_file_name(filename)
+    parent = DimJobTrans(
+        trans_id=uuid.uuid4(),
+        trans_type="source_file",
+        source=DELIVERABLE_SOURCE,
+        file_name=name,
+        created_by=created_by,
+        payload={"status": "failed", "type": "deliverable", "filename": name},
+    )
+    db.add(parent)
+    db.flush()
+    db.add(
+        DelivJobTrans(
+            trans_id=parent.trans_id,
+            loc_id=None,
+            interval_start=None,
+            payload=json_dumps_db({"status": "failed", "type": "deliverable", "filename": name}),
+            created_by=created_by,
+        )
+    )
+    db.flush()
+
+
+def log_failed_deliverable_files(db: Session, *, filenames: list[str], created_by: str | None) -> None:
+    for filename in filenames:
+        if str(filename or "").strip():
+            log_failed_deliverable_file(db, filename=filename, created_by=created_by)
 
 
 def _resolve_embedded_image_upload_options(
@@ -417,13 +453,6 @@ def detect_deliverable_files(
             row["candidates"] = candidates
         return row
 
-    def _offer_template_if_unparsed(row: dict[str, Any]) -> dict[str, Any]:
-        if row.get("ok") is not False:
-            return row
-        if is_no_extractor_message(row.get("error")) or is_no_extractor_message(row.get("detect_note")):
-            return attach_manual_template_offer(row)
-        return row
-
     def _detect_one(index: int, filename: str, payload: bytes) -> dict[str, Any]:
         name = str(filename or "").strip()
         if not name:
@@ -554,16 +583,14 @@ def detect_deliverable_files(
                         f"{note} Best confidence {conf:.0%} is too low to store count data."
                     )
                 if not allow_supporting_fallback:
-                    return _offer_template_if_unparsed(
-                        _reject_unparsed_detect_row(
-                            name,
-                            payload,
-                            file_hash=file_hash,
-                            existing_count=existing_count,
-                            project_code_hint=project_code,
-                            detect_note=note,
-                            candidates=(detected or {}).get("candidates"),
-                        )
+                    return _reject_unparsed_detect_row(
+                        name,
+                        payload,
+                        file_hash=file_hash,
+                        existing_count=existing_count,
+                        project_code_hint=project_code,
+                        detect_note=note,
+                        candidates=(detected or {}).get("candidates"),
                     )
                 return _supporting_file_detect_row(
                     name=name,
@@ -608,7 +635,7 @@ def detect_deliverable_files(
             detect_timeout = _detect_timeout_for_payload(payload)
             future = pool.submit(_detect_one, index, filename, payload)
             try:
-                results.append(_offer_template_if_unparsed(future.result(timeout=detect_timeout)))
+                results.append(future.result(timeout=detect_timeout))
             except FuturesTimeout:
                 future.cancel()
                 results.append(
@@ -775,7 +802,6 @@ def _upload_failure_row(
     *,
     file_role: str,
     request_id: str | None = None,
-    offer_template: bool = False,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "ok": False,
@@ -786,8 +812,6 @@ def _upload_failure_row(
     }
     if request_id:
         row["request_id"] = request_id
-    if offer_template and is_no_extractor_message(error):
-        return attach_manual_template_offer(row)
     return row
 
 
@@ -1188,13 +1212,13 @@ def plot_deliverable_files(
                 continue
 
             if not allow_supporting_fallback:
+                fail_error = result.error or UNKNOWN_DELIVERABLE_PARSE_ERROR
                 fail_row = _upload_failure_row(
                     filename,
                     payload,
-                    result.error or UNKNOWN_DELIVERABLE_PARSE_ERROR,
+                    fail_error,
                     file_role="primary",
                     request_id=request_id,
-                    offer_template=True,
                 )
                 fail_row = _apply_upload_scope_to_row(
                     fail_row,
@@ -1252,13 +1276,13 @@ def plot_deliverable_files(
                 _release_file_savepoint(savepoint, commit=False)
         except Exception as exc:
             _release_file_savepoint(savepoint, commit=False)
+            fail_error = safe_upload_error(exc)
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
-                safe_upload_error(exc),
+                fail_error,
                 file_role="primary",
                 request_id=request_id,
-                offer_template=True,
             )
 
     for index, filename, payload, file_project, file_location in asset_jobs:
@@ -1341,6 +1365,13 @@ def plot_deliverable_files(
         )
         for i in range(len(files))
     ]
+    failed_names = [
+        str(row.get("uploaded_filename") or "")
+        for row in results
+        if not row.get("ok") and str(row.get("uploaded_filename") or "").strip()
+    ]
+    if failed_names:
+        log_failed_deliverable_files(db, filenames=failed_names, created_by=created_by)
     if not any(row.get("ok") for row in results):
         failed = [row for row in results if not row.get("ok")]
         message = failed[0].get("error") if failed else "No deliverable rows were saved."
@@ -1349,6 +1380,8 @@ def plot_deliverable_files(
             if any(is_infrastructure_error_message(row.get("error")) for row in failed)
             else 400
         )
+        if failed_names:
+            db.commit()
         raise HTTPException(status_code=status, detail=message)
 
     db.commit()

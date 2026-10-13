@@ -275,6 +275,35 @@ def download_deliverable_template(
     )
 
 
+@router.post("/unparsed-attempt", status_code=204)
+@limiter.limit(_RL_UPLOAD)
+def log_unparsed_deliverable_attempt(
+    request: Request,
+    filenames: Annotated[str, Form()] = "",
+    db: Session = Depends(get_db),
+) -> Response:
+    """One failed fact per file that failed or matched no parser."""
+    names: list[str] = []
+    raw = (filenames or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = [raw]
+        if isinstance(parsed, list):
+            names = [str(item) for item in parsed if str(item or "").strip()]
+        elif str(parsed or "").strip():
+            names = [str(parsed)]
+    if names:
+        deliverable_store.log_failed_deliverable_files(
+            db,
+            filenames=names,
+            created_by=resolve_request_created_by(request),
+        )
+        db.commit()
+    return Response(status_code=204)
+
+
 @router.post("/detect", response_model=DeliverableDetectResponse)
 @limiter.limit(_RL_UPLOAD)
 async def detect_deliverable_files(

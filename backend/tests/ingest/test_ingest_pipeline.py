@@ -902,9 +902,31 @@ def test_detect_strict_rejects_unparsed_without_fallback(monkeypatch) -> None:
         fallback_as_supporting_file=False,
     )
     assert rows[0]["ok"] is False
-    assert rows[0].get("manual_template_available") is True
+    assert not rows[0].get("manual_template_available")
     assert (rows[0].get("error") or "").startswith(UNKNOWN_DELIVERABLE_PARSE_ERROR)
-    assert "universal csv template" in (rows[0].get("error") or "").lower()
+    assert "universal csv template" not in (rows[0].get("error") or "").lower()
+
+
+def test_log_failed_deliverable_files_one_row_per_file() -> None:
+    import json
+    from unittest.mock import MagicMock
+
+    from app.models.db import DelivJobTrans
+    from app.services import deliverable_store
+
+    db = MagicMock()
+    deliverable_store.log_failed_deliverable_files(
+        db,
+        filenames=["Counts Folder/a.csv", "b.xlsx"],
+        created_by="ada",
+    )
+    jobs = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], DelivJobTrans)]
+    assert len(jobs) == 2
+    assert all(job.loc_id is None and job.interval_start is None for job in jobs)
+    assert [json.loads(job.payload) for job in jobs] == [
+        {"status": "failed", "type": "deliverable", "filename": "a.csv"},
+        {"status": "failed", "type": "deliverable", "filename": "b.xlsx"},
+    ]
 
 
 def test_detect_strict_rejects_standalone_pdf() -> None:

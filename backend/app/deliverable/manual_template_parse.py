@@ -13,8 +13,9 @@ from typing import Any
 from app.deliverable.deliverable_parse import ParsedDeliverable, _interval_type_name, _truncate_appendix_rows
 from app.services.project_identity import parse_project_code
 
-# Minimal columns required for star-schema load (class/speed remain optional via aliases).
-_DATA_HEADERS = ("date", "time", "direction", "count")
+# Template columns match the universal sheet: date, time, direction, count, class, speed.
+# Class and speed stay optional at parse time; a row still plots from date plus count or speed.
+_DATA_HEADERS = ("date", "time", "direction", "count", "class", "speed")
 
 _COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "project_id": ("project_id", "project id", "project"),
@@ -56,7 +57,7 @@ def _universal_template_rows(*, include_examples: bool = True) -> list[list[str]
         list(_DATA_HEADERS),
     ]
     if include_examples:
-        rows.append(["2025-06-10", "07:00", "NBL", "12"])
+        rows.append(["2025-06-10", "07:00", "NBL", "12", "", ""])
     return rows
 
 
@@ -81,8 +82,8 @@ def manual_template_xlsx_bytes(*, include_examples: bool = True) -> bytes:
     ws_help.append([""])
     for line in (
         "Line 1–2: Project ID and Location ID (optional if set in the upload form).",
-        "One row per interval: date, time, direction (turn or approach), count.",
-        "Direction examples: NBL, NBT, NB, EB. Replace the sample row with your counts (or add rows).",
+        "One row per interval: date, time, direction (turn or approach), count, class, and speed.",
+        "Class and speed are optional. Direction examples: NBL, NBT, NB, EB. Replace the sample row with your counts (or add rows).",
         "Save as CSV or XLSX. PDF/images/KMZ still upload as project files without this template.",
     ):
         ws_help.append([line])

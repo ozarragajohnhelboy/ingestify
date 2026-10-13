@@ -930,22 +930,6 @@ export default function RawUploadWorkspace({
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
                                     {item.detectError || "This file type is not recognized."}
                                   </p>
-                                  {item.manualTemplateAvailable ? (
-                                    <button
-                                      type="button"
-                                      className={`mt-1 inline-block text-[11px] font-semibold underline-offset-2 hover:underline ${
-                                        u.d ? "text-blue-300" : "text-blue-600"
-                                      }`}
-                                      onClick={() =>
-                                        void u.onDownloadManualTemplate?.(
-                                          item.manualTemplateDownloadPath
-                                            || "/api/deliverable/template?format=csv&include_examples=1",
-                                        )
-                                      }
-                                    >
-                                      Download universal CSV template
-                                    </button>
-                                  ) : null}
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
                                       <p className={`text-[11px] ${u.theme.textMuted}`}>
