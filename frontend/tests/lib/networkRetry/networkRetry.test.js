@@ -344,6 +344,12 @@ describe("networkRetry", () => {
     expect(shouldShowBtPreUploadValidationLoading({
       isBtUpload: true,
       csvValidating: true,
+      fileItems: [],
+      btPrecheckProgress: { done: 12, total: 400, label: "Reading selected folder…" },
+    })).toBe(true);
+    expect(shouldShowBtPreUploadValidationLoading({
+      isBtUpload: true,
+      csvValidating: true,
       fileItems: [{}],
       btFolderValid: false,
       btFolderValidation: { plottableCsv: 2 },

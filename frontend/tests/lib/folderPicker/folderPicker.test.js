@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
+  fileItemsFromFileList,
 } from "@/lib/folderPicker.js";
 
 describe("computeFolderSelectionSummary", () => {
@@ -14,6 +15,25 @@ describe("computeFolderSelectionSummary", () => {
     expect(summary?.totalFiles).toBe(2);
     expect(summary?.rootName).toBe("Project");
     expect(summary?.byExtension).toEqual(expect.arrayContaining([[".csv", 1], [".txt", 1]]));
+  });
+
+  it("counts nested files in one pass", () => {
+    const summary = computeFolderSelectionSummary([
+      { relativePath: "Proj/Day 1/a.csv" },
+      { relativePath: "Proj/Day 1/sub/b.csv" },
+      { relativePath: "Proj/Day 2/c.txt" },
+    ]);
+    expect(summary).toMatchObject({
+      totalFiles: 3,
+      rootName: "Proj",
+      nestedCount: 3,
+    });
+    expect(summary.byExtension).toEqual([[".csv", 2], [".txt", 1]]);
+    expect(summary.nestedFoldersWithCounts).toEqual([
+      { path: "Day 1/", fileCount: 2 },
+      { path: "Day 1/sub/", fileCount: 1 },
+      { path: "Day 2/", fileCount: 1 },
+    ]);
   });
 });
 
@@ -47,5 +67,19 @@ describe("collectFilesFromDropDirectory", () => {
     expect(items).toHaveLength(1);
     expect(items[0].relativePath).toBe("Project/26-430064 Cars-001.csv");
     expect(onFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fileItemsFromFileList", () => {
+  it("copies a folder input list in order and reports progress", async () => {
+    const first = new File(["a"], "a.csv", { type: "text/csv" });
+    const second = new File(["b"], "b.csv", { type: "text/csv" });
+    Object.defineProperty(first, "webkitRelativePath", { value: "Proj/a.csv" });
+    const onProgress = vi.fn();
+
+    const items = await fileItemsFromFileList([first, second], onProgress);
+
+    expect(items.map((item) => item.relativePath)).toEqual(["Proj/a.csv", "b.csv"]);
+    expect(onProgress).toHaveBeenCalledWith({ done: 2, total: 2, unit: "files" });
   });
 });

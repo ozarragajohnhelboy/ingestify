@@ -245,10 +245,10 @@ export function shouldShowRawUploadBannerAlert(u) {
 
 /** BT structured pre-upload panel — only after CSV/content validation finishes. */
 export function shouldShowBtPreUploadValidationLoading(u) {
+  if (!u?.isBtUpload || !u?.csvValidating) return false;
+  if (u.btPrecheckProgress) return true;
   return Boolean(
-    u?.isBtUpload
-    && u?.csvValidating
-    && (u?.fileItems?.length ?? 0) > 0
+    (u?.fileItems?.length ?? 0) > 0
     && u?.btFolderValid
     && (u?.btFolderValidation?.plottableCsv ?? 0) > 0,
   );

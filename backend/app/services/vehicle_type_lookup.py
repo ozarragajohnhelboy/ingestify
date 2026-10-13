@@ -11,6 +11,7 @@ import uuid
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.db import json_dumps_db
 from app.text_chars import collapse_non_alnum_to_dash
 from app.bt.bt_parse import (
     csv_type_code_for_folder,
@@ -145,7 +146,7 @@ def register_bt_csv_vehicle_type(
             "source_system": source_system,
             "category": category,
             "manual_count_folder": manual_count_folder,
-            "legacy_codes": json.dumps(legacy or None),
+            "legacy_codes": json_dumps_db(legacy or None),
             "sort_order": _AUTO_DISCOVERED_SORT_ORDER,
         },
     ).fetchone()
@@ -199,7 +200,7 @@ def register_bt_csv_vehicle_type(
             """),
             {
                 "vehicle_type_id": vehicle_type_id,
-                "legacy_codes": json.dumps(merged_legacy or None),
+                "legacy_codes": json_dumps_db(merged_legacy or None),
             },
         )
     return stored_code, vehicle_type_id

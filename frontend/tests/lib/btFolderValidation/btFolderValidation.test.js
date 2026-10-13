@@ -25,8 +25,10 @@ import {
   allCsvUploadRows,
   interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
+  mapWithConcurrency,
   plottableCsvUploadRows,
   preUploadCheckCsvRows,
+  countFolderCsvPreflightRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
   btCsvLocalPreflightFileItems,
@@ -546,6 +548,26 @@ describe("duplicate content among plottable CSVs", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("reports byte progress while comparing duplicate CSV contents", async () => {
+    const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
+    const onProgress = vi.fn();
+    await findDuplicateContentGroupsAmongPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001.csv",
+          file: new File([bytes], "25-140415 Bikes-001.csv", { type: "text/csv" }),
+        },
+        {
+          relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-002.csv",
+          file: new File([bytes], "25-140415 Bikes-002.csv", { type: "text/csv" }),
+        },
+      ],
+      { onProgress },
+    );
+    expect(onProgress).toHaveBeenCalled();
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Comparing CSV contents…")).toBe(true);
+  });
+
   it("groups plottable CSVs with identical bytes and different filenames", async () => {
     const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
     const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
@@ -840,6 +862,22 @@ describe("allCsvUploadRows", () => {
 
 });
 
+describe("mapWithConcurrency", () => {
+  it("invokes onProgress as workers finish", async () => {
+    const onProgress = vi.fn();
+    const out = await mapWithConcurrency(
+      [1, 2, 3],
+      2,
+      async (n) => n * 2,
+      undefined,
+      { onProgress },
+    );
+    expect(out).toEqual([2, 4, 6]);
+    expect(onProgress).toHaveBeenCalled();
+    expect(onProgress.mock.calls.at(-1)?.[0]).toEqual({ done: 3, total: 3 });
+  });
+});
+
 describe("validatePlottableCsvsLocally", () => {
   const csvItem = (file) => ({
     relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
@@ -851,6 +889,14 @@ describe("validatePlottableCsvsLocally", () => {
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("reports local preflight progress", async () => {
+    const file = new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const onProgress = vi.fn();
+    const failures = await validatePlottableCsvsLocally([csvItem(file)], { onProgress });
+    expect(failures).toEqual([]);
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Checking CSV files for corruption…")).toBe(true);
   });
 
   it("flags binary csv", async () => {
@@ -882,13 +928,35 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures[0].error).toMatch(/empty/i);
   });
 
-  it("flags comma-only csv outside Flowed plot scope", async () => {
-    const file = new File([",\r\n,\r\n"], "25-140415 Bikes-001.csv", { type: "text/csv" });
+  it("ignores comma-only csv outside Flowed/CSV or CSV folders", async () => {
+    const file = new File([",\r\n,\r\n"], "25-140415 Bikes-001_Empty_Data.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([
       { relativePath: "25-140415 Bikes-001.csv", file },
     ]);
+    expect(failures).toHaveLength(0);
+  });
+
+  it("flags comma-only csv inside Flowed/CSV in a mixed project folder", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const empty = new File([",\r\n,\r\n"], "25-140415 Bikes-001_Empty_Data.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([
+      {
+        relativePath: "26-430064/Data Archive BT/Flowed/CSV/25-140415 Bikes-001_Empty_Data.csv",
+        file: empty,
+      },
+      {
+        relativePath: "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+        file: good,
+      },
+      { relativePath: "26-430064/Notes BT/25-140415 Bikes-001_Empty_Data.csv", file: empty },
+    ]);
     expect(failures).toHaveLength(1);
     expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].label).toMatch(/Empty_Data/i);
   });
 
   it("flags missing file handle as empty", async () => {
@@ -1064,6 +1132,23 @@ describe("interleaveRowsBySourceFolder", () => {
   it("leaves a flat file list in the original order", () => {
     const rows = [{ generatedPath: "a.csv" }, { generatedPath: "b.csv" }];
     expect(interleaveRowsBySourceFolder(rows)).toEqual(rows);
+  });
+});
+
+describe("countFolderCsvPreflightRows", () => {
+  it("includes Flowed/CSV csvs but not archive siblings in a mixed folder", () => {
+    const rows = countFolderCsvPreflightRows(
+      [
+        {
+          relativePath: "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+          file: { name: "26-430064 Cars-001.csv" },
+        },
+        { relativePath: "26-430064/26-430064-Corrupted.csv", file: { name: "26-430064-Corrupted.csv" } },
+      ],
+      { filePickMode: "folder", pickRoot: "26-430064" },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].relativePath).toMatch(/Flowed\/CSV/i);
   });
 });
 
@@ -1372,6 +1457,21 @@ describe("validateAllPlottableCsvs", () => {
       undefined,
       { project_code: "26-430064" },
     );
+  });
+
+  it("reports API validation progress while building payloads", async () => {
+    const onProgress = vi.fn();
+    await validateAllPlottableCsvs(
+      [
+        {
+          relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+          file: new File(["TIME,a\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+        },
+      ],
+      "req-progress",
+      { projectCode: "26-430064", onProgress },
+    );
+    expect(onProgress.mock.calls.some(([p]) => p.label === "Checking CSV data quality…")).toBe(true);
   });
 
   it("uses a default incomplete message when the API error has no text", async () => {
@@ -1754,6 +1854,7 @@ describe("findMissingClassificationsAcrossLocations", () => {
         loc: "002",
         type: "Buses",
         exampleFileName: "25-010051 Buses-002.csv",
+        exampleGeneratedPath: "Flowed/CSV/25-010051 Buses-002.csv",
       }),
     ]);
   });
@@ -1801,16 +1902,24 @@ describe("findMissingClassificationsAcrossLocations", () => {
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ loc: "002", type: "Buses" });
     expect(gaps[0].exampleFileName).toBe("26-340108 Buses-002.csv");
+    expect(gaps[0].exampleGeneratedPath).toBe("002/26-340108 Buses-002.csv");
   });
 
   it("formats a user-facing warning", () => {
     const alert = formatMissingClassificationAlert([
-      { loc: "002", type: "Buses", exampleFileName: "26-340108 Buses-002.csv" },
+      {
+        loc: "002",
+        type: "Buses",
+        exampleFileName: "26-340108 Buses-002.csv",
+        exampleGeneratedPath: "002/26-340108 Buses-002.csv",
+      },
     ]);
     expect(alert?.severity).toBe("warning");
     expect(alert?.summary).toMatch(/missing across/i);
     expect(alert?.categories?.[0]?.name).toBe("Missing Class File");
-    expect(alert?.technical).toMatch(/Missing Class File: 26-340108 Buses-002\.csv/);
+    expect(alert?.technical).toMatch(
+      /Missing Class File: 002\/26-340108 Buses-002\.csv/,
+    );
   });
 
   it("treats singular and plural class names as the same type", () => {

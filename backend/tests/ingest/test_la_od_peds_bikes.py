@@ -415,6 +415,138 @@ def test_la_od_adapter_keeps_incomplete_continuation_rows() -> None:
     assert exit_name == "E"
     assert movement == "EB"
 
+def test_la_od_volume_column_keeps_street_out_of_vehicle_class() -> None:
+    """V2 OD sheets insert Total Volume before the street; that must not become the class."""
+    street = "N MacArthur Dr E Bet Despino\u2019s Tire Access Dwy & Louise St"
+    sheet = TableSheet(
+        name="OD",
+        rows=[],
+        preamble_rows=[
+            ["Origin-Destination Study and Bus Association"],
+            ["City:", "Alexandria, LA", None, None, None, None, None, None, None, None, None, None, None, None, None, "Date:", datetime(2026, 4, 10)],
+        ],
+        headers=[
+            "Origin Zone# /\nLocation#",
+            "Total Volume (Exposure)",
+            "Origin Zone /\nLocation Street Details",
+            "Pedestrian / Bikes",
+            "# of Pedestrian / Bikes",
+            "Side of Zone from where Entered in Origin Zone",
+            "Origin Place from where Pedestrian / Bikes Entered Zone",
+            "Timestamp when Entered in Zone",
+            "Crossing to Other Zones (Zone#)",
+            "Crossing the street\nYes/No",
+            "Movement / Crossing Direction ",
+            "Crossing Time",
+            "Crossing Intersection / Midblock / Driveway",
+            "Zone Exit Time",
+            "Side of Exit",
+            "Destination Place from where Pedestrian / Bikes Exited Zone",
+            "Notes",
+        ],
+        raw_rows=[
+            [
+                "#034",
+                11,
+                street,
+                "Peds",
+                2,
+                "East",
+                "Despino's Tire Service",
+                datetime(2026, 4, 10, 16, 45, 3),
+                34,
+                "No",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        ],
+    )
+    from app.ingest.model.canonical import StudyMetadata
+
+    observations, warnings = extract_la_od_sheet(
+        sheet,
+        meta=StudyMetadata(deliverable_type="Bikes and Peds", source_file="26-540008_Alexandria, LA V2.xlsx"),
+        source_file="26-540008_Alexandria, LA V2.xlsx",
+    )
+    assert warnings == []
+    assert len(observations) == 1
+    obs = observations[0]
+    assert obs.vehicle_class == "BT-PEDS"
+    assert obs.metric == "Pedestrian Count"
+    assert float(obs.value) == 2.0
+    assert obs.segment == street
+    assert obs.entry_name == "E"
+    assert obs.dimensions["origin_place"] == "Despino's Tire Service"
+    assert "\u2019" not in str(obs.vehicle_class)
+
+
+def test_la_od_blank_notes_header_keeps_no_recorded_movements() -> None:
+    sheet = TableSheet(
+        name="OD",
+        rows=[],
+        preamble_rows=[
+            ["Origin-Destination Study and Bus Association"],
+            ["City:", "Alexandria, LA", None, None, None, None, None, None, None, None, None, None, None, None, None, "Date:", datetime(2026, 4, 10)],
+        ],
+        headers=[
+            "Origin Zone# /\nLocation#",
+            "Total Volume (Exposure)",
+            "Origin Zone /\nLocation Street Details",
+            "Pedestrian / Bikes",
+            "# of Pedestrian / Bikes",
+            "Side of Zone from where Entered in Origin Zone",
+            "Origin Place from where Pedestrian / Bikes Entered Zone",
+            "Timestamp when Entered in Zone",
+            "Crossing to Other Zones (Zone#)",
+            "Crossing the street\nYes/No",
+            "Movement / Crossing Direction ",
+            "Crossing Time",
+            "Crossing Intersection / Midblock / Driveway",
+            "Zone Exit Time",
+            "Side of Exit",
+            "Destination Place from where Pedestrian / Bikes Exited Zone",
+            "col",
+        ],
+        raw_rows=[
+            [
+                "#002",
+                3,
+                "N MacArthur Dr W Bet Pedros Tacos & Louise St",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "No recorded movements",
+            ]
+        ],
+    )
+    from app.ingest.model.canonical import StudyMetadata
+
+    observations, _warnings = extract_la_od_sheet(
+        sheet,
+        meta=StudyMetadata(deliverable_type="Bikes and Peds", source_file="sample.xlsx"),
+        source_file="sample.xlsx",
+    )
+    assert len(observations) == 1
+    assert observations[0].value == Decimal(0)
+    assert observations[0].vehicle_class is None
+    assert "No recorded movements" in str(observations[0].dimensions.get("notes") or "")
+
+
 def test_la_od_real_fixture() -> None:
     path = Path(r"C:\Users\nds-25217\Documents\MS3\26-540008_Alexandria, LA.xlsx")
     if not path.is_file():

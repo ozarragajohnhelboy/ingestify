@@ -44,6 +44,8 @@ import {
 import { BtPreUploadValidationLoading, BtPreUploadValidationPanel } from "./BtPreUploadValidationPanel.jsx";
 import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
+const BT_FILE_LIST_PREVIEW = 100;
+
 function TrjInvalidFilesPanel({ files, validCount, d, theme }) {
   if (!files?.length) return null;
   const allInvalid = !validCount;
@@ -249,7 +251,10 @@ export default function RawUploadWorkspace({
   const btListedFiles = u.isBtUpload
     ? (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems) || []
     : [];
-  const btFilesShown = useRevealedItemCount(btListedFiles, u.isBtUpload);
+  const btPreviewFiles = btListedFiles.length > BT_FILE_LIST_PREVIEW
+    ? btListedFiles.slice(0, BT_FILE_LIST_PREVIEW)
+    : btListedFiles;
+  const btFilesShown = useRevealedItemCount(btPreviewFiles, u.isBtUpload);
   const hideUploadFormAfterSuccess =
     (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
   const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
@@ -1165,7 +1170,7 @@ export default function RawUploadWorkspace({
                   <p className={`mb-2 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                     Files ({(u.mixedProjectCodes ? u.btActiveFileItems?.length : u.fileItems.length) ?? 0})
                   </p>
-                  {btFilesShown < btListedFiles.length ? (
+                  {btFilesShown < btPreviewFiles.length ? (
                     <p
                       className={`mb-2 flex items-center gap-2 text-xs ${u.theme.textSub}`}
                       role="status"
@@ -1173,11 +1178,11 @@ export default function RawUploadWorkspace({
                       aria-busy="true"
                     >
                       <Spinner size={14} />
-                      {formatFilesRenderedLabel(btFilesShown, btListedFiles.length)}
+                      {formatFilesRenderedLabel(btFilesShown, btPreviewFiles.length)}
                     </p>
                   ) : null}
                   <ul className="space-y-1.5 max-h-56 overflow-y-auto">
-                    {btListedFiles.slice(0, btFilesShown).map((item, index) => {
+                    {btPreviewFiles.slice(0, btFilesShown).map((item, index) => {
                       const fileName = getBaseName(item.relativePath || item.file?.name || "");
                       const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
                       const showPath = relativePath && relativePath !== fileName;
@@ -1198,6 +1203,12 @@ export default function RawUploadWorkspace({
                         </li>
                       );
                     })}
+                    {btListedFiles.length > BT_FILE_LIST_PREVIEW ? (
+                      <li className={`px-2.5 py-2 text-[11px] leading-relaxed ${u.theme.textMuted}`}>
+                        Showing {BT_FILE_LIST_PREVIEW.toLocaleString()} of {btListedFiles.length.toLocaleString()} files.
+                        Every file is still included in validation and upload.
+                      </li>
+                    ) : null}
                   </ul>
                 </div>
               </div>
@@ -1847,7 +1858,7 @@ export default function RawUploadWorkspace({
             )}
 
             {shouldShowBtPreUploadValidationLoading(u) ? (
-              <BtPreUploadValidationLoading isDark={u.d} />
+              <BtPreUploadValidationLoading isDark={u.d} progress={u.btPrecheckProgress} />
             ) : null}
 
             {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
@@ -2138,9 +2149,12 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.fileItems.length > 0 && u.csvValidating && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && (u.fileItems.length > 0 || u.btPrecheckProgress) && u.csvValidating && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Checking manual-count CSV files for corruption and data quality issues…
+                    {u.btPrecheckProgress?.label || "Checking manual-count CSV files for corruption and data quality issues…"}
+                    {u.btPrecheckProgress?.total > 0
+                      ? ` (${Math.min(100, Math.round((u.btPrecheckProgress.done / u.btPrecheckProgress.total) * 100))}%)`
+                      : ""}
                   </p>
                 )}
                 {!u.isMetrocountUpload &&
