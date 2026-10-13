@@ -1,9 +1,10 @@
 /**
- * Real road-network corridors for the All Flow Grid View.
- *
- * Distance/bearing heuristics cannot tell whether two pins are joined by a
- * road. This module pulls OpenStreetMap ways around the pins (Overpass API),
- * snaps every pin to the road nodes at its intersection, then:
+ * OpenStreetMap road graph. The All Flow grid does not fetch this; corridors
+ * come from Google Directions (`googleRoadCorridors.js`). These helpers still
+ * turn ways into legs and pairs for tests. Distance/bearing heuristics cannot
+ * tell whether two pins are joined by a road, so this pulls OpenStreetMap ways
+ * around the pins (Overpass API), snaps every pin to the road nodes at its
+ * intersection, then:
  *   - names each schematic leg from the road that actually leaves that side;
  *   - links two pins only when you can drive from one to the other along the
  *     same road without passing a third pinned intersection.
@@ -615,10 +616,13 @@ export function analyzeRoadCorridors(pins, graph, { headingOverrides = {}, locBy
  * several small requests come back far sooner and run at the same time.
  */
 export const ROAD_FETCH_BATCH = 6;
-/** Overpass requests in flight at once. More than this and the mirror throttles. */
-export const ROAD_FETCH_CONCURRENCY = 4;
-/** A mirror that has not answered by now is treated as down, so no endless wait. */
-export const ROAD_FETCH_TIMEOUT_MS = 15000;
+/** Two at a time. Four at once makes Overpass queue the query until we abort it. */
+export const ROAD_FETCH_CONCURRENCY = 2;
+/**
+ * The query itself allows 25s. Aborting the browser request at 15s cancelled
+ * a road network that was still being built, and the grid fell back to a guess.
+ */
+export const ROAD_FETCH_TIMEOUT_MS = 40000;
 
 /** @type {Map<number, object>} way id → Overpass element */
 const wayCache = new Map();

@@ -59,6 +59,7 @@ import {
   iterateDisplayedDif,
   iteratePanelSections,
   iterateMacroEnd,
+  iterateMixedSlots,
   iterateStreamSlots,
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
@@ -1747,10 +1748,16 @@ export function BtFlowCompareModal({
         boundByPinId[pinA.id],
         boundByPinId[pinB.id],
         boundsConnect,
+        sideA,
+        sideB,
       );
       for (const stream of streams) {
-        const slots = iterateStreamSlots(stream.boundA, stream.boundB, pinA, pinB);
-        const endA = iterateMacroEnd(stream.boundA, pinA, pinB);
+        const boundColA = stream.turnPair ? (stream.boundBySide?.[sideA] || stream.boundA) : stream.boundA;
+        const boundColB = stream.turnPair ? (stream.boundBySide?.[sideB] || stream.boundB) : stream.boundB;
+        const slots = stream.mixedPair
+          ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
+          : iterateStreamSlots(boundColA, boundColB, pinA, pinB);
+        const endA = iterateMacroEnd(boundColA, pinA, pinB);
         const rows = minutes.map((m) => {
           const valsA = intervalSlotValues(files[i], maps[i][m].idx);
           const valsB = intervalSlotValues(files[i + 1], maps[i + 1][m].idx);
@@ -1762,7 +1769,7 @@ export function BtFlowCompareModal({
             segments: [{
               valA,
               valB,
-              dif: iterateDisplayedDif(stream.boundA, stream.boundB, valA, valB, endA),
+              dif: iterateDisplayedDif(boundColA, boundColB, valA, valB, endA, stream.inSide),
               status: globalViewStatusForCmp(cmp),
             }],
           };
@@ -1774,9 +1781,10 @@ export function BtFlowCompareModal({
           segments: [{
             headA,
             headB,
-            boundA: stream.boundA,
-            boundB: stream.boundB,
+            boundA: boundColA,
+            boundB: boundColB,
             endA,
+            inSide: stream.inSide || "",
           }],
           rows,
         });
