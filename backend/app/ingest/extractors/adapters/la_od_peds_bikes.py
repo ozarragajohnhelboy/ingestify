@@ -126,18 +126,178 @@ def _movement_for_trip(*, crossing: str | None) -> str | None:
     return movement_token_from_text(crossing)
 
 
-def _row_has_event_data(row: list[Any]) -> bool:
+_EVENT_COLUMN_KEYS = (
+    "mode",
+    "count",
+    "enter_side",
+    "origin_place",
+    "enter_timestamp",
+    "cross_zone",
+    "cross_street",
+    "cross_direction",
+    "cross_time",
+    "cross_location",
+    "exit_time",
+    "exit_side",
+    "dest_place",
+    "notes",
+)
+
+_DIMENSION_COLUMN_KEYS = {
+    "enter_side": "enter_side",
+    "origin_place": "origin_place",
+    "cross_zone": "cross_zone",
+    "cross_street": "cross_street",
+    "cross_direction": "cross_direction",
+    "cross_location": "cross_location",
+    "exit_side": "exit_side",
+    "dest_place": "destination_place",
+    "notes": "notes",
+}
+
+
+def _norm_header(value: Any) -> str:
+    return " ".join(norm_cell(value).replace("/", " ").split())
+
+
+def _default_od_columns() -> dict[str, int]:
+    return {
+        "origin_zone": _COL_ORIGIN_ZONE,
+        "origin_location": _COL_ORIGIN_LOCATION,
+        "mode": _COL_MODE,
+        "count": _COL_COUNT,
+        "enter_side": _COL_ENTER_SIDE,
+        "origin_place": _COL_ORIGIN_PLACE,
+        "enter_timestamp": _COL_ENTER_TIMESTAMP,
+        "cross_zone": _COL_CROSS_ZONE,
+        "cross_street": _COL_CROSS_STREET,
+        "cross_direction": _COL_CROSS_DIRECTION,
+        "cross_time": _COL_CROSS_TIME,
+        "cross_location": _COL_CROSS_LOCATION,
+        "exit_time": _COL_EXIT_TIME,
+        "exit_side": _COL_EXIT_SIDE,
+        "dest_place": _COL_DEST_PLACE,
+        "notes": _COL_NOTES,
+    }
+
+
+def _match_od_column(key: str, text: str) -> bool:
+    if key == "notes":
+        return text == "notes" or text.startswith("notes ")
+    if key == "count":
+        return "# of pedestrian" in text or (text.startswith("#") and "pedestrian" in text and "zone" not in text)
+    if key == "mode":
+        return (
+            "pedestrian" in text
+            and "bike" in text
+            and "#" not in text
+            and "place" not in text
+            and "entered" not in text
+            and "exited" not in text
+        )
+    if key == "origin_location":
+        return "street" in text
+    if key == "origin_zone":
+        return "origin zone" in text or ("location#" in text and "street" not in text)
+    if key == "enter_side":
+        return "side of zone" in text or ("side" in text and "entered" in text and "place" not in text)
+    if key == "origin_place":
+        return "origin place" in text
+    if key == "enter_timestamp":
+        return "timestamp" in text and "entered" in text
+    if key == "cross_zone":
+        return "crossing to other" in text or ("zone#" in text and "cross" in text)
+    if key == "cross_street":
+        return "yes/no" in text or "crossing the street" in text
+    if key == "cross_direction":
+        return "crossing direction" in text or text.startswith("movement")
+    if key == "cross_location":
+        return "midblock" in text or "driveway" in text or ("intersection" in text and "cross" in text)
+    if key == "exit_time":
+        return "exit time" in text
+    if key == "exit_side":
+        return "side of exit" in text
+    if key == "dest_place":
+        return "destination" in text
+    if key == "cross_time":
+        return text == "crossing time" or text.startswith("crossing time")
+    return False
+
+
+# More specific headers first so "Crossing Time" is not claimed by a broader crossing column.
+_OD_COLUMN_MATCH_ORDER = (
+    "notes",
+    "count",
+    "mode",
+    "origin_location",
+    "origin_zone",
+    "enter_side",
+    "origin_place",
+    "enter_timestamp",
+    "cross_zone",
+    "cross_street",
+    "cross_direction",
+    "cross_location",
+    "exit_time",
+    "exit_side",
+    "dest_place",
+    "cross_time",
+)
+
+
+def resolve_od_columns(headers: list[Any] | None) -> dict[str, int]:
+    """Map OD fields from header text.
+
+    V2 workbooks insert ``Total Volume (Exposure)`` before the street column.
+    Fixed indexes then treat the street name as the pedestrian/bike class.
+    """
+    defaults = _default_od_columns()
+    if not headers or not _headers_match_od_layout(headers):
+        return defaults
+    found: dict[str, int] = {}
+    used: set[int] = set()
+    normalized = [_norm_header(cell) for cell in headers]
+    for key in _OD_COLUMN_MATCH_ORDER:
+        for idx, text in enumerate(normalized):
+            if idx in used or not text:
+                continue
+            if _match_od_column(key, text):
+                found[key] = idx
+                used.add(idx)
+                break
+    if "mode" not in found or "count" not in found:
+        return defaults
+    if "notes" not in found:
+        # V2 leaves the Notes header blank; the reader labels that column "col".
+        for idx in range(len(normalized) - 1, -1, -1):
+            label = normalized[idx]
+            if label in {"", "col"} or label.startswith("col_"):
+                found["notes"] = idx
+                break
+            if label:
+                break
+    return found
+
+
+def _column_value(row: list[Any], columns: dict[str, int], key: str) -> Any:
+    idx = columns.get(key)
+    if idx is None:
+        return None
+    return _cell(row, idx)
+
+
+def _row_has_event_data(row: list[Any], columns: dict[str, int]) -> bool:
     """True when the row carries event/tracking cells beyond zone context headers."""
-    for idx in range(_COL_MODE, _COL_NOTES + 1):
-        if _cell(row, idx) not in (None, ""):
+    for key in _EVENT_COLUMN_KEYS:
+        if _column_value(row, columns, key) not in (None, ""):
             return True
     return False
 
 
-def _row_timestamp(study_date: date, row: list[Any]) -> datetime | None:
+def _row_timestamp(study_date: date, row: list[Any], columns: dict[str, int]) -> datetime | None:
     """Prefer enter time, then crossing / exit times used on incomplete OD legs."""
-    for idx in (_COL_ENTER_TIMESTAMP, _COL_CROSS_TIME, _COL_EXIT_TIME):
-        ts = _combine_timestamp(study_date, _cell(row, idx))
+    for key in ("enter_timestamp", "cross_time", "exit_time"):
+        ts = _combine_timestamp(study_date, _column_value(row, columns, key))
         if ts is not None:
             return ts
     return None
@@ -148,6 +308,7 @@ def _dimensions_for_row(
     origin_zone: str | None,
     origin_location: str | None,
     row: list[Any],
+    columns: dict[str, int],
     incomplete: bool = False,
 ) -> dict[str, Any]:
     dims: dict[str, Any] = {
@@ -160,21 +321,10 @@ def _dimensions_for_row(
         dims["origin_location"] = origin_location
     if incomplete:
         dims["incomplete"] = True
-    mapping = {
-        "enter_side": _COL_ENTER_SIDE,
-        "origin_place": _COL_ORIGIN_PLACE,
-        "cross_zone": _COL_CROSS_ZONE,
-        "cross_street": _COL_CROSS_STREET,
-        "cross_direction": _COL_CROSS_DIRECTION,
-        "cross_location": _COL_CROSS_LOCATION,
-        "exit_side": _COL_EXIT_SIDE,
-        "destination_place": _COL_DEST_PLACE,
-        "notes": _COL_NOTES,
-    }
-    for key, idx in mapping.items():
-        value = _text(_cell(row, idx))
+    for key, dim_key in _DIMENSION_COLUMN_KEYS.items():
+        value = _text(_column_value(row, columns, key))
         if value:
-            dims[key] = value
+            dims[dim_key] = value
     return dims
 
 
@@ -188,6 +338,15 @@ def _headers_match_od_layout(headers: list[Any] | None) -> bool:
         and "bikes" in joined
         and "timestamp when entered" in joined
     )
+
+
+def _od_header_cells(sheet: TableSheet, matrix: list[list[Any]]) -> list[Any]:
+    if _headers_match_od_layout(sheet.headers):
+        return list(sheet.headers)
+    for row in matrix:
+        if _headers_match_od_layout(row):
+            return list(row)
+    return list(sheet.headers or [])
 
 
 def sheet_has_la_od_layout(sheet: TableSheet) -> bool:
@@ -240,6 +399,7 @@ def extract_la_od_sheet(
     if meta.city is None:
         meta.city = label_value(matrix, "city")
 
+    columns = resolve_od_columns(_od_header_cells(sheet, matrix))
     observations: list[Observation] = []
     warnings: list[str] = []
 
@@ -249,23 +409,23 @@ def extract_la_od_sheet(
     for row in sheet.raw_rows or []:
         cells = list(row or [])
 
-        zone_raw = _text(_cell(cells, _COL_ORIGIN_ZONE))
+        zone_raw = _text(_column_value(cells, columns, "origin_zone"))
         if zone_raw:
             current_zone_id = _zone_id(zone_raw) or zone_raw
-            location = _text(_cell(cells, _COL_ORIGIN_LOCATION))
+            location = _text(_column_value(cells, columns, "origin_location"))
             if location:
                 current_zone_location = location
 
-        notes = norm_cell(_cell(cells, _COL_NOTES))
+        notes = norm_cell(_column_value(cells, columns, "notes"))
         is_no_movements = notes == _NO_MOVEMENTS
-        if not is_no_movements and not _row_has_event_data(cells):
+        if not is_no_movements and not _row_has_event_data(cells, columns):
             continue
 
-        mode = _text(_cell(cells, _COL_MODE))
-        count = _dec(_cell(cells, _COL_COUNT))
+        mode = _text(_column_value(cells, columns, "mode"))
+        count = _dec(_column_value(cells, columns, "count"))
         is_primary = bool(mode and is_present_obs_value(count))
 
-        ts = _row_timestamp(study_date, cells)
+        ts = _row_timestamp(study_date, cells, columns)
         if ts is None:
             if is_no_movements or zone_raw:
                 ts = datetime.combine(study_date, time.min)
@@ -275,9 +435,9 @@ def extract_la_od_sheet(
                 )
                 continue
 
-        crossing = _text(_cell(cells, _COL_CROSS_DIRECTION))
-        entry_name = leg_cardinal_token(_text(_cell(cells, _COL_ENTER_SIDE)))
-        exit_name = leg_cardinal_token(_text(_cell(cells, _COL_EXIT_SIDE)))
+        crossing = _text(_column_value(cells, columns, "cross_direction"))
+        entry_name = leg_cardinal_token(_text(_column_value(cells, columns, "enter_side")))
+        exit_name = leg_cardinal_token(_text(_column_value(cells, columns, "exit_side")))
         segment = current_zone_location or current_zone_id
 
         if is_primary:
@@ -299,6 +459,7 @@ def extract_la_od_sheet(
                         origin_zone=current_zone_id,
                         origin_location=current_zone_location,
                         row=cells,
+                        columns=columns,
                     ),
                 )
             )
@@ -331,6 +492,7 @@ def extract_la_od_sheet(
                     origin_zone=current_zone_id,
                     origin_location=current_zone_location,
                     row=cells,
+                    columns=columns,
                     incomplete=True,
                 ),
             )

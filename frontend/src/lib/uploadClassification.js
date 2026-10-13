@@ -414,6 +414,79 @@ export function isBtStandaloneCsvDirectoryPath(path) {
 }
 
 /**
+ * CSV under a day-folder count tree (Day 1 CSV/…, …/Day N/CSV/…, Counted Data … Day 3/…).
+ *
+ * @param {string} path
+ */
+export function isBtDayFolderCsvDirectoryPath(path) {
+  const norm = normalizeBtUploadPath(path);
+  const fileName = getBaseName(norm);
+  if (getExtension(fileName) !== ".csv") return false;
+  const folders = norm.split("/").filter(Boolean);
+  folders.pop();
+  if (!folders.length) return false;
+
+  for (let d = 0; d < folders.length; d += 1) {
+    if (!isDayFolderSegment(folders[d])) continue;
+    const tail = folders.slice(d + 1);
+    if (!tail.length) return true;
+    if (String(tail[0] || "").toLowerCase() === "csv") return true;
+    if (tail.every((seg) => folderMatchesFileTypeToken(seg, fileName))) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether empty/corrupt CSV preflight should run for this path.
+ * Folder picks: Flowed/CSV, CSV/, or day-folder CSV/ trees only — not sibling archive CSVs.
+ *
+ * @param {string} path Generated or relative upload path
+ * @param {{
+ *   relativePath?: string;
+ *   filePickMode?: "folder" | "files";
+ *   pickRoot?: string | null;
+ *   selectionPaths?: string[];
+ * }} [options]
+ */
+export function isBtCountFolderCsvValidationPath(path, options = {}) {
+  const norm = normalizeBtUploadPath(path);
+  if (getExtension(getBaseName(norm)) !== ".csv") return false;
+
+  if (options.filePickMode === "files") {
+    const segments = norm.split("/").filter(Boolean);
+    if (segments.length === 1) {
+      return isBtManualCountCsvFileName(getBaseName(norm));
+    }
+  }
+
+  const relativePath = options.relativePath
+    ? normalizeBtUploadPath(options.relativePath)
+    : norm;
+  const candidates = [norm, relativePath].filter((p, index, list) => list.indexOf(p) === index);
+  const selectionPaths = (options.selectionPaths || candidates).map((p) => normalizeBtUploadPath(p));
+
+  for (const candidate of candidates) {
+    if (isBtCanonicalFlowedDirectoryCsvPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtStandaloneCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtDayFolderCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (
+      isBtStrictCountCsvFolderPathForSelection(candidate, selectionPaths, {
+        pickRoot: options.pickRoot,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Selection looks like a CSV-folder pick (not a mixed project tree).
  *
  * @param {string[]} selectionPaths
@@ -814,14 +887,16 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
 export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
   const fileName = getBaseName(norm);
-  const { filePickMode, pickRoot, relativePath, selectionPaths } = options;
-  const paths = (selectionPaths || [norm]).map((p) => String(p || "").replace(/\\/g, "/"));
+  const { filePickMode, pickRoot, relativePath } = options;
+  // Resolve once. Re-copying selectionPaths on every file is quadratic for large folders.
+  const selectionHasFlowed = options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(
+    options.selectionPaths?.length ? options.selectionPaths : [norm],
+  );
   const bucketOpts = {
     relativePath: relativePath || norm,
     filePickMode,
     pickRoot,
-    selectionPaths: paths,
-    selectionHasFlowed: options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(paths),
+    selectionHasFlowed,
     mixedFolderRequiresFlowedCsvLayout: options.mixedFolderRequiresFlowedCsvLayout,
   };
   if (filePickMode === "files") {
@@ -844,6 +919,7 @@ export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
 export function createBtDbPlotTypeFn(uploadItems, options = {}) {
   const paths = (uploadItems || []).map((r) => r.generatedPath);
   const csvScope = resolveBtManualCountCsvScope(paths, options);
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(paths);
   const pathByGenerated = new Map(
     (uploadItems || []).map((row) => [row.generatedPath, row.relativePath || ""]),
   );
@@ -857,7 +933,7 @@ export function createBtDbPlotTypeFn(uploadItems, options = {}) {
       isBtManualCountCsvInScope(generatedPath, csvScope, {
         ...options,
         relativePath: pathByGenerated.get(generatedPath) || "",
-        selectionPaths: paths,
+        selectionHasFlowed,
       })
     ) {
       return "csv";
@@ -893,10 +969,11 @@ export function filterBtPlottableCsvUploads(uploadedItems, options = {}) {
   if (!list.length) return [];
   const filenames = list.map((item) => item.filename);
   const scope = resolveBtManualCountCsvScope(filenames, options);
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(filenames);
   return list.filter((item) =>
     isBtManualCountCsvInScope(item.filename, scope, {
       ...options,
-      selectionPaths: filenames,
+      selectionHasFlowed,
     }),
   );
 }
@@ -1159,15 +1236,26 @@ export function filterFileItemsByProjectCode(items, projectCode) {
 
 /** Stable identity for a project-scoped file selection (paths, sizes, lastModified). */
 export function btProjectFileSignature(items) {
-  return (items || [])
-    .map((item) => {
-      const path = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
-      const size = item.file?.size ?? 0;
-      const modified = item.file?.lastModified ?? 0;
-      return `${path}:${size}:${modified}`;
-    })
-    .sort()
-    .join("|");
+  const list = items || [];
+  if (!list.length) return "";
+  const parts = new Array(list.length);
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    const path = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
+    parts[i] = `${path}:${item.file?.size ?? 0}:${item.file?.lastModified ?? 0}`;
+  }
+  parts.sort();
+  let hash = 0x811c9dc5;
+  for (let p = 0; p < parts.length; p += 1) {
+    const part = parts[p];
+    for (let i = 0; i < part.length; i += 1) {
+      hash ^= part.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x7c;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${parts.length}:${hash >>> 0}`;
 }
 
 /** Count NN-NNNNNN codes across selected files (filename or folder path). */

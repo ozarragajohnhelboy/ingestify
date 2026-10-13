@@ -182,22 +182,65 @@ function DaySection({ day, tone, expanded, onToggle }) {
   );
 }
 
-export function BtPreUploadValidationLoading({ isDark = true }) {
+function formatPrecheckAmount(value, unit) {
+  const amount = Number(value) || 0;
+  if (unit === "bytes") {
+    if (amount >= 1024 ** 3) return `${(amount / 1024 ** 3).toFixed(2)} GB`;
+    if (amount >= 1024 ** 2) return `${(amount / 1024 ** 2).toFixed(1)} MB`;
+    if (amount >= 1024) return `${Math.round(amount / 1024)} KB`;
+    return `${Math.round(amount)} B`;
+  }
+  return amount.toLocaleString();
+}
+
+export function BtPreUploadValidationLoading({ isDark = true, progress = null }) {
   const tone = panelTone(isDark);
+  const total = Number(progress?.total) || 0;
+  const done = Math.min(total || Number(progress?.done) || 0, Number(progress?.done) || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const label = progress?.label || "Checking files before upload…";
+  const unit = progress?.unit === "bytes" ? "bytes" : "files";
+  const countLabel = total > 0
+    ? `${formatPrecheckAmount(done, unit)} of ${formatPrecheckAmount(total, unit)}`
+    : done > 0
+      ? `${formatPrecheckAmount(done, unit)} ${unit === "bytes" ? "" : "files"}`.trim()
+      : null;
+
   return (
     <div
-      className={`flex items-center gap-3 rounded-lg border px-3 py-4 sm:px-4 ${tone.introBox}`}
+      className={`rounded-lg border px-3 py-4 sm:px-4 ${tone.introBox}`}
       role="status"
       aria-live="polite"
       aria-busy="true"
     >
-      <Spinner size={20} />
-      <div className="min-w-0">
-        <p className={`text-sm font-semibold ${tone.introLead}`}>Checking files before upload…</p>
-        <p className={`mt-1 text-xs leading-relaxed ${tone.introSub}`}>
-          Scanning manual-count CSVs for path, classification, and data quality issues. Results appear when every file
-          in this batch has been checked.
-        </p>
+      <div className="flex items-center gap-3">
+        <Spinner size={20} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className={`text-sm font-semibold ${tone.introLead}`}>{label}</p>
+            {total > 0 ? (
+              <p className={`shrink-0 text-xs font-semibold tabular-nums ${tone.introLead}`}>{pct}%</p>
+            ) : null}
+          </div>
+          <p className={`mt-1 text-xs leading-relaxed ${tone.introSub}`}>
+            {countLabel
+              ? `${countLabel}. Large folders are checked in batches so this page stays responsive.`
+              : "Large folders are checked in batches so this page stays responsive."}
+          </p>
+        </div>
+      </div>
+      <div
+        className={`mt-3 h-1.5 overflow-hidden rounded-full ${isDark ? "bg-black/30" : "bg-amber-200/80"}`}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={total > 0 ? pct : undefined}
+        aria-label={label}
+      >
+        <div
+          className="h-full rounded-full bg-amber-500 transition-[width] duration-200 ease-out"
+          style={{ width: total > 0 ? `${pct}%` : "35%" }}
+        />
       </div>
     </div>
   );

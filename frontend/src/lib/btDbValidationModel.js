@@ -200,10 +200,19 @@ export const BT_CATEGORY_COLORS = {
 };
 
 function missingClassFilePath(gap) {
+  const generated = String(gap?.exampleGeneratedPath || "").trim();
+  if (generated) {
+    return displayBtValidationFileLabel(generated, gap?.exampleFileName);
+  }
   const name = String(gap?.exampleFileName || "").trim();
   const folder = String(gap?.sourceFolder || "").trim();
   if (!name) return folder || "—";
   return folder ? `${folder}/${name}` : name;
+}
+
+/** User-facing path for a missing manual-count CSV (folder + file when known). */
+export function formatMissingClassFileDisplayLabel(gap) {
+  return missingClassFilePath(gap);
 }
 
 /** @param {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }} gap */
