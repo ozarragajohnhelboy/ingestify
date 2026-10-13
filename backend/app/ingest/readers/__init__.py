@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -180,20 +181,41 @@ def _norm_cell(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _hint_hit(cell: str) -> float:
+    """Score one header cell. Short hints match whole words only.
+
+    ``in`` must not match ``begins`` — that promoted interval rows to headers
+    and turned duplicate ``0`` cells into ``0_1``, which then parsed as 1.
+    """
+    if cell in _HEADER_HINTS:
+        return 2.0
+    words = set(re.split(r"[\s_/\-]+", cell))
+    if words & _HEADER_HINTS:
+        return 2.0
+    for hint in _HEADER_HINTS:
+        if len(hint) < 4:
+            continue
+        if hint in cell:
+            return 1.0
+    return 0.0
+
+
 def _header_row_score(row: list[Any]) -> float:
     cells = [_norm_cell(c) for c in row]
     nonempty = [c for c in cells if c]
     if len(nonempty) < 2:
         return 0.0
-    hint_hits = 0.0
-    for cell in nonempty:
-        if cell in _HEADER_HINTS:
-            hint_hits += 2.0
-        elif any(h in cell for h in _HEADER_HINTS):
-            hint_hits += 1.0
-    # Prefer label-like rows (not mostly numeric)
+    hint_hits = sum(_hint_hit(cell) for cell in nonempty)
+    # A row that starts with Time / Date / AM Period is a header even when a
+    # later movement-code row has a similar raw score.
+    if nonempty[0] in _HEADER_HINTS:
+        hint_hits += 1.0
+    # A single label plus counts (INVENTORY / 9 / 19 / 28) is a value row.
+    # Keep a mostly numeric row only when at least two cells are real headers
+    # (Class and Sub-Class next to 10 / 20 / 30).
+    hint_cells = sum(1 for cell in nonempty if _hint_hit(cell) > 0)
     numericish = sum(1 for c in nonempty if c.replace(".", "", 1).isdigit())
-    if numericish >= max(2, len(nonempty) // 2):
+    if hint_cells < 2 and numericish >= max(2, len(nonempty) // 2):
         return 0.0
     return hint_hits + (len(nonempty) * 0.15)
 

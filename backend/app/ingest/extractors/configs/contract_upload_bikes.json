@@ -46,8 +46,11 @@
       "ebike",
       "moped",
       "scooter",
+      "commercial cargo bike",
+      "child bike/scooter",
       "pedestrian",
-      "ped"
+      "ped",
+      "sidewalk"
     ],
     "wide_column_as": "vehicle_class"
   }

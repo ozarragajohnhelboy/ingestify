@@ -48,7 +48,6 @@ _STOP_PREFIXES = (
     "GRAND TOTAL",
 )
 _CHANNEL_RE = re.compile(r"^[A-H]$|^\d{1,2}$", re.I)
-_INTERVAL_COL_RE = re.compile(r"^I(\d{1,2})-([1-4])$", re.I)
 _SYNTHETIC_HEADER_RE = re.compile(r"^(col|time|total)(_\d+)?$", re.I)
 
 
@@ -414,8 +413,10 @@ def extract_nds_screenline_sheet(
                 obs.direction = movement
                 obs.segment = dim
             else:
-                obs.lane = dim
-                obs.segment = dim
+                # Pedestrian & Bikes columns are the movement (A–D, 1–4).
+                # Do not derive entry/exit from those labels.
+                obs.movement = str(dim).strip().upper()
+                obs.dimensions = {"channel_movement_only": True}
             sync_obs_movement(obs)
             observations.append(obs)
 
@@ -478,158 +479,3 @@ class NdsScreenlineBikesPedsAdapter:
             warnings=warnings,
         )
 
-
-def sheet_has_nys_dtbpi_layout(sheet: TableSheet) -> bool:
-    headers = {norm_cell(h) for h in sheet.headers}
-    if "site_id" not in headers and "site id" not in headers:
-        return False
-    interval_hits = sum(1 for h in sheet.headers if _INTERVAL_COL_RE.match(str(h or "").strip()))
-    return interval_hits >= 8
-
-
-def extract_nys_dtbpi_sheet(
-    sheet: TableSheet,
-    *,
-    meta: StudyMetadata,
-    source_file: str,
-    project_hint: str | None = None,
-) -> tuple[list[Observation], list[str]]:
-    """NYS DTBPI CSV: Site_ID row with I{hour}-{quarter} 15-min bins."""
-    if not sheet_has_nys_dtbpi_layout(sheet):
-        return [], []
-
-    headers = list(sheet.headers)
-    interval_cols: list[tuple[str, time]] = []
-    for h in headers:
-        match = _INTERVAL_COL_RE.match(str(h or "").strip())
-        if not match:
-            continue
-        hour = int(match.group(1))
-        quarter = int(match.group(2))
-        if hour > 23 or quarter not in {1, 2, 3, 4}:
-            continue
-        minute = (quarter - 1) * 15
-        interval_cols.append((h, time(hour, minute)))
-
-    if not interval_cols:
-        return [], []
-
-    def _col(*aliases: str) -> str | None:
-        wanted = {a.lower() for a in aliases}
-        for h in headers:
-            if norm_cell(h) in wanted:
-                return h
-        return None
-
-    site_col = _col("site_id", "site id")
-    start_col = _col("count_start_time", "count start time")
-    year_col = _col("year")
-    month_col = _col("month")
-    day_col = _col("day")
-    type_col = _col("type_of_count", "type of count")
-    nys_dir_col = _col("nys_dir", "nys dir")
-    road_col = _col("road_name", "road name")
-
-    observations: list[Observation] = []
-    for row in sheet.rows:
-        year = _dec(row.get(year_col) if year_col else None)
-        month = _dec(row.get(month_col) if month_col else None)
-        day = _dec(row.get(day_col) if day_col else None)
-        study_day: date | None = None
-        try:
-            if year is not None and month is not None and day is not None:
-                study_day = date(int(year), int(month), int(day))
-        except ValueError:
-            study_day = None
-        if study_day is None and meta.study_date:
-            study_day = meta.study_date.date()
-        if study_day is None:
-            study_day = date.today()
-        if meta.study_date is None:
-            meta.study_date = datetime.combine(study_day, time.min)
-
-        site = str(row.get(site_col) or "").strip() if site_col else ""
-        if meta.project_id is None:
-            meta.project_id = parse_project_code(project_hint or site or source_file)
-        if meta.location_on is None and road_col:
-            meta.location_on = str(row.get(road_col) or "").strip() or None
-
-        fac_col = _col("facility type", "facility_type")
-        fac = norm_cell(row.get(fac_col) if fac_col else "")
-        count_type = str(row.get(type_col) or "").strip() if type_col else ""
-        # NYS exports: Facility Type / Type_of_Count often encode mode (2 ≈ bikes).
-        if "bike" in fac or count_type in {"2"}:
-            metric, vclass = "Bicycle Count", "BT-BIKES"
-        else:
-            metric, vclass = "Pedestrian Count", "BT-PEDS"
-        nys_dir = str(row.get(nys_dir_col) or "").strip() if nys_dir_col else ""
-        movement = {"1": "NB", "2": "SB", "3": "EB", "4": "WB"}.get(nys_dir)
-
-        for header, t in interval_cols:
-            value = _dec(row.get(header))
-            if not is_present_obs_value(value):
-                continue
-            obs = Observation(
-                obs_timestamp=datetime.combine(study_day, t),
-                metric=metric,
-                value=value,
-                movement=movement,
-                direction=movement,
-                vehicle_class=vclass,
-                worksheet=sheet.name,
-                source_file=source_file,
-                dimensions={"site_id": site or None, "count_start_time": row.get(start_col) if start_col else None},
-            )
-            sync_obs_movement(obs)
-            observations.append(obs)
-
-    return observations, []
-
-
-class NysDtbpiIntervalsAdapter:
-    """NYS DTBPI / DTBPI-style CSV with I0-1..I23-4 interval columns."""
-
-    id = "nys_dtbpi_intervals"
-    deliverable_type = "Bikes and Peds"
-    priority = 86
-    min_confidence = 0.55
-
-    def matches(self, workbook: RawWorkbook) -> float:
-        if workbook.source_kind not in {"csv", "excel", "text"}:
-            return 0.0
-        hits = sum(1 for sheet in workbook.sheets if sheet_has_nys_dtbpi_layout(sheet))
-        if hits == 0:
-            return 0.0
-        return 0.9
-
-    def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
-        source_file = Path(workbook.filename).name
-        meta = StudyMetadata(
-            deliverable_type=self.deliverable_type,
-            project_id=parse_project_code(project_hint),
-            source_file=source_file,
-            interval_min=15,
-        )
-        observations: list[Observation] = []
-        warnings: list[str] = []
-        sheets_used: list[str] = []
-        for sheet in workbook.sheets:
-            sheet_obs, sheet_warnings = extract_nys_dtbpi_sheet(
-                sheet, meta=meta, source_file=source_file, project_hint=project_hint
-            )
-            warnings.extend(sheet_warnings)
-            if sheet_obs:
-                observations.extend(sheet_obs)
-                sheets_used.append(sheet.name)
-        if not observations:
-            raise ValueError(f"{self.id}: no observations produced for {source_file}")
-        if len(sheets_used) == 1:
-            meta.worksheet = sheets_used[0]
-        meta.extras["worksheets"] = sheets_used
-        return CanonicalDataset(
-            metadata=meta,
-            observations=observations,
-            source_format=workbook.source_kind,
-            extractor_id=self.id,
-            warnings=warnings,
-        )

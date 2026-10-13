@@ -372,7 +372,29 @@ def test_date_time_columns_combined() -> None:
     assert dataset.observations[0].obs_timestamp.hour == 8
     assert dataset.observations[0].obs_timestamp.minute == 15
     assert dataset.observations[0].lane == "1"
+    assert dataset.observations[0].movement == "CH_1"
     assert float(dataset.observations[0].value) == 12.0
+
+
+def test_synchro_tmc_compact_hhmm_keeps_movement_and_count() -> None:
+    csv = (
+        "Turning Movement Count,,,NDS Job #26-510037\n"
+        "60 Minute Counts\n"
+        "Date,TIME,INTID,NBL,NBT,NBR,SBL,SBT,SBR,EBL,EBT,EBR,WBL,WBT,WBR\n"
+        "4/21/2026,1630,1,1,2,1,30,16,173,22,461,12,7,524,49\n"
+        "4/21/2026,1630,2,48,30,17,0,0,0,18,477,0,0,694,9\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("26-510037Synchro_PM.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="26-510037")
+    assert extractor_id == "synchro_tmc"
+    assert dataset.metadata.deliverable_type == "Synchro"
+    assert dataset.metadata.interval_min == 60
+    nbl = [o for o in dataset.observations if o.movement == "NBL"]
+    assert {o.obs_timestamp.hour for o in dataset.observations} == {16}
+    assert {o.obs_timestamp.minute for o in dataset.observations} == {30}
+    assert sorted(int(o.value) for o in nbl) == [1, 48]
+    assert {o.dimensions.get("intid") for o in nbl} == {"1", "2"}
 
 
 def test_synchro_tmc_wide_with_date_time() -> None:
@@ -1165,7 +1187,7 @@ def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
 
     from openpyxl import Workbook
 
-    from app.count_data.lookups import is_speed_metric
+    from app.count_data.lookups import fact_fields_from_observation, is_speed_metric
 
     wb = Workbook()
     spd = wb.active
@@ -1227,6 +1249,19 @@ def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
     assert len(speed_obs) == 3
     assert len(dataset.observations) == 3
     assert all(is_speed_metric(o.metric) for o in speed_obs)
+    assert all((o.dimensions or {}).get("vehicle_count") == 1 for o in speed_obs)
+
+    class _Resolver:
+        def resolve(self, tokens):
+            del tokens
+            return None
+
+    mph_fields = [
+        fact_fields_from_observation(object(), obs, filename="26-020127-002_Speed_Main.xlsx", resolver=_Resolver())
+        for obs in speed_obs
+    ]
+    assert all(row["count_value"] == 1 for row in mph_fields)
+    assert any(row["speed"] == 27.4 for row in mph_fields)
     assert {o.direction for o in speed_obs} == {"EB", "WB"}
     assert any(float(o.value) == 27.4 and o.direction == "EB" for o in speed_obs)
 
@@ -1235,6 +1270,77 @@ def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
     assert ranked_ids == ["nds_adt_speed"]
     assert dataset.metadata.extras.get("workbook_sheets") == ["MPH"]
     assert "SPD Tue Mar-24-2026" in (dataset.metadata.extras.get("workbook_sheet_names") or [])
+
+
+def test_speed_volume_mph_rows_store_a_count_of_one() -> None:
+    """Speed_Volume keeps the mph and counts each vehicle. Speed-only files do not."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import fact_fields_from_observation
+
+    wb = Workbook()
+    vol = wb.active
+    vol.title = "Volume"
+    vol.append(["VOLUME"])
+    vol.append(["Date:", datetime(2026, 2, 12)])
+    mph = wb.create_sheet("MPH")
+    mph.append(["Time Stamp", "Date/Time", "Time", "Lane", "Speed"])
+    mph.append([46064.00315685185, datetime(2026, 2, 12, 0, 4, 33), time(0, 4, 33), "Westbound", 23])
+    mph.append([46064.00440449074, datetime(2026, 2, 12, 0, 6, 20), time(0, 6, 20), "Westbound", 16])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("25-510080-011_Speed_Volume.xlsx", buf.getvalue())
+    dataset, _, extractor_id = pipeline.extract(workbook)
+    assert extractor_id == "nds_adt_speed"
+    assert {o.worksheet for o in dataset.observations} == {"MPH"}
+    assert len(dataset.observations) == 2
+
+    class _Resolver:
+        def resolve(self, tokens):
+            del tokens
+            return None
+
+    fields = [
+        fact_fields_from_observation(object(), obs, filename=workbook.filename, resolver=_Resolver())
+        for obs in dataset.observations
+    ]
+    assert [row["count_value"] for row in fields] == [1, 1]
+    assert [row["speed"] for row in fields] == [23.0, 16.0]
+    assert {row["movement"] for row in fields} == {"WB"}
+
+
+def test_speed_volume_real_file_counts_each_mph_vehicle() -> None:
+    from pathlib import Path
+
+    from app.count_data.lookups import fact_fields_from_observation
+
+    path = Path(r"C:\Users\nds-25217\Downloads\25-510080-011_Speed_Volume.xls")
+    if not path.is_file():
+        return
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    dataset, _, extractor_id = pipeline.extract(workbook)
+    assert extractor_id == "nds_adt_speed"
+    assert {o.worksheet for o in dataset.observations} == {"MPH"}
+    assert "Volume" not in {o.worksheet for o in dataset.observations}
+
+    class _Resolver:
+        def resolve(self, tokens):
+            del tokens
+            return None
+
+    fields = [
+        fact_fields_from_observation(object(), obs, filename=path.name, resolver=_Resolver())
+        for obs in dataset.observations
+    ]
+    assert fields
+    assert all(row["count_value"] == 1 for row in fields)
+    assert all(row["speed"] is not None for row in fields)
+    assert sum(row["count_value"] for row in fields) == len(fields)
 
 
 def test_nds_adt_speed_falls_back_to_spd_vol_without_mph_input() -> None:
@@ -1547,6 +1653,82 @@ def test_nds_class_volume_keeps_15min_class_bins() -> None:
     assert dataset2.metadata.deliverable_type == "ATR Volume"
     assert dataset2.metadata.extras.get("source_mode") == "summary_15min"
     assert dataset2.metadata.extras.get("granularity") == "15-minute"
+
+
+def test_specials_class_hash_columns_match_file_total() -> None:
+    """# 1 is FHWA1. Hourly and summary sheets are not added on top of the 15-min counts."""
+    from datetime import datetime
+    from pathlib import Path
+
+    path = Path(r"C:\Users\nds-25217\Downloads\82_5241_Class.xls")
+    if not path.is_file():
+        return
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    dataset, confidence, extractor_id = pipeline.extract(workbook)
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+
+    class_obs = [o for o in dataset.observations if o.vehicle_class]
+    volume_obs = [o for o in dataset.observations if not o.vehicle_class]
+    assert {o.vehicle_class for o in class_obs} == {f"FHWA{n}" for n in range(1, 14)}
+    assert {o.movement for o in class_obs} == {"NB", "SB"}
+    assert sum(int(o.value) for o in class_obs) == 3471
+    assert sum(int(o.value) for o in volume_obs) == 3471
+    assert sum(int(o.value) for o in class_obs if o.vehicle_class == "FHWA1") == 5
+    assert "Hourly Class" not in {o.worksheet for o in dataset.observations}
+    assert "15min Summary" not in {o.worksheet for o in dataset.observations}
+    spot = [
+        o
+        for o in class_obs
+        if o.worksheet == "15min Class"
+        and o.vehicle_class == "FHWA2"
+        and o.movement == "NB"
+        and o.obs_timestamp == datetime(2026, 6, 2, 0, 30)
+    ]
+    assert len(spot) == 1 and int(spot[0].value) == 1
+
+
+def test_specials_speed_old_template_stores_range_upper_bound() -> None:
+    """Range columns store the upper bound. ``70 +`` is 75. Hourly and summary are skipped."""
+    from datetime import datetime
+    from pathlib import Path
+
+    from app.count_data.lookups import speed_bound_from_observation
+
+    path = Path(r"C:\Users\nds-25217\Downloads\82_5241_Speed.xls")
+    if not path.is_file():
+        return
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    dataset, confidence, extractor_id = pipeline.extract(workbook)
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+
+    speed_obs = [o for o in dataset.observations if o.metric == "Speed Bin Count"]
+    volume_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
+    assert speed_obs
+    assert {o.movement for o in speed_obs} == {"NB", "SB"}
+    assert {speed_bound_from_observation(o) for o in speed_obs} == {
+        15.0, 19.0, 24.0, 29.0, 34.0, 39.0, 44.0, 49.0, 54.0, 59.0, 64.0, 69.0, 75.0,
+    }
+    assert all(speed_bound_from_observation(o) is not None for o in speed_obs)
+    assert sum(int(o.value) for o in speed_obs) == 3471
+    assert sum(int(o.value) for o in volume_obs) == 3471
+    assert "Hourly Speed" not in {o.worksheet for o in dataset.observations}
+    assert "15min Summary" not in {o.worksheet for o in dataset.observations}
+    spot = [
+        o
+        for o in speed_obs
+        if o.worksheet == "15min Speed"
+        and o.movement == "NB"
+        and o.dimensions.get("speed_bin") == "< 15"
+        and o.obs_timestamp == datetime(2026, 6, 2, 0, 30)
+    ]
+    assert len(spot) == 1 and int(spot[0].value) == 1
+    assert speed_bound_from_observation(spot[0]) == 15.0
+    plus = next(o for o in speed_obs if o.dimensions.get("speed_bin") == "70 +")
+    assert speed_bound_from_observation(plus) == 75.0
 
 
 def test_la_od_peds_bikes_preserves_exact_sheet_legs() -> None:

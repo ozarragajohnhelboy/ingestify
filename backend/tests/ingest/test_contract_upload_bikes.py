@@ -124,6 +124,136 @@ def test_offstreet_pedestrian_jogger_movement_is_null() -> None:
     assert movement is None
 
 
+def test_onstreet_facility_class_and_blank_direction_2() -> None:
+    """On-street 'Bike in Facility' is class Bike. Direction 2 with no compass stays null.
+
+    Sidewalk is its own class, not Pedestrian/Jogger.
+    """
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "On-Street with Bike Lane & Dir."
+    ws.append(["Count Type:", "Bike"])
+    ws.append(["Segment ID:", "34097"])
+    ws.append(["Location1 (On):", "8th Ave"])
+    ws.append(["Direction:", "NB"])
+    ws.append(["Start Date:", datetime(2026, 5, 14)])
+    ws.append(["Start Time:", datetime(2026, 5, 14, 6, 0)])
+    ws.append(["Interval (min):", 15])
+    ws.append([None])
+    ws.append(
+        [
+            None,
+            None,
+            "Direction 1 - NB",
+            None,
+            None,
+            None,
+            "Direction 2",
+            None,
+            None,
+            None,
+            None,
+        ]
+    )
+    ws.append(
+        [
+            "Date",
+            "Start Time",
+            "Bike in Facility",
+            "Bike in Street",
+            "E-Bike in Facility",
+            "Scooter in Street",
+            "Bike in Facility",
+            "Bike in Street",
+            "E-Bike in Facility",
+            "Scooter in Street",
+            "Sidewalk",
+        ]
+    )
+    ws.append([datetime(2026, 5, 14), datetime(2026, 5, 14, 6, 0), 2, 1, 10, 3, 4, 5, 6, 7, 8])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-360066-164852 Weekday.xlsx", buf.getvalue())
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="26-360066")
+    assert extractor_id in {"contract_upload_bikes", "bikes_peds_modes"}
+
+    classes = {obs.vehicle_class for obs in dataset.observations}
+    assert "BIKE IN FACILITY" not in classes
+    assert "BIKE IN STREET" not in classes
+    assert "SIDEWALK" in classes
+    assert "PEDESTRIAN/JOGGER" not in classes
+
+    def _one(vehicle_class: str, movement: str | None) -> Decimal:
+        matches = [
+            obs
+            for obs in dataset.observations
+            if obs.vehicle_class == vehicle_class and obs.movement == movement
+        ]
+        assert matches, (vehicle_class, movement)
+        return sum(obs.value for obs in matches)
+
+    assert _one("BIKE", "NB") == 3
+    assert _one("E-BIKE", "NB") == 10
+    assert _one("SCOOTER", "NB") == 3
+    assert vehicle_type_code_from_label("BIKE") == "BT-BIKES"
+    assert vehicle_type_code_from_label("E-BIKE") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("SCOOTER") == "BT-SCOOTER"
+    assert vehicle_type_code_from_label("SIDEWALK") is None
+
+    direction_2 = [obs for obs in dataset.observations if obs.movement is None and obs.vehicle_class != "SIDEWALK"]
+    assert sum(obs.value for obs in direction_2) == 4 + 5 + 6 + 7
+    for obs in direction_2:
+        entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
+        assert entry_name is None
+        assert exit_name is None
+        assert movement is None
+
+    sidewalk = [obs for obs in dataset.observations if obs.vehicle_class == "SIDEWALK"]
+    assert len(sidewalk) == 1
+    assert sidewalk[0].value == 8
+    assert sidewalk[0].movement is None
+    assert resolve_fact_movement_fields(sidewalk[0]) == (None, None, None)
+
+
+def test_onstreet_real_file_uses_base_class_and_null_direction_2() -> None:
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    path = Path(r"C:\Users\nds-25217\Downloads\26-360066-164852 Weekday.xlsx")
+    if not path.is_file():
+        return
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    dataset, _, extractor_id = pipeline.extract(
+        workbook,
+        project_hint="26-360066",
+        extractor_hints=["contract_upload_bikes", "bikes_peds_modes"],
+    )
+    assert extractor_id in {"contract_upload_bikes", "bikes_peds_modes"}
+    classes = {obs.vehicle_class for obs in dataset.observations}
+    assert classes == {
+        "BIKE",
+        "E-BIKE",
+        "MOPED",
+        "SCOOTER",
+        "COMMERCIAL CARGO BIKE",
+        "SIDEWALK",
+    }
+    assert all("FACILITY" not in (obs.vehicle_class or "") for obs in dataset.observations)
+    assert all("STREET" not in (obs.vehicle_class or "") for obs in dataset.observations)
+    assert {obs.movement for obs in dataset.observations if obs.vehicle_class == "BIKE"} == {"NB", None}
+    sidewalk = [obs for obs in dataset.observations if obs.vehicle_class == "SIDEWALK"]
+    assert sidewalk
+    assert all(obs.movement is None for obs in sidewalk)
+    assert all(vehicle_type_code_from_label(obs.vehicle_class) == "BT-BIKES" for obs in dataset.observations if obs.vehicle_class == "BIKE")
+    assert all(vehicle_type_code_from_label(obs.vehicle_class) == "BT-E-BIKES" for obs in dataset.observations if obs.vehicle_class == "E-BIKE")
+
+
 def test_offstreet_ebike_totals_stay_out_of_bt_bikes() -> None:
     """Ebike columns must resolve to BT-E-BIKES and must not inflate BT-BIKES."""
     from app.services.vehicle_type_constants import vehicle_type_code_from_label

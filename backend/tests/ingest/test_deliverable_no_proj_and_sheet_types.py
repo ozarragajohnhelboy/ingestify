@@ -34,6 +34,37 @@ def _nds_data_tab_workbook() -> bytes:
     return buf.getvalue()
 
 
+def test_nds_tmc_keeps_motorcycle_ht_and_total_trucks_separate() -> None:
+    wb = Workbook()
+    specs = (
+        ("Data - Motorcycle", "BT-MOTORCYCLE", 4),
+        ("Data - HT", "BT-TRUCKS", 2),
+        ("Data - Total Trucks", "BT-TOTAL-TRUCKS", 9),
+    )
+    first = True
+    for title, _code, count in specs:
+        ws = wb.active if first else wb.create_sheet(title)
+        first = False
+        ws.title = title
+        ws.append(["Location:", "5th Ave & 19th St"])
+        ws.append(["Date:", datetime(2026, 4, 21)])
+        ws.append(["AM", "NORTHBOUND", None, None, "SOUTHBOUND"])
+        ws.append([None, "NL", "NT", "NR", "SL", "ST", "SR"])
+        ws.append([time(7, 15), count, 0, 0, 0, 0, 0])
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-510037-001 tmc.xlsx", buf.getvalue())
+    dataset, _conf, extractor_id = pipeline.extract(workbook, project_hint="26-510037")
+    assert extractor_id == "nds_tmc"
+    by_sheet = {o.worksheet: o.vehicle_class for o in dataset.observations}
+    assert by_sheet["Data - Motorcycle"] == "BT-MOTORCYCLE"
+    assert by_sheet["Data - HT"] == "BT-TRUCKS"
+    assert by_sheet["Data - Total Trucks"] == "BT-TOTAL-TRUCKS"
+    assert by_sheet["Data - Motorcycle"] != by_sheet["Data - HT"]
+    assert by_sheet["Data - Total Trucks"] != by_sheet["Data - HT"]
+
+
 def test_nds_tmc_sets_vehicle_class_from_data_sheet_name() -> None:
     pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
     workbook = pipeline.read("26-780108-001_Beech.xlsx", _nds_data_tab_workbook())

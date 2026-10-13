@@ -6,6 +6,9 @@ import re
 
 from app.text_chars import alnum_only_upper
 
+# NYS regular class channel workbooks include Class 1..Class 15.
+FHWA_CLASS_MAX = 15
+
 _TRJ_SEED: list[dict] = [
     {
         "type_code": f"FHWA{n}",
@@ -16,7 +19,7 @@ _TRJ_SEED: list[dict] = [
         "legacy_codes": [f"FHWA{n}"],
         "sort_order": n,
     }
-    for n in range(1, 14)
+    for n in range(1, FHWA_CLASS_MAX + 1)
 ]
 
 _CSV_BT_SEED: list[dict] = [
@@ -66,6 +69,24 @@ _CSV_BT_SEED: list[dict] = [
         "sort_order": 103,
     },
     {
+        "type_code": "BT-MOTORCYCLE",
+        "display_name": "BT Motorcycle",
+        "source_system": "csv",
+        "category": "motor_vehicle",
+        "manual_count_folder": "Motorcycle",
+        "legacy_codes": ["MOTORCYCLE", "MOTORCYCLES", "MC"],
+        "sort_order": 109,
+    },
+    {
+        "type_code": "BT-TOTAL-TRUCKS",
+        "display_name": "BT Total Trucks",
+        "source_system": "csv",
+        "category": "truck",
+        "manual_count_folder": "Total Trucks",
+        "legacy_codes": ["TOTAL-TRUCKS", "TOTAL TRUCKS", "TOTAL TRUCK", "TOTAL-TRUCK"],
+        "sort_order": 210,
+    },
+    {
         "type_code": "BT-BUSES",
         "display_name": "BT Buses",
         "source_system": "csv",
@@ -103,7 +124,7 @@ _CSV_BT_SEED: list[dict] = [
             "legacy_codes": [f"BT-CLASS-{n}", f"BT-CLASS-{n:02d}", f"CLASS-{n}"],
             "sort_order": 110 + n,
         }
-        for n in range(1, 14)
+        for n in range(1, FHWA_CLASS_MAX + 1)
     ],
     {
         "type_code": "BT-TOTALS",
@@ -227,6 +248,14 @@ _SHEET_PREFIX_RE = re.compile(r"^(?:data|total)(?:\s*[-–—:]\s*|\s+)", re.I)
 _PAREN_RE = re.compile(r"\([^)]*\)")
 
 
+def is_fhwa_type_code(token: str | None) -> bool:
+    """True for seeded FHWA type codes (FHWA1..FHWA15), including NYS Class 14 and 15."""
+    match = re.fullmatch(r"FHWA(\d{1,2})", str(token or "").strip().upper())
+    if not match:
+        return False
+    return 1 <= int(match.group(1)) <= FHWA_CLASS_MAX
+
+
 def _norm_type_key(value: str | None) -> str:
     return alnum_only_upper(value)
 
@@ -320,6 +349,12 @@ def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
 
     remainder = raw
     if has_data_total_prefix:
+        once = _SHEET_PREFIX_RE.sub("", raw, count=1).strip()
+        once_key = _norm_type_key(once)
+        # "Data - Total Trucks" is its own class. Further stripping would
+        # reduce it to "Trucks" and store it as HT (BT-TRUCKS).
+        if once_key and once_key in _BT_ALIAS_TO_TYPE_CODE:
+            return _BT_ALIAS_TO_TYPE_CODE[once_key]
         for _ in range(3):
             updated = _SHEET_PREFIX_RE.sub("", remainder, count=1).strip()
             if updated == remainder:

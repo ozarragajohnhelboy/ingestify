@@ -37,6 +37,48 @@ def _norm(h: str) -> str:
     return str(h or "").strip().lower().rstrip(":")
 
 
+def _compact_header(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", _norm(text))
+
+
+def _prefix_matches(header_key: str, prefix: str) -> bool:
+    """True when a wide header is the prefix, including ``e-bike`` vs ``ebike``."""
+    if header_key == prefix or header_key.startswith(f"{prefix}_") or header_key.startswith(prefix):
+        return True
+    compact_prefix = _compact_header(prefix)
+    compact_header = _compact_header(header_key)
+    if len(compact_prefix) < 3 or not compact_header:
+        return False
+    return compact_header == compact_prefix or compact_header.startswith(compact_prefix)
+
+
+def _channel_movement_from_lane(lane: Any) -> str | None:
+    """Map a Channel cell (1, 2, …) to the fact movement CH_1, CH_2, …"""
+    text = str(lane if lane is not None else "").strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    if not text.isdigit():
+        return None
+    number = int(text)
+    if number < 1:
+        return None
+    return f"CH_{number}"
+
+
+def _apply_channel_movement(obs: Observation, *, lane_header: str | None) -> None:
+    """Keep NYS channel volume on the fact row.
+
+    Date/Time/Channel/Volume stores the count on ``lane`` only. tbl_deliv_object
+    has no lane column, and volume views drop facts with a blank movement, so the
+    reflected total no longer matches the uploaded Volume column.
+    """
+    if obs.movement or _norm(lane_header or "") != "channel":
+        return
+    movement = _channel_movement_from_lane(obs.lane)
+    if movement:
+        obs.movement = movement
+
+
 def _find_col(headers: list[str], aliases: list[str]) -> str | None:
     lookup = {_norm(h): h for h in headers}
     for alias in aliases:
@@ -96,6 +138,14 @@ def _parse_time_only(raw: Any) -> time | None:
             return datetime.strptime(text, fmt).time()
         except ValueError:
             continue
+    # Synchro exports clock times as HMM/HHMM (715 → 07:15, 1630 → 16:30).
+    compact = text[:-2] if text.endswith(".0") else text
+    if compact.isdigit() and 3 <= len(compact) <= 4:
+        padded = compact.zfill(4)
+        hour = int(padded[:2])
+        minute = int(padded[2:])
+        if hour <= 23 and minute <= 59:
+            return time(hour, minute)
     return None
 
 
@@ -170,8 +220,16 @@ def _direction_from_preamble(sheet: TableSheet) -> str | None:
     return movement_token_from_text(raw) or str(raw).strip().upper() or None
 
 
+_PLACE_CLASS_SUFFIX_RE = re.compile(r"\s+in\s+(?:facility|street)(?:_\d+)?\s*$", re.I)
+
+
 def _normalize_vehicle_class_token(raw: Any) -> str | None:
     text = str(raw or "").strip()
+    if not text:
+        return None
+    # On-street columns are "Bike in Facility" / "E-Bike in Street". The class
+    # is the mode; the place is not a separate vehicle type.
+    text = _PLACE_CLASS_SUFFIX_RE.sub("", text).strip()
     if not text:
         return None
     if text.isdigit():
@@ -182,9 +240,9 @@ def _normalize_vehicle_class_token(raw: Any) -> str | None:
     return text
 
 
-def _direction_anchors(headers: list[str], cells: list[Any]) -> list[tuple[int, str]]:
+def _direction_anchors(headers: list[str], cells: list[Any]) -> list[tuple[int, str | None]]:
     """Column indexes whose preamble cell is a direction-group label (Direction 1 - NB)."""
-    anchors: list[tuple[int, str]] = []
+    anchors: list[tuple[int, str | None]] = []
     for idx, header in enumerate(headers):
         if not str(header or "").strip() or idx >= len(cells):
             continue
@@ -192,34 +250,42 @@ def _direction_anchors(headers: list[str], cells: list[Any]) -> list[tuple[int, 
         if not text:
             continue
         token = movement_token_from_text(text)
-        if not token:
+        # "Direction 2" names a group but declares no compass movement.
+        if _DIRECTION_ROW_RE.search(text):
+            anchors.append((idx, token if token in {"NB", "SB", "EB", "WB"} else None))
             continue
-        if _DIRECTION_ROW_RE.search(text) or token in {"NB", "SB", "EB", "WB"}:
+        if token in {"NB", "SB", "EB", "WB"}:
             anchors.append((idx, token))
     return anchors
 
 
 def _mapping_from_direction_anchors(
-    headers: list[str], anchors: list[tuple[int, str]]
+    headers: list[str], anchors: list[tuple[int, str | None]]
 ) -> tuple[dict[str, str], bool]:
     """Spread each direction label across its group.
 
     Merged ``Direction 1 - NB`` / ``Direction 2 - SB`` cells keep the label only in
     the first column. When the gaps between those labels are equal, that gap is
-    the group width. A trailing column such as Pedestrian/Jogger falls outside
-    both groups and must not inherit the sheet Direction.
+    the group width. A trailing column such as Pedestrian/Jogger or Sidewalk
+    falls outside both groups and must not inherit the sheet Direction.
+    ``Direction 2`` with no compass token leaves that group movement-less.
     """
     if not anchors:
         return {}, False
     if len(anchors) == 1:
         idx, token = anchors[0]
-        header = headers[idx]
-        return ({header: token} if header else {}), False
+        header = headers[idx] if idx < len(headers) else ""
+        if token and header:
+            return {header: token}, False
+        return {}, True
 
     gaps = [anchors[i + 1][0] - anchors[i][0] for i in range(len(anchors) - 1)]
     equal_groups = len(set(gaps)) == 1 and gaps[0] >= 1
+    has_blank_group = any(token is None for _, token in anchors)
     mapping: dict[str, str] = {}
     for i, (idx, token) in enumerate(anchors):
+        if not token:
+            continue
         if equal_groups:
             width = gaps[0]
         elif i < len(gaps):
@@ -230,7 +296,7 @@ def _mapping_from_direction_anchors(
             header = headers[col]
             if header:
                 mapping[header] = token
-    return mapping, equal_groups
+    return mapping, equal_groups or has_blank_group
 
 
 def _wide_header_directions(sheet: TableSheet) -> tuple[dict[str, str], bool]:
@@ -520,6 +586,17 @@ class ConfigDrivenExtractor:
         meta.extras["workbook_sheets"] = workbook_sheets
         if mph_only:
             meta.extras["source_mode"] = "mph_input"
+        if self.id == "synchro_tmc" and meta.interval_min is None:
+            blob = " ".join(
+                str(cell or "")
+                for sheet in workbook.sheets
+                for row in (sheet.preamble_rows or [])
+                for cell in row
+            ).lower()
+            if "60 minute" in blob or "hourly" in blob:
+                meta.interval_min = 60
+            elif "15 minute" in blob:
+                meta.interval_min = 15
 
         return CanonicalDataset(
             metadata=meta,
@@ -560,6 +637,9 @@ class ConfigDrivenExtractor:
         notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
         wide_cols = self._resolve_wide_columns(sheet.headers, cols)
         direction_by_header, lock_unmapped_directions = _wide_header_directions(sheet)
+        intid_col = (
+            _find_col(sheet.headers, cols.intersection_int_id) if self.id == "synchro_tmc" else None
+        )
 
         # Fill metadata from the first sheet that yields usable sample values
         if meta.project_id is None and sheet.rows:
@@ -617,6 +697,10 @@ class ConfigDrivenExtractor:
                         obs.lane = dim_value
                     if not obs.vehicle_class and sheet_vehicle_class:
                         obs.vehicle_class = sheet_vehicle_class
+                    if intid_col:
+                        intid = str(row.get(intid_col) or "").strip()
+                        if intid:
+                            obs.dimensions = {"intid": intid}
                     # Carry direction/lane from dedicated columns when wide expands another dim
                     if direction_col and not obs.direction:
                         obs.direction = row.get(direction_col) or None
@@ -639,6 +723,7 @@ class ConfigDrivenExtractor:
                     if obs.vehicle_class:
                         obs.vehicle_class = _normalize_vehicle_class_token(obs.vehicle_class)
                         obs.fhwa_class_number = fhwa_class_number_from_text(obs.vehicle_class)
+                    _apply_channel_movement(obs, lane_header=lane_col)
                     if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                         continue
                     sync_obs_movement(obs)
@@ -681,6 +766,7 @@ class ConfigDrivenExtractor:
                 worksheet=worksheet,
                 source_file=source_file,
             )
+            _apply_channel_movement(obs, lane_header=lane_col)
             sync_obs_movement(obs)
             if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                 continue
@@ -754,7 +840,7 @@ class ConfigDrivenExtractor:
                 continue
             matched = key in wanted
             if not matched and prefixes:
-                matched = any(key == p or key.startswith(f"{p}_") or key.startswith(p) for p in prefixes)
+                matched = any(_prefix_matches(key, p) for p in prefixes)
             if not matched:
                 continue
             seen.add(key)

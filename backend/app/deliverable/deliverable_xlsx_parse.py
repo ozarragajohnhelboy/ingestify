@@ -1316,11 +1316,21 @@ def _masterlist_time_from_header(value: Any) -> time | None:
         return value.replace(tzinfo=None) if value.tzinfo else value
     if isinstance(value, datetime):
         return value.time().replace(tzinfo=None) if value.tzinfo else value.time()
-    if isinstance(value, (int, float)):
+    num: float | None = None
+    if isinstance(value, bool):
+        num = None
+    elif isinstance(value, (int, float)):
         num = float(value)
-        if 0 <= num < 1:
-            total_minutes = int(round(num * 24 * 60))
-            return time(total_minutes // 60, total_minutes % 60)
+    else:
+        text_num = str(value or "").strip()
+        if text_num:
+            try:
+                num = float(text_num)
+            except ValueError:
+                num = None
+    if num is not None and 0 <= num < 1:
+        total_minutes = int(round(num * 24 * 60))
+        return time(total_minutes // 60, total_minutes % 60)
     text = str(value or "").strip()
     if _TIME_ONLY_RE.match(text):
         parts = [int(part) for part in text.split(":")]

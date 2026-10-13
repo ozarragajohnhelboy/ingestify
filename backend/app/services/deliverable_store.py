@@ -129,8 +129,7 @@ _EXTRACTOR_HINT_ALIASES: dict[str, list[str]] = {
     "nds_speed_bin_15min": ["nds_adt_speed", "nds_speed_bin_15min", "atr_speed", "atr_speed_bins"],
     "parking_osp": ["parking_occupancy_zone", "parking_osp", "parking_osp_hourly"],
     "parking_occupancy_zone": ["parking_occupancy_zone", "parking_osp", "parking_osp_hourly"],
-    "nds_screenline_bikes_peds": ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"],
-    "nys_dtbpi_intervals": ["nys_dtbpi_intervals", "nds_screenline_bikes_peds"],
+    "nds_screenline_bikes_peds": ["nds_screenline_bikes_peds"],
     "traffix_tmc": ["legacy_parse_adapter", "traffix_tmc"],
     "legacy_parse_adapter": ["legacy_parse_adapter"],
 }

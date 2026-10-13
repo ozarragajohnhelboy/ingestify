@@ -358,6 +358,9 @@ def resolve_fact_movement_fields(
     a crossing direction or synthesize movement from a single side.
     """
     dims = obs.dimensions or {}
+    if dims.get("channel_movement_only"):
+        movement = str(obs.movement or "").strip().upper() or None
+        return None, None, movement
     if dims.get("exact_od_legs"):
         movement = str(obs.movement or "").strip().upper() or None
         if not movement:
@@ -492,10 +495,11 @@ _FHWA_CLASS_RE = re.compile(r"^(?:fhwa|class|cls|c|f|type|bin)?[\s_\-#]*([0-9]{1
 
 
 def fhwa_class_number_from_text(value: str | None) -> int | None:
-    """Map class labels like 'CLASS 1', 'Class 13', 'F1', 'Bin 5', '7' -> FHWA number.
+    """Map class labels like 'CLASS 1', 'Class 15', 'F1', 'Bin 5', '7' -> FHWA number.
 
-    Traffic classification deliverables label the FHWA 1-13 vehicle scheme in many
+    Traffic classification deliverables label the FHWA 1-15 vehicle scheme in many
     ways; normalize any of them to the FHWA number so they resolve to dim_vehicle_type.
+    NYS regular class workbooks include Class 14 and Class 15.
     """
     text = str(value or "").strip().lower()
     if not text:
@@ -571,7 +575,10 @@ class VehicleTypeResolver:
         return None
 
     def _register_class_label(self, label: str) -> uuid.UUID | None:
-        from app.services.vehicle_type_constants import vehicle_type_code_from_label
+        from app.services.vehicle_type_constants import (
+            is_fhwa_type_code,
+            vehicle_type_code_from_label,
+        )
         from app.services.vehicle_type_lookup import (
             normalize_bt_type_code,
             register_bt_csv_vehicle_type,
@@ -586,9 +593,7 @@ class VehicleTypeResolver:
         # Keep E-Bike on BT-E-BIKES even when that seed row is not loaded yet.
         # Normalizing the raw label would store "EBIKE" as BT-EBIKE instead.
         type_code = alias if alias == "BT-E-BIKES" else normalize_bt_type_code(label)
-        if not type_code:
-            return None
-        if re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", type_code):
+        if not type_code or is_fhwa_type_code(type_code):
             return None
 
         folder = str(label).strip()[:32] or None
@@ -633,6 +638,9 @@ def resolve_vehicle_type(
     del filename
     if _is_gap_study_observation(obs):
         return None
+    # Average-daily speed weekday bins are counts by mph range, not a vehicle class.
+    if (obs.dimensions or {}).get("omit_vehicle_type"):
+        return None
     active = resolver or VehicleTypeResolver(db, auto_register=True)
     tokens = _type_tokens(obs)
     resolved = active.resolve(tokens)
@@ -674,6 +682,14 @@ def speed_float(value: Decimal | float | int) -> float | None:
         return float(Decimal(str(value)))
     except Exception:
         return None
+
+
+def speed_bound_from_observation(obs: "Observation") -> float | None:
+    """Bin upper bound stashed on a count row (``70 +`` → 75, ``0 - 14.9`` → 14.9)."""
+    raw = (obs.dimensions or {}).get("speed_mph")
+    if raw is None or raw == "":
+        return None
+    return speed_float(raw if isinstance(raw, (Decimal, float, int)) else Decimal(str(raw)))
 
 
 def interval_payload(*, worksheet: str | None, observations: list[Observation]) -> str | None:
@@ -755,12 +771,14 @@ def fact_fields_from_observation(
         }
     value = obs.value if isinstance(obs.value, Decimal) else Decimal(str(obs.value))
     if is_speed_metric(obs.metric):
+        # MPH Input Data is one row per vehicle, marked with vehicle_count 1.
+        vehicle_count = (obs.dimensions or {}).get("vehicle_count")
         return {
             "entry_name": entry_name,
             "exit_name": exit_name,
             "movement": movement,
             "vehicle_type_id": vehicle_type_id,
-            "count_value": None,
+            "count_value": count_int(vehicle_count) if vehicle_count is not None else None,
             "speed": speed_float(value),
         }
     return {
@@ -769,5 +787,5 @@ def fact_fields_from_observation(
         "movement": movement,
         "vehicle_type_id": vehicle_type_id,
         "count_value": count_int(value),
-        "speed": None,
+        "speed": speed_bound_from_observation(obs),
     }
