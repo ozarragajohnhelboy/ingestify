@@ -40,6 +40,7 @@ def test_vehicle_type_seed_includes_trj_and_bt_codes():
     assert "FHWA13" in codes
     assert "BT-CARS" in codes
     assert "BT-BIKES" in codes
+    assert "BT-E-BIKES" in codes
     assert "BT-PEDS" in codes
     assert "BT-TRUCKS" in codes
     assert "BT-CLASS-01" in codes
@@ -100,6 +101,20 @@ def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     assert vehicle_type_code_from_worksheet("Others (XWALK)") == "BT-OTHERS"
     assert vehicle_type_code_from_worksheet("Instructions") is None
     assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None
+
+
+def test_ebike_label_is_not_bt_bikes():
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    assert vehicle_type_code_from_label("Bike") == "BT-BIKES"
+    assert vehicle_type_code_from_label("Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_label("Ebike") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("EBIKE") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("E-Bike") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("E-Bikes") == "BT-E-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - E-Bikes") == "BT-E-BIKES"
+    assert vehicle_type_code_from_worksheet("Ebike") == "BT-E-BIKES"
 
 
 def test_vehicle_type_code_from_label_empty():

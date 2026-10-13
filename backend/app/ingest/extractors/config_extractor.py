@@ -182,35 +182,81 @@ def _normalize_vehicle_class_token(raw: Any) -> str | None:
     return text
 
 
-def _direction_by_header_from_preamble(sheet: TableSheet) -> dict[str, str]:
-    """Map wide count headers to EB/WB/NB/SB using the direction row above headers."""
+def _direction_anchors(headers: list[str], cells: list[Any]) -> list[tuple[int, str]]:
+    """Column indexes whose preamble cell is a direction-group label (Direction 1 - NB)."""
+    anchors: list[tuple[int, str]] = []
+    for idx, header in enumerate(headers):
+        if not str(header or "").strip() or idx >= len(cells):
+            continue
+        text = str(cells[idx] or "").strip()
+        if not text:
+            continue
+        token = movement_token_from_text(text)
+        if not token:
+            continue
+        if _DIRECTION_ROW_RE.search(text) or token in {"NB", "SB", "EB", "WB"}:
+            anchors.append((idx, token))
+    return anchors
+
+
+def _mapping_from_direction_anchors(
+    headers: list[str], anchors: list[tuple[int, str]]
+) -> tuple[dict[str, str], bool]:
+    """Spread each direction label across its group.
+
+    Merged ``Direction 1 - NB`` / ``Direction 2 - SB`` cells keep the label only in
+    the first column. When the gaps between those labels are equal, that gap is
+    the group width. A trailing column such as Pedestrian/Jogger falls outside
+    both groups and must not inherit the sheet Direction.
+    """
+    if not anchors:
+        return {}, False
+    if len(anchors) == 1:
+        idx, token = anchors[0]
+        header = headers[idx]
+        return ({header: token} if header else {}), False
+
+    gaps = [anchors[i + 1][0] - anchors[i][0] for i in range(len(anchors) - 1)]
+    equal_groups = len(set(gaps)) == 1 and gaps[0] >= 1
+    mapping: dict[str, str] = {}
+    for i, (idx, token) in enumerate(anchors):
+        if equal_groups:
+            width = gaps[0]
+        elif i < len(gaps):
+            width = gaps[i]
+        else:
+            width = 1
+        for col in range(idx, min(idx + width, len(headers))):
+            header = headers[col]
+            if header:
+                mapping[header] = token
+    return mapping, equal_groups
+
+
+def _wide_header_directions(sheet: TableSheet) -> tuple[dict[str, str], bool]:
+    """Return (header → movement, lock_unmapped).
+
+    ``lock_unmapped`` is true when equal direction groups define the count
+    columns. Headers outside those groups stay movement-less.
+    """
     headers = list(sheet.headers or [])
     if not headers or not sheet.preamble_rows:
-        return {}
+        return {}, False
 
-    mapping: dict[str, str] = {}
-    best_hits = 0
+    best_anchors: list[tuple[int, str]] = []
     for row in reversed(sheet.preamble_rows[-6:]):
         cells = list(row or [])
         if not cells:
             continue
-        row_map: dict[str, str] = {}
-        hits = 0
-        for idx, header in enumerate(headers):
-            if idx >= len(cells):
-                continue
-            text = str(cells[idx] or "").strip()
-            if not text:
-                continue
-            token = movement_token_from_text(text)
-            if not token:
-                continue
-            if _DIRECTION_ROW_RE.search(text) or token in {"NB", "SB", "EB", "WB"}:
-                row_map[header] = token
-                hits += 1
-        if hits > best_hits:
-            mapping = row_map
-            best_hits = hits
+        anchors = _direction_anchors(headers, cells)
+        if len(anchors) > len(best_anchors):
+            best_anchors = anchors
+    return _mapping_from_direction_anchors(headers, best_anchors)
+
+
+def _direction_by_header_from_preamble(sheet: TableSheet) -> dict[str, str]:
+    """Map wide count headers to EB/WB/NB/SB using the direction row above headers."""
+    mapping, _lock_unmapped = _wide_header_directions(sheet)
     return mapping
 
 
@@ -513,7 +559,7 @@ class ConfigDrivenExtractor:
         speed_col = _find_col(sheet.headers, ["speed", "speed_mph", "speed (mph)"])
         notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
         wide_cols = self._resolve_wide_columns(sheet.headers, cols)
-        direction_by_header = _direction_by_header_from_preamble(sheet)
+        direction_by_header, lock_unmapped_directions = _wide_header_directions(sheet)
 
         # Fill metadata from the first sheet that yields usable sample values
         if meta.project_id is None and sheet.rows:
@@ -577,14 +623,19 @@ class ConfigDrivenExtractor:
                     if lane_col and not obs.lane:
                         obs.lane = row.get(lane_col) or None
                     header_direction = direction_by_header.get(header)
-                    if header_direction and not obs.movement:
-                        obs.movement = header_direction
-                    if header_direction and not obs.direction:
-                        obs.direction = header_direction
-                    if sheet_direction and not obs.movement:
-                        obs.movement = sheet_direction
-                    if sheet_direction and not obs.direction:
-                        obs.direction = sheet_direction
+                    if header_direction:
+                        if not obs.movement:
+                            obs.movement = header_direction
+                        if not obs.direction:
+                            obs.direction = header_direction
+                    elif sheet_direction and not lock_unmapped_directions:
+                        # Columns outside an explicit direction group (Pedestrian/Jogger
+                        # on NYCDOT off-street bikes) stay null instead of copying
+                        # the preamble Direction.
+                        if not obs.movement:
+                            obs.movement = sheet_direction
+                        if not obs.direction:
+                            obs.direction = sheet_direction
                     if obs.vehicle_class:
                         obs.vehicle_class = _normalize_vehicle_class_token(obs.vehicle_class)
                         obs.fhwa_class_number = fhwa_class_number_from_text(obs.vehicle_class)
