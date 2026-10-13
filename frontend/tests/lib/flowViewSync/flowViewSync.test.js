@@ -220,6 +220,34 @@ describe("flowViewSync", () => {
     expect(maxSY).toBeGreaterThanOrEqual(599.5);
   });
 
+  it("keeps a close-view pin centered when the rest of the grid sits to its left", () => {
+    const pins = {
+      left: { x: 0, y: 0 },
+      right: { x: 2000, y: 0 },
+    };
+    const canvasW = 1400;
+    const canvasH = 800;
+    const centered = alignViewToScreen(2000, 0, canvasW / 2, canvasH / 2, {
+      x: 0,
+      y: 0,
+      k: 0.97,
+      r: 0,
+      animate: false,
+    });
+    const stuckOnCluster = clampViewToContent(centered, pins, canvasW, canvasH);
+    const closeView = clampViewToContent(centered, { right: pins.right }, canvasW, canvasH);
+    expect(worldToScreen(2000, 0, stuckOnCluster).x).toBeGreaterThan(canvasW / 2 + 50);
+    expect(worldToScreen(2000, 0, closeView).x).toBeCloseTo(canvasW / 2, 1);
+
+    const pannedLeft = clampViewToContent(
+      { ...closeView, x: closeView.x - 120, animate: false },
+      { right: pins.right },
+      canvasW,
+      canvasH,
+    );
+    expect(worldToScreen(2000, 0, pannedLeft).x).toBeCloseTo(canvasW / 2 - 120, 1);
+  });
+
   it("leaves a little zoomed-in pan slack so tip letters are not flush with the canvas", () => {
     const clustered = {
       a: { x: 200, y: 200 },

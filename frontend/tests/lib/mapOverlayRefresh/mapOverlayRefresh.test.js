@@ -30,6 +30,15 @@ describe("mapOverlayRefresh", () => {
     expect(panTo).toHaveBeenCalledWith(center);
   });
 
+  it("resizes without panTo while a fit owns the camera", () => {
+    const panTo = vi.fn();
+    const trigger = vi.fn();
+    const map = { getCenter: () => ({ lat: () => 1, lng: () => 2 }), panTo };
+    expect(refreshGoogleMapOverlays(map, { skipPan: true, mapsEvent: { trigger } })).toBe(true);
+    expect(trigger).toHaveBeenCalledWith(map, "resize");
+    expect(panTo).not.toHaveBeenCalled();
+  });
+
   it("no-ops without a map instance", () => {
     const trigger = vi.fn();
     expect(refreshGoogleMapOverlays(null, { mapsEvent: { trigger } })).toBe(false);

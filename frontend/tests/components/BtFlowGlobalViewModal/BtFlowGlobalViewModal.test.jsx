@@ -233,8 +233,10 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByRole("columnheader", { name: "Time" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Loc 001 EB" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("EB → WB").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("WB → EB").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Loc 001 WB" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("EB", { selector: "p" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("WB", { selector: "p" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
     expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
