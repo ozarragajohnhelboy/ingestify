@@ -2093,6 +2093,13 @@ export function BtFlowLegsView({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const base = { ...viewRef.current, r: viewRef.current.r || 0 };
+    // Close view shows one pin. Clamp pan to that pin so a location on the
+    // right of the grid can still move left, not only up and down.
+    const focusedId = focusedPinIdRef.current;
+    const focusedPos = focusedId ? positionsById?.[focusedId] : null;
+    const clampPositions = focusedPos && Number.isFinite(focusedPos.x) && Number.isFinite(focusedPos.y)
+      ? { [focusedId]: focusedPos }
+      : positionsById;
 
     // Rotate entire grid camera around viewport center.
     if (e.ctrlKey || e.metaKey) {
@@ -2120,7 +2127,7 @@ export function BtFlowLegsView({
             r: base.r + deltaDeg,
             animate: false,
           }),
-          positionsById,
+          clampPositions,
           canvasSize.w,
           canvasSize.h,
         ), { live: true });
@@ -2152,7 +2159,7 @@ export function BtFlowLegsView({
         k: base.k,
         r: base.r,
         animate: false,
-      }, positionsById, canvasSize.w, canvasSize.h), { live: true });
+      }, clampPositions, canvasSize.w, canvasSize.h), { live: true });
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
