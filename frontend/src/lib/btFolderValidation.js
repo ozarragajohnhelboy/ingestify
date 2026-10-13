@@ -409,6 +409,20 @@ export function preUploadCheckCsvRows(fileItems, options = {}) {
 }
 
 /**
+ * Every CSV pre-upload may review: Flowed/CSV, or a CSV that is a direct child of the
+ * uploaded folder. Includes files left out of the plot queue so empty and corrupt files
+ * in those database locations are still reported. Nested class, day, and export files stay out.
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
+ */
+export function preUploadReviewCsvRows(fileItems, options = {}) {
+  return allCsvUploadRows(fileItems, options).filter((row) =>
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+  );
+}
+
+/**
  * CSV rows in Flowed/CSV or CSV count folders (includes paths omitted from the plot queue).
  * Used for empty/corrupt preflight, separate from the narrower pre-upload content check.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
@@ -546,8 +560,14 @@ export function allCsvUploadRows(fileItems, options = {}) {
   return [...byPath.values()];
 }
 
-/** Full BT queue for local CSV byte preflight (mixed-project picks include every queued .csv). */
+/**
+ * Files in scope for local CSV byte preflight.
+ * When a project is selected, `items` is that project's files and the banner must
+ * ignore empty or corrupt CSVs that belong to other projects in the same folder.
+ * The full folder is used only when no scoped list was passed.
+ */
 export function btCsvLocalPreflightFileItems(allItems, items) {
+  if (items?.length) return items;
   return allItems?.length ? allItems : items;
 }
 
@@ -603,14 +623,15 @@ export function csvTextHasMeaningfulCellContent(text) {
 
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
- * Empty and corrupt checks cover Flowed/CSV and other count folders, including files
- * left out of the plot queue. A TIME header is required only for plottable DB CSVs.
+ * Only database-upload locations are checked: Flowed/CSV, or a CSV that is a direct
+ * child of the uploaded folder. Nested class, day, and export files stay unchecked.
+ * A TIME header is required only for plottable DB CSVs.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const rowsToScan = countFolderCsvPreflightRows(fileItems, options);
+  const rowsToScan = preUploadReviewCsvRows(fileItems, options);
   const plottablePathKeys = new Set(
     plottableCsvUploadRows(fileItems, options).map((row) =>
       String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
@@ -621,12 +642,15 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
     rowsToScan,
     CSV_PREFLIGHT_READ_CONCURRENCY,
     async (row) => {
-      const label =
-        getBaseName(row.relativePath || "") ||
-        getBaseName(row.generatedPath || "") ||
-        row.generatedPath ||
-        "CSV file";
-      const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+      const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+      const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
+      const pathKey = generatedPath || relativePath;
+      const displayPath = relativePath.split("/").filter(Boolean).length
+        >= generatedPath.split("/").filter(Boolean).length
+        ? relativePath
+        : generatedPath;
+      const baseName = getBaseName(relativePath) || getBaseName(pathKey) || "CSV file";
+      const label = displayBtValidationFileLabel(displayPath || pathKey, baseName);
       const file = row.file;
       if (!file || file.size === 0) {
         return { label, error: "File is empty." };

@@ -208,13 +208,21 @@ class McFileResultsErrorBoundary extends Component {
   }
 }
 
+function listRevealKey(items) {
+  const total = items?.length || 0;
+  if (!total) return "0";
+  const nameOf = (item) => item?.relativePath || item?.file?.name || "";
+  return `${total}:${nameOf(items[0])}:${nameOf(items[total - 1])}`;
+}
+
 function useRevealedItemCount(items, enabled) {
   const total = items?.length || 0;
   const revealAll = !enabled || total <= FILE_LIST_REVEAL_CHUNK;
+  const listKey = listRevealKey(items);
   const [shown, setShown] = useState(revealAll ? total : 0);
   useEffect(() => {
     setShown(revealAll ? total : 0);
-  }, [items, revealAll, total]);
+  }, [listKey, revealAll, total]);
   useEffect(() => {
     if (revealAll) return undefined;
     let current = 0;
@@ -226,7 +234,7 @@ function useRevealedItemCount(items, enabled) {
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [items, revealAll, total]);
+  }, [listKey, revealAll, total]);
   return Math.min(shown, total);
 }
 
@@ -251,10 +259,9 @@ export default function RawUploadWorkspace({
   const btListedFiles = u.isBtUpload
     ? (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems) || []
     : [];
-  const btPreviewFiles = btListedFiles.length > BT_FILE_LIST_PREVIEW
-    ? btListedFiles.slice(0, BT_FILE_LIST_PREVIEW)
-    : btListedFiles;
-  const btFilesShown = useRevealedItemCount(btPreviewFiles, u.isBtUpload);
+  const btRevealTarget = Math.min(btListedFiles.length, BT_FILE_LIST_PREVIEW);
+  const btFilesRevealed = useRevealedItemCount(btListedFiles, u.isBtUpload);
+  const btFilesShown = Math.min(btFilesRevealed, btRevealTarget);
   const hideUploadFormAfterSuccess =
     (u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload) && Boolean(u.postUploadMinimalUi);
   const showRawPostUploadHeader = u.isMetrocountUpload || u.isBtUpload || u.isTrjUpload;
@@ -1170,7 +1177,7 @@ export default function RawUploadWorkspace({
                   <p className={`mb-2 text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                     Files ({(u.mixedProjectCodes ? u.btActiveFileItems?.length : u.fileItems.length) ?? 0})
                   </p>
-                  {btFilesShown < btPreviewFiles.length ? (
+                  {btFilesShown < btRevealTarget ? (
                     <p
                       className={`mb-2 flex items-center gap-2 text-xs ${u.theme.textSub}`}
                       role="status"
@@ -1178,11 +1185,11 @@ export default function RawUploadWorkspace({
                       aria-busy="true"
                     >
                       <Spinner size={14} />
-                      {formatFilesRenderedLabel(btFilesShown, btPreviewFiles.length)}
+                      {formatFilesRenderedLabel(btFilesShown, btRevealTarget)}
                     </p>
                   ) : null}
                   <ul className="space-y-1.5 max-h-56 overflow-y-auto">
-                    {btPreviewFiles.slice(0, btFilesShown).map((item, index) => {
+                    {btListedFiles.slice(0, btFilesShown).map((item, index) => {
                       const fileName = getBaseName(item.relativePath || item.file?.name || "");
                       const relativePath = String(item.relativePath || "").replace(/\\/g, "/");
                       const showPath = relativePath && relativePath !== fileName;
@@ -1819,14 +1826,16 @@ export default function RawUploadWorkspace({
                       Project <span className="font-mono text-blue-400">{u.btSelectedProjectCode}</span> from folder{" "}
                       <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
                       contains <strong>{u.generatedPlan.totalClassified}</strong> file
-                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"}
+                      {u.csvValidationOk ? " ready to upload." : " selected."}
                     </>
                   ) : (
                     <>
                       Selected folder{" "}
                       <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
                       contains <strong>{u.generatedPlan.totalClassified}</strong> file
-                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"}
+                      {!u.isBtUpload || u.csvValidationOk ? " ready to upload." : " selected."}
                     </>
                   )}
                 </p>

@@ -119,10 +119,9 @@ import {
   formatBtMissingFlowedCsvLayoutWarningIfNeeded,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
-  countFolderCsvPreflightRows,
+  preUploadReviewCsvRows,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
-  allCsvUploadRows,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
 import { yieldToMain } from "../lib/yieldToMain.js";
@@ -1643,7 +1642,7 @@ export function useBtUpload(shell = {}) {
       : null;
     const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
     const needsLocalCsvPreflight =
-      countFolderCsvPreflightRows(localScanItems, csvValidationOptions).length > 0;
+      preUploadReviewCsvRows(localScanItems, csvValidationOptions).length > 0;
 
     if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
       if (!structural.ok) {
@@ -1696,10 +1695,8 @@ export function useBtUpload(shell = {}) {
         publishBtPrecheck(patch);
       };
     const classificationIssues = () => {
-      const csvRows = allCsvUploadRows(items, csvValidationOptions);
-      const scoped = { ...csvValidationOptions, csvRows };
-      const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
-      const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, csvValidationOptions);
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, csvValidationOptions);
       return { misspelledClassifications, classificationGaps };
     };
     const withClassificationReport = (alert, extra = {}, reportItems = items) => {
@@ -1724,13 +1721,7 @@ export function useBtUpload(shell = {}) {
         });
         if (isStale()) return;
         if (localFailures.length) {
-          const localAlert = formatLocalCsvValidationAlert(localFailures);
-          applyValidationResult(
-            withClassificationReport(localAlert, {
-              blockingCategories: localAlert?.categories,
-            }, localScanItems),
-            false,
-          );
+          applyValidationResult(formatLocalCsvValidationAlert(localFailures), false);
           return;
         }
 
