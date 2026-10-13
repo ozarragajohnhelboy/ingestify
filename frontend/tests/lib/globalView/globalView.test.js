@@ -740,6 +740,76 @@ describe("placeGlobalViewLinkChips", () => {
     expect(line.status).toBe("review");
   });
 
+  it("draws an L from the south leg of one block to the west leg of the other", () => {
+    const loc001 = { id: "p1", lat: 34.02, lng: -118.02 };
+    const loc003 = { id: "p3", lat: 34.01, lng: -118.02 };
+    const placed = buildGlobalViewLayout({
+      pins: [loc001, loc003],
+      labels: { p1: "001", p3: "003" },
+      corridorPairs: [{
+        a: loc001,
+        b: loc003,
+        key: "p1|p3",
+        approachA: "south",
+        approachB: "west",
+      }],
+    });
+    const link = placed.links[0];
+    expect(link.sideA).toBe("south");
+    expect(link.sideB).toBe("west");
+    const [line] = globalViewLinkSegments(placed.cells, [link], tile);
+    const cellA = placed.cells.find((cell) => cell.key === link.aCellKey);
+    const cellB = placed.cells.find((cell) => cell.key === link.bCellKey);
+    const start = line.points[0];
+    const end = line.points[line.points.length - 1];
+    expect(line.points.length).toBeGreaterThan(2);
+    expect(start).toEqual({
+      x: cellA.col * tile.pitchX + tile.tileW / 2,
+      y: cellA.row * tile.pitchY + tile.tileH,
+    });
+    expect(end).toEqual({
+      x: cellB.col * tile.pitchX,
+      y: cellB.row * tile.pitchY + tile.tileH / 2,
+    });
+    const comps = globalViewComparisons("v", "p1", "p3", {
+      p1: { SL: "53", ST: "20", NL: "0", NT: "0" },
+      p3: { WL: "19", WT: "52", NL: "0", NT: "0" },
+    }, {
+      p1: ["SL", "ST", "NL", "NT"],
+      p3: ["WL", "WT", "NL", "NT"],
+    }, { sideA: "south", sideB: "west" });
+    expect(comps.map((row) => `${row.bound}:${row.aSlot}|${row.bSlot}`)).toEqual([
+      "SB:SL|WT",
+      "WB:ST|WL",
+    ]);
+    expect(comps[0].valB).toBe("52");
+    expect(comps[1].valB).toBe("19");
+    const [chip] = placeGlobalViewLinkChips(placed.cells, [link], tile);
+    const distToLine = (px, py) => {
+      let best = Infinity;
+      for (let i = 1; i < line.points.length; i += 1) {
+        const ax = line.points[i - 1].x;
+        const ay = line.points[i - 1].y;
+        const bx = line.points[i].x;
+        const by = line.points[i].y;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+        best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+      }
+      return best;
+    };
+    expect(distToLine(chip.left, chip.top)).toBeLessThan(1);
+    const onBlock = placed.cells.some((cell) => {
+      const left = cell.col * tile.pitchX;
+      const top = cell.row * tile.pitchY;
+      return chip.left >= left && chip.left <= left + tile.tileW
+        && chip.top >= top && chip.top <= top + tile.tileH;
+    });
+    expect(onBlock).toBe(false);
+  });
+
   it("does not draw a corridor line through a location seated between its ends", () => {
     const a = { id: "a", lat: 34, lng: -118.03 };
     const b = { id: "b", lat: 34, lng: -118.02 };

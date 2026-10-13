@@ -1253,7 +1253,7 @@ function iterateCount(value) {
   return Number.isFinite(n) ? String(n) : "—";
 }
 
-function resolveIterateSegment(seg, adjRow, boundA, boundB, endA) {
+function resolveIterateSegment(seg, adjRow, boundA, boundB, endA, inSide) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
   const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(seg?.valA);
@@ -1264,7 +1264,7 @@ function resolveIterateSegment(seg, adjRow, boundA, boundB, endA) {
   return {
     valA,
     valB,
-    dif: iterateDisplayedDif(boundA, boundB, valA, valB, endA),
+    dif: iterateDisplayedDif(boundA, boundB, valA, valB, endA, inSide),
     status: globalViewStatusForCmp(cmp),
   };
 }
@@ -1279,6 +1279,7 @@ function resolveIterateRows(rows, pairKey, sectionKey, iterateAdjByPairKey, segm
       segments[index]?.boundA,
       segments[index]?.boundB,
       segments[index]?.endA,
+      segments[index]?.inSide,
     ));
     return { ...row, minutesKey, segments: resolved };
   });
@@ -1300,7 +1301,7 @@ function iterateTotals(segments, rows) {
     }
     const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
     return {
-      dif: any ? iterateDisplayedDif(segment?.boundA, segment?.boundB, sumA, sumB, segment?.endA) : null,
+      dif: any ? iterateDisplayedDif(segment?.boundA, segment?.boundB, sumA, sumB, segment?.endA, segment?.inSide) : null,
       status: globalViewStatusForCmp(cmp),
     };
   });

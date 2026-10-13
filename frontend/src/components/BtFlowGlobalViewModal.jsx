@@ -7,12 +7,15 @@ import {
   ITER_BOUNDS,
   dataTabConnectionEndBound,
   iterateBoundsForApproaches,
-  iterateDirectionSections,
+  iterateChosenBoundsConnect,
   iterateDisplayedDif,
+  iteratePanelSections,
   iterateMacroEnd,
+  iterateMixedSlots,
   iterateStreamSlots,
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
+import { locApproachOnPair } from "../lib/corridorOverrides.js";
 import { locationTravelApproaches } from "../lib/pinDirectionList.js";
 import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
@@ -201,7 +204,7 @@ function globalViewDataCellKey(connectionKey, comparisonId, entryKey) {
   return `${connectionKey}|${comparisonId}|${entryKey}`;
 }
 
-function resolveGlobalViewDataEntry(entry, adjRow, boundA, boundB, endA) {
+function resolveGlobalViewDataEntry(entry, adjRow, boundA, boundB, endA, inSide) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
   const numA = overrideA != null && overrideA !== "" ? Number(overrideA) : Number(entry?.valA);
@@ -209,7 +212,7 @@ function resolveGlobalViewDataEntry(entry, adjRow, boundA, boundB, endA) {
   const valA = Number.isFinite(numA) ? numA : null;
   const valB = Number.isFinite(numB) ? numB : null;
   const cmp = flowCompare(valA, valB);
-  const signed = iterateDisplayedDif(boundA, boundB, valA, valB, endA);
+  const signed = iterateDisplayedDif(boundA, boundB, valA, valB, endA, inSide);
   return {
     ...entry,
     valA,
@@ -255,12 +258,16 @@ function displayedReviewCount(connection, sections, {
   return count;
 }
 
-function LocationBoundChoices({ label, pinId, bound, bounds, onChange, d }) {
+function dataTabBoundKey(connectionKey, pinId) {
+  return `${connectionKey}|${pinId}`;
+}
+
+function LocationBoundChoices({ label, boundKey, bound, bounds, onChange, d, unlinked = false }) {
   const list = bounds?.length ? bounds : ITER_BOUNDS;
   return (
     <div className="flex min-w-0 items-center gap-1">
       <span className={`truncate text-[11px] font-semibold ${d ? "text-slate-100" : "text-slate-800"}`} title={label}>{label}</span>
-      <span className="flex shrink-0 gap-0.5" role="group" aria-label={`Direction for ${label}`}>
+      <span className="flex shrink-0 gap-1" role="group" aria-label={`Direction for ${label}`}>
         {list.map((item) => {
           const on = item === bound;
           return (
@@ -269,9 +276,9 @@ function LocationBoundChoices({ label, pinId, bound, bounds, onChange, d }) {
               type="button"
               aria-pressed={on}
               disabled={list.length < 2 && on}
-              title={`${label} ${item}`}
-              onClick={() => onChange?.(pinId, item)}
-              className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+              title={unlinked ? `${item} does not connect` : `${label} ${item}`}
+              onClick={() => onChange?.(boundKey, item)}
+              className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                 on
                   ? (d ? "bg-amber-500/25 text-amber-200" : "bg-amber-100 text-amber-800")
                   : (d
@@ -288,7 +295,7 @@ function LocationBoundChoices({ label, pinId, bound, bounds, onChange, d }) {
   );
 }
 
-function globalViewDataTotals(resolvedBody, boundA, boundB, endA) {
+function globalViewDataTotals(resolvedBody, boundA, boundB, endA, inSide) {
   let sumA = 0;
   let sumB = 0;
   let any = false;
@@ -299,7 +306,7 @@ function globalViewDataTotals(resolvedBody, boundA, boundB, endA) {
     any = true;
   }
   const cmp = any ? flowCompare(sumA, sumB) : { diff: null, pctA: null, pctB: null };
-  const signed = any ? iterateDisplayedDif(boundA, boundB, sumA, sumB, endA) : null;
+  const signed = any ? iterateDisplayedDif(boundA, boundB, sumA, sumB, endA, inSide) : null;
   return {
     valA: any ? sumA : null,
     valB: any ? sumB : null,
@@ -332,9 +339,9 @@ function connectionEndPins(connection, pinById) {
   };
 }
 
-function chosenLocationBound(pinId, file, direction, end, boundByPinId) {
+function chosenLocationBound(boundKey, file, direction, end, boundByCard) {
   return sanitizeIterateBound(
-    boundByPinId?.[pinId],
+    boundByCard?.[boundKey],
     boundsForLocation(file),
     dataTabConnectionEndBound(direction, end),
   );
@@ -487,7 +494,10 @@ function LinkChips({ links, d, onUnconnect }) {
         onUnconnect(event, link);
       } : undefined}
     >
-      <span className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
+      <span
+        className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-300" : "text-slate-600"}`}
+        style={{ textShadow: d ? "0 0 4px #0b1220, 0 1px 2px #0b1220" : "0 0 4px #fff, 0 1px 2px #fff" }}
+      >
         {linkPairLabel(link)}
       </span>
       {link.comparisons.length === 0 ? (
@@ -569,13 +579,15 @@ const ConnectionCard = memo(function ConnectionCard({
   pinFileMap,
   pinById = {},
   cells = {},
-  boundByPinId = {},
+  boundByCard = {},
   onBoundChange = null,
   periodWindow,
   periodLabel,
   showIntervals = false,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
+  corridorPairs = null,
+  labels = {},
   theme,
   d,
 }) {
@@ -585,11 +597,24 @@ const ConnectionCard = memo(function ConnectionCard({
   const fileB = pinFileMap?.[connection.bPinId];
   const boundsA = boundsForLocation(fileA);
   const boundsB = boundsForLocation(fileB);
-  const boundA = chosenLocationBound(connection.aPinId, fileA, connection.direction, "a", boundByPinId);
-  const boundB = chosenLocationBound(connection.bPinId, fileB, connection.direction, "b", boundByPinId);
+  const boundKeyA = dataTabBoundKey(connection.key, connection.aPinId);
+  const boundKeyB = dataTabBoundKey(connection.key, connection.bPinId);
+  const boundA = chosenLocationBound(boundKeyA, fileA, connection.direction, "a", boundByCard);
+  const boundB = chosenLocationBound(boundKeyB, fileB, connection.direction, "b", boundByCard);
+  const sideA = locApproachOnPair(corridorPairs, connection.aCode, connection.bCode, connection.aCode, labels);
+  const sideB = locApproachOnPair(corridorPairs, connection.aCode, connection.bCode, connection.bCode, labels);
+  const boundsConnect = iterateChosenBoundsConnect(boundA, boundB, sideA, sideB);
+  const unlinked = !sideA || !sideB;
+  const boundNotice = unlinked
+    ? `No bounds connect between ${aHead} and ${bHead}.`
+    : (boundsConnect ? "" : `${boundA} on ${aHead} does not connect to ${boundB} on ${bHead}.`);
   const { pinA, pinB } = connectionEndPins(connection, pinById);
-  const sections = iterateDirectionSections(boundA, boundB).map((stream) => {
-    const slots = iterateStreamSlots(stream.boundA, stream.boundB, pinA, pinB);
+  // Columns stay on the bounds the user picked. A mixed pair still computes
+  // both in/out tables. Opposite bounds stay on one table here.
+  const sections = iteratePanelSections(boundA, boundB, false).map((stream) => {
+    const slots = stream.mixedPair
+      ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
+      : iterateStreamSlots(stream.boundA, stream.boundB, pinA, pinB);
     const endA = iterateMacroEnd(stream.boundA, pinA, pinB);
     const periodA = cells?.[connection.aPinId]?.[slots.slotA];
     const periodB = cells?.[connection.bPinId]?.[slots.slotB];
@@ -634,20 +659,22 @@ const ConnectionCard = memo(function ConnectionCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <LocationBoundChoices
               label={aHead}
-              pinId={connection.aPinId}
+              boundKey={boundKeyA}
               bound={boundA}
               bounds={boundsA}
               onChange={onBoundChange}
               d={d}
+              unlinked={unlinked}
             />
             <span className={`text-[11px] ${theme.textSub}`} aria-hidden>{arrow}</span>
             <LocationBoundChoices
               label={bHead}
-              pinId={connection.bPinId}
+              boundKey={boundKeyB}
               bound={boundB}
               bounds={boundsB}
               onChange={onBoundChange}
               d={d}
+              unlinked={unlinked}
             />
           </div>
           <div className={`truncate text-[10px] ${theme.textSub}`}>
@@ -662,6 +689,16 @@ const ConnectionCard = memo(function ConnectionCard({
             : "Good"}
         </span>
       </div>
+      {boundNotice ? (
+        <p
+          role="status"
+          className={`border-b px-2.5 py-1.5 text-[11px] font-semibold leading-snug ${
+            d ? "border-[#1e3052] bg-amber-500/10 text-amber-200" : "border-amber-200 bg-amber-50 text-amber-900"
+          }`}
+        >
+          {boundNotice}
+        </p>
+      ) : null}
       {sections.length === 0 ? (
         <div className={`px-2.5 py-2 text-[11px] ${d ? "text-amber-200" : "text-amber-900"}`}>
           No shared counts on this connection yet.
@@ -694,9 +731,10 @@ const ConnectionCard = memo(function ConnectionCard({
               row.boundA,
               row.boundB,
               row.endA,
+              row.inSide,
             ));
             const totals = intervals.length
-              ? globalViewDataTotals(resolvedBody, row.boundA, row.boundB, row.endA)
+              ? globalViewDataTotals(resolvedBody, row.boundA, row.boundB, row.endA, row.inSide)
               : null;
             return (
             <div key={row.id}>
@@ -904,8 +942,8 @@ export function BtFlowGlobalViewModal({
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
-  /** One bound per location on the Data tab. Shared by every card that shows that location. */
-  const [dataTabBoundByPinId, setDataTabBoundByPinId] = useState({});
+  /** One bound per location on each Data tab card. The same location on another card keeps its own choice. */
+  const [dataTabBoundByCard, setDataTabBoundByCard] = useState({});
   const viewportRef = useRef(null);
   /** null = fit the whole sheet on screen; a number = the user's own zoom. */
   const [zoom, setZoom] = useState(null);
@@ -959,12 +997,12 @@ export function BtFlowGlobalViewModal({
     setConnectHoverKeys(null);
     setDraft(null);
     setDataTabAdjByKey({});
-    setDataTabBoundByPinId({});
+    setDataTabBoundByCard({});
   }, [open]);
 
-  const handleDataTabBoundChange = useCallback((pinId, bound) => {
-    if (pinId == null || !bound) return;
-    setDataTabBoundByPinId((prev) => ({ ...prev, [pinId]: bound }));
+  const handleDataTabBoundChange = useCallback((boundKey, bound) => {
+    if (boundKey == null || !bound) return;
+    setDataTabBoundByCard((prev) => ({ ...prev, [boundKey]: bound }));
   }, []);
 
   const handleDataTabCellChange = useCallback((cellKey, side, raw) => {
@@ -1690,33 +1728,59 @@ export function BtFlowGlobalViewModal({
                   }}
                 >
                   <svg
-                    className="pointer-events-none absolute inset-0"
+                    className="pointer-events-none absolute inset-0 z-0"
                     width={colCount * pitchX}
                     height={contentHeight}
                     aria-hidden="true"
                   >
                     {linkLines.map((line) => {
                       const paint = globalViewConnectionPaint(line.status, { dark: d, zoom: viewZoom });
+                      const pts = line.points?.length > 1
+                        ? line.points.map((point) => `${point.x},${point.y}`).join(" ")
+                        : "";
+                      const stroke = {
+                        fill: "none",
+                        strokeLinecap: "round",
+                        strokeLinejoin: "round",
+                      };
                       return (
                         <g key={line.key}>
-                          <line
-                            x1={line.x1}
-                            y1={line.y1}
-                            x2={line.x2}
-                            y2={line.y2}
-                            stroke={paint.casing}
-                            strokeWidth={paint.casingWidth}
-                            strokeLinecap="round"
-                          />
-                          <line
-                            x1={line.x1}
-                            y1={line.y1}
-                            x2={line.x2}
-                            y2={line.y2}
-                            stroke={paint.core}
-                            strokeWidth={paint.coreWidth}
-                            strokeLinecap="round"
-                          />
+                          {pts ? (
+                            <polyline
+                              points={pts}
+                              stroke={paint.casing}
+                              strokeWidth={paint.casingWidth}
+                              {...stroke}
+                            />
+                          ) : (
+                            <line
+                              x1={line.x1}
+                              y1={line.y1}
+                              x2={line.x2}
+                              y2={line.y2}
+                              stroke={paint.casing}
+                              strokeWidth={paint.casingWidth}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          {pts ? (
+                            <polyline
+                              points={pts}
+                              stroke={paint.core}
+                              strokeWidth={paint.coreWidth}
+                              {...stroke}
+                            />
+                          ) : (
+                            <line
+                              x1={line.x1}
+                              y1={line.y1}
+                              x2={line.x2}
+                              y2={line.y2}
+                              stroke={paint.core}
+                              strokeWidth={paint.coreWidth}
+                              strokeLinecap="round"
+                            />
+                          )}
                         </g>
                       );
                     })}
@@ -1785,7 +1849,7 @@ export function BtFlowGlobalViewModal({
                       </div>
                     );
                   })}
-                  <div className="pointer-events-none absolute inset-0">
+                  <div className="pointer-events-none absolute inset-0 z-30">
                     {linkPlacements.filter((placed) => shownLinks.some((link) => link.key === placed.key)).map((placed) => (
                       <div
                         key={placed.key}
@@ -1890,13 +1954,15 @@ export function BtFlowGlobalViewModal({
                         pinFileMap={viewPinFileMap}
                         pinById={pinById}
                         cells={viewCells}
-                        boundByPinId={dataTabBoundByPinId}
+                        boundByCard={dataTabBoundByCard}
                         onBoundChange={handleDataTabBoundChange}
                         periodWindow={periodWindow}
                         periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
                         showIntervals={showIntervals}
                         dataTabAdjByKey={dataTabAdjByKey}
                         onDataTabCellChange={handleDataTabCellChange}
+                        corridorPairs={corridorPairs}
+                        labels={labels}
                         theme={theme}
                         d={d}
                       />
