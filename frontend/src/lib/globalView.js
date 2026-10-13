@@ -16,9 +16,7 @@
 
 import { parseBtIntervalMs } from "./analyticsIntervalFilter.js";
 import {
-  H_COMPARE_PAIRS,
   PERIOD_DEFAULTS,
-  V_COMPARE_PAIRS,
   comparisonBadgeBoundLabel,
   findCardinalNeighborPairs,
   flowCompare,
@@ -108,6 +106,42 @@ function streetsByPairKey(corridorPairs) {
     out.set(pairKeyOf(pair.a.id, pair.b.id), street);
   }
   return out;
+}
+
+const APPROACH_SIDES = new Set(["north", "south", "east", "west"]);
+const OPPOSITE_SIDE = { north: "south", south: "north", east: "west", west: "east" };
+/** In/out slot on the block edge for that approach. */
+const APPROACH_EDGE_SLOTS = {
+  north: { in: "NL", out: "NT" },
+  south: { in: "ST", out: "SL" },
+  east: { in: "EL", out: "ET" },
+  west: { in: "WT", out: "WL" },
+};
+const APPROACH_BOUND = { north: "NB", south: "SB", east: "EB", west: "WB" };
+
+function normalizeSide(raw) {
+  const side = String(raw || "").trim().toLowerCase();
+  return APPROACH_SIDES.has(side) ? side : "";
+}
+
+/** approachA/approachB keyed by pin, so an L (south to west) is not stored as north. */
+function approachesByPairKey(corridorPairs) {
+  const out = new Map();
+  for (const pair of corridorPairs || []) {
+    if (!pair?.a?.id || !pair?.b?.id) continue;
+    const sides = {};
+    const sideA = normalizeSide(pair.approachA);
+    const sideB = normalizeSide(pair.approachB);
+    if (sideA) sides[pinKey(pair.a.id)] = sideA;
+    if (sideB) sides[pinKey(pair.b.id)] = sideB;
+    out.set(pairKeyOf(pair.a.id, pair.b.id), sides);
+  }
+  return out;
+}
+
+function connectionBends(sideA, sideB) {
+  if (!sideA || !sideB) return false;
+  return OPPOSITE_SIDE[sideA] !== sideB;
 }
 
 function medianPositive(values) {
@@ -561,6 +595,8 @@ function latticeForCluster(ids, edges, located) {
     taken.add(`${spot.row}|${spot.col}`);
   }
 
+  closeSharedAxisGaps(positions, edges);
+
   const spots = [...positions.values()];
   if (!spots.length) return { positions, width: 0, height: 0 };
   const minRow = Math.min(...spots.map((spot) => spot.row));
@@ -573,6 +609,66 @@ function latticeForCluster(ids, edges, located) {
     width: Math.max(...spots.map((spot) => spot.col)) - minCol + 1,
     height: Math.max(...spots.map((spot) => spot.row)) - minRow + 1,
   };
+}
+
+/**
+ * A corridor partner that landed a few blank blocks away slides into the next
+ * free cell on that same row or column. 004 was sitting a blank row under 003,
+ * so the grid's connection never shared a side and Global View dropped it.
+ */
+function closeSharedAxisGaps(positions, edges) {
+  const axes = new Map();
+  for (const edge of edges || []) {
+    for (const id of [edge.a, edge.b]) {
+      if (!axes.has(id)) axes.set(id, new Set());
+      axes.get(id).add(edge.dir);
+    }
+  }
+  // A location that also sits on the other axis has to stay put, or closing
+  // one gap pulls it off the row or column it shares with its other partner.
+  const canSlide = (id, dir) => {
+    const used = axes.get(id);
+    return Boolean(used?.has(dir) && used.size === 1);
+  };
+  const occupied = () => {
+    const at = new Set();
+    for (const spot of positions.values()) at.add(`${spot.row}|${spot.col}`);
+    return at;
+  };
+  for (let guard = 0; guard < 40; guard += 1) {
+    const at = occupied();
+    let moved = false;
+    for (const edge of edges || []) {
+      const a = positions.get(edge.a);
+      const b = positions.get(edge.b);
+      if (!a || !b) continue;
+      if (edge.dir === "v" && a.col === b.col && Math.abs(a.row - b.row) > 1) {
+        const northId = a.row < b.row ? edge.a : edge.b;
+        const southId = northId === edge.a ? edge.b : edge.a;
+        if (!canSlide(southId, "v")) continue;
+        const north = positions.get(northId);
+        const south = positions.get(southId);
+        const row = north.row + 1;
+        if (at.has(`${row}|${south.col}`)) continue;
+        positions.set(southId, { row, col: south.col });
+        moved = true;
+        break;
+      }
+      if (edge.dir === "h" && a.row === b.row && Math.abs(a.col - b.col) > 1) {
+        const westId = a.col < b.col ? edge.a : edge.b;
+        const eastId = westId === edge.a ? edge.b : edge.a;
+        if (!canSlide(eastId, "h")) continue;
+        const west = positions.get(westId);
+        const east = positions.get(eastId);
+        const col = west.col + 1;
+        if (at.has(`${east.row}|${col}`)) continue;
+        positions.set(eastId, { row: east.row, col });
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) return;
+  }
 }
 
 /**
@@ -746,6 +842,7 @@ export function buildGlobalViewLayout({
   }
 
   const streets = streetsByPairKey(corridorPairs);
+  const approaches = approachesByPairKey(corridorPairs);
   const cellByKey = new Map(cells.map((cell) => [cell.key, cell]));
   const links = [];
   const seen = new Set();
@@ -758,14 +855,23 @@ export function buildGlobalViewLayout({
     seen.add(key);
     const cellA = cellByKey.get(a);
     const cellB = cellByKey.get(b);
+    const recorded = approaches.get(pairKeyOf(a, b)) || {};
     links.push({
       key,
       direction,
       aCellKey: a,
       bCellKey: b,
+      // The leg the dash actually uses. A straight corridor faces the opposite
+      // side; an L keeps the real leg, such as south of one loc and west of the other.
+      sideA: recorded[a] || (direction === "v" ? "south" : "east"),
+      sideB: recorded[b] || (direction === "v" ? "north" : "west"),
       // False when a blank cell sits between them. Order on the sheet does not
       // matter: a north/south pair can end up with the "north" end lower.
       adjacent: cellsShareSide(direction, cellA, cellB),
+      // Same row or same column. A blank gap still follows the grid. A line
+      // that would pass through another location does not.
+      aligned: cellsShareAxis(direction, cellA, cellB)
+        && !cellSitsBetween(direction, cellA, cellB, cells),
       street: streets.get(pairKeyOf(a, b)) || "",
     });
   };
@@ -803,6 +909,32 @@ function cellsShareSide(direction, a, b) {
   return a.col === b.col && Math.abs(a.row - b.row) === 1;
 }
 
+function cellsShareAxis(direction, a, b) {
+  if (!a || !b) return false;
+  if (direction === "h") return a.row === b.row;
+  return a.col === b.col;
+}
+
+/** Another location already occupies the row or column between these two. */
+function cellSitsBetween(direction, a, b, cells) {
+  if (!a || !b) return false;
+  if (direction === "h" && a.row === b.row) {
+    const lo = Math.min(a.col, b.col);
+    const hi = Math.max(a.col, b.col);
+    return (cells || []).some((cell) => (
+      cell.key !== a.key && cell.key !== b.key && cell.row === a.row && cell.col > lo && cell.col < hi
+    ));
+  }
+  if (direction === "v" && a.col === b.col) {
+    const lo = Math.min(a.row, b.row);
+    const hi = Math.max(a.row, b.row);
+    return (cells || []).some((cell) => (
+      cell.key !== a.key && cell.key !== b.key && cell.col === a.col && cell.row > lo && cell.row < hi
+    ));
+  }
+  return false;
+}
+
 function refreshLinkAdjacent(cells, links = []) {
   const at = new Map(cells.map((cell) => [cell.key, cell]));
   return (links || []).map((link) => {
@@ -812,6 +944,8 @@ function refreshLinkAdjacent(cells, links = []) {
     return {
       ...link,
       adjacent: cellsShareSide(link.direction, a, b),
+      aligned: cellsShareAxis(link.direction, a, b)
+        && !cellSitsBetween(link.direction, a, b, cells),
     };
   });
 }
@@ -1024,11 +1158,56 @@ export function applyGlobalViewEdits(layout = {}, {
   };
 }
 
+function polylineLength(points) {
+  let total = 0;
+  for (let i = 1; i < (points || []).length; i += 1) {
+    total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+  }
+  return total;
+}
+
+function pointAlongPolyline(points, distance) {
+  if (!points?.length) return { x: 0, y: 0 };
+  if (points.length === 1) return { x: points[0].x, y: points[0].y };
+  let remain = distance;
+  for (let i = 1; i < points.length; i += 1) {
+    const ax = points[i - 1].x;
+    const ay = points[i - 1].y;
+    const bx = points[i].x;
+    const by = points[i].y;
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len < 0.5) continue;
+    if (remain <= len || i === points.length - 1) {
+      const t = Math.max(0, Math.min(1, remain / len));
+      return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t };
+    }
+    remain -= len;
+  }
+  const last = points[points.length - 1];
+  return { x: last.x, y: last.y };
+}
+
+/** Middle of the drawn path, slid along it if that point sits on a block. */
+function pointOnPolylineClearOfTiles(points, hitsTile) {
+  const total = polylineLength(points);
+  if (total < 1) return points?.[0] || { x: 0, y: 0 };
+  const mid = pointAlongPolyline(points, total / 2);
+  if (!hitsTile(mid.x, mid.y)) return mid;
+  const step = Math.max(12, total / 24);
+  for (let dist = step; dist < total / 2; dist += step) {
+    const ahead = pointAlongPolyline(points, total / 2 + dist);
+    if (!hitsTile(ahead.x, ahead.y)) return ahead;
+    const back = pointAlongPolyline(points, total / 2 - dist);
+    if (!hitsTile(back.x, back.y)) return back;
+  }
+  return mid;
+}
+
 /**
- * Pixel placement for connection chips. Never uses the geometric midpoint —
- * that lands on a third location when one sits between the pair (050↔054
- * with 055 in the middle). Chips go in the gutter on the connection axis, or
- * in an empty box in the gap, then stack if several share the same slot.
+ * Pixel placement for connection chips. A straight link sits in the gutter
+ * on that line. An elbow sits on the drawn path itself, so the percentages
+ * stay with the line whatever shape it takes. A chip never lands on a
+ * location block, including one sitting between the pair.
  */
 export function placeGlobalViewLinkChips(cells = [], links = [], {
   tileW = 172,
@@ -1111,6 +1290,8 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       link,
       slot: slotFor(link, a, b),
       arrow: link.direction === "v" ? "↕" : "↔",
+      cellA: a,
+      cellB: b,
     });
   }
 
@@ -1136,21 +1317,39 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       const step = verticalLink ? 136 : 16 + rows * 22;
       let left = verticalLink ? pixel.left + stack * step : pixel.left;
       let top = verticalLink ? pixel.top : pixel.top + stack * step;
-      if (hitsTile(left, top)) {
-        // Last-resort nudge into the nearest gutter so a stack never covers a block.
-        if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
-        else left = item.slot.col * pitchX + tileW + (pitchX - tileW) / 2;
-      }
-      // An across connection names its partner, so the chip is much taller than
-      // the gap it sits in and covers the block it points at. NB/SB moves up,
-      // WB/EB moves left, but never onto a location block.
-      if (item.link.adjacent === false) {
-        const nudge = 80;
-        const nextLeft = verticalLink ? left : left - nudge;
-        const nextTop = verticalLink ? top - nudge : top;
-        if (!hitsTile(nextLeft, nextTop)) {
-          left = nextLeft;
-          top = nextTop;
+      // An elbow's gutter is not on the drawn path. Sit on the path so the
+      // percentages stay with the line when it turns.
+      if (connectionBends(item.link.sideA, item.link.sideB)) {
+        const points = bendLinkPoints(
+          item.cellA,
+          item.cellB,
+          item.link.sideA,
+          item.link.sideB,
+          tileW,
+          tileH,
+          pitchX,
+          pitchY,
+        );
+        const onLine = pointOnPolylineClearOfTiles(points, hitsTile);
+        left = onLine.x;
+        top = onLine.y;
+      } else {
+        if (hitsTile(left, top)) {
+          // Last-resort nudge into the nearest gutter so a stack never covers a block.
+          if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
+          else left = item.slot.col * pitchX + tileW + (pitchX - tileW) / 2;
+        }
+        // An across connection names its partner, so the chip is much taller than
+        // the gap it sits in and covers the block it points at. NB/SB moves up,
+        // WB/EB moves left, but never onto a location block.
+        if (item.link.adjacent === false) {
+          const nudge = 80;
+          const nextLeft = verticalLink ? left : left - nudge;
+          const nextTop = verticalLink ? top - nudge : top;
+          if (!hitsTile(nextLeft, nextTop)) {
+            left = nextLeft;
+            top = nextTop;
+          }
         }
       }
       out.push({
@@ -1167,9 +1366,75 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
 }
 
 /**
- * A straight segment between two connected blocks. The percentage chip sits
- * in the gap, but on a big project that chip shrinks to a speck, so the line
- * is what still shows the Grid View connection when the sheet is fit to the screen.
+ * Links the sheet should draw. A pair on the same row or column follows the
+ * grid even when a blank block sits between them. A diagonal, which shares
+ * neither, is the chord that cuts across other locations.
+ */
+export function globalViewDrawnLinks(links = []) {
+  return (links || []).filter((link) => {
+    if (link?.aligned === true) return true;
+    if (link?.aligned === false) return false;
+    return link?.adjacent !== false;
+  });
+}
+
+/**
+ * Links whose blocks share a side. A pair the lattice could not seat together
+ * is still in the data, but a straight line between those blocks cuts across
+ * other locations. The grid never draws that chord.
+ */
+export function globalViewFaceLinks(links = []) {
+  return (links || []).filter((link) => link?.adjacent !== false);
+}
+
+function edgeAnchor(cell, side, tileW, tileH, pitchX, pitchY) {
+  const left = cell.col * pitchX;
+  const top = cell.row * pitchY;
+  const cx = left + tileW / 2;
+  const cy = top + tileH / 2;
+  if (side === "north") return { x: cx, y: top };
+  if (side === "south") return { x: cx, y: top + tileH };
+  if (side === "west") return { x: left, y: cy };
+  if (side === "east") return { x: left + tileW, y: cy };
+  return { x: cx, y: cy };
+}
+
+function nudgeOut(side, point, gap) {
+  if (side === "north") return { x: point.x, y: point.y - gap };
+  if (side === "south") return { x: point.x, y: point.y + gap };
+  if (side === "west") return { x: point.x - gap, y: point.y };
+  if (side === "east") return { x: point.x + gap, y: point.y };
+  return point;
+}
+
+function dedupePoints(points) {
+  const out = [];
+  for (const point of points) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.x - point.x) < 0.5 && Math.abs(prev.y - point.y) < 0.5) continue;
+    out.push(point);
+  }
+  return out;
+}
+
+/** Elbow that leaves each block on its real leg, then meets in the gutter. */
+function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY) {
+  const stub = Math.max(8, Math.min(pitchX - tileW, pitchY - tileH) / 2);
+  const a = edgeAnchor(cellA, sideA, tileW, tileH, pitchX, pitchY);
+  const b = edgeAnchor(cellB, sideB, tileW, tileH, pitchX, pitchY);
+  const aOut = nudgeOut(sideA, a, stub);
+  const bOut = nudgeOut(sideB, b, stub);
+  const aIsVerticalEdge = sideA === "east" || sideA === "west";
+  const corner = aIsVerticalEdge
+    ? { x: aOut.x, y: bOut.y }
+    : { x: bOut.x, y: aOut.y };
+  return dedupePoints([a, aOut, corner, bOut, b]);
+}
+
+/**
+ * A segment between two connected blocks. Opposite legs stay a straight line.
+ * An L, such as south of one location and west of the other, leaves each
+ * block on that leg and turns in the gutter.
  */
 export function globalViewLinkSegments(cells = [], links = [], {
   tileW = 172,
@@ -1183,12 +1448,42 @@ export function globalViewLinkSegments(cells = [], links = [], {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
+    if (connectionBends(link.sideA, link.sideB)) {
+      const points = bendLinkPoints(a, b, link.sideA, link.sideB, tileW, tileH, pitchX, pitchY);
+      if (points.length < 2) continue;
+      const first = points[0];
+      const last = points[points.length - 1];
+      out.push({
+        key: link.key,
+        x1: first.x,
+        y1: first.y,
+        x2: last.x,
+        y2: last.y,
+        points,
+        status: link.status || "",
+      });
+      continue;
+    }
+    const x1 = a.col * pitchX + tileW / 2;
+    const y1 = a.row * pitchY + tileH / 2;
+    const x2 = b.col * pitchX + tileW / 2;
+    const y2 = b.row * pitchY + tileH / 2;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const inset = Math.abs(ux) >= Math.abs(uy)
+      ? (tileW / 2) / Math.max(Math.abs(ux), 1e-6)
+      : (tileH / 2) / Math.max(Math.abs(uy), 1e-6);
+    if (inset * 2 >= len - 1) continue;
     out.push({
       key: link.key,
-      x1: a.col * pitchX + tileW / 2,
-      y1: a.row * pitchY + tileH / 2,
-      x2: b.col * pitchX + tileW / 2,
-      y2: b.row * pitchY + tileH / 2,
+      x1: x1 + ux * inset,
+      y1: y1 + uy * inset,
+      x2: x2 - ux * inset,
+      y2: y2 - uy * inset,
       status: link.status || "",
     });
   }
@@ -1302,25 +1597,33 @@ function sortByBound(entries) {
 
 /**
  * Facing-slot comparisons for one connection, from the same In/Out values the
- * grid view shows: EB / WB across a corridor, NB / SB along one.
+ * grid view shows. A straight corridor compares the opposite edges (EB/WB or
+ * NB/SB). An L compares the two legs that are actually connected.
  */
-export function globalViewComparisons(direction, aPinId, bPinId, cells = {}, nodeSlots = {}) {
+export function globalViewComparisons(direction, aPinId, bPinId, cells = {}, nodeSlots = {}, sides = null) {
   const a = pinKey(aPinId);
   const b = pinKey(bPinId);
   if (!a || !b || a === b) return [];
-  const pairs = direction === "v" ? V_COMPARE_PAIRS : H_COMPARE_PAIRS;
+  const sideA = normalizeSide(sides?.sideA) || (direction === "v" ? "south" : "east");
+  const sideB = normalizeSide(sides?.sideB) || (direction === "v" ? "north" : "west");
+  const edgeA = APPROACH_EDGE_SLOTS[sideA];
+  const edgeB = APPROACH_EDGE_SLOTS[sideB];
+  const pairs = [
+    { aKey: edgeA.out, bKey: edgeB.in, bound: APPROACH_BOUND[sideA] },
+    { aKey: edgeA.in, bKey: edgeB.out, bound: APPROACH_BOUND[sideB] },
+  ];
   const slotsA = nodeSlots?.[a] || [];
   const slotsB = nodeSlots?.[b] || [];
   const valsA = cells?.[a] || {};
   const valsB = cells?.[b] || {};
   const out = [];
-  for (const { aKey, bKey } of pairs) {
+  for (const { aKey, bKey, bound } of pairs) {
     if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) continue;
     const cmp = flowCompare(valsA[aKey], valsB[bKey]);
     if (!cmp.text) continue;
     out.push({
       id: `${direction}-${a}-${b}-${aKey}-${bKey}`,
-      bound: comparisonBadgeBoundLabel({ aSlot: aKey, bSlot: bKey }) || "",
+      bound: comparisonBadgeBoundLabel({ aSlot: aKey, bSlot: bKey }) || bound,
       aSlot: aKey,
       bSlot: bKey,
       valA: valsA[aKey] ?? "",
@@ -1355,7 +1658,10 @@ export function buildGlobalViewLinks({
   const out = layout.links.map((link) => {
     const aPinId = assign[link.aCellKey] || link.aCellKey;
     const bPinId = assign[link.bCellKey] || link.bCellKey;
-    const comparisons = globalViewComparisons(link.direction, aPinId, bPinId, cells, nodeSlots);
+    const comparisons = globalViewComparisons(link.direction, aPinId, bPinId, cells, nodeSlots, {
+      sideA: link.sideA,
+      sideB: link.sideB,
+    });
     const reviewCount = comparisons.filter((c) => c.status === GLOBAL_VIEW_REVIEW).length;
     return {
       ...link,

@@ -499,9 +499,8 @@ export function schematicSideToward(dx, dy, headingDeg = 0) {
 }
 
 /**
- * All four legs ranked by how closely each faces (dx, dy). Index 0 is always
- * what `schematicSideToward` returns; the rest are the fallbacks to try when a
- * nearer leg is already carrying another corridor.
+ * All four legs ranked by how closely each faces (dx, dy). Index 0 is the leg
+ * the dash uses. A taken leg drops the extra pair instead of borrowing another.
  */
 export function schematicSidesToward(dx, dy, headingDeg = 0) {
   const rad = ((Number(headingDeg) || 0) * Math.PI) / 180;
@@ -560,8 +559,10 @@ export function resolveSchematicHeadings(pins, options = {}) {
  * (meter XY plus the pin's tilt), which is what the dash-line connectors draw.
  * Raw geographic bearing disagrees with the schematic once a pin is rotated, so
  * every view has to read the sides from here or an EB/WB link reads as NB/SB.
- * A leg already carrying a corridor hands the next pair its closest free leg,
- * so two neighbors never collapse onto one side and lose a connection.
+ * Each pair keeps the leg that faces the other pin, or the street leg it was
+ * given. A second pair that wants that same leg is dropped. Same street name
+ * connects only the next facing location, so the dash is not moved onto
+ * another side.
  */
 export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
   const list = pairs || [];
@@ -569,38 +570,82 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
   const xy = projectPinsToMeterXY(pins);
   /** @type {Map<string, Set<string>>} */
   const taken = new Map();
-  const claim = (pinId, ranked) => {
+  const usedOf = (pinId) => {
     let used = taken.get(pinId);
     if (!used) {
       used = new Set();
       taken.set(pinId, used);
     }
-    const side = ranked.find((option) => !used.has(option)) || ranked[0];
-    used.add(side);
+    return used;
+  };
+  const claim = (pinId, ranked) => {
+    if (pinId == null) return null;
+    const side = (ranked || []).find((option) => option && !usedOf(pinId).has(option));
+    if (!side) return null;
+    usedOf(pinId).add(side);
     return side;
   };
-
-  // Authored sides are the user's choice, so they claim their leg up front.
-  for (const pair of list) {
-    if (pair?.a?.id != null && pair.approachA) claim(pair.a.id, [pair.approachA]);
-    if (pair?.b?.id != null && pair.approachB) claim(pair.b.id, [pair.approachB]);
-  }
-
-  return list.map((pair) => {
-    if (pair?.a?.id == null || pair?.b?.id == null) return pair;
-    if (pair.approachA && pair.approachB) return pair;
-    const from = xy[pair.a.id];
-    const to = xy[pair.b.id];
+  const release = (pinId, side) => {
+    if (pinId == null || !side) return;
+    taken.get(pinId)?.delete(side);
+  };
+  const rankedBetween = (fromId, toId, headingId) => {
+    const from = xy[fromId];
+    const to = xy[toId];
     const dx = Number(to?.x) - Number(from?.x);
     const dy = Number(to?.y) - Number(from?.y);
-    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return pair;
-    return {
-      ...pair,
-      approachA: pair.approachA
-        || claim(pair.a.id, schematicSidesToward(dx, dy, headingByPinId?.[pair.a.id])),
-      approachB: pair.approachB
-        || claim(pair.b.id, schematicSidesToward(-dx, -dy, headingByPinId?.[pair.b.id])),
-    };
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return [];
+    return schematicSidesToward(dx, dy, headingByPinId?.[headingId]);
+  };
+  const onlySide = (preset, ranked) => {
+    const side = preset || ranked[0];
+    return side ? [side] : [];
+  };
+
+  // A connection the user drew claims its leg first. Shorter automatic links
+  // claim next, so the adjacent pin keeps the leg and a same-name hop past it
+  // is dropped.
+  const claimOrder = [
+    ...list.filter((pair) => pair?.manual),
+    ...list.filter((pair) => !pair?.manual).sort(
+      (a, b) => (Number(a?.dist) || 0) - (Number(b?.dist) || 0),
+    ),
+  ];
+  /** @type {Map<object, object | null>} */
+  const resolved = new Map();
+  for (const pair of claimOrder) {
+    if (pair?.a?.id == null || pair?.b?.id == null) {
+      resolved.set(pair, pair);
+      continue;
+    }
+    const rankedA = rankedBetween(pair.a.id, pair.b.id, pair.a.id);
+    const rankedB = rankedBetween(pair.b.id, pair.a.id, pair.b.id);
+    const wantA = onlySide(pair.approachA, rankedA);
+    const wantB = onlySide(pair.approachB, rankedB);
+    if (!wantA.length || !wantB.length) {
+      if (pair.approachA) claim(pair.a.id, [pair.approachA]);
+      if (pair.approachB) claim(pair.b.id, [pair.approachB]);
+      resolved.set(pair, pair);
+      continue;
+    }
+    const approachA = claim(pair.a.id, wantA);
+    const approachB = claim(pair.b.id, wantB);
+    if (!approachA || !approachB) {
+      release(pair.a.id, approachA);
+      release(pair.b.id, approachB);
+      resolved.set(pair, null);
+      continue;
+    }
+    resolved.set(
+      pair,
+      approachA === pair.approachA && approachB === pair.approachB
+        ? pair
+        : { ...pair, approachA, approachB },
+    );
+  }
+  return list.flatMap((pair) => {
+    const next = resolved.get(pair);
+    return next ? [next] : [];
   });
 }
 
