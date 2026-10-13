@@ -117,6 +117,7 @@ import {
   formatBtMissingFlowedCsvLayoutWarningIfNeeded,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
+  countFolderCsvPreflightRows,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
@@ -1584,9 +1585,9 @@ export function useBtUpload(shell = {}) {
     const structuralFallback = !structural.ok
       ? { summary: structural.summary, technical: structural.technical || undefined }
       : null;
-    const csvFilesInSelection = localScanStructural.csvFiles || 0;
     const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
-    const needsLocalCsvPreflight = csvFilesInSelection > 0;
+    const needsLocalCsvPreflight =
+      countFolderCsvPreflightRows(localScanItems, csvValidationOptions).length > 0;
 
     if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
       if (!structural.ok) {
