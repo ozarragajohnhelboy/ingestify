@@ -29,7 +29,6 @@ _FOLDER_TITLE = {
     "BIKES": "Bikes",
     "PEDS": "Peds",
     "TRUCKS": "Trucks",
-    "HT": "Trucks",
     "BUSES": "Buses",
     "DUALS": "Duals",
     "TTST": "TTST",

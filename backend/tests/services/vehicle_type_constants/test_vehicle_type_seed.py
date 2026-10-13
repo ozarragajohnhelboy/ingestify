@@ -53,7 +53,9 @@ def test_vehicle_type_seed_includes_trj_and_bt_codes():
     assert "BT-TOTALS" in codes
     assert "BT-SINGLE-UNIT" in codes
     trucks = next(row for row in VEHICLE_TYPE_SEED if row["type_code"] == "BT-TRUCKS")
-    assert "HT" in (trucks.get("legacy_codes") or [])
+    assert "HT" not in (trucks.get("legacy_codes") or [])
+    ht = next(row for row in VEHICLE_TYPE_SEED if row["type_code"] == "BT-HT")
+    assert "HT" in (ht.get("legacy_codes") or [])
 
 
 def test_nys_class_14_and_15_match_other_fhwa_seed_rows():
@@ -116,7 +118,7 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
     assert vehicle_type_code_from_worksheet("Data - Bikes") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Data - Cars") == "BT-CARS"
     assert vehicle_type_code_from_worksheet("Data - Buses") == "BT-BUSES"
-    assert vehicle_type_code_from_worksheet("Data - HT") == "BT-TRUCKS"
+    assert vehicle_type_code_from_worksheet("Data - HT") == "BT-HT"
     assert vehicle_type_code_from_worksheet("Data - Motorcycle") == "BT-MOTORCYCLE"
     assert vehicle_type_code_from_worksheet("Data - Total Trucks") == "BT-TOTAL-TRUCKS"
     assert vehicle_type_code_from_label("Total Trucks") == "BT-TOTAL-TRUCKS"
@@ -170,7 +172,7 @@ def test_match_bt_alias_short_exact_and_empty():
     from app.services.vehicle_type_constants import _BT_ALIAS_TO_TYPE_CODE, _match_bt_alias
 
     assert _match_bt_alias("") is None
-    assert _match_bt_alias("HT") == "BT-TRUCKS"
+    assert _match_bt_alias("HT") == "BT-HT"
     assert _match_bt_alias("CV") == "BT-CV"
     # Short aliases require exact equality — not a substring hit
     assert _match_bt_alias("NIGHT") is None

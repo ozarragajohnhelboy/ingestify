@@ -38,7 +38,7 @@ def test_nds_tmc_keeps_motorcycle_ht_and_total_trucks_separate() -> None:
     wb = Workbook()
     specs = (
         ("Data - Motorcycle", "BT-MOTORCYCLE", 4),
-        ("Data - HT", "BT-TRUCKS", 2),
+        ("Data - HT", "BT-HT", 2),
         ("Data - Total Trucks", "BT-TOTAL-TRUCKS", 9),
     )
     first = True
@@ -59,7 +59,7 @@ def test_nds_tmc_keeps_motorcycle_ht_and_total_trucks_separate() -> None:
     assert extractor_id == "nds_tmc"
     by_sheet = {o.worksheet: o.vehicle_class for o in dataset.observations}
     assert by_sheet["Data - Motorcycle"] == "BT-MOTORCYCLE"
-    assert by_sheet["Data - HT"] == "BT-TRUCKS"
+    assert by_sheet["Data - HT"] == "BT-HT"
     assert by_sheet["Data - Total Trucks"] == "BT-TOTAL-TRUCKS"
     assert by_sheet["Data - Motorcycle"] != by_sheet["Data - HT"]
     assert by_sheet["Data - Total Trucks"] != by_sheet["Data - HT"]

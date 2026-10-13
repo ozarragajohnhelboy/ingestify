@@ -65,8 +65,17 @@ _CSV_BT_SEED: list[dict] = [
         "source_system": "csv",
         "category": "truck",
         "manual_count_folder": "Trucks",
-        "legacy_codes": ["TRUCKS", "TRUCK", "HT"],
+        "legacy_codes": ["TRUCKS", "TRUCK"],
         "sort_order": 103,
+    },
+    {
+        "type_code": "BT-HT",
+        "display_name": "BT HT",
+        "source_system": "csv",
+        "category": "truck",
+        "manual_count_folder": "HT",
+        "legacy_codes": ["HT", "HEAVY TRUCK", "HEAVY-TRUCK"],
+        "sort_order": 107,
     },
     {
         "type_code": "BT-MOTORCYCLE",
@@ -289,7 +298,6 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     mapping.setdefault(_norm_type_key("Taxi"), "BT-TAXI")
     mapping.setdefault(_norm_type_key("Commercial Vehicle"), "BT-CV")
     mapping.setdefault(_norm_type_key("Medium Truck"), "BT-MT")
-    mapping.setdefault(_norm_type_key("Heavy Truck"), "BT-TRUCKS")
     mapping.setdefault(_norm_type_key("School Bus"), "BT-SCHOOL-BUSES")
     mapping.setdefault(_norm_type_key("Other Bus"), "BT-OTHER-BUSES")
     return mapping
@@ -352,7 +360,7 @@ def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
         once = _SHEET_PREFIX_RE.sub("", raw, count=1).strip()
         once_key = _norm_type_key(once)
         # "Data - Total Trucks" is its own class. Further stripping would
-        # reduce it to "Trucks" and store it as HT (BT-TRUCKS).
+        # reduce it to "Trucks" (BT-TRUCKS) instead of BT-TOTAL-TRUCKS.
         if once_key and once_key in _BT_ALIAS_TO_TYPE_CODE:
             return _BT_ALIAS_TO_TYPE_CODE[once_key]
         for _ in range(3):

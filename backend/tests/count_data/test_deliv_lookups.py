@@ -341,7 +341,7 @@ def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
     assert vehicle_type_code_from_label("Autos") == "BT-AUTO"
     assert vehicle_type_code_from_label("Taxi") == "BT-TAXI"
     assert vehicle_type_code_from_label("Commercial Vehicle") == "BT-CV"
-    assert vehicle_type_code_from_label("Heavy Truck") == "BT-TRUCKS"
+    assert vehicle_type_code_from_label("Heavy Truck") == "BT-HT"
     assert vehicle_type_code_from_label("School Bus") == "BT-SCHOOL-BUSES"
     assert vehicle_type_code_from_label("Other Bus") == "BT-OTHER-BUSES"
     assert vehicle_type_code_from_label("Medium Truck") == "BT-MT"
