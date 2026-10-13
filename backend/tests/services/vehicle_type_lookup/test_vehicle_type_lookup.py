@@ -88,6 +88,20 @@ def test_canonicalize_bike_drops_fhwa(_mock_ready):
 
 
 @patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_canonicalize_ebike_stays_separate_from_bt_bikes(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-bikes", "BT-BIKES", "Bikes", ["BIKES", "BIKE"]),
+        ("vt-ebikes", "BT-E-BIKES", "E-Bikes", ["EBIKE", "E-BIKE", "EBIKES", "E-BIKES"]),
+    ]
+    conn.execute.return_value = load_result
+
+    out = canonicalize_types_for_storage(conn, ["EBIKE"])
+    assert out == ["BT-E-BIKES"]
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
 def test_canonicalize_fhwa_only(_mock_ready):
     conn = MagicMock()
     load_result = MagicMock()

@@ -59,12 +59,35 @@ def ensure_vehicle_types_seeded(conn: Connection) -> int:
     return inserted
 
 
+def _seed_type_codes_missing(conn: Connection) -> bool:
+    """True when any VEHICLE_TYPE_SEED type_code is absent.
+
+    A non-empty dim_vehicle_type can still be missing later seed rows
+    (FHWA14 / FHWA15). Those rows have to be inserted or NYS Class 14 and
+    Class 15 counts stay on a NULL vehicle_type_id.
+    """
+    expected = [str(row["type_code"]) for row in VEHICLE_TYPE_SEED]
+    if not expected:
+        return False
+    found = conn.execute(
+        text(
+            """
+            SELECT COUNT(*)
+            FROM dim_vehicle_type
+            WHERE type_code = ANY(:codes)
+            """
+        ),
+        {"codes": expected},
+    ).fetchone()
+    present = int(found[0]) if found and found[0] is not None else 0
+    return present < len(expected)
+
+
 def ensure_vehicle_types_ready(conn: Connection) -> int:
     """Insert missing seed rows when dim_vehicle_type already exists (no DDL)."""
     reg = conn.execute(text("SELECT to_regclass('public.dim_vehicle_type')")).fetchone()
     if reg is None or reg[0] is None:
         return 0
-    count = conn.execute(text("SELECT COUNT(*) FROM dim_vehicle_type")).fetchone()
-    if count and int(count[0]) == 0:
+    if _seed_type_codes_missing(conn):
         return ensure_vehicle_types_seeded(conn)
     return 0

@@ -31,6 +31,10 @@ def test_entry_exit_from_tmc_movement() -> None:
 def test_fhwa_class_number_from_text() -> None:
     assert fhwa_class_number_from_text("CLASS 1") == 1
     assert fhwa_class_number_from_text("Class 13") == 13
+    assert fhwa_class_number_from_text("Class 14") == 14
+    assert fhwa_class_number_from_text("CLASS_15") == 15
+    assert fhwa_class_number_from_text("FHWA14") == 14
+    assert fhwa_class_number_from_text("Class 16") is None
     assert fhwa_class_number_from_text("FHWA5") == 5
     assert fhwa_class_number_from_text("F2") == 2
     assert fhwa_class_number_from_text("bin 7") == 7
@@ -128,11 +132,48 @@ def test_fact_fields_split_count_and_speed() -> None:
         _FakeSession(), speed_obs, filename="test.csv", resolver=resolver
     )
 
+    bin_obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("12"),
+        movement="NB",
+        dimensions={"speed_bin": "0 - 14.9", "speed_mph": 14.9},
+    )
+    open_bin = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("3"),
+        movement="SB",
+        dimensions={"speed_bin": "70 +", "speed_mph": 75},
+    )
+    bin_fields = fact_fields_from_observation(
+        _FakeSession(), bin_obs, filename="test.csv", resolver=resolver
+    )
+    open_fields = fact_fields_from_observation(
+        _FakeSession(), open_bin, filename="test.csv", resolver=resolver
+    )
+
     assert count_fields["count_value"] == 5
     assert count_fields["speed"] is None
+    assert bin_fields["count_value"] == 12
+    assert bin_fields["speed"] == 14.9
+    assert open_fields["count_value"] == 3
+    assert open_fields["speed"] == 75
     assert count_fields["entry_name"] == "S"
     assert speed_fields["speed"] == 32.5
     assert speed_fields["count_value"] is None
+    counted = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Observation",
+        value=Decimal("23"),
+        movement="WB",
+        dimensions={"vehicle_count": 1},
+    )
+    counted_fields = fact_fields_from_observation(
+        _FakeSession(), counted, filename="25-510080-011_Speed_Volume.xls", resolver=resolver
+    )
+    assert counted_fields["count_value"] == 1
+    assert counted_fields["speed"] == 23.0
     assert speed_fields["entry_name"] == "S"
     assert speed_fields["exit_name"] == "N"
 
@@ -284,6 +325,15 @@ def test_resolve_vehicle_type_speed_bin_without_class_still_defaults_auto(_mock_
     resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
     assert resolve_vehicle_type(_FakeSession(), obs, filename="speed.xlsx", resolver=resolver) == auto_id
 
+    weekday = Observation(
+        obs_timestamp=datetime(2026, 6, 2, 7, 0),
+        metric="Speed Bin Count",
+        value=Decimal("4"),
+        movement="NB",
+        dimensions={"speed_bin": "70 +", "speed_mph": 75, "omit_vehicle_type": True},
+    )
+    assert resolve_vehicle_type(_FakeSession(), weekday, filename="82_4073.xlsx", resolver=resolver) is None
+
 
 def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
     from app.services.vehicle_type_constants import vehicle_type_code_from_label
@@ -291,7 +341,7 @@ def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
     assert vehicle_type_code_from_label("Autos") == "BT-AUTO"
     assert vehicle_type_code_from_label("Taxi") == "BT-TAXI"
     assert vehicle_type_code_from_label("Commercial Vehicle") == "BT-CV"
-    assert vehicle_type_code_from_label("Heavy Truck") == "BT-TRUCKS"
+    assert vehicle_type_code_from_label("Heavy Truck") == "BT-HT"
     assert vehicle_type_code_from_label("School Bus") == "BT-SCHOOL-BUSES"
     assert vehicle_type_code_from_label("Other Bus") == "BT-OTHER-BUSES"
     assert vehicle_type_code_from_label("Medium Truck") == "BT-MT"
@@ -384,3 +434,67 @@ def test_resolve_vehicle_type_maps_nyc_autos_via_alias(_mock_ready) -> None:
     )
     resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
     assert resolve_vehicle_type(_FakeSession(), obs, filename="day1.xlsx", resolver=resolver) == auto_id
+
+
+@patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_vehicle_type_maps_nys_class_14_and_15(_mock_ready) -> None:
+    """NYS regular class columns resolve like Class 1..13, not a NULL vehicle_type_id."""
+    import uuid
+
+    ids = {
+        code: uuid.uuid4()
+        for code in ("FHWA14", "FHWA15", "BT-CLASS-14", "BT-CLASS-15")
+    }
+
+    class _Row:
+        def __init__(self, type_code: str, folder: str | None = None, legacy: list[str] | None = None):
+            self.vehicle_type_id = ids[type_code]
+            self.type_code = type_code
+            self.manual_count_folder = folder
+            self.legacy_codes = legacy or [type_code]
+            self.is_active = True
+
+    class _ScalarResult:
+        def all(self):
+            return [
+                _Row("FHWA14"),
+                _Row("FHWA15"),
+                _Row("BT-CLASS-14", "Class 14", ["BT-CLASS-14", "CLASS-14"]),
+                _Row("BT-CLASS-15", "Class 15", ["BT-CLASS-15", "CLASS-15"]),
+            ]
+
+    class _FakeSession:
+        def connection(self):
+            return object()
+
+        def scalars(self, _stmt):
+            return _ScalarResult()
+
+    resolver = VehicleTypeResolver(_FakeSession(), auto_register=False)
+    class_14 = Observation(
+        obs_timestamp=datetime(2026, 5, 6, 8, 0),
+        metric="Class Count",
+        value=Decimal("3"),
+        movement="CH_1",
+        vehicle_class="CLASS_14",
+    )
+    class_15 = Observation(
+        obs_timestamp=datetime(2026, 5, 6, 8, 0),
+        metric="Class Count",
+        value=Decimal("1"),
+        movement="CH_1",
+        vehicle_class="FHWA15",
+        fhwa_class_number=15,
+    )
+    labeled = Observation(
+        obs_timestamp=datetime(2026, 5, 6, 8, 15),
+        metric="Volume Count",
+        value=Decimal("4"),
+        lane="1",
+        vehicle_class="Class 15",
+        fhwa_class_number=15,
+    )
+
+    assert resolve_vehicle_type(_FakeSession(), class_14, filename="nys.xlsx", resolver=resolver) == ids["BT-CLASS-14"]
+    assert resolve_vehicle_type(_FakeSession(), class_15, filename="nys.xlsx", resolver=resolver) == ids["FHWA15"]
+    assert resolve_vehicle_type(_FakeSession(), labeled, filename="nys.xlsx", resolver=resolver) == ids["BT-CLASS-15"]

@@ -97,12 +97,6 @@ function catalogRowMatchesDetect(study, detectedType, row = null) {
     return true;
   }
   if (
-    ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"].includes(study.parserId)
-    && ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"].includes(extractorId)
-  ) {
-    return true;
-  }
-  if (
     (study.parserId === "traffix_tmc" || study.parserId === "legacy_parse_adapter")
     && (extractorId === "traffix_tmc" || extractorId === "legacy_parse_adapter")
     && study.delivTypeName.toLowerCase() === "traffix"

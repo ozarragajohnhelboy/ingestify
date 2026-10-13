@@ -5,10 +5,9 @@ from __future__ import annotations
 import csv
 import io
 
-from app.bt.bt_movement_columns import is_plottable_manual_count_column
-from app.bt.bt_parse import CSV_HEADER_KEYS
+from app.bt.bt_movement_columns import BIKE_MOVEMENT_COLUMNS, PEDS_MOVEMENT_COLUMNS
 from app.ingest.file_roles import file_ext
-from app.text_chars import decode_text_bytes, norm_ascii_header
+from app.text_chars import decode_text_bytes
 
 
 RAW_BT_CSV_MESSAGE = (
@@ -26,28 +25,28 @@ def _sample_lines(payload: bytes, *, max_lines: int = 40) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()][:max_lines]
 
 
+_BT_DIRECTION_COLUMNS = BIKE_MOVEMENT_COLUMNS | PEDS_MOVEMENT_COLUMNS
+
+
 def _looks_like_bt_manual_count_csv(payload: bytes) -> bool:
+    """True only for a TIME header plus BT direction columns (NL, NT, NR, …)."""
     try:
         text = payload[:128_000].decode("utf-8-sig", errors="replace")
     except Exception:
         return False
-    lower = text.lower()
-    header_hits = sum(1 for key in CSV_HEADER_KEYS if key in lower)
-    if header_hits >= 2:
-        return True
     reader = csv.reader(io.StringIO(text))
     for idx, row in enumerate(reader):
-        if idx > 8:
+        if idx > 40:
             break
-        if not row:
+        if not row or str(row[0] or "").strip().upper() != "TIME":
             continue
-        normalized = {norm_ascii_header(cell) for cell in row if str(cell or "").strip()}
-        if any(is_plottable_manual_count_column(cell) for cell in row if str(cell or "").strip()):
+        directions = {
+            str(cell or "").strip().upper()
+            for cell in row[1:]
+            if str(cell or "").strip()
+        }
+        if len(directions & _BT_DIRECTION_COLUMNS) >= 2:
             return True
-        if {"time", "date"} <= normalized or "time" in normalized:
-            movement_cols = sum(1 for cell in row if is_plottable_manual_count_column(str(cell or "")))
-            if movement_cols >= 2:
-                return True
     return False
 
 

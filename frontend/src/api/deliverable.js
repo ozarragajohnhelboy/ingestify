@@ -241,6 +241,21 @@ export async function waitForDeliverableUploadJob(jobId, requestId, options = {}
   );
 }
 
+/** One failed tbl_deliv_job_trans row per file that failed or matched no parser. */
+export async function logFailedDeliverableFiles(filenames, requestId) {
+  const names = (filenames || []).map((name) => String(name || "").trim()).filter(Boolean);
+  if (!names.length) return;
+  const form = new FormData();
+  form.append("filenames", JSON.stringify(names));
+  await api.post("/deliverable/unparsed-attempt", form, {
+    headers: {
+      ...correlationHeaders(requestId),
+      "Content-Type": "multipart/form-data",
+    },
+    timeout: 30_000,
+  });
+}
+
 /**
  * Accept files immediately, then parse/load in the background (Rust COPY for facts when available).
  * @param {File[]} files

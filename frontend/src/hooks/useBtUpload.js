@@ -75,6 +75,7 @@ import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   createNetworkWaitProgressHandler,
   isRawUploadNetworkFailure,
+  shouldBlockBtUploadWhileCsvValidating,
 } from "../lib/networkRetry.js";
 import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
@@ -118,10 +119,9 @@ import {
   formatBtMissingFlowedCsvLayoutWarningIfNeeded,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
-  countFolderCsvPreflightRows,
+  preUploadReviewCsvRows,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
-  allCsvUploadRows,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
 import { yieldToMain } from "../lib/yieldToMain.js";
@@ -1574,7 +1574,11 @@ export function useBtUpload(shell = {}) {
     } = options;
     const pickRoot = pickRootArg ?? folderLabel;
     const effectiveFilePickMode = filePickModeArg ?? filePickModeRef.current ?? filePickMode;
-    const csvValidationOptions = { filePickMode: effectiveFilePickMode, pickRoot };
+    const csvValidationOptions = {
+      filePickMode: effectiveFilePickMode,
+      pickRoot,
+      preUploadScope: true,
+    };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
       if (projectCode && signature) {
@@ -1638,7 +1642,7 @@ export function useBtUpload(shell = {}) {
       : null;
     const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
     const needsLocalCsvPreflight =
-      countFolderCsvPreflightRows(localScanItems, csvValidationOptions).length > 0;
+      preUploadReviewCsvRows(localScanItems, csvValidationOptions).length > 0;
 
     if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
       if (!structural.ok) {
@@ -1691,10 +1695,8 @@ export function useBtUpload(shell = {}) {
         publishBtPrecheck(patch);
       };
     const classificationIssues = () => {
-      const csvRows = allCsvUploadRows(items, csvValidationOptions);
-      const scoped = { ...csvValidationOptions, csvRows };
-      const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
-      const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, csvValidationOptions);
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, csvValidationOptions);
       return { misspelledClassifications, classificationGaps };
     };
     const withClassificationReport = (alert, extra = {}, reportItems = items) => {
@@ -1719,13 +1721,7 @@ export function useBtUpload(shell = {}) {
         });
         if (isStale()) return;
         if (localFailures.length) {
-          const localAlert = formatLocalCsvValidationAlert(localFailures);
-          applyValidationResult(
-            withClassificationReport(localAlert, {
-              blockingCategories: localAlert?.categories,
-            }, localScanItems),
-            false,
-          );
+          applyValidationResult(formatLocalCsvValidationAlert(localFailures), false);
           return;
         }
 
@@ -1747,11 +1743,6 @@ export function useBtUpload(shell = {}) {
             structural.ok,
           );
           return;
-        }
-
-        // Local preflight passed — allow upload while server checks finish; hold banner until complete.
-        if (!background && !isStale()) {
-          setCsvValidationOk(true);
         }
 
         const data = await validateAllPlottableCsvs(items, requestId, {
@@ -2524,6 +2515,7 @@ export function useBtUpload(shell = {}) {
       || loading
       || uploadReviewChecking
       || !csvValidationOk
+      || shouldBlockBtUploadWhileCsvValidating({ isBtUpload: true, csvValidating })
       || !uploadOnlineReady
     ) {
       return;
@@ -3563,6 +3555,7 @@ export function useBtUpload(shell = {}) {
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
+        !shouldBlockBtUploadWhileCsvValidating({ isBtUpload, csvValidating }) &&
         !uploadReviewChecking &&
         !busy &&
         uploadOnlineReady &&

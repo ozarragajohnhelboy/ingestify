@@ -32,6 +32,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/trjAnalyticsRows.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
+  "src/lib/pickProgress.js",
   "src/lib/uploadProgress.js",
   "src/lib/deliverableUploadHelpers.js",
   "src/lib/deliverableExtensions.js",

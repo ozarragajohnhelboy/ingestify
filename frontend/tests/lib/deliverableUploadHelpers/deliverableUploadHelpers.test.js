@@ -379,7 +379,7 @@ describe("deliverableStudyTypeMatches", () => {
       ok: true,
       file_role: "primary",
       extractor_id: "nys_dtbpi_intervals",
-    })).toBe(true);
+    })).toBe(false);
     expect(deliverableStudyTypeMatches("Supporting file", "Supporting file", {
       ok: true,
       file_role: "asset",
