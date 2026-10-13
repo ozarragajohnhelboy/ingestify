@@ -3,13 +3,13 @@ Seed dim_vehicle_type (ALG vehicle_type_store parity).
 """
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.db import json_dumps_db
 from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def ensure_vehicle_types_seeded(conn: Connection) -> int:
                 "category": row.get("category"),
                 "fhwa_number": row.get("fhwa_number"),
                 "manual_count_folder": row.get("manual_count_folder"),
-                "legacy_codes": json.dumps(row.get("legacy_codes")),
+                "legacy_codes": json_dumps_db(row.get("legacy_codes")),
                 "sort_order": row.get("sort_order", 0),
             },
         )
