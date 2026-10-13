@@ -14,6 +14,7 @@ describe("buildBtPreUploadLocationReport", () => {
         loc: "001",
         type: "Peds_Peds",
         exampleFileName: "26-780068 Peds_Peds-001.csv",
+        exampleGeneratedPath: "001/26-780068 Peds_Peds-001.csv",
       }],
     });
     expect(report?.days).toBeNull();
@@ -30,6 +31,9 @@ describe("buildBtPreUploadLocationReport", () => {
       token: "S Bik",
       expected: "S Bike",
     });
+    expect(report.locations[0].issues[1]?.description).toMatch(
+      /001\/26-780068 Peds_Peds-001\.csv/,
+    );
   });
 
   it("builds a day → location hierarchy for multi-day uploads", () => {
@@ -58,6 +62,7 @@ describe("buildBtPreUploadLocationReport", () => {
         loc: "001",
         type: "Peds_Peds",
         exampleFileName: "26-780068 Peds_Peds-001.csv",
+        exampleGeneratedPath: "Day 1 CSV/26-780068 Peds_Peds-001.csv",
         sourceFolder: "Day 1 CSV",
       }],
       dataQualityCategories: [{
@@ -87,6 +92,8 @@ describe("buildBtPreUploadLocationReport", () => {
     expect(day1.locations[0].issues[1]).toMatchObject({
       kind: "missing",
       fileName: "26-780068 Peds_Peds-001.csv",
+      description:
+        "`26-780068 Peds_Peds-001.csv` is missing from Location 001. Since this class file is included in your other locations, please upload it here to complete the set.",
     });
 
     expect(day2).toMatchObject({ label: "Day 2 CSV", blockingCount: 1, reviewCount: 0 });

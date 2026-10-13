@@ -44,6 +44,8 @@ import {
   isBtAnyCsvPath,
   isBtBareFilePickManualCountCsvPath,
   isBtCanonicalFlowedDirectoryCsvPath,
+  isBtCountFolderCsvValidationPath,
+  isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtFlowedNonCsvSiblingCountPath,
   isBtFlowedCsvPath,
@@ -605,6 +607,45 @@ describe("resolveBtManualCountCsvScope", () => {
     expect(isBtFlowedCsvPath("Data Archive BT/Export/26-120066 Bikes-001.csv")).toBe(false);
     expect(
       isBtFlowedCsvPath("Data Archive BT/Export/Flowed/CSV/26-120066 Cars-002.csv"),
+    ).toBe(false);
+  });
+
+  it("isBtCountFolderCsvValidationPath scopes empty/corrupt checks to count folders", () => {
+    expect(
+      isBtCountFolderCsvValidationPath("Data Archive BT/Flowed/CSV/26-120066 Cars-002.csv"),
+    ).toBe(true);
+    expect(isBtCountFolderCsvValidationPath("26-430064/Notes BT/bad.csv")).toBe(false);
+    expect(isBtCountFolderCsvValidationPath("26-120066Synchro_AM.csv")).toBe(false);
+    expect(
+      isBtCountFolderCsvValidationPath("CSV/26-120066 Bikes-001.csv", {
+        filePickMode: "folder",
+        pickRoot: "Flowed",
+        selectionPaths: ["CSV/26-120066 Bikes-001.csv"],
+      }),
+    ).toBe(true);
+    expect(
+      isBtDayFolderCsvDirectoryPath("Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv"),
+    ).toBe(true);
+    expect(isBtDayFolderCsvDirectoryPath("Day 1 CSV/26-020098 Cars-001.csv")).toBe(true);
+    expect(
+      isBtDayFolderCsvDirectoryPath("Day 2 CSV/Cars/26-120066 Bikes-001.csv"),
+    ).toBe(true);
+    expect(
+      isBtCountFolderCsvValidationPath("Day 1 CSV/26-020098 Cars-001.csv", {
+        selectionPaths: ["Day 1 CSV/26-020098 Cars-001.csv"],
+      }),
+    ).toBe(true);
+    expect(
+      isBtCountFolderCsvValidationPath(
+        "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+        { selectionPaths: ["Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv"] },
+      ),
+    ).toBe(true);
+    expect(
+      isBtCountFolderCsvValidationPath("26-120066 Cars-001.csv", { filePickMode: "files" }),
+    ).toBe(true);
+    expect(
+      isBtCountFolderCsvValidationPath("notes.csv", { filePickMode: "files" }),
     ).toBe(false);
   });
 

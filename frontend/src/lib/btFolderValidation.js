@@ -13,6 +13,7 @@ import {
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
   isBtFlowedCsvDatabasePath,
+  isBtCountFolderCsvValidationPath,
   btMixedFolderPickRequiresFlowedCsvLayout,
   isBtManualCountCsvInScope,
   selectionPathsIncludeFlowedFolder,
@@ -33,9 +34,11 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { frameBudget, yieldIfNeeded } from "./yieldToMain.js";
 import {
   buildBtDataQualityModel,
   displayBtValidationFileLabel,
+  formatMissingClassFileDisplayLabel,
   normalizeValidationObjectName,
   sourceFolderFromUploadPath,
 } from "./btDbValidationModel.js";
@@ -391,6 +394,28 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
   );
 }
 
+/**
+ * CSV rows in Flowed/CSV or CSV count folders (includes paths omitted from the plot queue).
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function countFolderCsvPreflightRows(fileItems, options = {}) {
+  const plan = buildBtGeneratedUploadPlan(fileItems, options);
+  const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+    selectionPaths: generatedPaths,
+  };
+  return allCsvUploadRows(fileItems, options).filter((row) => {
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+    return isBtCountFolderCsvValidationPath(generatedPath, {
+      ...scopeOptions,
+      relativePath,
+    });
+  });
+}
+
 const MAX_VALIDATE_FILES = 30;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
 /** Parallel POST /validate-csvs batches during pre-upload (interleaved rows preserved per batch). */
@@ -406,14 +431,17 @@ const LOCAL_PREFLIGHT_READ_MAX_BYTES = 512 * 1024;
  * @param {number} concurrency
  * @param {(item: T, index: number) => Promise<R>} fn
  * @param {AbortSignal | undefined} signal
+ * @param {{ onProgress?: (progress: { done: number, total: number }) => void }} [options]
  * @returns {Promise<R[]>}
  */
-export async function mapWithConcurrency(items, concurrency, fn, signal) {
+export async function mapWithConcurrency(items, concurrency, fn, signal, options = {}) {
   const list = items || [];
   if (!list.length) return [];
   const limit = Math.max(1, Math.floor(concurrency));
   const results = new Array(list.length);
+  const budget = frameBudget();
   let next = 0;
+  let done = 0;
 
   async function worker() {
     while (true) {
@@ -421,6 +449,9 @@ export async function mapWithConcurrency(items, concurrency, fn, signal) {
       const i = next++;
       if (i >= list.length) return;
       results[i] = await fn(list[i], i);
+      done += 1;
+      options.onProgress?.({ done, total: list.length });
+      await yieldIfNeeded(budget);
     }
   }
 
@@ -563,7 +594,12 @@ export function csvTextHasMeaningfulCellContent(text) {
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const rowsToScan = plottableCsvUploadRows(fileItems, options);
+  const rowsToScan = countFolderCsvPreflightRows(fileItems, options);
+  const plottablePathKeys = new Set(
+    plottableCsvUploadRows(fileItems, options).map((row) =>
+      String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
+    ),
+  );
 
   const rowFailures = await mapWithConcurrency(
     rowsToScan,
@@ -598,12 +634,22 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         return { label, error: "File is empty." };
       }
 
-      if (!csvTextHasTimeHeader(text)) {
+      if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
         return { label, error: "Missing required TIME header row." };
       }
       return null;
     },
     signal,
+    {
+      onProgress: options.onProgress
+        ? ({ done, total }) => options.onProgress({
+          done,
+          total,
+          unit: "files",
+          label: "Checking CSV files for corruption…",
+        })
+        : undefined,
+    },
   );
 
   return rowFailures.filter(Boolean);
@@ -633,7 +679,27 @@ export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, op
   if (rows.length < 2) return [];
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const hashes = await sha256HexOfFiles(rows.map((row) => row.file));
+  const files = rows.map((row) => row.file);
+  const totalBytes = files.reduce((sum, file) => sum + (Number(file?.size) || 0), 0);
+  let doneBytes = 0;
+  options.onProgress?.({
+    done: 0,
+    total: totalBytes,
+    unit: "bytes",
+    label: "Comparing CSV contents…",
+  });
+  const hashes = await sha256HexOfFiles(files, {
+    signal,
+    onSlice: (byteLength) => {
+      doneBytes += byteLength;
+      options.onProgress?.({
+        done: doneBytes,
+        total: totalBytes,
+        unit: "bytes",
+        label: "Comparing CSV contents…",
+      });
+    },
+  });
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const byHash = new Map();
 
@@ -767,7 +833,8 @@ function forEachClassificationCsvType(fileItems, options, fn) {
   // Filename classification applies to every manual-count CSV in the selection,
   // not only Flowed/csv plot scope (Day 1–3 folders must still be checked).
   const scopeFilter = options.sourceFolder;
-  for (const row of allCsvUploadRows(fileItems, options)) {
+  const rows = options.csvRows || allCsvUploadRows(fileItems, options);
+  for (const row of rows) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);
     const loc = extractLocIndexForClassification({ object_name: generatedPath, file_name: fileName });
@@ -843,10 +910,50 @@ function collectClassificationUploadMeta(fileItems, options = {}) {
       fileName,
       displayName: resolution.displayName,
       token: type,
+      generatedPath,
     });
   });
 
   return { byLoc, misspellings, locs };
+}
+
+/**
+ * @param {Map<string, Map<string, { generatedPath?: string; fileName?: string }>>} byLoc
+ * @param {string[]} locs
+ * @param {string} key
+ * @param {string} excludeLoc
+ */
+function referenceClassificationPathForKey(byLoc, locs, key, excludeLoc) {
+  for (const loc of locs) {
+    if (loc === excludeLoc) continue;
+    const entry = byLoc.get(loc)?.get(key);
+    if (entry?.generatedPath) return { ...entry, loc };
+  }
+  for (const loc of locs) {
+    const entry = byLoc.get(loc)?.get(key);
+    if (entry?.generatedPath) return { ...entry, loc };
+  }
+  return null;
+}
+
+/**
+ * @param {{ generatedPath: string; fileName?: string; loc?: string }} reference
+ * @param {string} exampleFileName
+ * @param {string} missingLoc
+ */
+function inferMissingClassGeneratedPath(reference, exampleFileName, missingLoc) {
+  const norm = String(reference.generatedPath || "").replace(/\\/g, "/");
+  const slash = norm.lastIndexOf("/");
+  const dir = slash >= 0 ? norm.slice(0, slash + 1) : "";
+  let path = `${dir}${exampleFileName}`;
+  const refLoc = reference.loc;
+  if (refLoc && missingLoc && refLoc !== missingLoc) {
+    path = path
+      .split("/")
+      .map((seg) => (seg === refLoc ? missingLoc : seg))
+      .join("/");
+  }
+  return path.replace(/^\/+/, "");
 }
 
 /**
@@ -890,7 +997,7 @@ export function findMisspelledClassificationsInAllFlowFiles(btFiles) {
 
 /**
  * Missing classes within one day/source folder — locations are not compared across days.
- * @returns {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }[]}
+ * @returns {{ loc: string; type: string; exampleFileName: string; exampleGeneratedPath?: string; sourceFolder?: string }[]}
  */
 function findMissingClassificationsInSourceFolder(fileItems, options = {}) {
   const { byLoc, misspellings, locs: locSet } = collectClassificationUploadMeta(fileItems, options);
@@ -963,10 +1070,15 @@ function findMissingClassificationsInSourceFolder(fileItems, options = {}) {
       const exampleFileName = projectPrefix
         ? `${projectPrefix} ${type}-${loc}.csv`
         : `${type}-${loc}.csv`;
+      const reference = referenceClassificationPathForKey(byLoc, locs, key, loc);
+      const exampleGeneratedPath = reference
+        ? inferMissingClassGeneratedPath(reference, exampleFileName, loc)
+        : null;
       gaps.push({
         loc,
         type,
         exampleFileName,
+        exampleGeneratedPath,
         sourceFolder: sourceFolder || null,
       });
     }
@@ -978,13 +1090,15 @@ function findMissingClassificationsInSourceFolder(fileItems, options = {}) {
 /**
  * Find classification types missing at one or more locations, evaluated separately per day folder.
  * Singular/plural spellings of the same class (Bike/Bikes, Bus/Buses) are treated as one type.
- * @returns {{ loc: string; type: string; exampleFileName: string; sourceFolder?: string }[]}
+ * @returns {{ loc: string; type: string; exampleFileName: string; exampleGeneratedPath?: string; sourceFolder?: string }[]}
  */
 export function findMissingClassificationsAcrossLocations(fileItems, options = {}) {
-  const folders = collectClassificationSourceFolders(fileItems, options);
+  const csvRows = options.csvRows || allCsvUploadRows(fileItems, options);
+  const scoped = options.csvRows ? options : { ...options, csvRows };
+  const folders = collectClassificationSourceFolders(fileItems, scoped);
   if (!folders.length) return [];
   return folders.flatMap((sourceFolder) =>
-    findMissingClassificationsInSourceFolder(fileItems, { ...options, sourceFolder }),
+    findMissingClassificationsInSourceFolder(fileItems, { ...scoped, sourceFolder }),
   );
 }
 
@@ -1022,8 +1136,11 @@ export function formatMisspelledClassificationAlert(rows, options = {}) {
  */
 export function formatMissingClassificationAlert(gaps) {
   if (!gaps?.length) return null;
-  const items = gaps.slice(0, 10).map((gap) => formatLocFileItem(gap.loc, gap.exampleFileName));
-  const lines = gaps.slice(0, 10).map((gap) => `Location ${gap.loc}: Missing Class File: ${gap.exampleFileName}`);
+  const gapLabel = (gap) => formatMissingClassFileDisplayLabel(gap);
+  const items = gaps.slice(0, 10).map((gap) => formatLocFileItem(gap.loc, gapLabel(gap)));
+  const lines = gaps.slice(0, 10).map(
+    (gap) => `Location ${gap.loc}: Missing Class File: ${gapLabel(gap)}`,
+  );
   const more = gaps.length > 10 ? `\n(+${gaps.length - 10} more)` : "";
   const locCount = new Set(gaps.map((g) => g.loc)).size;
   const locLabel = locCount === 1 ? "1 location" : `${locCount} locations`;
@@ -1042,12 +1159,14 @@ export async function readFileBase64Limited(file, maxBytes = MAX_BYTES_PER_FILE)
   const slice = file.size > maxBytes ? file.slice(0, maxBytes) : file;
   const buffer = await slice.arrayBuffer();
   const bytes = new Uint8Array(buffer);
-  let binary = "";
+  const parts = [];
   const chunk = 0x8000;
+  const budget = frameBudget();
   for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+    await yieldIfNeeded(budget);
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 /**
@@ -1062,11 +1181,15 @@ export async function buildCsvValidationPayloadFromRows(rows, options = {}) {
   return mapWithConcurrency(
     rows || [],
     CSV_PREFLIGHT_READ_CONCURRENCY,
-    async (row) => ({
-      object_name: row.generatedPath,
-      content_b64: await readFileBase64Limited(row.file),
-      truncated: row.file.size > MAX_BYTES_PER_FILE,
-    }),
+    async (row) => {
+      const item = {
+        object_name: row.generatedPath,
+        content_b64: await readFileBase64Limited(row.file),
+        truncated: row.file.size > MAX_BYTES_PER_FILE,
+      };
+      options.onFile?.();
+      return item;
+    },
     signal,
   );
 }
@@ -1167,13 +1290,29 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
       batchSlices.push(apiRows.slice(offset, offset + MAX_VALIDATE_FILES));
     }
 
+    let filesDone = 0;
+    options.onProgress?.({
+      done: 0,
+      total: apiRows.length,
+      unit: "files",
+      label: "Checking CSV data quality…",
+    });
+    const noteFile = () => {
+      filesDone += 1;
+      options.onProgress?.({
+        done: filesDone,
+        total: apiRows.length,
+        unit: "files",
+        label: "Checking CSV data quality…",
+      });
+    };
     const batchResultLists = await mapWithConcurrency(
       batchSlices,
       CSV_VALIDATE_BATCH_CONCURRENCY,
       async (batch) => {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
         try {
-          const items = await buildCsvValidationPayloadFromRows(batch, { signal });
+          const items = await buildCsvValidationPayloadFromRows(batch, { signal, onFile: noteFile });
           if (!items.length) return [];
           const data = await validateUploadCsvs(items, requestId, signal, {
             project_code: projectCode || typedProjectId || null,
