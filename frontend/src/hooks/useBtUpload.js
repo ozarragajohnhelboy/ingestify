@@ -25,6 +25,7 @@ import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
+  fileItemsFromFileList,
 } from "../lib/folderPicker.js";
 import {
   executeResumableUpload,
@@ -120,8 +121,10 @@ import {
   countFolderCsvPreflightRows,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
+  allCsvUploadRows,
   mapWithConcurrency,
 } from "../lib/btFolderValidation.js";
+import { yieldToMain } from "../lib/yieldToMain.js";
 import {
   findDisallowedBtUploadFiles,
   formatDisallowedBtUploadFilesAlert,
@@ -209,6 +212,10 @@ export function useBtUpload(shell = {}) {
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
+  /** @type {[{ done: number, total: number, label: string, unit?: "files" | "bytes" } | null, Function]} */
+  const [btPrecheckProgress, setBtPrecheckProgress] = useState(null);
+  const btPrecheckPaintAtRef = useRef(0);
+  const btPrecheckLabelRef = useRef("");
   const csvValidationGen = useRef(0);
   /** Foreground CSV validation runs in flight; spinner clears when this hits 0. */
   const csvValidationInFlightRef = useRef(0);
@@ -218,6 +225,7 @@ export function useBtUpload(shell = {}) {
   const btCsvForegroundValidationRef = useRef(null);
   const btCsvValidationAbortRef = useRef(null);
   const btActiveValidationProjectRef = useRef(null);
+  const btProjectSelectSeqRef = useRef(0);
   const btBackgroundValidationGenRef = useRef(0);
   const btPrevalidationByProjectCodeRef = useRef({});
   const [dbValidationOpen, setDbValidationOpen] = useState(false);
@@ -703,6 +711,7 @@ export function useBtUpload(shell = {}) {
     if (btFolderValidation.plottableCsv > 0) return;
     if ((btFolderValidation.csvFiles || 0) > 0) return;
     setCsvValidating(false);
+    setBtPrecheckProgress(null);
     setCsvValidationOk(true);
     setBannerAlert((prev) => {
       const summary = String(prev?.summary || "");
@@ -1542,6 +1551,16 @@ export function useBtUpload(shell = {}) {
     }
   };
 
+  const publishBtPrecheck = (patch, force = false) => {
+    const now = performance.now();
+    const finished = patch.total > 0 && patch.done >= patch.total;
+    const labelChanged = btPrecheckLabelRef.current !== patch.label;
+    if (!force && !finished && !labelChanged && now - btPrecheckPaintAtRef.current < 200) return;
+    btPrecheckPaintAtRef.current = now;
+    btPrecheckLabelRef.current = patch.label || "";
+    setBtPrecheckProgress(patch);
+  };
+
   const runBtCsvContentValidation = async (items, options = {}) => {
     const {
       projectCode = null,
@@ -1565,12 +1584,44 @@ export function useBtUpload(shell = {}) {
       setBannerAlert(bannerAlert);
       setCsvValidationOk(ok);
       setCsvValidating(false);
+      setBtPrecheckProgress(null);
+      btPrecheckLabelRef.current = "";
     };
 
     if (!items.length) {
       skipCsvCheck(true);
       return;
     }
+
+    const gen = background ? null : ++csvValidationGen.current;
+    let signal = externalSignal;
+    if (!background && !signal) {
+      abortBtCsvValidation();
+      const controller = new AbortController();
+      btCsvValidationAbortRef.current = controller;
+      signal = controller.signal;
+    }
+
+    if (!background) {
+      btActiveValidationProjectRef.current = projectCode;
+      setCsvValidationOk(false);
+      setCsvValidating(true);
+      setBannerAlert(null);
+      publishBtPrecheck({
+        done: 0,
+        total: items.length,
+        unit: "files",
+        label: "Preparing pre-upload check…",
+      }, true);
+      await yieldToMain();
+      if (
+        gen !== csvValidationGen.current
+        || (projectCode && btActiveValidationProjectRef.current !== projectCode)
+      ) {
+        return;
+      }
+    }
+
     const localScanItems = btCsvLocalPreflightFileItems(allItems, items);
     const structuralOptions = {
       filePickMode: effectiveFilePickMode,
@@ -1598,15 +1649,6 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const gen = background ? null : ++csvValidationGen.current;
-    let signal = externalSignal;
-    if (!background && !signal) {
-      abortBtCsvValidation();
-      const controller = new AbortController();
-      btCsvValidationAbortRef.current = controller;
-      signal = controller.signal;
-    }
-
     if (projectCode && signature) {
       setBtPrevalidationByProjectCode((prev) => {
         const cached = prev[projectCode];
@@ -1622,13 +1664,6 @@ export function useBtUpload(shell = {}) {
           },
         };
       });
-    }
-
-    if (!background) {
-      btActiveValidationProjectRef.current = projectCode;
-      setCsvValidationOk(false);
-      setCsvValidating(true);
-      setBannerAlert(null);
     }
 
     const isStale = () => {
@@ -1649,9 +1684,17 @@ export function useBtUpload(shell = {}) {
     };
 
     const requestId = newRequestId();
+    const onProgress = background
+      ? undefined
+      : (patch) => {
+        if (isStale()) return;
+        publishBtPrecheck(patch);
+      };
     const classificationIssues = () => {
-      const misspelledClassifications = findMisspelledClassificationsInUpload(items, csvValidationOptions);
-      const classificationGaps = findMissingClassificationsAcrossLocations(items, csvValidationOptions);
+      const csvRows = allCsvUploadRows(items, csvValidationOptions);
+      const scoped = { ...csvValidationOptions, csvRows };
+      const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
+      const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
       return { misspelledClassifications, classificationGaps };
     };
     const withClassificationReport = (alert, extra = {}, reportItems = items) => {
@@ -1672,6 +1715,7 @@ export function useBtUpload(shell = {}) {
         const localFailures = await validatePlottableCsvsLocally(localScanItems, {
           ...csvValidationOptions,
           signal,
+          onProgress,
         });
         if (isStale()) return;
         if (localFailures.length) {
@@ -1715,6 +1759,7 @@ export function useBtUpload(shell = {}) {
           signal,
           projectCode,
           typedProjectId: projectId,
+          onProgress,
         });
         if (isStale()) return;
         btCsvValidationSnapshotRef.current = data;
@@ -1732,6 +1777,7 @@ export function useBtUpload(shell = {}) {
         const duplicateGroups = await findDuplicateContentGroupsAmongPlottableCsvs(items, {
           ...csvValidationOptions,
           signal,
+          onProgress,
         });
         if (isStale()) return;
         const { misspelledClassifications, classificationGaps } = classificationIssues();
@@ -1777,6 +1823,8 @@ export function useBtUpload(shell = {}) {
       } finally {
         if (!background && !isStale()) {
           setCsvValidating(false);
+          setBtPrecheckProgress(null);
+          btPrecheckLabelRef.current = "";
         }
       }
     };
@@ -2007,33 +2055,49 @@ export function useBtUpload(shell = {}) {
     (code) => {
       const nextCode = String(code || "").trim().toUpperCase();
       if (!nextCode || nextCode === btSelectedProjectCode) return;
-      const projectItems = filterFileItemsByProjectCode(fileItems, nextCode);
-      const signature = btProjectFileSignature(projectItems);
-      const cached = btPrevalidationByProjectCode[nextCode];
 
+      const selectSeq = ++btProjectSelectSeqRef.current;
       setBtSelectedProjectCode(nextCode);
       setProjectId(nextCode);
       btActiveValidationProjectRef.current = nextCode;
       csvValidationGen.current += 1;
       abortBtCsvValidation();
-
-      if (cached?.status === "ready" && cached.signature === signature) {
-        setBannerAlert(cached.bannerAlert);
-        setCsvValidationOk(cached.csvValidationOk);
-        setCsvValidating(false);
-        return;
-      }
-
       setCsvValidationOk(false);
-      setCsvValidating(false);
+      setCsvValidating(true);
       setBannerAlert(null);
-      void runBtCsvContentValidation(projectItems, {
-        projectCode: nextCode,
-        signature,
-        allItems: fileItems,
-        pickRoot: folderLabel,
-        filePickMode: filePickModeRef.current ?? filePickMode,
-      });
+      publishBtPrecheck({
+        done: 0,
+        total: 0,
+        unit: "files",
+        label: "Preparing pre-upload check…",
+      }, true);
+
+      const pickedItems = fileItems;
+      const pickedMode = filePickModeRef.current ?? filePickMode;
+      const cachedAtClick = btPrevalidationByProjectCode[nextCode];
+      void (async () => {
+        await yieldToMain();
+        if (selectSeq !== btProjectSelectSeqRef.current) return;
+        const projectItems = filterFileItemsByProjectCode(pickedItems, nextCode);
+        const signature = btProjectFileSignature(projectItems);
+        const cached = cachedAtClick?.signature === signature
+          ? cachedAtClick
+          : btPrevalidationByProjectCodeRef.current[nextCode];
+        if (cached?.status === "ready" && cached.signature === signature) {
+          setBannerAlert(cached.bannerAlert);
+          setCsvValidationOk(cached.csvValidationOk);
+          setCsvValidating(false);
+          setBtPrecheckProgress(null);
+          return;
+        }
+        await runBtCsvContentValidation(projectItems, {
+          projectCode: nextCode,
+          signature,
+          allItems: pickedItems,
+          pickRoot: folderLabel,
+          filePickMode: pickedMode,
+        });
+      })();
     },
     [btSelectedProjectCode, btPrevalidationByProjectCode, fileItems, filePickMode]
   );
@@ -2073,11 +2137,12 @@ export function useBtUpload(shell = {}) {
   };
 
   const onPickFolderLegacy = async (e) => {
-    const list = Array.from(e.target.files || []);
-    e.target.value = "";
+    const fileList = e.target.files;
+    const isBtPick = activeUploadTab === "bt";
     resetUploadSession();
 
-    if (!list.length) {
+    if (!fileList?.length) {
+      e.target.value = "";
       setFolderLabel("");
       setFileItems([]);
       setPostUploadMinimalUi(false);
@@ -2091,6 +2156,8 @@ export function useBtUpload(shell = {}) {
     }
 
     if (activeUploadTab === "metrocount") {
+      const list = Array.from(fileList);
+      e.target.value = "";
       const ignored = list.filter((file) => {
         const ext = getExtension(file.name);
         return ext !== ".txt" && ext !== ".prn";
@@ -2111,12 +2178,23 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const root = list[0].webkitRelativePath?.split("/")[0] || "folder";
-    const items = list.map((f) => ({
-      file: f,
-      relativePath: f.webkitRelativePath || f.name,
-    }));
-    if (activeUploadTab === "bt") setFilePickMode("folder");
+    if (isBtPick) {
+      setFilePickMode("folder");
+      setCsvValidating(true);
+      publishBtPrecheck({
+        done: 0,
+        total: fileList.length,
+        unit: "files",
+        label: "Reading selected folder…",
+      }, true);
+      await yieldToMain();
+    }
+    const items = await fileItemsFromFileList(fileList, (patch) => {
+      if (!isBtPick) return;
+      publishBtPrecheck({ ...patch, label: "Reading selected folder…" });
+    });
+    e.target.value = "";
+    const root = items[0]?.file?.webkitRelativePath?.split("/")[0] || items[0]?.relativePath?.split("/")[0] || "folder";
     applyPickedItems(items, root, { pickMode: "folder" });
   };
 
@@ -2175,11 +2253,31 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
+    if (activeUploadTab === "bt") {
+      setCsvValidating(true);
+      publishBtPrecheck({
+        done: 0,
+        total: 0,
+        unit: "files",
+        label: "Reading selected folder…",
+      }, true);
+    }
+    const reportFolderRead = (done) => {
+      if (activeUploadTab !== "bt") return;
+      publishBtPrecheck({
+        done,
+        total: 0,
+        unit: "files",
+        label: "Reading selected folder…",
+      });
+    };
     const allItems = [];
     const rootNames = [];
     for (const dirEntry of dirEntries) {
       try {
-        const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`);
+        const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`, {
+          onProgress: ({ done }) => reportFolderRead(allItems.length + done),
+        });
         allItems.push(...collected);
         rootNames.push(dirEntry.name);
       } catch (err) {
@@ -2212,7 +2310,26 @@ export function useBtUpload(shell = {}) {
       try {
         const dirHandle = await window.showDirectoryPicker();
         const rootPrefix = `${dirHandle.name}/`;
-        const { items } = await collectFilesFromDirectoryHandle(dirHandle, rootPrefix);
+        if (activeUploadTab === "bt") {
+          setCsvValidating(true);
+          publishBtPrecheck({
+            done: 0,
+            total: 0,
+            unit: "files",
+            label: "Reading selected folder…",
+          }, true);
+        }
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, rootPrefix, {
+          onProgress: ({ done }) => {
+            if (activeUploadTab !== "bt") return;
+            publishBtPrecheck({
+              done,
+              total: 0,
+              unit: "files",
+              label: "Reading selected folder…",
+            });
+          },
+        });
         if (activeUploadTab === "bt") setFilePickMode("folder");
         applyPickedItems(items, dirHandle.name, { pickMode: "folder" });
       } catch (err) {
@@ -2230,6 +2347,7 @@ export function useBtUpload(shell = {}) {
 
   const clearBtQueue = () => {
     if (loading) return;
+    btProjectSelectSeqRef.current += 1;
     csvValidationGen.current += 1;
     abortBtCsvValidation();
     csvValidationInFlightRef.current = 0;
@@ -2241,6 +2359,7 @@ export function useBtUpload(shell = {}) {
     setBannerAlert(null);
     setCsvValidationOk(true);
     setCsvValidating(false);
+    setBtPrecheckProgress(null);
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
   };
@@ -2265,6 +2384,7 @@ export function useBtUpload(shell = {}) {
   };
 
   const onClearSelection = () => {
+    btProjectSelectSeqRef.current += 1;
     btUploadRunRef.current += 1;
     abortBtUploadSession();
     setLoading(false);
@@ -2283,6 +2403,7 @@ export function useBtUpload(shell = {}) {
     setFolderDragActive(false);
     setCsvValidationOk(true);
     setCsvValidating(false);
+    setBtPrecheckProgress(null);
     setUploadReviewChecking(false);
     csvValidationGen.current += 1;
     setShowConfirmModal(false);
@@ -3581,6 +3702,7 @@ export function useBtUpload(shell = {}) {
     bannerAlert,
     csvValidationOk,
     csvValidating,
+    btPrecheckProgress,
     showDbValidationTab,
     showBtDbValidationTab,
     showBtDataVisualTab,

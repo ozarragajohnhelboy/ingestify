@@ -887,14 +887,16 @@ export function resolveBtManualCountCsvScope(generatedPaths, options = {}) {
 export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
   const fileName = getBaseName(norm);
-  const { filePickMode, pickRoot, relativePath, selectionPaths } = options;
-  const paths = (selectionPaths || [norm]).map((p) => String(p || "").replace(/\\/g, "/"));
+  const { filePickMode, pickRoot, relativePath } = options;
+  // Resolve once. Re-copying selectionPaths on every file is quadratic for large folders.
+  const selectionHasFlowed = options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(
+    options.selectionPaths?.length ? options.selectionPaths : [norm],
+  );
   const bucketOpts = {
     relativePath: relativePath || norm,
     filePickMode,
     pickRoot,
-    selectionPaths: paths,
-    selectionHasFlowed: options.selectionHasFlowed ?? selectionPathsIncludeFlowedFolder(paths),
+    selectionHasFlowed,
     mixedFolderRequiresFlowedCsvLayout: options.mixedFolderRequiresFlowedCsvLayout,
   };
   if (filePickMode === "files") {
@@ -917,6 +919,7 @@ export function isBtManualCountCsvInScope(generatedPath, scope, options = {}) {
 export function createBtDbPlotTypeFn(uploadItems, options = {}) {
   const paths = (uploadItems || []).map((r) => r.generatedPath);
   const csvScope = resolveBtManualCountCsvScope(paths, options);
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(paths);
   const pathByGenerated = new Map(
     (uploadItems || []).map((row) => [row.generatedPath, row.relativePath || ""]),
   );
@@ -930,7 +933,7 @@ export function createBtDbPlotTypeFn(uploadItems, options = {}) {
       isBtManualCountCsvInScope(generatedPath, csvScope, {
         ...options,
         relativePath: pathByGenerated.get(generatedPath) || "",
-        selectionPaths: paths,
+        selectionHasFlowed,
       })
     ) {
       return "csv";
@@ -966,10 +969,11 @@ export function filterBtPlottableCsvUploads(uploadedItems, options = {}) {
   if (!list.length) return [];
   const filenames = list.map((item) => item.filename);
   const scope = resolveBtManualCountCsvScope(filenames, options);
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(filenames);
   return list.filter((item) =>
     isBtManualCountCsvInScope(item.filename, scope, {
       ...options,
-      selectionPaths: filenames,
+      selectionHasFlowed,
     }),
   );
 }
@@ -1232,15 +1236,26 @@ export function filterFileItemsByProjectCode(items, projectCode) {
 
 /** Stable identity for a project-scoped file selection (paths, sizes, lastModified). */
 export function btProjectFileSignature(items) {
-  return (items || [])
-    .map((item) => {
-      const path = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
-      const size = item.file?.size ?? 0;
-      const modified = item.file?.lastModified ?? 0;
-      return `${path}:${size}:${modified}`;
-    })
-    .sort()
-    .join("|");
+  const list = items || [];
+  if (!list.length) return "";
+  const parts = new Array(list.length);
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    const path = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
+    parts[i] = `${path}:${item.file?.size ?? 0}:${item.file?.lastModified ?? 0}`;
+  }
+  parts.sort();
+  let hash = 0x811c9dc5;
+  for (let p = 0; p < parts.length; p += 1) {
+    const part = parts[p];
+    for (let i = 0; i < part.length; i += 1) {
+      hash ^= part.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x7c;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${parts.length}:${hash >>> 0}`;
 }
 
 /** Count NN-NNNNNN codes across selected files (filename or folder path). */
