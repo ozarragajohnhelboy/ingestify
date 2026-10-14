@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { iterateSlotDif } from "../../../src/lib/flowCompareCore.js";
 import {
+  connectionAxisLabel,
   defaultBoundForConnection,
   defaultIterateBound,
   defaultIterateBoundFromConnection,
+  directedConnectionStreams,
+  isTurnConnectionSides,
   iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
   dataTabConnectionEndBound,
@@ -247,6 +250,19 @@ describe("iterateDirectionCompare", () => {
     expect(northEast[0].title).toBe("NB → WB");
     expect(northEast[0].slotA).toBe("NT"); // north-leg OUT
     expect(northEast[0].slotB).toBe("EL"); // east-leg IN
+  });
+
+  it("exports both directed streams and axis labels for turn connections", () => {
+    expect(isTurnConnectionSides("south", "west")).toBe(true);
+    expect(isTurnConnectionSides("east", "west")).toBe(false);
+    expect(connectionAxisLabel("south", "west")).toBe("S↔W");
+    expect(connectionAxisLabel("east", "west")).toBe("W↔E");
+    expect(connectionAxisLabel("north", "south")).toBe("N↔S");
+
+    const streams = directedConnectionStreams("south", "west");
+    expect(streams.map((s) => s.title)).toEqual(["SB → EB", "WB → NB"]);
+    expect(streams[0]).toMatchObject({ slotA: "SL", slotB: "WT" });
+    expect(streams[1]).toMatchObject({ slotA: "ST", slotB: "WL" });
   });
 
   it("still shows one leg-based table and flags a pair that is not a fit", () => {

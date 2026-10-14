@@ -918,7 +918,7 @@ function PinMarker({
                             <p className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
                               Loc {group.partnerLabel}
                               <span className="ml-1 font-normal opacity-70">
-                                ({group.direction === "v" ? "N↔S" : "W↔E"})
+                                ({group.axisLabel || (group.direction === "v" ? "N↔S" : group.direction === "h" ? "W↔E" : "")})
                               </span>
                             </p>
                           ) : null}
@@ -3578,7 +3578,7 @@ export default function BtFlowCompareMap({
   }, [pins, badges, badgePinLabel]);
 
   const badgesOverlayKey = useMemo(
-    () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
+    () => badges.map((b) => `${b.id}:${b.boundLabel || ""}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
   );
 

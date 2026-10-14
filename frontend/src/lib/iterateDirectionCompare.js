@@ -240,6 +240,41 @@ function directedTableForChoice(sideA, sideB, boundA, boundB) {
   return table ? directedSection(table, sideA, sideB) : null;
 }
 
+/** True when the two connection legs form a turn (not opposite E–W / N–S). */
+export function isTurnConnectionSides(sideA, sideB) {
+  const a = approachSide(sideA);
+  const b = approachSide(sideB);
+  if (!a || !b || a === b) return false;
+  const opp = { north: "south", south: "north", east: "west", west: "east" };
+  return opp[a] !== b;
+}
+
+/**
+ * Both directed flows for a connection (same titles/slots as the Iterate panel).
+ * `sideA` / `sideB` belong to pin A / pin B of the corridor pair.
+ */
+export function directedConnectionStreams(sideA, sideB) {
+  const a = approachSide(sideA);
+  const b = approachSide(sideB);
+  if (!a || !b) return [];
+  const key = [a, b].sort().join("|");
+  const tables = DIRECTED_TABLES[key];
+  if (!tables) return [];
+  return tables.map((table) => directedSection(table, a, b));
+}
+
+/** Partner axis chip: "W↔E", "N↔S", or turn sides e.g. "S↔W". */
+export function connectionAxisLabel(sideA, sideB) {
+  const letter = { north: "N", south: "S", east: "E", west: "W" };
+  const a = approachSide(sideA);
+  const b = approachSide(sideB);
+  if (!a || !b) return "";
+  if (!isTurnConnectionSides(a, b)) {
+    return a === "north" || a === "south" ? "N↔S" : "W↔E";
+  }
+  return `${letter[a]}↔${letter[b]}`;
+}
+
 /**
  * Iterate panel tables for one pair.
  * Each location reads the IN and OUT values of its connected leg. One table

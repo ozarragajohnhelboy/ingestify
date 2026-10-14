@@ -633,6 +633,42 @@ describe("placeGlobalViewLinkChips", () => {
     expect(onTile(placed[0], cells)).toBe(false);
   });
 
+  it("keeps a turn-link chip off a nearby location the elbow skirts", () => {
+    // 054 south → 041 west; the L runs under 057 — chip must not cover 057.
+    const cells = [
+      { key: "057", row: 0, col: 1 },
+      { key: "054", row: 0, col: 2 },
+      { key: "041", row: 1, col: 0 },
+    ];
+    const comparisons = [{ id: "sb-eb" }, { id: "wb-nb" }];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [{
+        key: "t-054-041",
+        direction: "v",
+        aCellKey: "054",
+        bCellKey: "041",
+        sideA: "south",
+        sideB: "west",
+        adjacent: false,
+        aligned: false,
+        comparisons,
+      }],
+      tile,
+    );
+    expect(placed).toHaveLength(1);
+    const chip = placed[0];
+    const halfW = 110;
+    const halfH = Math.ceil((18 + comparisons.length * 22) / 2) + 4;
+    const stranger = cells.find((cell) => cell.key === "057");
+    const box = boxOf(stranger.row, stranger.col);
+    const overlaps057 = chip.left + halfW >= box.left - 8
+      && chip.left - halfW <= box.right + 8
+      && chip.top + halfH >= box.top - 8
+      && chip.top - halfH <= box.bottom + 8;
+    expect(overlaps057).toBe(false);
+  });
+
   it("puts a chip in the empty box between two locations", () => {
     const cells = [
       { key: "004", row: 0, col: 0 },
@@ -757,12 +793,17 @@ describe("placeGlobalViewLinkChips", () => {
     const link = placed.links[0];
     expect(link.sideA).toBe("south");
     expect(link.sideB).toBe("west");
-    const [line] = globalViewLinkSegments(placed.cells, [link], tile);
     const cellA = placed.cells.find((cell) => cell.key === link.aCellKey);
     const cellB = placed.cells.find((cell) => cell.key === link.bCellKey);
+    // Boxes sit on a diagonal so the L corner clears both tiles (linear legs).
+    expect(cellA.row).not.toBe(cellB.row);
+    expect(cellA.col).not.toBe(cellB.col);
+    // Turn links stay drawable even though they no longer share a row/column.
+    expect(globalViewDrawnLinks(placed.links).map((row) => row.key)).toContain(link.key);
+    const [line] = globalViewLinkSegments(placed.cells, globalViewDrawnLinks(placed.links), tile);
     const start = line.points[0];
     const end = line.points[line.points.length - 1];
-    expect(line.points.length).toBeGreaterThan(2);
+    expect(line.points.length).toBe(3);
     expect(start).toEqual({
       x: cellA.col * tile.pitchX + tile.tileW / 2,
       y: cellA.row * tile.pitchY + tile.tileH,
@@ -778,12 +819,13 @@ describe("placeGlobalViewLinkChips", () => {
       p1: ["SL", "ST", "NL", "NT"],
       p3: ["WL", "WT", "NL", "NT"],
     }, { sideA: "south", sideB: "west" });
+    // Directed labels + OUT|IN slot order (Iterate DIF = IN − OUT).
     expect(comps.map((row) => `${row.bound}:${row.aSlot}|${row.bSlot}`)).toEqual([
-      "SB:SL|WT",
-      "WB:ST|WL",
+      "SB → EB:SL|WT",
+      "WB → NB:WL|ST",
     ]);
-    expect(comps[0].valB).toBe("52");
-    expect(comps[1].valB).toBe("19");
+    expect(comps[0].diff).toBe(-1); // WT 52 − SL 53
+    expect(comps[1].diff).toBe(1); // ST 20 − WL 19 (matches Iterate +1)
     const [chip] = placeGlobalViewLinkChips(placed.cells, [link], tile);
     const distToLine = (px, py) => {
       let best = Infinity;
@@ -808,6 +850,67 @@ describe("placeGlobalViewLinkChips", () => {
         && chip.top >= top && chip.top <= top + tile.tileH;
     });
     expect(onBlock).toBe(false);
+  });
+
+  it("goes down the south leg before turning into the west leg", () => {
+    const cells = [
+      { key: "001", row: 0, col: 1 },
+      { key: "003", row: 1, col: 1 },
+    ];
+    const [line] = globalViewLinkSegments(cells, [{
+      key: "v-001-003",
+      direction: "v",
+      aCellKey: "001",
+      bCellKey: "003",
+      sideA: "south",
+      sideB: "west",
+      status: "good",
+    }], tile);
+    const start = line.points[0];
+    const turn = line.points[1];
+    const lowerTop = cells[1].row * tile.pitchY;
+    expect(turn.x).toBe(start.x);
+    expect(turn.y).toBeGreaterThan(start.y);
+    expect(turn.y).toBeLessThanOrEqual(lowerTop);
+    expect(turn.y).toBeGreaterThan(lowerTop - 40);
+    expect(line.points[line.points.length - 1]).toEqual({
+      x: cells[1].col * tile.pitchX,
+      y: cells[1].row * tile.pitchY + tile.tileH / 2,
+    });
+    const inside = line.points.some((point, index) => {
+      if (index === 0 || index === line.points.length - 1) return false;
+      return cells.some((cell) => {
+        const left = cell.col * tile.pitchX;
+        const top = cell.row * tile.pitchY;
+        return point.x > left + 1 && point.x < left + tile.tileW - 1
+          && point.y > top + 1 && point.y < top + tile.tileH - 1;
+      });
+    });
+    expect(inside).toBe(false);
+  });
+
+  it("leaves an east leg before turning up into a north leg", () => {
+    const cells = [
+      { key: "001", row: 1, col: 0 },
+      { key: "004", row: 0, col: 1 },
+    ];
+    const [line] = globalViewLinkSegments(cells, [{
+      key: "h-001-004",
+      direction: "h",
+      aCellKey: "001",
+      bCellKey: "004",
+      sideA: "east",
+      sideB: "north",
+      status: "good",
+    }], tile);
+    const start = line.points[0];
+    const turn = line.points[1];
+    expect(turn.y).toBe(start.y);
+    expect(turn.x).toBeGreaterThan(start.x);
+    expect(line.points[line.points.length - 1]).toEqual({
+      x: cells[1].col * tile.pitchX + tile.tileW / 2,
+      y: cells[1].row * tile.pitchY,
+    });
   });
 
   it("does not draw a corridor line through a location seated between its ends", () => {

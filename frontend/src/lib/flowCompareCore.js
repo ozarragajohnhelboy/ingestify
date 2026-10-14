@@ -1,4 +1,9 @@
 import { toSearchableToken } from "./textChars.js";
+import {
+  connectionAxisLabel,
+  directedConnectionStreams,
+  isTurnConnectionSides,
+} from "./iterateDirectionCompare.js";
 
 export const FLOW_SLOT_ORDER = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
 
@@ -86,11 +91,26 @@ export function comparisonBadgeBoundLabel(badge) {
 
 const COMPARE_BOUND_SORT = { NB: 0, SB: 1, EB: 2, WB: 3 };
 
+/** Leading NB/SB/EB/WB token (supports directed "SB → EB"). */
+function comparisonBoundSortKey(label) {
+  const raw = String(label || "").trim().toUpperCase();
+  if (!raw) return "";
+  return raw.split(/\s*→\s*/)[0].trim();
+}
+
+/** Bound tokens on a badge label (single or directed). */
+export function comparisonBoundTokens(label) {
+  return String(label || "")
+    .split(/\s*→\s*/)
+    .map((part) => part.trim().toUpperCase())
+    .filter(Boolean);
+}
+
 /** Stable NB → SB → EB → WB ordering for badge lists in the info box. */
 export function sortComparisonBadgesByBound(badges) {
   return [...(badges || [])].sort((a, b) => {
-    const ai = COMPARE_BOUND_SORT[comparisonBadgeBoundLabel(a)] ?? 9;
-    const bi = COMPARE_BOUND_SORT[comparisonBadgeBoundLabel(b)] ?? 9;
+    const ai = COMPARE_BOUND_SORT[comparisonBoundSortKey(comparisonBadgeBoundLabel(a))] ?? 9;
+    const bi = COMPARE_BOUND_SORT[comparisonBoundSortKey(comparisonBadgeBoundLabel(b))] ?? 9;
     return ai - bi || String(a.id).localeCompare(String(b.id));
   });
 }
@@ -1994,6 +2014,10 @@ export function findCardinalNeighborPairs(pins, options = {}) {
 /**
  * `options.pairs` (road-network corridors) or `options.locByIndex` must match
  * what the Grid View dash lines use, or a linked pair carries no badge.
+ *
+ * Opposite E–W / N–S links keep the shared-edge H/V slot pairs (EB/WB, NB/SB).
+ * Turn links (N–E, S–W, …) use the same directed streams as Iterate
+ * ("SB → EB", "WB → NB", …) so map/grid percentages match the panel.
  */
 export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, options = {}) {
   const enriched = (pins || []).map((pin) => {
@@ -2002,14 +2026,28 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, 
     if (fromLabel == null || fromLabel === "") return pin;
     return { ...pin, locIndex: fromLabel };
   });
+  const sourcePairs = Array.isArray(options.pairs)
+    ? options.pairs
+    : findCorridorNeighborPairs(enriched, options);
+  const oppositePairs = [];
+  const turnPairs = [];
+  for (const pair of sourcePairs) {
+    if (isTurnConnectionSides(pair?.approachA, pair?.approachB)) turnPairs.push(pair);
+    else oppositePairs.push(pair);
+  }
+
   const badges = [];
-  const { horizontal, vertical } = findCardinalNeighborPairs(enriched, options);
+  const { horizontal, vertical } = findCardinalNeighborPairs(enriched, {
+    ...options,
+    pairs: oppositePairs,
+  });
 
   for (const { west, east } of horizontal) {
     const slotsA = nodeSlots[west.id] || [];
     const slotsB = nodeSlots[east.id] || [];
     const valsA = cells[west.id] || {};
     const valsB = cells[east.id] || {};
+    const axisLabel = connectionAxisLabel("west", "east") || "W↔E";
     H_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
       if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
       const cmp = flowCompare(valsA[aKey], valsB[bKey]);
@@ -2020,6 +2058,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, 
         lng: (west.lng + east.lng) / 2,
         cmp,
         direction: "h",
+        axisLabel,
         boundLabel: COMPARE_BOUND_BY_SLOTS[`${aKey}|${bKey}`] || null,
         aPinId: west.id,
         bPinId: east.id,
@@ -2034,6 +2073,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, 
     const slotsB = nodeSlots[south.id] || [];
     const valsA = cells[north.id] || {};
     const valsB = cells[south.id] || {};
+    const axisLabel = connectionAxisLabel("north", "south") || "N↔S";
     V_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
       if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
       const cmp = flowCompare(valsA[aKey], valsB[bKey]);
@@ -2044,6 +2084,7 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, 
         lng: (north.lng + south.lng) / 2,
         cmp,
         direction: "v",
+        axisLabel,
         boundLabel: COMPARE_BOUND_BY_SLOTS[`${aKey}|${bKey}`] || null,
         aPinId: north.id,
         bPinId: south.id,
@@ -2051,6 +2092,50 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots, labels = {}, 
         bSlot: bKey,
       });
     });
+  }
+
+  for (const pair of turnPairs) {
+    if (!pair?.a?.id || !pair?.b?.id) continue;
+    const sideA = pair.approachA;
+    const sideB = pair.approachB;
+    const streams = directedConnectionStreams(sideA, sideB);
+    if (!streams.length) continue;
+    const slotsByPin = {
+      [pair.a.id]: nodeSlots[pair.a.id] || [],
+      [pair.b.id]: nodeSlots[pair.b.id] || [],
+    };
+    const valsByPin = {
+      [pair.a.id]: cells[pair.a.id] || {},
+      [pair.b.id]: cells[pair.b.id] || {},
+    };
+    const axisLabel = connectionAxisLabel(sideA, sideB);
+    for (const stream of streams) {
+      // Iterate DIF = IN − OUT. flowCompare(a,b) is b−a, so pass OUT then IN.
+      const inOnA = stream.inSide === "a";
+      const outPinId = inOnA ? pair.b.id : pair.a.id;
+      const inPinId = inOnA ? pair.a.id : pair.b.id;
+      const outSlot = inOnA ? stream.slotB : stream.slotA;
+      const inSlot = inOnA ? stream.slotA : stream.slotB;
+      if (!outSlot || !inSlot) continue;
+      if (!slotVisible(slotsByPin[outPinId], outSlot) || !slotVisible(slotsByPin[inPinId], inSlot)) continue;
+      const cmp = flowCompare(valsByPin[outPinId][outSlot], valsByPin[inPinId][inSlot]);
+      if (!cmp.text) continue;
+      badges.push({
+        id: `t-${pair.a.id}-${pair.b.id}-${outSlot}-${inSlot}`,
+        lat: (Number(pair.a.lat) + Number(pair.b.lat)) / 2,
+        lng: (Number(pair.a.lng) + Number(pair.b.lng)) / 2,
+        cmp,
+        direction: "turn",
+        axisLabel,
+        boundLabel: stream.title || null,
+        aPinId: outPinId,
+        bPinId: inPinId,
+        aSlot: outSlot,
+        bSlot: inSlot,
+        sideA,
+        sideB,
+      });
+    }
   }
 
   // Stack index for badges sharing the same map position (avoids overlapping text)
@@ -2078,8 +2163,8 @@ export function comparisonBadgeTooltip(badge, labelFor) {
   const aLabel = labelFor?.(badge.aPinId) || badge.aPinId || "?";
   const bLabel = labelFor?.(badge.bPinId) || badge.bPinId || "?";
   const bound = comparisonBadgeBoundLabel(badge);
-  const arrow = badge.direction === "v" ? "↓" : "→";
-  const signedDiff = badge.cmp.text.split(" | ")[1] ?? "";
+  const arrow = badge.direction === "v" ? "↓" : badge.direction === "turn" ? "⤴" : "→";
+  const signedDiff = badge.cmp?.text?.split(" | ")[1] ?? "";
   const prefix = bound ? `${bound}: ` : "";
   return (
     `${prefix}${badge.aSlot} @ Loc ${aLabel}  ${arrow}  ${badge.bSlot} @ Loc ${bLabel}\n`
@@ -2190,10 +2275,13 @@ export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
     let group = groups.get(partnerId);
     if (!group) {
       const partnerLabel = labelFor?.(partnerId) || partnerId || "?";
+      const axisLabel = badge.axisLabel
+        || (badge.direction === "v" ? "N↔S" : badge.direction === "h" ? "W↔E" : "");
       group = {
         partnerId,
         partnerLabel,
         direction: badge.direction,
+        axisLabel,
         badges: [],
       };
       groups.set(partnerId, group);
@@ -2233,7 +2321,10 @@ export function badgesForPinLegSide(badges, pinId, side, partnerPinId = null) {
     (b) => String(b.aPinId) === pid || String(b.bPinId) === pid,
   );
   if (partnerPinId) list = badgesForPinPair(list, pid, partnerPinId);
-  return list.filter((b) => allowed.has(comparisonBadgeBoundLabel(b)));
+  return list.filter((b) => {
+    const tokens = comparisonBoundTokens(comparisonBadgeBoundLabel(b));
+    return tokens.some((token) => allowed.has(token));
+  });
 }
 
 /** Map pin id → { north|south|east|west: neighborPinId } from corridor edges. */
