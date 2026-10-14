@@ -1041,7 +1041,10 @@ def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
 
     ped_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
     assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
-    assert all(o.vehicle_class == "BT-PEDS" for o in ped_obs)
+    assert all(o.vehicle_class == "BT-TOTAL-PEDS" for o in ped_obs)
+    cross_obs = [o for o in dataset.observations if o.worksheet == "Data - Pedestrians (Crosswalks)"]
+    assert cross_obs
+    assert all(o.vehicle_class == "BT-PEDS" for o in cross_obs)
 
     total_obs = [o for o in dataset.observations if o.worksheet == "Data - Total"]
     assert total_obs

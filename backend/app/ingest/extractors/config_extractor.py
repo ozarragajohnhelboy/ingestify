@@ -15,7 +15,7 @@ from app.count_data.lookups import (
     movement_token_from_text,
     sync_obs_movement,
 )
-from app.ingest.numeric import is_present_obs_value, parse_decimal
+from app.ingest.numeric import is_present_obs_value, is_whole_count, parse_decimal
 from app.ingest.extractors.config_schema import ColumnMap, ExtractorConfig
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook, TableSheet
@@ -541,10 +541,27 @@ class ConfigDrivenExtractor:
                 continue
             if mph_only and not _is_mph_sheet_name(sheet.name):
                 continue
+            from app.ingest.extractors.adapters.ht_percent import (
+                extract_ht_percent_sheet,
+                sheet_has_groups_printed,
+            )
             from app.ingest.extractors.adapters.nds_crosswalk import (
                 extract_nds_crosswalk_sheet,
                 sheet_has_nds_crosswalk_layout,
             )
+
+            if self.id == "nds_tmc" and sheet_has_groups_printed(sheet):
+                sheet_obs, sheet_warnings = extract_ht_percent_sheet(
+                    sheet,
+                    meta=meta,
+                    source_file=source_file,
+                    project_hint=project_hint,
+                )
+                if sheet_obs:
+                    sheets_used.append(sheet.name)
+                    observations.extend(sheet_obs)
+                warnings.extend(sheet_warnings)
+                continue
 
             # NDS ALG workbooks mix NL/NT TMC tabs with NORTH LEG ped/crosswalk tabs.
             # Crosswalk sheets must win over the generic TMC path: a TIME + TOTAL row
@@ -583,7 +600,9 @@ class ConfigDrivenExtractor:
         if len(sheets_used) == 1:
             meta.worksheet = sheets_used[0]
         meta.extras["worksheets"] = sheets_used
-        meta.extras["workbook_sheets"] = workbook_sheets
+        # NDS class tabs: persist only sheets that produced 0/integer counts.
+        # Null template tabs (and Peak Summary / HT%) are not saved.
+        meta.extras["workbook_sheets"] = sheets_used if self.id == "nds_tmc" else workbook_sheets
         if mph_only:
             meta.extras["source_mode"] = "mph_input"
         if self.id == "synchro_tmc" and meta.interval_min is None:
@@ -636,6 +655,10 @@ class ConfigDrivenExtractor:
         speed_col = _find_col(sheet.headers, ["speed", "speed_mph", "speed (mph)"])
         notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
         wide_cols = self._resolve_wide_columns(sheet.headers, cols)
+        # Class workbooks are wide movement grids or crosswalk matrices.
+        # A lone Total/Peds column (HT%, peak rollups) is not a count tab.
+        if self.id == "nds_tmc" and not wide_cols:
+            return [], []
         direction_by_header, lock_unmapped_directions = _wide_header_directions(sheet)
         intid_col = (
             _find_col(sheet.headers, cols.intersection_int_id) if self.id == "synchro_tmc" else None
@@ -675,7 +698,8 @@ class ConfigDrivenExtractor:
                     if is_aggregate_movement_label(dim_value) or is_aggregate_movement_label(header):
                         continue
                     value = _dec(row.get(header))
-                    if not is_present_obs_value(value):
+                    keep = is_whole_count(value) if self.id == "nds_tmc" else is_present_obs_value(value)
+                    if not keep:
                         continue
                     obs = Observation(
                         obs_timestamp=ts,

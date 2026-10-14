@@ -123,12 +123,14 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
     assert vehicle_type_code_from_worksheet("Data - Total Trucks") == "BT-TOTAL-TRUCKS"
     assert vehicle_type_code_from_label("Total Trucks") == "BT-TOTAL-TRUCKS"
     assert vehicle_type_code_from_label("Motorcycle") == "BT-MOTORCYCLE"
-    assert vehicle_type_code_from_worksheet("Data - Total Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Bikes") == "BT-TOTAL-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Bikes") != vehicle_type_code_from_worksheet("Data - Bikes")
     assert vehicle_type_code_from_worksheet("Data - Total") == "BT-TOTALS"
-    assert vehicle_type_code_from_worksheet("Data - Total RTOR") == "BT-RTOR"
-    assert vehicle_type_code_from_worksheet("Data - Total Peds") == "BT-PEDS"
+    assert vehicle_type_code_from_worksheet("Data - Total RTOR") == "BT-TOTAL-RTOR"
+    assert vehicle_type_code_from_worksheet("Data - Total Peds") == "BT-TOTAL-PEDS"
     assert vehicle_type_code_from_worksheet("Data - Pedestrians (Crosswalks)") == "BT-PEDS"
-    assert vehicle_type_code_from_worksheet("Data - Total Crosswalks Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Crosswalks Bikes") == "BT-TOTAL-CROSSWALKS-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - ZZ New Class") == "BT-ZZ-NEW-CLASS"
     assert vehicle_type_code_from_worksheet("Peak Summary") is None
     assert vehicle_type_code_from_worksheet("HT%") is None
 

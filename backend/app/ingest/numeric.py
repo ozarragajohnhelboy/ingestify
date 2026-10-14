@@ -22,3 +22,8 @@ def parse_decimal(raw: Any) -> Decimal | None:
 
 def is_present_obs_value(value: Any) -> bool:
     return value is not None
+
+
+def is_whole_count(value: Any) -> bool:
+    """0 and other integers. Null and fractional cells are not TMC counts."""
+    return isinstance(value, Decimal) and value == int(value)
