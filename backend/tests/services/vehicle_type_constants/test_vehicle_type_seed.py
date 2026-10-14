@@ -140,10 +140,14 @@ def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     assert vehicle_type_code_from_worksheet("Pedestrian") == "BT-PEDS"
     assert vehicle_type_code_from_worksheet("Car") == "BT-CARS"
     assert vehicle_type_code_from_worksheet("Bikes") == "BT-BIKES"
-    assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-SCOOTER"
-    assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-SCOOTER"
-    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (XWALK)") == "BT-SCOOTER"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-MOTORIZED-SCOOTER-XWALK"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (XWALK)") == "BT-NON-MOTORIZED-SCOOTER-XWALK"
+    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (TMC)") == "BT-NON-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Non Motorized Scooter (TMC)") == "BT-NON-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Scooter") == "BT-SCOOTER"
     assert vehicle_type_code_from_worksheet("Others (XWALK)") == "BT-OTHERS"
+    assert vehicle_type_code_from_worksheet("Bikes (XWALK)") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Instructions") is None
     assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None
 

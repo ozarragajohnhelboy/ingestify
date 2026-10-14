@@ -189,6 +189,52 @@ _CSV_BT_SEED: list[dict] = [
         "legacy_codes": ["SCOOTER"],
         "sort_order": 205,
     },
+    # Dallas deliverables put motorized vs non-motorized, and XWALK vs TMC,
+    # on separate worksheets. Those must not collapse into BT-SCOOTER.
+    {
+        "type_code": "BT-MOTORIZED-SCOOTER-XWALK",
+        "display_name": "BT Motorized Scooter (XWALK)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Motorized Scooter (XWALK)",
+        "legacy_codes": ["MOTORIZED SCOOTER (XWALK)", "MOTORIZED SCOOTER XWALK"],
+        "sort_order": 208,
+    },
+    {
+        "type_code": "BT-MOTORIZED-SCOOTER-TMC",
+        "display_name": "BT Motorized Scooter (TMC)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Motorized Scooter (TMC)",
+        "legacy_codes": ["MOTORIZED SCOOTER (TMC)", "MOTORIZED SCOOTER TMC"],
+        "sort_order": 209,
+    },
+    {
+        "type_code": "BT-NON-MOTORIZED-SCOOTER-XWALK",
+        "display_name": "BT Non-Motorized Scooter (XWALK)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Non-Motorized Scooter (XWALK)",
+        "legacy_codes": [
+            "NON-MOTORIZED SCOOTER (XWALK)",
+            "NON MOTORIZED SCOOTER (XWALK)",
+            "NON-MOTORIZED SCOOTER XWALK",
+        ],
+        "sort_order": 210,
+    },
+    {
+        "type_code": "BT-NON-MOTORIZED-SCOOTER-TMC",
+        "display_name": "BT Non-Motorized Scooter (TMC)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Non-Motorized Scooter (TMC)",
+        "legacy_codes": [
+            "NON-MOTORIZED SCOOTER (TMC)",
+            "NON MOTORIZED SCOOTER (TMC)",
+            "NON-MOTORIZED SCOOTER TMC",
+        ],
+        "sort_order": 211,
+    },
     {
         "type_code": "BT-OTHERS",
         "display_name": "BT Others",
@@ -356,7 +402,9 @@ def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
     The class is the text after one Data-/Total- prefix. Known aliases win
     (Total Trucks, Pedestrians). Anything else becomes BT-{label} so new
     worksheet names plot without a seed row. Bare Dallas tabs (Pedestrian,
-    Bikes, Motorized Scooter) stay alias-matched. Peak Summary and HT% stay None.
+    Bikes, Others) stay alias-matched, including Bikes (XWALK). Motorized and
+    non-motorized scooter tabs keep XWALK and TMC as separate classes.
+    Peak Summary and HT% stay None.
     """
     raw = str(sheet_name or "").strip()
     if not raw:

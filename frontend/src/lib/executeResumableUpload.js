@@ -135,6 +135,10 @@ export async function executeResumableUpload(
   const onPlottableGcsUploaded = uploadConfig.onPlottableGcsUploaded;
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
+  const largeBatch = rows.length >= 2000 || totalBytes >= 1024 * 1024 * 1024;
+  const uploadConcurrency = largeBatch
+    ? Math.min(refreshedConcurrent, 8)
+    : refreshedConcurrent;
   if (rows.length === 0) {
     return { uploaded: [], errorItems: [], failedRows: [], plotItems: [] };
   }
@@ -213,7 +217,7 @@ export async function executeResumableUpload(
   }
 
   try {
-    const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
+    const outcomes = await mapPool(sortedRows, uploadConcurrency, async (row) => {
       throwIfInterrupted();
       const objectName = gcsUploadObjectName(row);
       try {
@@ -230,6 +234,7 @@ export async function executeResumableUpload(
           onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
           onNetworkWait,
           signal: stopController?.signal,
+          reread: row.reread || row.file?.reread,
         });
         const gcsUri = init.gcs_uri;
 

@@ -1101,7 +1101,7 @@ def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
     assert by_sheet["Motorized Scooter (XWALK)"]
     assert all(o.vehicle_class == "BT-PEDS" for o in by_sheet["Pedestrian"])
     assert all(o.vehicle_class == "BT-BIKES" for o in by_sheet["Bikes"])
-    assert all(o.vehicle_class == "BT-SCOOTER" for o in by_sheet["Motorized Scooter (XWALK)"])
+    assert all(o.vehicle_class == "BT-MOTORIZED-SCOOTER-XWALK" for o in by_sheet["Motorized Scooter (XWALK)"])
     assert {o.movement for o in by_sheet["Pedestrian"]} >= {"NEB", "ENB"}
     assert any(o.movement == "NL" for o in by_sheet["Bikes"])
 

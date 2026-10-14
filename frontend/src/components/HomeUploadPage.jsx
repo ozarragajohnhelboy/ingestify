@@ -4,6 +4,7 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import {
   collectFilesFromDirectoryHandle,
   collectItemsFromDataTransfer,
+  folderReadFailureSummary,
 } from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
 import {
@@ -35,7 +36,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     setError("");
   };
 
-  const runRouting = async (items) => {
+  const runRouting = async (items, skippedUnreadable) => {
     setBusy(true);
     setFilesProcessed(items.length);
     setError("");
@@ -46,7 +47,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         setError(routed.message);
         return;
       }
-      await onLocalRouted(routed);
+      await onLocalRouted({ ...routed, skippedUnreadable });
     } catch (err) {
       setError(err?.message || "Could not classify the selected files.");
     } finally {
@@ -113,13 +114,19 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     beginPick();
     try {
       const onFile = createPickProgressReporter(setFilesProcessed);
-      const allItems = await collectItemsFromDataTransfer(e.dataTransfer, { onFile });
+      const unreadable = [];
+      const allItems = await collectItemsFromDataTransfer(e.dataTransfer, {
+        onFile,
+        onUnreadable: (entry) => unreadable.push(entry),
+      });
       if (!allItems.length) {
-        setError("No files or folders detected in the drop.");
+        setError(unreadable.length
+          ? folderReadFailureSummary(unreadable, "dropped folder")
+          : "No files or folders detected in the drop.");
         setBusy(false);
         return;
       }
-      await runRouting(allItems);
+      await runRouting(allItems, unreadable);
     } catch (err) {
       setBusy(false);
       setError(err?.message || "Could not read the dropped files or folders.");
@@ -144,13 +151,17 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         const dirHandle = await window.showDirectoryPicker();
         beginPick();
         const onFile = createPickProgressReporter(setFilesProcessed);
-        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, { onFile });
+        const unreadable = [];
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, {
+          onFile,
+          onUnreadable: (entry) => unreadable.push(entry),
+        });
         if (!items.length) {
           setBusy(false);
-          setError(`The selected folder "${dirHandle.name}" is empty.`);
+          setError(folderReadFailureSummary(unreadable, dirHandle.name));
           return;
         }
-        await runRouting(items);
+        await runRouting(items, unreadable);
         return;
       } catch (err) {
         if (err?.name === "AbortError") return;

@@ -5,6 +5,7 @@
  * never loads into memory or blocks the tab.
  */
 
+import { readFileSlice } from "./readFileBytes.js";
 import { frameBudget, yieldIfNeeded } from "./yieldToMain.js";
 
 /** Read and hash this many bytes, then let the page paint. */
@@ -154,8 +155,11 @@ export async function sha256HexOfFile(file, buffer = null, options = {}) {
     if (buffer) return digestBytes(new Uint8Array(buffer));
 
     const size = Number(file.size);
+    const reread = options.reread || file?.reread;
     if (!Number.isFinite(size) || size <= HASH_SLICE_BYTES) {
-      const payload = await file.arrayBuffer();
+      const payload = Number.isFinite(size)
+        ? await readFileSlice(file, 0, size, { signal: options.signal, reread })
+        : await file.arrayBuffer();
       const hex = await digestBytes(new Uint8Array(payload));
       options.onSlice?.(payload.byteLength);
       return hex;
@@ -167,7 +171,9 @@ export async function sha256HexOfFile(file, buffer = null, options = {}) {
     while (offset < size) {
       if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const end = Math.min(size, offset + HASH_SLICE_BYTES);
-      const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+      const bytes = new Uint8Array(
+        await readFileSlice(file, offset, end, { signal: options.signal, reread }),
+      );
       hasher.update(bytes);
       offset = end;
       options.onSlice?.(bytes.length);

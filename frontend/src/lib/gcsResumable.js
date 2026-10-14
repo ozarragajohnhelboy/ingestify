@@ -1,7 +1,10 @@
 /** Chunk size for GCS JSON resumable uploads (bytes). Must be a multiple of 256 KiB. */
 import { isTransientHttpStatus, isNetworkInterruptionError } from "./networkRetry.js";
+import { readFileSlice } from "./readFileBytes.js";
 
 const CHUNK_SIZE = 32 * 1024 * 1024;
+const CHUNK_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const CHUNK_TIMEOUT_RETRIES = 3;
 
 function resolveChunkSize(fileSize, chunkSize) {
   if (chunkSize) return chunkSize;
@@ -17,15 +20,37 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function fetchUpload(uploadUrl, init, signal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHUNK_UPLOAD_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener?.("abort", onAbort);
+  try {
+    return await fetch(uploadUrl, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (controller.signal.aborted) {
+      const timeoutErr = new Error("GCS upload chunk timed out.");
+      timeoutErr.code = "GCS_CHUNK_TIMEOUT";
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onAbort);
+  }
+}
+
 async function putWithNetworkRetry(uploadUrl, init, options = {}) {
   const { signal } = options;
   let last429 = null;
   let attempt429 = 0;
   let transientHttpAttempts = 0;
+  let timeoutAttempts = 0;
 
   while (attempt429 <= GCS_429_MAX_RETRIES) {
     try {
-      const res = await fetch(uploadUrl, { ...init, signal });
+      const res = await fetchUpload(uploadUrl, init, signal);
       if (res.status === 429) {
         last429 = res;
         if (attempt429 === GCS_429_MAX_RETRIES) break;
@@ -51,6 +76,14 @@ async function putWithNetworkRetry(uploadUrl, init, options = {}) {
       if (e?.name === "AbortError") throw e;
       const msg = String(e?.message || "");
       if (msg.startsWith("GCS upload failed (HTTP")) throw e;
+      if (e?.code === "GCS_CHUNK_TIMEOUT") {
+        timeoutAttempts += 1;
+        if (timeoutAttempts <= CHUNK_TIMEOUT_RETRIES) {
+          await sleep(Math.min(8000, GCS_429_BASE_DELAY_MS * 2 ** (timeoutAttempts - 1)));
+          continue;
+        }
+        throw e;
+      }
       if (isNetworkInterruptionError(e)) {
         const interrupted = new Error("Network interruption detected. Upload incomplete.");
         interrupted.code = "NETWORK_INTERRUPTED";
@@ -76,6 +109,7 @@ export async function uploadFileResumable(uploadUrl, file, options = {}) {
   const chunkSize = resolveChunkSize(file.size, options.chunkSize);
   const total = file.size;
   let offset = 0;
+  let source = file;
 
   const report = (loaded) => onProgress?.(Math.min(loaded, total), total);
 
@@ -106,8 +140,17 @@ export async function uploadFileResumable(uploadUrl, file, options = {}) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
     const end = Math.min(offset + chunkSize, total) - 1;
-    const chunk = file.slice(offset, end + 1);
     const len = end - offset + 1;
+    const chunk = await readFileSlice(source, offset, end + 1, {
+      signal,
+      reread: async () => {
+        const refresh = options.reread || source?.reread;
+        if (typeof refresh !== "function") return null;
+        const fresh = await refresh();
+        if (fresh) source = fresh;
+        return fresh;
+      },
+    });
     const contentRange = `bytes ${offset}-${end}/${total}`;
 
     const res = await putWithNetworkRetry(
