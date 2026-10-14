@@ -1868,7 +1868,7 @@ function MapIteratePanel({
                               type="button"
                               aria-pressed={on}
                               disabled={!onIterateBoundChange || (pin.bounds.length < 2 && on)}
-                              title={pin.unlinked ? `${bound} does not connect` : `Compare ${pin.label} ${bound}`}
+                              title={pin.unlinked ? `${pin.label} ${bound} should not be compared directly` : `Compare ${pin.label} ${bound}`}
                               onClick={() => onIterateBoundChange?.(pin.id, bound)}
                               className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                                 on
@@ -3129,6 +3129,7 @@ export default function BtFlowCompareMap({
   iterateAdjByPairKey = {},
   onIterateLocChange,
   onIterateBoundChange = null,
+  iterateBoundByPinId = {},
   projectId,
   fileLocIndexes = [],
   fillViewport = false,
@@ -5010,6 +5011,8 @@ export default function BtFlowCompareMap({
           cells={cells}
           nodeSlots={nodeSlots}
           pinFileMap={pinFileMap}
+          pinGeometryFileMap={pinGeometryFileMap}
+          boundByPinId={iterateBoundByPinId}
           files={files}
           selectedTypes={selectedTypes}
           flowTypes={flowTypes}

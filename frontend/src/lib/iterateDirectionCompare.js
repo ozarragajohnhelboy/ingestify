@@ -2,26 +2,33 @@
  * Iterate Mode: each location picks one bound (NB, SB, EB, WB) so a
  * northbound loc can be compared to an eastbound neighbor on a curve.
  *
- * The number under a bound is the Excel iterate_2025 facing total for that
- * end of the pair. Loc A is the west end of an E/W bound and the north end
- * of an N/S bound.
- *   WB: west in (EL) at the west loc, east out (WL) at the east loc
- *   EB: west out (ET) at the west loc, east in (WT) at the east loc
- *   NB: north in (ST) at the north loc, south out (NT) at the south loc
- *   SB: north out (SL) at the north loc, south in (NL) at the south loc
+ * The number under a bound is that flow's out total where the flow starts
+ * and its in total where the flow arrives. Loc A is the west end of an
+ * E/W bound and the north end of an N/S bound.
+ *   EB: east out (WL) at the west loc, east in (WT) at the east loc
+ *   WB: west in (EL) at the west loc, west out (ET) at the east loc
+ *   NB: north in (ST) at the north loc, north out (SL) at the south loc
+ *   SB: south out (NT) at the north loc, south in (NL) at the south loc
  */
 
 import { iterateSlotDif } from "./flowCompareCore.js";
 
 export const ITER_BOUNDS = ["NB", "SB", "EB", "WB"];
 
-/** Facing slots from Excel iterate_2025 (loc A = west/north of the pair). */
+/** Flow slots. End "a" is west/north. End "b" is east/south. Out is upstream. */
 export const ITER_BOUND_SLOTS = {
-  NB: { slotA: "ST", slotB: "NT" },
-  SB: { slotA: "SL", slotB: "NL" },
-  EB: { slotA: "ET", slotB: "WT" },
-  WB: { slotA: "EL", slotB: "WL" },
+  NB: { slotA: "ST", slotB: "SL" },
+  SB: { slotA: "NT", slotB: "NL" },
+  EB: { slotA: "WL", slotB: "WT" },
+  WB: { slotA: "EL", slotB: "ET" },
 };
+
+/**
+ * The in/out chip already drawn on each physical leg of the schematic.
+ * South in is ST, south out is SL, west in is WT, west out is WL.
+ */
+const LEG_IN = { north: "NL", south: "ST", east: "EL", west: "WT" };
+const LEG_OUT = { north: "NT", south: "SL", east: "ET", west: "WL" };
 
 const OPPOSITE_BOUND = { NB: "SB", SB: "NB", EB: "WB", WB: "EB" };
 const MAJOR_BOUND = { NB: "NB", SB: "NB", EB: "EB", WB: "EB" };
@@ -47,14 +54,12 @@ export function iterateBoundForConnectionSide(side) {
 }
 
 /**
- * Default bound for one end of a Global View connection.
- * End "a" is the west location on an east/west link and the north location
- * on a north/south link. Each end faces the other, so the west loc starts
- * on EB and the north loc starts on SB.
+ * Fallback default bound when the connection legs are unknown.
+ * A fit compares the same flow, so both ends start on EB (east/west) or
+ * NB (north/south).
  */
-export function dataTabConnectionEndBound(direction, end) {
-  if (direction === "v") return end === "b" ? "NB" : "SB";
-  return end === "b" ? "WB" : "EB";
+export function dataTabConnectionEndBound(direction) {
+  return direction === "v" ? "NB" : "EB";
 }
 
 /** Bounds that have volume at this loc. */
@@ -75,6 +80,19 @@ export function defaultIterateBound(horizontal, availableBounds) {
   const prefer = horizontal ? "EB" : "NB";
   if (available.includes(prefer)) return prefer;
   return available[0] || prefer;
+}
+
+/**
+ * Default bound for a location from its connection. Both ends start on a flow
+ * that is a fit: a straight E–W link starts both on EB, a turn gives each leg
+ * its own token (south leg SB, west leg EB).
+ */
+export function defaultBoundForConnection(sideSelf, sideOther, thisSide = sideSelf) {
+  const key = [approachSide(sideSelf), approachSide(sideOther)].filter(Boolean).sort().join("|");
+  const self = approachSide(thisSide);
+  const tables = DIRECTED_TABLES[key];
+  if (tables && self && tables[0].boundBySide[self]) return tables[0].boundBySide[self];
+  return "";
 }
 
 /** Prefer the bound of the connected N/S/E/W; fall back to corridor default. */
@@ -105,13 +123,15 @@ function approachSide(raw) {
 
 /**
  * Bound pairs that share a link, so the notice stays quiet.
- * Straight links are the facing pair. A turn has two pairs:
+ * An east–west link compares one flow: EB with EB, or WB with WB.
+ * A north–south link compares NB with NB, or SB with SB.
+ * A turn keeps two mixed pairs:
  * south–west and north–east are NB+WB and SB+EB;
  * north–west and south–east are NB+EB and SB+WB.
  */
 const CONNECTED_BOUND_PAIRS = {
-  "east|west": ["EB|WB"],
-  "north|south": ["NB|SB"],
+  "east|west": ["EB|EB", "WB|WB"],
+  "north|south": ["NB|NB", "SB|SB"],
   "east|north": ["EB|SB", "NB|WB"],
   "south|west": ["EB|SB", "NB|WB"],
   "north|west": ["EB|NB", "SB|WB"],
@@ -152,67 +172,103 @@ function mixedFlowSection(boundA, boundB, useOpposite, title) {
 }
 
 /**
- * Turn tables for every project. Each leg keeps the bound for that table.
- * Straight E–W stays EB then WB. Straight N–S stays NB then SB.
+ * Each connection shows two directed flows. `outSide` is the leg where the
+ * flow leaves (its OUT total); the other leg is where it arrives (its IN total).
+ * Straight E–W is EB then WB; straight N–S is NB then SB; a turn keeps the pair.
  */
-const TURN_TABLES = {
+const DIRECTED_TABLES = {
+  "east|west": [
+    { title: "EB", boundBySide: { east: "EB", west: "EB" }, outSide: "east" },
+    { title: "WB", boundBySide: { east: "WB", west: "WB" }, outSide: "west" },
+  ],
+  "north|south": [
+    { title: "NB", boundBySide: { north: "NB", south: "NB" }, outSide: "north" },
+    { title: "SB", boundBySide: { north: "SB", south: "SB" }, outSide: "south" },
+  ],
   "south|west": [
-    { title: "SB → EB", boundBySide: { south: "SB", west: "EB" } },
-    { title: "WB → NB", boundBySide: { south: "NB", west: "WB" } },
+    { title: "SB → EB", boundBySide: { south: "SB", west: "EB" }, outSide: "south" },
+    { title: "WB → NB", boundBySide: { south: "NB", west: "WB" }, outSide: "west" },
   ],
   "east|north": [
-    { title: "NB → WB", boundBySide: { north: "NB", east: "WB" } },
-    { title: "EB → SB", boundBySide: { north: "SB", east: "EB" } },
+    { title: "NB → WB", boundBySide: { north: "NB", east: "WB" }, outSide: "north" },
+    { title: "EB → SB", boundBySide: { north: "SB", east: "EB" }, outSide: "east" },
   ],
   "north|west": [
-    { title: "NB → EB", boundBySide: { north: "NB", west: "EB" } },
-    { title: "WB → SB", boundBySide: { north: "SB", west: "WB" } },
+    { title: "NB → EB", boundBySide: { north: "NB", west: "EB" }, outSide: "north" },
+    { title: "WB → SB", boundBySide: { north: "SB", west: "WB" }, outSide: "west" },
   ],
   "east|south": [
-    { title: "SB → WB", boundBySide: { south: "SB", east: "WB" } },
-    { title: "EB → NB", boundBySide: { south: "NB", east: "EB" } },
+    { title: "SB → WB", boundBySide: { south: "SB", east: "WB" }, outSide: "south" },
+    { title: "EB → NB", boundBySide: { south: "NB", east: "EB" }, outSide: "east" },
   ],
 };
 
-function turnSections(sidesKey) {
-  const tables = TURN_TABLES[sidesKey];
-  if (!tables) return null;
-  return tables.map((table) => ({
+/** Column slots for a directed flow: OUT on the source leg, IN on the other. */
+function legStreamSlots(sideA, sideB, outSide) {
+  const slotFor = (side) => (side === outSide ? LEG_OUT[side] : LEG_IN[side]);
+  return {
+    slotA: slotFor(sideA),
+    slotB: slotFor(sideB),
+    inSide: outSide === sideA ? "b" : "a",
+  };
+}
+
+function directedSection(table, sideA, sideB) {
+  const { slotA, slotB, inSide } = legStreamSlots(sideA, sideB, table.outSide);
+  return {
     stream: table.title.replace(/\s/g, ""),
     title: table.title,
     turnPair: true,
     boundBySide: table.boundBySide,
-    boundA: Object.values(table.boundBySide)[0],
-    boundB: Object.values(table.boundBySide)[1],
+    boundA: table.boundBySide[sideA],
+    boundB: table.boundBySide[sideB],
+    slotA,
+    slotB,
+    inSide,
     mixedPair: false,
     useOppositeSlots: false,
-    inSide: "",
-    fixedSlots: false,
-  }));
+    fixedSlots: true,
+  };
+}
+
+/** The one directed table whose legs match the bounds the user picked. */
+function directedTableForChoice(sideA, sideB, boundA, boundB) {
+  const key = [sideA, sideB].sort().join("|");
+  const tables = DIRECTED_TABLES[key];
+  if (!tables) return null;
+  const table = tables.find((t) => t.boundBySide[sideA] === boundA && t.boundBySide[sideB] === boundB);
+  return table ? directedSection(table, sideA, sideB) : null;
 }
 
 /**
  * Iterate panel tables for one pair.
- * Opposite bounds (EB and WB, NB and SB) use two tables only when those
- * approaches actually connect. Every turn uses its own two tables, on every
- * project. Any other mix computes two tables from the facing formulas.
+ * Each location reads the IN and OUT values of its connected leg. One table
+ * shows OUT at the upstream leg against IN at the downstream leg, following
+ * the bounds the user picked. A pair that is not a fit still shows one table
+ * from the connected legs; a notice elsewhere says so.
  */
 export function iteratePanelSections(boundA, boundB, connected, sideA = "", sideB = "") {
   const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
   const b = sanitizeIterateBound(boundB, ITER_BOUNDS, "NB");
-  const sides = [approachSide(sideA), approachSide(sideB)].filter(Boolean).sort().join("|");
-  if (connected) {
-    const turn = turnSections(sides);
-    if (turn) return turn;
-  }
-  if (a !== b && OPPOSITE_BOUND[a] !== b) {
-    return [
-      mixedFlowSection(a, b, false, a),
-      mixedFlowSection(a, b, true, b),
-    ];
-  }
-  if (connected && a !== b && OPPOSITE_BOUND[a] === b) {
-    return iterateDirectionSections(a, b);
+  const sideAn = approachSide(sideA);
+  const sideBn = approachSide(sideB);
+  if (sideAn && sideBn) {
+    const directed = directedTableForChoice(sideAn, sideBn, a, b);
+    if (directed) return [directed];
+    const { slotA, slotB, inSide } = legStreamSlots(sideAn, sideBn, sideAn);
+    return [{
+      stream: `${a}|${b}`,
+      title: a === b ? a : "",
+      turnPair: false,
+      boundA: a,
+      boundB: b,
+      slotA,
+      slotB,
+      inSide,
+      mixedPair: false,
+      useOppositeSlots: false,
+      fixedSlots: true,
+    }];
   }
   return [sectionForDirections(a === b ? a : "", a, b)];
 }

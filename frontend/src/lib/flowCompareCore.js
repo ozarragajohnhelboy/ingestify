@@ -2118,23 +2118,23 @@ export function comparisonToneClass(tone, d) {
 }
 
 /**
- * Shared-edge slot pairs for Iterate (All Flow update_2025 / iterate_2025).
- * Horizontal (A west, B east): EB = ET|WT, WB = EL|WL
- * Vertical (A north, B south): NB = ST|NT, SB = SL|NL
+ * Flow slot pairs for Iterate. Out is where the flow starts, in is where it arrives.
+ * Horizontal (A west, B east): EB = WL|WT, WB = EL|ET
+ * Vertical (A north, B south): NB = ST|SL, SB = NT|NL
  */
 export const H_ITER_SECTIONS = [
-  { title: "EB", slotA: "ET", slotB: "WT" },
-  { title: "WB", slotA: "EL", slotB: "WL" },
+  { title: "EB", slotA: "WL", slotB: "WT" },
+  { title: "WB", slotA: "EL", slotB: "ET" },
 ];
 export const V_ITER_SECTIONS = [
-  { title: "NB", slotA: "ST", slotB: "NT" },
-  { title: "SB", slotA: "SL", slotB: "NL" },
+  { title: "NB", slotA: "ST", slotB: "SL" },
+  { title: "SB", slotA: "NT", slotB: "NL" },
 ];
 
 /**
- * Excel iterate_2025 Dif between facing slots (valA @ Loc A, valB @ Loc B):
- *   NB / WB → valA − valB   (ST−NT, EL−WL)
- *   SB / EB → valB − valA   (NL−SL, WT−ET)
+ * Dif between the two ends of one flow (valA @ the west/north loc, valB @ the east/south loc):
+ *   NB / WB → valA − valB   (ST−SL, EL−ET)
+ *   SB / EB → valB − valA   (NL−NT, WT−WL)
  */
 export function iterateSlotDif(title, valA, valB) {
   if (valA == null || valB == null) return null;

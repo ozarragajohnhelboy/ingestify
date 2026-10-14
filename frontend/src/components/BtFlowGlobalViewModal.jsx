@@ -5,7 +5,8 @@ import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import { FLOW_COMPARE_PERIOD_OPTIONS, flowCompare } from "../lib/flowCompareCore.js";
 import {
   ITER_BOUNDS,
-  dataTabConnectionEndBound,
+  defaultBoundForConnection,
+  defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
   iterateChosenBoundsConnect,
   iterateDisplayedDif,
@@ -258,10 +259,6 @@ function displayedReviewCount(connection, sections, {
   return count;
 }
 
-function dataTabBoundKey(connectionKey, pinId) {
-  return `${connectionKey}|${pinId}`;
-}
-
 function LocationBoundChoices({ label, boundKey, bound, bounds, onChange, d, unlinked = false }) {
   const list = bounds?.length ? bounds : ITER_BOUNDS;
   return (
@@ -276,7 +273,7 @@ function LocationBoundChoices({ label, boundKey, bound, bounds, onChange, d, unl
               type="button"
               aria-pressed={on}
               disabled={list.length < 2 && on}
-              title={unlinked ? `${item} does not connect` : `${label} ${item}`}
+              title={unlinked ? `${label} ${item} should not be compared directly` : `${label} ${item}`}
               onClick={() => onChange?.(boundKey, item)}
               className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                 on
@@ -315,8 +312,12 @@ function globalViewDataTotals(resolvedBody, boundA, boundB, endA, inSide) {
   };
 }
 
-function boundsForLocation(file) {
-  const found = iterateBoundsForApproaches(locationTravelApproaches(file));
+function dataTabBoundKey(connectionKey, pinId) {
+  return `${connectionKey}|${pinId}`;
+}
+
+function boundsForLocation(volumeFile, geometryFile) {
+  const found = iterateBoundsForApproaches(locationTravelApproaches(geometryFile || volumeFile));
   return found.length ? found : ITER_BOUNDS;
 }
 
@@ -339,11 +340,14 @@ function connectionEndPins(connection, pinById) {
   };
 }
 
-function chosenLocationBound(boundKey, file, direction, end, boundByCard) {
+function chosenLocationBound(boundKey, pinId, volumeFile, geometryFile, sideSelf, sideOther, direction, boundByCard, boundByPin) {
+  const bounds = boundsForLocation(volumeFile, geometryFile);
+  const connDefault = defaultBoundForConnection(sideSelf, sideOther, sideSelf);
+  const picked = boundByCard?.[boundKey] ?? boundByPin?.[pinId];
   return sanitizeIterateBound(
-    boundByCard?.[boundKey],
-    boundsForLocation(file),
-    dataTabConnectionEndBound(direction, end),
+    picked,
+    bounds,
+    connDefault || defaultIterateBoundFromConnection(sideSelf, bounds, direction !== "v"),
   );
 }
 
@@ -577,9 +581,11 @@ const LocationBlock = memo(function LocationBlock({
 const ConnectionCard = memo(function ConnectionCard({
   connection,
   pinFileMap,
+  pinGeometryFileMap = {},
   pinById = {},
   cells = {},
   boundByCard = {},
+  boundByPin = {},
   onBoundChange = null,
   periodWindow,
   periodLabel,
@@ -595,27 +601,33 @@ const ConnectionCard = memo(function ConnectionCard({
   const bHead = locHeading(connection.bCode);
   const fileA = pinFileMap?.[connection.aPinId];
   const fileB = pinFileMap?.[connection.bPinId];
-  const boundsA = boundsForLocation(fileA);
-  const boundsB = boundsForLocation(fileB);
+  const geometryA = pinGeometryFileMap?.[connection.aPinId];
+  const geometryB = pinGeometryFileMap?.[connection.bPinId];
+  const boundsA = boundsForLocation(fileA, geometryA);
+  const boundsB = boundsForLocation(fileB, geometryB);
   const boundKeyA = dataTabBoundKey(connection.key, connection.aPinId);
   const boundKeyB = dataTabBoundKey(connection.key, connection.bPinId);
-  const boundA = chosenLocationBound(boundKeyA, fileA, connection.direction, "a", boundByCard);
-  const boundB = chosenLocationBound(boundKeyB, fileB, connection.direction, "b", boundByCard);
   const sideA = locApproachOnPair(corridorPairs, connection.aCode, connection.bCode, connection.aCode, labels);
   const sideB = locApproachOnPair(corridorPairs, connection.aCode, connection.bCode, connection.bCode, labels);
+  const boundA = chosenLocationBound(boundKeyA, connection.aPinId, fileA, geometryA, sideA, sideB, connection.direction, boundByCard, boundByPin);
+  const boundB = chosenLocationBound(boundKeyB, connection.bPinId, fileB, geometryB, sideB, sideA, connection.direction, boundByCard, boundByPin);
   const boundsConnect = iterateChosenBoundsConnect(boundA, boundB, sideA, sideB);
   const unlinked = !sideA || !sideB;
   const boundNotice = unlinked
-    ? `No bounds connect between ${aHead} and ${bHead}.`
-    : (boundsConnect ? "" : `${boundA} on ${aHead} does not connect to ${boundB} on ${bHead}.`);
+    ? `Note: ${aHead} and ${bHead} should not be compared directly.`
+    : (boundsConnect ? "" : `Note: ${aHead} ${boundA} and ${bHead} ${boundB} should not be compared directly.`);
   const { pinA, pinB } = connectionEndPins(connection, pinById);
   // Columns stay on the bounds the user picked. A mixed pair still computes
   // both in/out tables. Opposite bounds stay on one table here.
-  const sections = iteratePanelSections(boundA, boundB, false).map((stream) => {
-    const slots = stream.mixedPair
-      ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
-      : iterateStreamSlots(stream.boundA, stream.boundB, pinA, pinB);
-    const endA = iterateMacroEnd(stream.boundA, pinA, pinB);
+  const sections = iteratePanelSections(boundA, boundB, boundsConnect, sideA, sideB).map((stream) => {
+    const boundColA = stream.turnPair ? (stream.boundBySide?.[sideA] || stream.boundA) : stream.boundA;
+    const boundColB = stream.turnPair ? (stream.boundBySide?.[sideB] || stream.boundB) : stream.boundB;
+    const slots = stream.slotA
+      ? { slotA: stream.slotA, slotB: stream.slotB }
+      : (stream.mixedPair
+        ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
+        : iterateStreamSlots(boundColA, boundColB, pinA, pinB));
+    const endA = iterateMacroEnd(boundColA, pinA, pinB);
     const periodA = cells?.[connection.aPinId]?.[slots.slotA];
     const periodB = cells?.[connection.bPinId]?.[slots.slotB];
     const periodCmp = flowCompare(periodA, periodB);
@@ -910,6 +922,8 @@ export function BtFlowGlobalViewModal({
   cells = {},
   nodeSlots = {},
   pinFileMap = {},
+  pinGeometryFileMap = {},
+  boundByPinId = null,
   files = [],
   selectedTypes = [],
   flowTypes = [],
@@ -942,7 +956,7 @@ export function BtFlowGlobalViewModal({
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
-  /** One bound per location on each Data tab card. The same location on another card keeps its own choice. */
+  /** One bound per location on each Data tab card. Another card for the same location keeps its own choice. */
   const [dataTabBoundByCard, setDataTabBoundByCard] = useState({});
   const viewportRef = useRef(null);
   /** null = fit the whole sheet on screen; a number = the user's own zoom. */
@@ -1952,9 +1966,11 @@ export function BtFlowGlobalViewModal({
                         key={link.key}
                         connection={link}
                         pinFileMap={viewPinFileMap}
+                        pinGeometryFileMap={pinGeometryFileMap}
                         pinById={pinById}
                         cells={viewCells}
                         boundByCard={dataTabBoundByCard}
+                        boundByPin={boundByPinId || {}}
                         onBoundChange={handleDataTabBoundChange}
                         periodWindow={periodWindow}
                         periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
