@@ -10,6 +10,12 @@ import {
 } from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
 import { yieldToMain } from "../lib/yieldToMain.js";
+import {
+  PICK_PROGRESS_PAINT_EVERY,
+  createPickProgressReporter,
+  formatFilesProcessedLabel,
+  yieldForPaint,
+} from "../lib/pickProgress.js";
 
 const PICK_AREA =
   "w-full rounded-2xl border-2 border-dashed min-h-[240px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors";
@@ -19,6 +25,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
   const [dragActive, setDragActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [filesProcessed, setFilesProcessed] = useState(0);
   const [error, setError] = useState("");
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
@@ -27,17 +34,27 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     setSourceModalOpen(false);
   };
 
+  const beginPick = () => {
+    setBusy(true);
+    setFilesProcessed(0);
+    setStatus("Reading folder…");
+    setError("");
+  };
+
   const runRouting = async (items) => {
     setBusy(true);
     setStatus("Classifying files…");
+    setFilesProcessed(items.length);
     setError("");
+    await yieldForPaint();
+    await yieldToMain();
     try {
       const routed = await routeHomeUpload(items);
       if (!routed.ok) {
         setError(routed.message);
         return;
       }
-      onLocalRouted(routed);
+      await onLocalRouted(routed);
     } catch (err) {
       setError(folderReadErrorMessage(err, "Could not classify the selected files."));
     } finally {
@@ -46,27 +63,46 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     }
   };
 
-  const startReading = async () => {
-    setBusy(true);
-    setError("");
-    setStatus("Reading folder…");
-    await yieldToMain();
-  };
-
   const noteReadProgress = ({ done }) => {
     if (!done) return;
+    setFilesProcessed(done);
     setStatus(`Reading folder… ${done.toLocaleString()} files`);
+  };
+
+  const itemsFromFileList = async (list) => {
+    const items = [];
+    for (let index = 0; index < list.length; index += 1) {
+      const file = list[index];
+      items.push({
+        file,
+        relativePath: file.webkitRelativePath || file.name,
+      });
+      const processed = index + 1;
+      if (
+        processed === 1
+        || processed % PICK_PROGRESS_PAINT_EVERY === 0
+        || processed === list.length
+      ) {
+        setFilesProcessed(processed);
+        setStatus(`Reading folder… ${processed.toLocaleString()} files`);
+        await yieldForPaint();
+      }
+    }
+    return items;
   };
 
   const onPickFiles = async (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
     if (!list.length) return;
-    const items = list.map((file) => ({
-      file,
-      relativePath: file.webkitRelativePath || file.name,
-    }));
-    await runRouting(items);
+    beginPick();
+    try {
+      await runRouting(await itemsFromFileList(list));
+    } catch (err) {
+      setBusy(false);
+      setStatus("");
+      setError(folderReadErrorMessage(err, "Could not read the selected files."));
+    }
   };
 
   const onPickFolder = async (e) => {
@@ -76,7 +112,9 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       setError("The selected folder is empty.");
       return;
     }
-    await startReading();
+    beginPick();
+    await yieldForPaint();
+    await yieldToMain();
     try {
       const items = await fileItemsFromFileList(list, noteReadProgress);
       await runRouting(items);
@@ -94,13 +132,17 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     if (busy) return;
 
     const dropPlan = planDataTransfer(e.dataTransfer);
-    setBusy(true);
-    setError("");
-    setStatus("Reading folder…");
+    beginPick();
+    await yieldForPaint();
     await yieldToMain();
 
     try {
+      const onFile = createPickProgressReporter((count) => {
+        setFilesProcessed(count);
+        setStatus(`Reading folder… ${count.toLocaleString()} files`);
+      });
       const allItems = await collectPlannedDrop(dropPlan, {
+        onFile,
         onProgress: noteReadProgress,
       });
       if (!allItems.length) {
@@ -133,14 +175,21 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     if (typeof window.showDirectoryPicker === "function") {
       try {
         const dirHandle = await window.showDirectoryPicker();
-        await startReading();
+        beginPick();
+        await yieldForPaint();
+        await yieldToMain();
+        const onFile = createPickProgressReporter((count) => {
+          setFilesProcessed(count);
+          setStatus(`Reading folder… ${count.toLocaleString()} files`);
+        });
         const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, {
+          onFile,
           onProgress: noteReadProgress,
         });
         if (!items.length) {
-          setError(`The selected folder "${dirHandle.name}" is empty.`);
           setBusy(false);
           setStatus("");
+          setError(`The selected folder "${dirHandle.name}" is empty.`);
           return;
         }
         await runRouting(items);
@@ -225,6 +274,9 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         {busy ? (
           <>
             <Spinner size={24} />
+            <p className={`text-sm font-semibold ${theme.text}`} role="status" aria-live="polite">
+              {formatFilesProcessedLabel(filesProcessed)}
+            </p>
             <p className={`text-sm ${theme.textSub}`}>{status || "Classifying files…"}</p>
           </>
         ) : (

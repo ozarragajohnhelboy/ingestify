@@ -76,6 +76,7 @@ import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   createNetworkWaitProgressHandler,
   isRawUploadNetworkFailure,
+  shouldBlockBtUploadWhileCsvValidating,
 } from "../lib/networkRetry.js";
 import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
@@ -121,6 +122,7 @@ import {
   validatePlottableCsvsLocally,
   hasCountFolderCsvPreflight,
   allCsvUploadRowsAsync,
+  preUploadReviewCsvRows,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
@@ -1585,7 +1587,11 @@ export function useBtUpload(shell = {}) {
     } = options;
     const pickRoot = pickRootArg ?? folderLabel;
     const effectiveFilePickMode = filePickModeArg ?? filePickModeRef.current ?? filePickMode;
-    const csvValidationOptions = { filePickMode: effectiveFilePickMode, pickRoot };
+    const csvValidationOptions = {
+      filePickMode: effectiveFilePickMode,
+      pickRoot,
+      preUploadScope: true,
+    };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
       if (projectCode && signature) {
@@ -1659,7 +1665,8 @@ export function useBtUpload(shell = {}) {
       ? { summary: structural.summary, technical: structural.technical || undefined }
       : null;
     const needsFullCsvValidation = structural.ok && structural.plottableCsv > 0;
-    const needsLocalCsvPreflight = hasCountFolderCsvPreflight(localScanItems, csvValidationOptions);
+    const needsLocalCsvPreflight = hasCountFolderCsvPreflight(localScanItems, csvValidationOptions)
+      || preUploadReviewCsvRows(localScanItems, csvValidationOptions).length > 0;
 
     if (!needsFullCsvValidation && !needsLocalCsvPreflight) {
       if (!structural.ok) {
@@ -1768,11 +1775,6 @@ export function useBtUpload(shell = {}) {
             structural.ok,
           );
           return;
-        }
-
-        // Local preflight passed — allow upload while server checks finish; hold banner until complete.
-        if (!background && !isStale()) {
-          setCsvValidationOk(true);
         }
 
         const data = await validateAllPlottableCsvs(items, requestId, {
@@ -2547,6 +2549,7 @@ export function useBtUpload(shell = {}) {
       || loading
       || uploadReviewChecking
       || !csvValidationOk
+      || shouldBlockBtUploadWhileCsvValidating({ isBtUpload: true, csvValidating })
       || !uploadOnlineReady
     ) {
       return;
@@ -3586,6 +3589,7 @@ export function useBtUpload(shell = {}) {
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
+        !shouldBlockBtUploadWhileCsvValidating({ isBtUpload, csvValidating }) &&
         !uploadReviewChecking &&
         !busy &&
         uploadOnlineReady &&

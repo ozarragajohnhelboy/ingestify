@@ -199,8 +199,9 @@ def test_class_counts_and_channel_maps_set_dimensions() -> None:
             ],
         )
     )
-    by_class = {o.class_code: o.movement_code for o in channel_obs if o.class_code}
-    assert by_class["CLASS_5"] == "CH_3"
+    by_class = {o.class_code: o for o in channel_obs if o.class_code}
+    assert by_class["CLASS_5"].movement_code == "CH_3"
+    assert by_class["CLASS_5"].fhwa_class_number == 5
     assert any(o.movement_code == "OTHER" for o in channel_obs)
 
 

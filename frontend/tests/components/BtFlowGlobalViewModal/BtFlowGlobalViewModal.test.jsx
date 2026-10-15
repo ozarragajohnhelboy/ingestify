@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { BtFlowGlobalViewModal } from "@/components/BtFlowGlobalViewModal.jsx";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
@@ -129,12 +129,17 @@ describe("BtFlowGlobalViewModal", () => {
     expect(first.getAttribute("y2")).toBe(second.getAttribute("y2"));
   });
 
-  it("keeps percentage chips on a solid plate so the connection line does not cut them", () => {
+  it("keeps percentage chips above the connection line", () => {
     renderModal({ d: true, theme: getUploadTheme(true) });
     const chips = [...document.querySelectorAll("[data-link-chips]")];
     expect(chips.length).toBeGreaterThan(0);
     expect(chips.every((node) => node.className.includes("bg-[#0e1829]"))).toBe(true);
+    expect(chips[0].parentElement.parentElement.className).toContain("z-30");
+    const svg = screen.getByTestId("global-view-sheet").querySelector("svg");
+    expect(svg.getAttribute("class")).toContain("z-0");
     expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    const lines = [...screen.getByTestId("global-view-sheet").querySelectorAll("line, polyline")];
+    expect(lines.length).toBeGreaterThan(0);
   });
 
   it("opens on the schematic tab and keeps the data tables out of it", () => {
@@ -227,19 +232,32 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     expect(screen.getAllByText("Loc 001 ↔ Loc 002").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
-    expect(screen.getByText("Needs review (1)")).toBeTruthy();
+    expect(screen.getAllByText("Needs review (1)").length).toBeGreaterThan(0);
     // Iterate-panel shape with a Status flag instead of the percentages.
     expect(screen.getAllByRole("columnheader", { name: "Dif" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Time" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Loc 001 EB" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("columnheader", { name: "Loc 001 WB" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("EB", { selector: "p" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("WB", { selector: "p" }).length).toBeGreaterThan(0);
+    // Loc 001 is only the west end here, so a swapped table would show WB.
+    expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
     expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
     expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/does not connect/)).toBeNull();
+    const loc001 = screen.getAllByRole("group", { name: "Direction for Loc 001" })[0];
+    const loc002Cards = screen.getAllByRole("group", { name: "Direction for Loc 002" });
+    const loc002 = loc002Cards[0];
+    const loc002OtherCard = loc002Cards[1];
+    fireEvent.click(within(loc001).getByRole("button", { name: "NB" }));
+    expect(within(loc001).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(loc002).getByRole("button", { name: "WB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("columnheader", { name: "Loc 001 NB" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
+    expect(screen.getByText("NB on Loc 001 does not connect to WB on Loc 002.")).toBeTruthy();
+    fireEvent.click(within(loc002).getByRole("button", { name: "NB" }));
+    expect(within(loc002).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(loc002OtherCard).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("filters the data tab by status and by location", () => {

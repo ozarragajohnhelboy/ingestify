@@ -19,6 +19,7 @@ import {
   isTransientHttpStatus,
   rawUploadNetworkPanelActive,
   retryDelayMsFromError,
+  shouldBlockBtUploadWhileCsvValidating,
   shouldShowBtPreUploadValidationLoading,
   shouldShowBtPreUploadValidationReport,
   shouldShowRawUploadBannerAlert,
@@ -365,6 +366,19 @@ describe("networkRetry", () => {
       fileItems: [{}],
       btFolderValid: true,
       btFolderValidation: { plottableCsv: 2 },
+    })).toBe(false);
+
+    expect(shouldBlockBtUploadWhileCsvValidating({
+      isBtUpload: true,
+      csvValidating: true,
+    })).toBe(true);
+    expect(shouldBlockBtUploadWhileCsvValidating({
+      isBtUpload: true,
+      csvValidating: false,
+    })).toBe(false);
+    expect(shouldBlockBtUploadWhileCsvValidating({
+      isBtUpload: false,
+      csvValidating: true,
     })).toBe(false);
   });
 });

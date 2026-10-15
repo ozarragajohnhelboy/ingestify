@@ -47,7 +47,8 @@
       "child bike/scooter",
       "pedestrian/jogger",
       "pedestrian",
-      "jogger"
+      "jogger",
+      "sidewalk"
     ],
     "wide_column_as": "vehicle_class"
   }

@@ -8,8 +8,17 @@ from app.deliverable.raw_upload_guard import (
 
 
 def test_bt_csv_redirect() -> None:
-    payload = b"Unit Type:,Counter\nStart Date:,2025-01-01\nTime,NT,ST\n07:00,1,2\n"
-    assert deliverable_raw_upload_error("counts.csv", payload) == RAW_BT_CSV_MESSAGE
+    payload = (
+        b"Unit Type:,MICROTALLY\nLocation:,26-120066-001\n"
+        b"TIME,NL,NT,NR,SL,ST,SR,EL,ET,ER,WL,WT,WR,NU,SU,EU,WU\n"
+        b"2/3/2026 7:00,0,0,0,8,0,26,27,79,0,0,66,3,0,0,0,0\n"
+    )
+    assert deliverable_raw_upload_error("26-120066 Cars-001.csv", payload) == RAW_BT_CSV_MESSAGE
+
+
+def test_unknown_csv_is_not_bt() -> None:
+    payload = b"id:,abc\nlocation:,site\nAM,PM\n1,2\n"
+    assert deliverable_raw_upload_error("5bb38f9f.csv", payload) is None
 
 
 def test_metrocount_prn_redirect() -> None:

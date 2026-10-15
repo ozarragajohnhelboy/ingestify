@@ -36,6 +36,10 @@ _DIR_LABELS = {
     "WESTBOUND": "WB",
     "NORTHBOUND": "NB",
     "SOUTHBOUND": "SB",
+    "EAST BOUND": "EB",
+    "WEST BOUND": "WB",
+    "NORTH BOUND": "NB",
+    "SOUTH BOUND": "SB",
     "EB": "EB",
     "WB": "WB",
     "NB": "NB",
@@ -45,6 +49,11 @@ _DIR_HEADERS = set(_DIR_LABELS)
 _VOLUME_DIRS = ("NB", "SB", "EB", "WB")
 _STOP_SPEED_ROW = re.compile(
     r"^(totals?|% of totals?|statistics|peak hour|peak volume|direction|percentiles)\b",
+    re.I,
+)
+_CLASS_STOP_ROW = re.compile(
+    r"^(totals?|%|am volumes|pm volumes|am peak|pm peak|peak|statistics|"
+    r"direction|classification definitions|all classes|volume|percentiles)\b",
     re.I,
 )
 _HOURLY_LABEL = re.compile(r"hourly", re.I)
@@ -186,6 +195,25 @@ def _bin_label(lower: Any, upper: Any) -> str | None:
     return f"{lo_i}-{hi_i}"
 
 
+def _approach_header(cell: Any) -> str | None:
+    """NB/SB/EB/WB from ``NB``, ``NORTHBOUND``, or ``North Bound`` (reader suffix stripped)."""
+    token = _direction_token(_header_token(cell))
+    if token in _VOLUME_DIRS:
+        return token
+    return None
+
+
+def _leading_label(row: list[Any]) -> str:
+    """First text label in a row, skipping the clock cell."""
+    for cell in row[:4]:
+        if _parse_time_only(cell) is not None:
+            continue
+        text = _norm(cell)
+        if text:
+            return text
+    return ""
+
+
 def _direction_token(label: Any) -> str | None:
     key = _norm_upper(label)
     if not key or is_aggregate_movement_label(key):
@@ -298,7 +326,7 @@ def _extract_mph_sheet(
     source_file: str,
     project_hint: str | None,
 ) -> list[Observation]:
-    """Per-vehicle Speed Observation rows from MPH Input Data (cols A-I)."""
+    """Per-vehicle rows from MPH Input Data. Each row is one vehicle."""
     matrix = _sheet_matrix(sheet)
     layout = _find_mph_input_layout(matrix)
     if not layout:
@@ -335,12 +363,55 @@ def _extract_mph_sheet(
             direction=direction,
             movement=direction,
             lane=lane_label,
+            dimensions={"vehicle_count": 1},
             worksheet=sheet.name,
             source_file=source_file,
         )
         sync_obs_movement(obs)
         observations.append(obs)
     return observations
+
+
+def _bin_label_text(cell: Any) -> str:
+    return re.sub(r"_\d+$", "", " ".join(str(cell or "").split()))
+
+
+def _speed_mph_for_bin(label: str) -> float | None:
+    from app.ingest.extractors.adapters.nds_average_daily import speed_upper_bound
+
+    return speed_upper_bound(label)
+
+
+def _direction_on_row(row: list[Any]) -> str | None:
+    for cell in row:
+        token = _approach_header(cell)
+        if token:
+            return token
+    return None
+
+
+def _find_range_speed_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
+    """Old Special Speed template: ``North Bound`` above ``< 15``, ``15 - 19``, ``70 +``."""
+    for idx, row in enumerate(matrix[:45]):
+        parsed: list[tuple[int, str, float]] = []
+        for col, cell in enumerate(row):
+            label = _bin_label_text(cell)
+            if not label or label.lower().startswith("col"):
+                continue
+            bound = _speed_mph_for_bin(label)
+            if bound is None:
+                continue
+            parsed.append((col, label, bound))
+        if len(parsed) < 3:
+            continue
+        direction = _direction_on_row(matrix[idx - 1]) if idx else None
+        if direction is None:
+            direction = _direction_on_row(row)
+        if direction is None:
+            continue
+        columns = [(col, direction, label, bound) for col, label, bound in parsed]
+        return {"header_idx": idx, "start_idx": idx, "columns": columns, "ranged": True}
+    return None
 
 
 def _find_speed_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
@@ -400,6 +471,15 @@ def _row_time(row: list[Any]) -> time | None:
     return None
 
 
+def _speed_columns(layout: dict[str, Any]) -> list[tuple[int, str, str, float | None]]:
+    if layout.get("ranged"):
+        return list(layout["columns"])
+    return [
+        (col, direction, bin_name, _speed_mph_for_bin(bin_name))
+        for col, direction, bin_name in layout["columns"]
+    ]
+
+
 def _extract_speed_sheet(
     sheet: TableSheet,
     *,
@@ -408,7 +488,7 @@ def _extract_speed_sheet(
     project_hint: str | None,
 ) -> list[Observation]:
     matrix = _sheet_matrix(sheet)
-    layout = _find_speed_layout(matrix)
+    layout = _find_speed_layout(matrix) or _find_range_speed_layout(matrix)
     if not layout:
         return []
 
@@ -425,19 +505,27 @@ def _extract_speed_sheet(
         meta.location_on = _location_from_matrix(matrix)
     meta.interval_min = 15
 
-    columns: list[tuple[int, str, str]] = layout["columns"]
+    ranged = bool(layout.get("ranged"))
+    columns = _speed_columns(layout)
+    start = (layout["start_idx"] if ranged else layout["bound_upper_idx"]) + 1
+    # Two-row bound sheets only store the labeled 15-minute block.
+    # Old range-column sheets have no such label; store interval rows until totals.
+    gated = not ranged
     observations: list[Observation] = []
-    in_fifteen = False
+    in_fifteen = not gated
 
-    for row in matrix[layout["bound_upper_idx"] + 1 :]:
-        first = _norm(row[0] if row else "")
-        first_u = first.upper()
-        if _FIFTEEN_LABEL.search(first):
+    for row in matrix[start:]:
+        label = _leading_label(row) if ranged else _norm(row[0] if row else "")
+        label_u = label.upper()
+        if _FIFTEEN_LABEL.search(label):
             in_fifteen = True
-        if _HOURLY_LABEL.search(first):
+            continue
+        if _HOURLY_LABEL.search(label):
             in_fifteen = False
             continue
-        if _STOP_SPEED_ROW.match(first_u):
+        if _STOP_SPEED_ROW.match(label_u) or (ranged and _CLASS_STOP_ROW.match(label)):
+            if ranged and not gated:
+                break
             in_fifteen = False
             continue
         if not in_fifteen:
@@ -447,11 +535,14 @@ def _extract_speed_sheet(
         if t is None:
             continue
         ts = datetime.combine(study_date, t)
-        for col_idx, direction, bin_name in columns:
+        for col_idx, direction, bin_name, speed_mph in columns:
             raw = row[col_idx] if col_idx < len(row) else None
             value = _dec(raw)
             if not is_present_obs_value(value):
                 continue
+            dimensions: dict[str, Any] = {"speed_bin": bin_name}
+            if speed_mph is not None:
+                dimensions["speed_mph"] = speed_mph
             obs = Observation(
                 obs_timestamp=ts,
                 metric="Speed Bin Count",
@@ -462,7 +553,7 @@ def _extract_speed_sheet(
                 # Keep Auto for vehicle_type_id; stash the mph bin on lane + dimensions.
                 vehicle_class="Auto",
                 lane=bin_name,
-                dimensions={"speed_bin": bin_name},
+                dimensions=dimensions,
                 worksheet=sheet.name,
                 source_file=source_file,
             )
@@ -472,10 +563,14 @@ def _extract_speed_sheet(
 
 
 def _find_class_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
-    """Direction headers + FHWA #1..#13 class columns (NDS CLASSIFICATION template)."""
+    """Direction headers + FHWA #1..#13 class columns (NDS CLASSIFICATION template).
+
+    Direction may be ``NORTHBOUND`` or ``North Bound``. Class columns are ``#1``
+    or ``# 1`` on the following row. ``# 1`` is FHWA1.
+    """
     for idx, row in enumerate(matrix[:40]):
-        cells = [_norm_upper(c) for c in row]
-        dir_hits = [c for c in cells if c in _DIR_HEADERS]
+        cells = [_header_token(c) for c in row]
+        dir_hits = [c for c in cells if _approach_header(c)]
         if len(dir_hits) < 1:
             continue
         class_idx = idx + 1
@@ -486,9 +581,10 @@ def _find_class_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
         active_dir: str | None = None
         width = max(len(row), len(class_row))
         for col in range(width):
-            label = _norm_upper(row[col] if col < len(row) else None)
-            if label in _DIR_HEADERS:
-                active_dir = _direction_token(label)
+            label = _header_token(row[col] if col < len(row) else None)
+            approach = _approach_header(label)
+            if approach:
+                active_dir = approach
             elif label in {"TOTAL", "TOTALS"} or is_aggregate_movement_label(label):
                 active_dir = None
                 continue
@@ -535,21 +631,32 @@ def _extract_class_sheet(
 
     columns: list[tuple[int, str, str, int]] = layout["columns"]
     observations: list[Observation] = []
-    in_fifteen = False
+    # Sheets that label a 15-MINUTE BREAKDOWN keep that gate so the hourly
+    # block above it is skipped. Specials workbooks put 15-min data on its own
+    # sheet with no such label; those rows are the raw intervals.
+    gated = any(
+        _FIFTEEN_LABEL.search(_norm(cell))
+        for row in matrix
+        for cell in row[:3]
+        if _norm(cell)
+    )
+    in_fifteen = not gated
 
     for row in matrix[layout["class_row_idx"] + 1 :]:
-        first = _norm(row[0] if row else "")
-        first_u = first.upper()
-        if _FIFTEEN_LABEL.search(first):
-            in_fifteen = True
-        if _HOURLY_LABEL.search(first):
-            in_fifteen = False
-            continue
-        if _STOP_SPEED_ROW.match(first_u):
-            in_fifteen = False
-            continue
-        if not in_fifteen:
-            continue
+        label = _leading_label(row)
+        if gated:
+            if _FIFTEEN_LABEL.search(label):
+                in_fifteen = True
+            if _HOURLY_LABEL.search(label):
+                in_fifteen = False
+                continue
+            if _CLASS_STOP_ROW.match(label):
+                in_fifteen = False
+                continue
+            if not in_fifteen:
+                continue
+        elif _CLASS_STOP_ROW.match(label):
+            break
 
         t = _row_time(row)
         if t is None:
@@ -840,11 +947,51 @@ def _volume_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
 
 
 def _class_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
-    """True when a CLASSIFICATION sheet has FHWA bins + 15-MINUTE BREAKDOWN."""
+    """True when a CLASSIFICATION sheet has FHWA bins at 15-minute grain."""
     matrix = _sheet_matrix(sheet)
     if not _find_class_layout(matrix):
         return False
-    return any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+    if any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c)):
+        return True
+    name = _norm_upper(sheet.name)
+    return "15" in name and "HOUR" not in name
+
+
+def _class_sheet_role(sheet: TableSheet) -> str:
+    """``summary``, ``hourly``, or ``fifteen`` for a classification worksheet."""
+    name = _norm_upper(sheet.name)
+    if "SUMMARY" in name:
+        return "summary"
+    if name.startswith("HOURLY") or name.startswith("HOUR "):
+        return "hourly"
+    if _class_sheet_is_nds_fifteen(sheet):
+        return "fifteen"
+    matrix = _sheet_matrix(sheet)
+    has_hourly = any(_HOURLY_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+    has_fifteen = any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+    if has_hourly and not has_fifteen:
+        return "hourly"
+    return "fifteen"
+
+
+def _speed_sheet_role(sheet: TableSheet) -> str:
+    """``summary``, ``hourly``, or ``fifteen`` for a speed worksheet."""
+    name = _norm_upper(sheet.name)
+    if "SUMMARY" in name:
+        return "summary"
+    if name.startswith("HOURLY") or name.startswith("HOUR "):
+        return "hourly"
+    matrix = _sheet_matrix(sheet)
+    has_bins = bool(_find_speed_layout(matrix) or _find_range_speed_layout(matrix))
+    if not has_bins:
+        return "other"
+    if "15" in name and "HOUR" not in name:
+        return "fifteen"
+    has_hourly = any(_HOURLY_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+    has_fifteen = any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+    if has_hourly and not has_fifteen:
+        return "hourly"
+    return "fifteen"
 
 
 def is_mph_sheet_name(name: str | None) -> bool:
@@ -926,24 +1073,39 @@ class NdsAdtSpeedAdapter:
         if has_mph_input:
             return 0.96
         if "speed" in kinds and "volume" in kinds:
+            if any(
+                _sheet_kind(sheet) == "speed" and _speed_sheet_role(sheet) == "fifteen"
+                for sheet in workbook.sheets
+            ):
+                return 1.0
             return 0.95
         if "class" in kinds and "volume" in kinds:
             for sheet in workbook.sheets:
-                if _sheet_kind(sheet) == "class" and _class_sheet_is_nds_fifteen(sheet):
-                    return 0.94
+                if _sheet_kind(sheet) == "class" and _class_sheet_role(sheet) == "fifteen":
+                    return 1.0
         if "speed" in kinds:
-            # SPD alone with 15-minute breakdown
+            saw_layout = False
             for sheet in workbook.sheets:
                 if _sheet_kind(sheet) != "speed":
                     continue
+                if _speed_sheet_role(sheet) == "fifteen":
+                    return 1.0
                 matrix = _sheet_matrix(sheet)
-                if any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c)):
-                    if _find_speed_layout(matrix):
-                        return 0.9
+                if _find_speed_layout(matrix) or _find_range_speed_layout(matrix):
+                    saw_layout = True
+            if saw_layout:
+                return 0.9
         if "class" in kinds:
+            saw_layout = False
             for sheet in workbook.sheets:
-                if _sheet_kind(sheet) == "class" and _class_sheet_is_nds_fifteen(sheet):
-                    return 0.93
+                if _sheet_kind(sheet) != "class":
+                    continue
+                if _class_sheet_role(sheet) == "fifteen":
+                    return 1.0
+                if _find_class_layout(_sheet_matrix(sheet)):
+                    saw_layout = True
+            if saw_layout:
+                return 0.9
         if "volume" in kinds:
             # Standalone VOL report: prefer 15-min over side-by-side hourly block
             for sheet in workbook.sheets:
@@ -998,16 +1160,32 @@ class NdsAdtSpeedAdapter:
             )
         else:
             # No usable MPH Input Data → CLS/SPD/VOL at 15-minute granularity only.
+            has_fifteen_class = any(
+                _sheet_kind(sheet) == "class" and _class_sheet_role(sheet) == "fifteen"
+                for sheet in workbook.sheets
+            )
+            has_fifteen_speed = any(
+                _sheet_kind(sheet) == "speed" and _speed_sheet_role(sheet) == "fifteen"
+                for sheet in workbook.sheets
+            )
             for sheet in workbook.sheets:
                 kind = _sheet_kind(sheet)
                 if kind == "mph":
                     warnings.append(f"Sheet '{sheet.name}': skipped (no Input Data Lane/Speed table)")
                     continue
                 if kind == "speed":
+                    role = _speed_sheet_role(sheet)
+                    # Summary is NB+SB combined. Hourly repeats the 15-min bins.
+                    if role == "summary" or (role == "hourly" and has_fifteen_speed):
+                        continue
                     sheet_obs = _extract_speed_sheet(
                         sheet, meta=meta, source_file=source_file, project_hint=project_hint
                     )
                 elif kind == "class":
+                    role = _class_sheet_role(sheet)
+                    # Summary is NB+SB combined. Hourly repeats the 15-min bins.
+                    if role == "summary" or (role == "hourly" and has_fifteen_class):
+                        continue
                     sheet_obs = _extract_class_sheet(
                         sheet, meta=meta, source_file=source_file, project_hint=project_hint
                     )

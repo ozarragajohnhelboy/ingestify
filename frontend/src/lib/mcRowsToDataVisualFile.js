@@ -4,6 +4,15 @@ import {
   stripIntervalTimezone,
 } from "../components/mcAnalytics/utils.js";
 
+function volumeSeriesKey(row) {
+  const mov = String(row?.movement || "").trim().toUpperCase();
+  if (mov) return mov;
+  const lane = String(row?.lane ?? "").trim();
+  if (/^\d+$/.test(lane) && Number(lane) >= 1) return `CH_${Number(lane)}`;
+  if (row?.count_value != null && row.count_value !== "") return "VOLUME";
+  return "";
+}
+
 function isoToIntervalLabel(iso) {
   const dt = intervalStartDbGmt8ToUtc(iso);
   if (dt && !Number.isNaN(dt.getTime())) {
@@ -35,7 +44,7 @@ export function mcRowsToDataVisualFile(rows) {
       keyToIndex.set(label, sortedKeys.length);
       sortedKeys.push(label);
     }
-    const mov = String(row?.movement || "").trim().toUpperCase();
+    const mov = volumeSeriesKey(row);
     if (mov) movements.add(mov);
   }
 
@@ -47,7 +56,7 @@ export function mcRowsToDataVisualFile(rows) {
   for (const row of rows || []) {
     const label = isoToIntervalLabel(row?.interval_start);
     const idx = keyToIndex.get(label);
-    const mov = String(row?.movement || "").trim().toUpperCase();
+    const mov = volumeSeriesKey(row);
     if (idx == null || !mov || !series[mov]) continue;
     const n = Number(row.count_value);
     if (!Number.isFinite(n)) continue;

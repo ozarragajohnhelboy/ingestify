@@ -3,7 +3,7 @@ import { fetchUploadLimits } from "../api/upload.js";
 import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
-  downloadDeliverableManualTemplate,
+  logFailedDeliverableFiles,
   uploadDeliverableFiles,
   uploadDeliverableFilesAsync,
 } from "../api/deliverable.js";
@@ -106,8 +106,6 @@ function createQueueItem(file, relativePath) {
     projectIdNotApplicable: false,
     detectStatus: "pending",
     detectError: null,
-    manualTemplateAvailable: false,
-    manualTemplateDownloadPath: "",
     studyTypeId: "",
     delivTypeName: "",
     detectedTypeName: "",
@@ -150,8 +148,6 @@ function applyDetectResult(item, row, { autoAssignStudyType = false } = {}) {
       ...item,
       detectStatus: "error",
       detectError: friendlyDeliverableFailure(row?.error || "This file type is not recognized."),
-      manualTemplateAvailable: Boolean(row?.manual_template_available),
-      manualTemplateDownloadPath: row?.manual_template_download_path || "",
       detectedSummary: null,
       detectedTypeName: row?.deliv_type_name || "",
       detectedExtractorId: row?.extractor_id || "",
@@ -240,6 +236,11 @@ function buildSkippedDuplicateResult(task, duplicateRow) {
 
 function itemHasStudyType(item) {
   return Boolean(String(item?.studyTypeId || "").trim());
+}
+
+function fileBaseName(path) {
+  const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.at(-1) || "";
 }
 
 function buildDetectFailureResult(task) {
@@ -361,17 +362,6 @@ export function useDeliverableUpload({
     [clearQueueAfterSuccessfulUpload],
   );
 
-  const onDownloadManualTemplate = useCallback(async (downloadPath) => {
-    try {
-      await downloadDeliverableManualTemplate(downloadPath, newRequestId());
-    } catch (err) {
-      setBannerAlert({
-        summary: "Could not download the universal CSV template.",
-        technical: err?.message || String(err),
-      });
-    }
-  }, []);
-
   const updateQueueItem = useCallback((itemKey, patch) => {
     setFileItems((prev) =>
       prev.map((item) => (item.itemKey === itemKey ? { ...item, ...patch } : item))
@@ -448,7 +438,6 @@ export function useDeliverableUpload({
               detectError: emptyTemplateMessage,
               studyTypeMismatch: !autoAssign,
               suggestedStudyTypeId: "",
-              manualTemplateAvailable: true,
             };
             updatedTasks.push(blocked);
             updateQueueItem(task.itemKey, blocked);
@@ -858,6 +847,10 @@ export function useDeliverableUpload({
       let stopServerWait = null;
 
       try {
+        await logFailedDeliverableFiles(
+          priorFailures.map((row) => fileBaseName(row.uploaded_filename)),
+          requestId,
+        );
         if (!tasks.length) {
           if (reportProgress) {
             reporter({ reading: 100, parsing: 100, writing: 100 });
@@ -1051,6 +1044,12 @@ export function useDeliverableUpload({
             return;
           }
         } else if (!validation.ok) {
+          await logFailedDeliverableFiles(
+            validation.tasks
+              .filter((item) => item.detectStatus === "error")
+              .map((item) => fileBaseName(item.relativePath || item.file?.name)),
+            requestId,
+          );
           setBannerAlert({
             summary: "Upload blocked: one or more files do not match the selected study type.",
             detail: "Fix the study type selection, use a suggestion, or remove mismatched files.",
@@ -1312,7 +1311,6 @@ export function useDeliverableUpload({
     uploadWaitingForReconnect: false,
     hasActiveSession,
     postUploadMinimalUi: false,
-    onDownloadManualTemplate,
     showDbValidationTab: false,
     showBtDataVisualTab: false,
     dbValidationOpen: false,

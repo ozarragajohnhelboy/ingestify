@@ -1,5 +1,6 @@
 from app.services.vehicle_type_constants import (
     VEHICLE_TYPE_SEED,
+    vehicle_type_code_from_label,
     vehicle_type_code_from_worksheet,
 )
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
@@ -38,16 +39,56 @@ def test_vehicle_type_seed_includes_trj_and_bt_codes():
     codes = {row["type_code"] for row in VEHICLE_TYPE_SEED}
     assert "FHWA1" in codes
     assert "FHWA13" in codes
+    assert "FHWA14" in codes
+    assert "FHWA15" in codes
     assert "BT-CARS" in codes
     assert "BT-BIKES" in codes
+    assert "BT-E-BIKES" in codes
     assert "BT-PEDS" in codes
     assert "BT-TRUCKS" in codes
     assert "BT-CLASS-01" in codes
     assert "BT-CLASS-13" in codes
+    assert "BT-CLASS-14" in codes
+    assert "BT-CLASS-15" in codes
     assert "BT-TOTALS" in codes
     assert "BT-SINGLE-UNIT" in codes
     trucks = next(row for row in VEHICLE_TYPE_SEED if row["type_code"] == "BT-TRUCKS")
-    assert "HT" in (trucks.get("legacy_codes") or [])
+    assert "HT" not in (trucks.get("legacy_codes") or [])
+    ht = next(row for row in VEHICLE_TYPE_SEED if row["type_code"] == "BT-HT")
+    assert "HT" in (ht.get("legacy_codes") or [])
+
+
+def test_nys_class_14_and_15_match_other_fhwa_seed_rows():
+    by_code = {row["type_code"]: row for row in VEHICLE_TYPE_SEED}
+    for number in (14, 15):
+        fhwa = by_code[f"FHWA{number}"]
+        assert fhwa["display_name"] == f"FHWA Class {number}"
+        assert fhwa["fhwa_number"] == number
+        assert fhwa["source_system"] == "trj"
+        assert fhwa["legacy_codes"] == [f"FHWA{number}"]
+        bt = by_code[f"BT-CLASS-{number:02d}"]
+        assert bt["display_name"] == f"BT Class {number}"
+        assert bt["fhwa_number"] == number
+        assert bt["manual_count_folder"] == f"Class {number}"
+        assert f"CLASS-{number}" in bt["legacy_codes"]
+
+
+def test_vehicle_types_ready_inserts_missing_seed_codes_into_existing_table():
+    conn = _Conn(table="dim_vehicle_type", count=1, insert_rowcount=0)
+
+    seeded = ensure_vehicle_types_ready(conn)
+
+    assert seeded == 0
+    assert any("INSERT INTO dim_vehicle_type" in sql for sql in conn.sql)
+
+
+def test_vehicle_types_ready_skips_insert_when_seed_codes_present():
+    conn = _Conn(table="dim_vehicle_type", count=len(VEHICLE_TYPE_SEED), insert_rowcount=1)
+
+    seeded = ensure_vehicle_types_ready(conn)
+
+    assert seeded == 0
+    assert not any("INSERT INTO dim_vehicle_type" in sql for sql in conn.sql)
 
 
 def test_vehicle_types_ready_skips_when_table_missing():
@@ -77,8 +118,11 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
     assert vehicle_type_code_from_worksheet("Data - Bikes") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Data - Cars") == "BT-CARS"
     assert vehicle_type_code_from_worksheet("Data - Buses") == "BT-BUSES"
-    assert vehicle_type_code_from_worksheet("Data - HT") == "BT-TRUCKS"
-    assert vehicle_type_code_from_worksheet("Data - Total Trucks") == "BT-TRUCKS"
+    assert vehicle_type_code_from_worksheet("Data - HT") == "BT-HT"
+    assert vehicle_type_code_from_worksheet("Data - Motorcycle") == "BT-MOTORCYCLE"
+    assert vehicle_type_code_from_worksheet("Data - Total Trucks") == "BT-TOTAL-TRUCKS"
+    assert vehicle_type_code_from_label("Total Trucks") == "BT-TOTAL-TRUCKS"
+    assert vehicle_type_code_from_label("Motorcycle") == "BT-MOTORCYCLE"
     assert vehicle_type_code_from_worksheet("Data - Total Bikes") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Data - Total") == "BT-TOTALS"
     assert vehicle_type_code_from_worksheet("Data - Total RTOR") == "BT-RTOR"
@@ -102,6 +146,20 @@ def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None
 
 
+def test_ebike_label_is_not_bt_bikes():
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    assert vehicle_type_code_from_label("Bike") == "BT-BIKES"
+    assert vehicle_type_code_from_label("Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_label("Ebike") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("EBIKE") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("E-Bike") == "BT-E-BIKES"
+    assert vehicle_type_code_from_label("E-Bikes") == "BT-E-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - E-Bikes") == "BT-E-BIKES"
+    assert vehicle_type_code_from_worksheet("Ebike") == "BT-E-BIKES"
+
+
 def test_vehicle_type_code_from_label_empty():
     from app.services.vehicle_type_constants import vehicle_type_code_from_label
 
@@ -114,7 +172,7 @@ def test_match_bt_alias_short_exact_and_empty():
     from app.services.vehicle_type_constants import _BT_ALIAS_TO_TYPE_CODE, _match_bt_alias
 
     assert _match_bt_alias("") is None
-    assert _match_bt_alias("HT") == "BT-TRUCKS"
+    assert _match_bt_alias("HT") == "BT-HT"
     assert _match_bt_alias("CV") == "BT-CV"
     # Short aliases require exact equality — not a substring hit
     assert _match_bt_alias("NIGHT") is None

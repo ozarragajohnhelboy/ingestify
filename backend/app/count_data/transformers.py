@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
+from app.count_data.lookups import fhwa_class_number_from_text
 from app.count_data.types import CountObservation
 from app.deliverable.deliverable_parse import ParsedDeliverable
 
@@ -120,6 +121,7 @@ def _expand_counts_row(
             elif label.startswith("CLASS_"):
                 class_code = label
                 movement = f"CH_{channel}" if channel else None
+                fhwa = fhwa_class_number_from_text(label)
             else:
                 movement = label
             out.append(

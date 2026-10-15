@@ -6,6 +6,9 @@ import re
 
 from app.text_chars import alnum_only_upper
 
+# NYS regular class channel workbooks include Class 1..Class 15.
+FHWA_CLASS_MAX = 15
+
 _TRJ_SEED: list[dict] = [
     {
         "type_code": f"FHWA{n}",
@@ -16,7 +19,7 @@ _TRJ_SEED: list[dict] = [
         "legacy_codes": [f"FHWA{n}"],
         "sort_order": n,
     }
-    for n in range(1, 14)
+    for n in range(1, FHWA_CLASS_MAX + 1)
 ]
 
 _CSV_BT_SEED: list[dict] = [
@@ -35,8 +38,17 @@ _CSV_BT_SEED: list[dict] = [
         "source_system": "csv",
         "category": "bike",
         "manual_count_folder": "Bikes",
-        "legacy_codes": ["BIKES", "BIKE"],
+        "legacy_codes": ["BIKES", "BIKE", "BICYCLE", "BICYCLES"],
         "sort_order": 101,
+    },
+    {
+        "type_code": "BT-E-BIKES",
+        "display_name": "BT E-Bikes",
+        "source_system": "csv",
+        "category": "bike",
+        "manual_count_folder": "E-Bikes",
+        "legacy_codes": ["E-BIKES", "E-BIKE", "EBIKES", "EBIKE", "E BIKE", "E BIKES"],
+        "sort_order": 108,
     },
     {
         "type_code": "BT-PEDS",
@@ -53,8 +65,35 @@ _CSV_BT_SEED: list[dict] = [
         "source_system": "csv",
         "category": "truck",
         "manual_count_folder": "Trucks",
-        "legacy_codes": ["TRUCKS", "TRUCK", "HT"],
+        "legacy_codes": ["TRUCKS", "TRUCK"],
         "sort_order": 103,
+    },
+    {
+        "type_code": "BT-HT",
+        "display_name": "BT HT",
+        "source_system": "csv",
+        "category": "truck",
+        "manual_count_folder": "HT",
+        "legacy_codes": ["HT", "HEAVY TRUCK", "HEAVY-TRUCK"],
+        "sort_order": 107,
+    },
+    {
+        "type_code": "BT-MOTORCYCLE",
+        "display_name": "BT Motorcycle",
+        "source_system": "csv",
+        "category": "motor_vehicle",
+        "manual_count_folder": "Motorcycle",
+        "legacy_codes": ["MOTORCYCLE", "MOTORCYCLES", "MC"],
+        "sort_order": 109,
+    },
+    {
+        "type_code": "BT-TOTAL-TRUCKS",
+        "display_name": "BT Total Trucks",
+        "source_system": "csv",
+        "category": "truck",
+        "manual_count_folder": "Total Trucks",
+        "legacy_codes": ["TOTAL-TRUCKS", "TOTAL TRUCKS", "TOTAL TRUCK", "TOTAL-TRUCK"],
+        "sort_order": 210,
     },
     {
         "type_code": "BT-BUSES",
@@ -94,7 +133,7 @@ _CSV_BT_SEED: list[dict] = [
             "legacy_codes": [f"BT-CLASS-{n}", f"BT-CLASS-{n:02d}", f"CLASS-{n}"],
             "sort_order": 110 + n,
         }
-        for n in range(1, 14)
+        for n in range(1, FHWA_CLASS_MAX + 1)
     ],
     {
         "type_code": "BT-TOTALS",
@@ -218,6 +257,14 @@ _SHEET_PREFIX_RE = re.compile(r"^(?:data|total)(?:\s*[-–—:]\s*|\s+)", re.I)
 _PAREN_RE = re.compile(r"\([^)]*\)")
 
 
+def is_fhwa_type_code(token: str | None) -> bool:
+    """True for seeded FHWA type codes (FHWA1..FHWA15), including NYS Class 14 and 15."""
+    match = re.fullmatch(r"FHWA(\d{1,2})", str(token or "").strip().upper())
+    if not match:
+        return False
+    return 1 <= int(match.group(1)) <= FHWA_CLASS_MAX
+
+
 def _norm_type_key(value: str | None) -> str:
     return alnum_only_upper(value)
 
@@ -236,8 +283,11 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     # Common worksheet wording not always in legacy_codes.
     mapping.setdefault(_norm_type_key("Pedestrians"), "BT-PEDS")
     mapping.setdefault(_norm_type_key("Pedestrian"), "BT-PEDS")
-    mapping.setdefault(_norm_type_key("E Bike"), "BT-BIKES")
-    mapping.setdefault(_norm_type_key("Ebike"), "BT-BIKES")
+    # NYCDOT bikes sheets count Ebike in its own columns. Those must not roll into BT-BIKES.
+    mapping[_norm_type_key("E Bike")] = "BT-E-BIKES"
+    mapping[_norm_type_key("Ebike")] = "BT-E-BIKES"
+    mapping[_norm_type_key("E-Bikes")] = "BT-E-BIKES"
+    mapping[_norm_type_key("Ebikes")] = "BT-E-BIKES"
     mapping.setdefault(_norm_type_key("Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non-Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non Motorized Scooter"), "BT-SCOOTER")
@@ -248,7 +298,6 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     mapping.setdefault(_norm_type_key("Taxi"), "BT-TAXI")
     mapping.setdefault(_norm_type_key("Commercial Vehicle"), "BT-CV")
     mapping.setdefault(_norm_type_key("Medium Truck"), "BT-MT")
-    mapping.setdefault(_norm_type_key("Heavy Truck"), "BT-TRUCKS")
     mapping.setdefault(_norm_type_key("School Bus"), "BT-SCHOOL-BUSES")
     mapping.setdefault(_norm_type_key("Other Bus"), "BT-OTHER-BUSES")
     return mapping
@@ -308,6 +357,12 @@ def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
 
     remainder = raw
     if has_data_total_prefix:
+        once = _SHEET_PREFIX_RE.sub("", raw, count=1).strip()
+        once_key = _norm_type_key(once)
+        # "Data - Total Trucks" is its own class. Further stripping would
+        # reduce it to "Trucks" (BT-TRUCKS) instead of BT-TOTAL-TRUCKS.
+        if once_key and once_key in _BT_ALIAS_TO_TYPE_CODE:
+            return _BT_ALIAS_TO_TYPE_CODE[once_key]
         for _ in range(3):
             updated = _SHEET_PREFIX_RE.sub("", remainder, count=1).strip()
             if updated == remainder:

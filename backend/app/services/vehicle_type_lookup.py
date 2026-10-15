@@ -6,16 +6,17 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import uuid
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.db import json_dumps_db
 from app.text_chars import collapse_non_alnum_to_dash
 from app.bt.bt_parse import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
 )
+from app.services.vehicle_type_constants import FHWA_CLASS_MAX, is_fhwa_type_code
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,6 @@ _FOLDER_TITLE = {
     "BIKES": "Bikes",
     "PEDS": "Peds",
     "TRUCKS": "Trucks",
-    "HT": "Trucks",
     "BUSES": "Buses",
     "DUALS": "Duals",
     "TTST": "TTST",
@@ -41,7 +41,7 @@ _FOLDER_TITLE = {
     "SCOOTER": "Scooter",
     "OTHERS": "Others",
     "GOLF-CART": "Golf-cart",
-    **{f"CLASS-{n}": f"Class {n}" for n in range(1, 14)},
+    **{f"CLASS-{n}": f"Class {n}" for n in range(1, FHWA_CLASS_MAX + 1)},
 }
 
 
@@ -56,13 +56,23 @@ def primary_type_token(types: list[str] | None) -> str | None:
     return token or None
 
 
+def _is_ebike_token(token: str) -> bool:
+    """E-Bike / Ebike / BT-E-BIKES — not the plain BT Bikes class."""
+    compact = "".join(ch for ch in str(token or "").upper() if ch.isalnum())
+    if compact.startswith("BT"):
+        compact = compact[2:]
+    return compact in {"EBIKE", "EBIKES"}
+
+
 def _is_bike_token(token: str) -> bool:
+    if _is_ebike_token(token):
+        return False
     t = str(token or "").strip().upper()
     return t in {"BIKE", "BIKES", "BT-BIKES", "BICYCLE", "BICYCLES"} or "BIKE" in t
 
 
 def _is_fhwa_token(token: str) -> bool:
-    return bool(re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", str(token or "").strip().upper()))
+    return is_fhwa_type_code(token)
 
 
 def normalize_bt_type_code(raw: str | None) -> str | None:
@@ -145,7 +155,7 @@ def register_bt_csv_vehicle_type(
             "source_system": source_system,
             "category": category,
             "manual_count_folder": manual_count_folder,
-            "legacy_codes": json.dumps(legacy or None),
+            "legacy_codes": json_dumps_db(legacy or None),
             "sort_order": _AUTO_DISCOVERED_SORT_ORDER,
         },
     ).fetchone()
@@ -199,7 +209,7 @@ def register_bt_csv_vehicle_type(
             """),
             {
                 "vehicle_type_id": vehicle_type_id,
-                "legacy_codes": json.dumps(merged_legacy or None),
+                "legacy_codes": json_dumps_db(merged_legacy or None),
             },
         )
     return stored_code, vehicle_type_id
@@ -215,7 +225,7 @@ def canonicalize_types_for_storage(
     Map raw trajectory/CSV type tokens to dim_vehicle_type.type_code values.
 
     - BIKE / BIKES (legacy) → BT-BIKES only (drop conflicting FHWA motor classes on same row)
-    - FHWA1..FHWA13 → unchanged when not a bike row
+    - FHWA1..FHWA15 → unchanged when not a bike row
     """
     if not types:
         return None

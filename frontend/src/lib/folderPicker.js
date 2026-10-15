@@ -5,6 +5,11 @@ import { yieldToMain } from "./yieldToMain.js";
 const FILE_LIST_CHUNK = 400;
 const READ_PROGRESS_EVERY = 100;
 
+/** @param {{ onFile?: () => void | Promise<void> } | undefined} options */
+async function noteCollectedFile(options) {
+  if (typeof options?.onFile === "function") await options.onFile();
+}
+
 /**
  * Copy a folder `<input>` FileList in slices so a large pick can paint progress.
  * @param {FileList | ArrayLike<File> | null | undefined} fileList
@@ -67,7 +72,10 @@ async function readFileFromRoot(rootHandle, relativePath) {
 /**
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} basePath
- * @param {{ onProgress?: (progress: { done: number, total: number, unit: "files" }) => void }} [options]
+ * @param {{
+ *   onFile?: () => void | Promise<void>;
+ *   onProgress?: (progress: { done: number, total: number, unit: "files" }) => void;
+ * }} [options]
  */
 export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", options = {}) {
   const items = [];
@@ -105,7 +113,10 @@ async function walkDirectoryHandle(dirHandle, basePath, items, skipped, options,
           skipped.push(path);
         }
       }
-      if (file) items.push({ file, relativePath: path });
+      if (file) {
+        items.push({ file, relativePath: path });
+        await noteCollectedFile(options);
+      }
       if (options.onProgress && items.length > 0 && items.length % READ_PROGRESS_EVERY === 0) {
         options.onProgress({ done: items.length, total: 0, unit: "files" });
         await yieldToMain();
@@ -173,6 +184,7 @@ async function readDropDirectory(dirEntry, basePath, items, skipped, options) {
     try {
       const file = await fileFromDropEntry(entry);
       items.push({ file, relativePath: path });
+      await noteCollectedFile(options);
     } catch (err) {
       if (!isFsNotFoundError(err)) throw err;
       skipped.push(path);
@@ -197,6 +209,10 @@ async function readDropDirectory(dirEntry, basePath, items, skipped, options) {
 /**
  * @param {FileSystemDirectoryEntry} dirEntry
  * @param {string} basePath
+ * @param {{
+ *   onFile?: () => void | Promise<void>;
+ *   onProgress?: (progress: { done: number, total: number, unit: "files" }) => void;
+ * }} [options]
  * @returns {Promise<FileItem[]>}
  */
 export async function collectFilesFromDropDirectory(dirEntry, basePath, options = {}) {
@@ -233,6 +249,7 @@ export function planDataTransfer(dataTransfer) {
 /**
  * Collect files from a drag-and-drop DataTransfer, auto-detecting folders and loose files.
  * @param {DataTransfer | null | undefined} dataTransfer
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
 export async function collectItemsFromDataTransfer(dataTransfer, options = {}) {
@@ -241,6 +258,7 @@ export async function collectItemsFromDataTransfer(dataTransfer, options = {}) {
 
 /**
  * @param {ReturnType<typeof planDataTransfer>} plan
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
 export async function collectPlannedDrop(plan, options = {}) {
@@ -259,12 +277,14 @@ export async function collectPlannedDrop(plan, options = {}) {
     }
     if (file) {
       collected.push({ file, relativePath: file.name });
+      await noteCollectedFile(options);
       continue;
     }
     if (entry?.isFile) {
       try {
         const read = await fileFromDropEntry(entry);
         collected.push({ file: read, relativePath: entry.name || read.name });
+        await noteCollectedFile(options);
       } catch (err) {
         if (!isFsNotFoundError(err)) throw err;
       }
@@ -273,10 +293,15 @@ export async function collectPlannedDrop(plan, options = {}) {
 
   if (collected.length) return collected;
 
-  return (plan?.fallbackFiles || []).map((file) => ({
-    file,
-    relativePath: file.webkitRelativePath || file.name,
-  }));
+  const fallback = [];
+  for (const file of plan?.fallbackFiles || []) {
+    fallback.push({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    });
+    await noteCollectedFile(options);
+  }
+  return fallback;
 }
 
 /**

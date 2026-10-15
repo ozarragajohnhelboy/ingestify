@@ -24,7 +24,8 @@ def test_manual_template_csv_matches_universal_layout() -> None:
     rows = list(csv.reader(io.StringIO(text)))
     assert rows[0][0] == "Project ID:"
     assert rows[1][0] == "Location ID:"
-    assert rows[3] == ["date", "time", "direction", "count"]
+    assert rows[3] == ["date", "time", "direction", "count", "class", "speed"]
+    assert rows[4] == ["2025-06-10", "07:00", "NBL", "12", "", ""]
 
 
 def test_manual_template_xlsx_has_counts_sheet() -> None:
@@ -34,6 +35,10 @@ def test_manual_template_xlsx_has_counts_sheet() -> None:
 
     wb = load_workbook(io.BytesIO(manual_template_xlsx_bytes()), read_only=True)
     assert "Counts" in wb.sheetnames
+    rows = list(wb["Counts"].iter_rows(values_only=True))
+    assert rows[0][0] == "Project ID:"
+    assert rows[1][0] == "Location ID:"
+    assert list(rows[3]) == ["date", "time", "direction", "count", "class", "speed"]
     wb.close()
 
 

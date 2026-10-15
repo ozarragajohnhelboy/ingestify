@@ -98,36 +98,121 @@ export function sanitizeIterateBound(value, availableBounds, fallback) {
   return available[0] || "NB";
 }
 
+function approachSide(raw) {
+  const side = String(raw || "").trim().toLowerCase();
+  return side === "north" || side === "south" || side === "east" || side === "west" ? side : "";
+}
+
 /**
- * True when the two chosen bounds are the approaches that link these locations.
- * Order does not matter: EB+WB matches an east–west link, NB+WB matches a
- * north leg tied to a west leg. A missing link does not connect.
+ * Bound pairs that share a link, so the notice stays quiet.
+ * Straight links are the facing pair. A turn has two pairs:
+ * south–west and north–east are NB+WB and SB+EB;
+ * north–west and south–east are NB+EB and SB+WB.
+ */
+const CONNECTED_BOUND_PAIRS = {
+  "east|west": ["EB|WB"],
+  "north|south": ["NB|SB"],
+  "east|north": ["EB|SB", "NB|WB"],
+  "south|west": ["EB|SB", "NB|WB"],
+  "north|west": ["EB|NB", "SB|WB"],
+  "east|south": ["EB|NB", "SB|WB"],
+};
+
+/**
+ * True when the chosen bounds are one of the pairs for this link.
+ * Order does not matter. A missing link does not connect.
  */
 export function iterateChosenBoundsConnect(boundA, boundB, sideA, sideB) {
-  const linkA = iterateBoundForConnectionSide(sideA);
-  const linkB = iterateBoundForConnectionSide(sideB);
   const a = normalizeIterateBound(boundA);
   const b = normalizeIterateBound(boundB);
-  if (!linkA || !linkB || !a || !b) return false;
-  return [a, b].sort().join("|") === [linkA, linkB].sort().join("|");
+  const sides = [approachSide(sideA), approachSide(sideB)].filter(Boolean).sort().join("|");
+  const pairs = CONNECTED_BOUND_PAIRS[sides];
+  if (!a || !b || !pairs) return false;
+  return pairs.includes([a, b].sort().join("|"));
+}
+
+/**
+ * One mixed comparison. Columns keep the bounds the user picked.
+ * The first table uses each bound's own geographic formula. The second uses
+ * the other formula on that same end (NB's other face is SB, WB's is EB).
+ */
+function mixedFlowSection(boundA, boundB, useOpposite, title) {
+  return {
+    stream: `${title}|${boundA}|${boundB}`,
+    boundA,
+    boundB,
+    title,
+    slotA: "",
+    slotB: "",
+    mixedPair: true,
+    useOppositeSlots: useOpposite,
+    inSide: "",
+    fixedSlots: false,
+  };
+}
+
+/**
+ * Turn tables for every project. Each leg keeps the bound for that table.
+ * Straight E–W stays EB then WB. Straight N–S stays NB then SB.
+ */
+const TURN_TABLES = {
+  "south|west": [
+    { title: "SB → EB", boundBySide: { south: "SB", west: "EB" } },
+    { title: "WB → NB", boundBySide: { south: "NB", west: "WB" } },
+  ],
+  "east|north": [
+    { title: "NB → WB", boundBySide: { north: "NB", east: "WB" } },
+    { title: "EB → SB", boundBySide: { north: "SB", east: "EB" } },
+  ],
+  "north|west": [
+    { title: "NB → EB", boundBySide: { north: "NB", west: "EB" } },
+    { title: "WB → SB", boundBySide: { north: "SB", west: "WB" } },
+  ],
+  "east|south": [
+    { title: "SB → WB", boundBySide: { south: "SB", east: "WB" } },
+    { title: "EB → NB", boundBySide: { south: "NB", east: "EB" } },
+  ],
+};
+
+function turnSections(sidesKey) {
+  const tables = TURN_TABLES[sidesKey];
+  if (!tables) return null;
+  return tables.map((table) => ({
+    stream: table.title.replace(/\s/g, ""),
+    title: table.title,
+    turnPair: true,
+    boundBySide: table.boundBySide,
+    boundA: Object.values(table.boundBySide)[0],
+    boundB: Object.values(table.boundBySide)[1],
+    mixedPair: false,
+    useOppositeSlots: false,
+    inSide: "",
+    fixedSlots: false,
+  }));
 }
 
 /**
  * Iterate panel tables for one pair.
- * Connecting bounds show two tables (EB/WB, NB/SB, or a mixed pair such as
- * NB/WB and its swap). Bounds that do not connect stay on one table.
+ * Opposite bounds (EB and WB, NB and SB) use two tables only when those
+ * approaches actually connect. Every turn uses its own two tables, on every
+ * project. Any other mix computes two tables from the facing formulas.
  */
-export function iteratePanelSections(boundA, boundB, connected) {
+export function iteratePanelSections(boundA, boundB, connected, sideA = "", sideB = "") {
   const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
   const b = sanitizeIterateBound(boundB, ITER_BOUNDS, "NB");
+  const sides = [approachSide(sideA), approachSide(sideB)].filter(Boolean).sort().join("|");
+  if (connected) {
+    const turn = turnSections(sides);
+    if (turn) return turn;
+  }
+  if (a !== b && OPPOSITE_BOUND[a] !== b) {
+    return [
+      mixedFlowSection(a, b, false, a),
+      mixedFlowSection(a, b, true, b),
+    ];
+  }
   if (connected && a !== b && OPPOSITE_BOUND[a] === b) {
     return iterateDirectionSections(a, b);
-  }
-  if (connected && a !== b) {
-    return [
-      sectionForDirections(`${a} / ${b}`, a, b),
-      sectionForDirections(`${b} / ${a}`, b, a),
-    ];
   }
   return [sectionForDirections(a === b ? a : "", a, b)];
 }
@@ -182,11 +267,40 @@ export function iterateStreamSlots(boundA, boundB, pinA, pinB) {
 }
 
 /**
+ * Mixed-pair volumes. Each chosen bound uses its own row of the facing
+ * formula: a north location's NB is north in, an east location's WB is east
+ * out. The reverse table uses the other row on that same end.
+ */
+export function iterateMixedSlots(boundA, boundB, pinA, pinB, useOpposite = false) {
+  const a = normalizeIterateBound(boundA);
+  const b = normalizeIterateBound(boundB);
+  const slotA = useOpposite ? OPPOSITE_BOUND[a] : a;
+  const slotB = useOpposite ? OPPOSITE_BOUND[b] : b;
+  return iterateStreamSlots(slotA, slotB, pinA, pinB);
+}
+
+function finiteDifPair(valA, valB) {
+  if (valA == null || valB == null || valA === "" || valB === "" || valA === "null" || valB === "null") {
+    return null;
+  }
+  const na = Number(valA);
+  const nb = Number(valB);
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) return null;
+  return [na, nb];
+}
+
+/**
  * Dif for one iterate row. A same-bound pair uses the Excel sign with the
  * west/north volume first (WB/NB = that end − the other, EB/SB = the other − that end).
- * `endA` says which end the first column sits on. Mixed bounds stay second − first.
+ * `endA` says which end the first column sits on. A mixed pair subtracts the
+ * out total from the in total. `inSide` says which column holds the in.
  */
-export function iterateDisplayedDif(boundA, boundB, valA, valB, endA = "a") {
+export function iterateDisplayedDif(boundA, boundB, valA, valB, endA = "a", inSide = "") {
+  if (inSide === "a" || inSide === "b") {
+    const pair = finiteDifPair(valA, valB);
+    if (!pair) return null;
+    return inSide === "a" ? pair[0] - pair[1] : pair[1] - pair[0];
+  }
   const a = normalizeIterateBound(boundA);
   const b = normalizeIterateBound(boundB);
   if (a && b && a === b) {
