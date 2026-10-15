@@ -28,7 +28,11 @@ import {
   mapWithConcurrency,
   plottableCsvUploadRows,
   preUploadCheckCsvRows,
+  preUploadReviewCsvRows,
   countFolderCsvPreflightRows,
+  countFolderCsvPreflightRowsAsync,
+  allCsvUploadRowsAsync,
+  hasCountFolderCsvPreflight,
   readFileBase64Limited,
   validateAllPlottableCsvs,
   btCsvLocalPreflightFileItems,
@@ -866,15 +870,15 @@ describe("mapWithConcurrency", () => {
   it("invokes onProgress as workers finish", async () => {
     const onProgress = vi.fn();
     const out = await mapWithConcurrency(
-      [1, 2, 3],
+      [1, 2, 3, 4, 5, 6, 7, 8],
       2,
       async (n) => n * 2,
       undefined,
       { onProgress },
     );
-    expect(out).toEqual([2, 4, 6]);
+    expect(out).toEqual([2, 4, 6, 8, 10, 12, 14, 16]);
     expect(onProgress).toHaveBeenCalled();
-    expect(onProgress.mock.calls.at(-1)?.[0]).toEqual({ done: 3, total: 3 });
+    expect(onProgress.mock.calls.at(-1)?.[0]).toEqual({ done: 8, total: 8 });
   });
 });
 
@@ -1198,6 +1202,48 @@ describe("interleaveRowsBySourceFolder", () => {
   });
 });
 
+describe("hasCountFolderCsvPreflight", () => {
+  it("stops at the first count-folder csv and ignores other files", () => {
+    expect(hasCountFolderCsvPreflight(null)).toBe(false);
+    expect(hasCountFolderCsvPreflight([
+      { relativePath: "notes.txt", file: { name: "notes.txt" } },
+    ])).toBe(false);
+    expect(hasCountFolderCsvPreflight([
+      { relativePath: "Flowed/CSV/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
+    ])).toBe(true);
+    expect(hasCountFolderCsvPreflight([
+      { relativePath: "CSV/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
+    ])).toBe(true);
+    expect(hasCountFolderCsvPreflight([
+      { relativePath: "Day 1/CSV/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
+    ])).toBe(true);
+    expect(hasCountFolderCsvPreflight([
+      { file: { name: "Flowed/CSV/26-430064 Cars-002.csv" } },
+    ])).toBe(true);
+    expect(hasCountFolderCsvPreflight([
+      { relativePath: "Export/misc.csv", file: { name: "misc.csv" } },
+    ], { filePickMode: "folder", pickRoot: "Export" })).toBe(false);
+  });
+});
+
+describe("yielding csv row scans", () => {
+  it("matches the sync scan and yields across a long file list", async () => {
+    const items = Array.from({ length: 128 }, (_, index) => ({
+      relativePath: index % 2 === 0
+        ? `Flowed/CSV/26-430064 Cars-${String(index).padStart(3, "0")}.csv`
+        : `notes-${index}.txt`,
+      file: { name: index % 2 === 0 ? `26-430064 Cars-${index}.csv` : `notes-${index}.txt`, size: 10 },
+    }));
+    const options = { filePickMode: "folder", pickRoot: "Flowed" };
+    const asyncRows = await allCsvUploadRowsAsync(items, options);
+    const syncRows = allCsvUploadRows(items, options);
+    expect(asyncRows.map((row) => row.generatedPath)).toEqual(syncRows.map((row) => row.generatedPath));
+    const counted = await countFolderCsvPreflightRowsAsync(items, options);
+    expect(counted.length).toBe(countFolderCsvPreflightRows(items, options).length);
+    expect(counted.length).toBeGreaterThan(0);
+  });
+});
+
 describe("countFolderCsvPreflightRows", () => {
   it("includes Flowed/CSV csvs but not archive siblings in a mixed folder", () => {
     const rows = countFolderCsvPreflightRows(
@@ -1287,6 +1333,14 @@ describe("preUploadCheckCsvRows", () => {
       { filePickMode: "folder", pickRoot: "Day 1 CSV" },
     );
     expect(rows).toHaveLength(1);
+  });
+
+  it("still reviews a non-plottable csv that sits in Flowed/CSV", () => {
+    const rows = preUploadReviewCsvRows([
+      csv("Project/Flowed/CSV/notes.csv"),
+      csv("Project/Bikes/26-430064 Bikes-004.csv"),
+    ]);
+    expect(rows.map((row) => row.relativePath)).toEqual(["Project/Flowed/CSV/notes.csv"]);
   });
 });
 

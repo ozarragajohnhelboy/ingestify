@@ -135,6 +135,15 @@ describe("sha256HexOfFiles", () => {
     expect(hashes).toEqual(serial);
   });
 
+  it("yields for input after every eighth file", async () => {
+    const files = Array.from({ length: 8 }, (_, index) => (
+      new File([new TextEncoder().encode(String(index))], `${index}.txt`)
+    ));
+    const hashes = await sha256HexOfFiles(files, { concurrency: 1 });
+    expect(hashes).toHaveLength(8);
+    expect(hashes.every((hash) => hash.length === 64)).toBe(true);
+  });
+
   it("rethrows AbortError when the batch is aborted", async () => {
     const ac = new AbortController();
     ac.abort();
