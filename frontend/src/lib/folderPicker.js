@@ -26,6 +26,44 @@ export async function fileItemsFromFileList(fileList, onProgress) {
   return items;
 }
 
+/** Chromium NotFoundError text from both the File System Access API and drag-and-drop entries. */
+const FS_NOT_FOUND_RE = /could not be found at the time an operation was processed/i;
+
+export function isFsNotFoundError(err) {
+  return err?.name === "NotFoundError" || FS_NOT_FOUND_RE.test(String(err?.message || ""));
+}
+
+function unreadableFolderMessage() {
+  return "Could not read that folder. A file or directory was missing when it was opened. If the folder is still online-only in OneDrive, download it first. On Windows, a very long folder path can cause this too — move the folder closer to the drive root and try again.";
+}
+
+export function folderReadErrorMessage(err, fallback) {
+  if (isFsNotFoundError(err)) return unreadableFolderMessage();
+  return err?.message || fallback;
+}
+
+/**
+ * Windows Chrome throws NotFoundError from getFile() on some deep handles
+ * (path length). Resolving the same relative path from the picked root often still works.
+ * @param {FileSystemDirectoryHandle} rootHandle
+ * @param {string} relativePath
+ */
+async function readFileFromRoot(rootHandle, relativePath) {
+  const parts = String(relativePath || "").split("/").filter(Boolean);
+  if (!rootHandle || typeof rootHandle.getDirectoryHandle !== "function" || parts.length < 2) {
+    const err = new Error("File is not under the selected folder.");
+    err.name = "NotFoundError";
+    throw err;
+  }
+  let dir = rootHandle;
+  const start = parts[0] === rootHandle.name ? 1 : 0;
+  for (let i = start; i < parts.length - 1; i += 1) {
+    dir = await dir.getDirectoryHandle(parts[i]);
+  }
+  const fileHandle = await dir.getFileHandle(parts[parts.length - 1]);
+  return fileHandle.getFile();
+}
+
 /**
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} basePath
@@ -33,23 +71,126 @@ export async function fileItemsFromFileList(fileList, onProgress) {
  */
 export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", options = {}) {
   const items = [];
-  await walkDirectoryHandle(dirHandle, basePath, items, options);
-  return { items };
+  const skipped = [];
+  try {
+    await walkDirectoryHandle(dirHandle, basePath, items, skipped, options, dirHandle);
+  } catch (err) {
+    if (!isFsNotFoundError(err)) throw err;
+    const wrapped = new Error(unreadableFolderMessage());
+    wrapped.name = "NotFoundError";
+    wrapped.skipped = skipped;
+    throw wrapped;
+  }
+  if (!items.length && skipped.length) {
+    const err = new Error(unreadableFolderMessage());
+    err.name = "NotFoundError";
+    err.skipped = skipped;
+    throw err;
+  }
+  return { items, skipped };
 }
 
-async function walkDirectoryHandle(dirHandle, basePath, items, options) {
+async function walkDirectoryHandle(dirHandle, basePath, items, skipped, options, rootHandle) {
   for await (const [name, handle] of dirHandle.entries()) {
     const path = basePath + name;
     if (handle.kind === "file") {
-      const file = await handle.getFile();
-      items.push({ file, relativePath: path });
-      if (options.onProgress && items.length % READ_PROGRESS_EVERY === 0) {
+      let file = null;
+      try {
+        file = await handle.getFile();
+      } catch (err) {
+        if (!isFsNotFoundError(err)) throw err;
+        try {
+          file = await readFileFromRoot(rootHandle, path);
+        } catch {
+          skipped.push(path);
+        }
+      }
+      if (file) items.push({ file, relativePath: path });
+      if (options.onProgress && items.length > 0 && items.length % READ_PROGRESS_EVERY === 0) {
         options.onProgress({ done: items.length, total: 0, unit: "files" });
         await yieldToMain();
       }
     } else if (handle.kind === "directory") {
-      await walkDirectoryHandle(handle, `${path}/`, items, options);
+      await walkDirectoryHandle(handle, `${path}/`, items, skipped, options, rootHandle);
     }
+  }
+}
+
+function readEntryBatch(reader) {
+  return new Promise((resolve, reject) => {
+    reader.readEntries(resolve, reject);
+  });
+}
+
+function fileFromDropEntry(entry) {
+  return new Promise((resolve, reject) => {
+    /** @type {FileSystemFileEntry} */ (entry).file(resolve, reject);
+  });
+}
+
+function reportDropProgress(items, options) {
+  options.onProgress?.({ done: items.length, total: 0, unit: "files" });
+}
+
+/**
+ * Read one dropped directory.
+ * Chrome throws NotFoundError if readEntries() is resumed after scheduler.yield
+ * or setTimeout, so this directory's reader is drained with no macrotask yield.
+ * File loading and the progress pause start only after that reader is finished,
+ * then each subfolder gets its own reader.
+ * @param {FileSystemDirectoryEntry} dirEntry
+ * @param {string} basePath
+ * @param {FileItem[]} items
+ * @param {string[]} skipped
+ */
+async function readDropDirectory(dirEntry, basePath, items, skipped, options) {
+  const reader = dirEntry.createReader();
+  /** @type {{ entry: FileSystemFileEntry, path: string }[]} */
+  const files = [];
+  /** @type {{ entry: FileSystemDirectoryEntry, path: string }[]} */
+  const dirs = [];
+
+  while (true) {
+    let batch;
+    try {
+      batch = await readEntryBatch(reader);
+    } catch (err) {
+      if (!isFsNotFoundError(err)) throw err;
+      const wrapped = new Error(unreadableFolderMessage());
+      wrapped.name = "NotFoundError";
+      throw wrapped;
+    }
+    if (!batch.length) break;
+    for (const entry of batch) {
+      const path = basePath + entry.name;
+      if (entry.isFile) files.push({ entry, path });
+      else if (entry.isDirectory) dirs.push({ entry, path });
+    }
+  }
+
+  let sincePaint = 0;
+  for (const { entry, path } of files) {
+    try {
+      const file = await fileFromDropEntry(entry);
+      items.push({ file, relativePath: path });
+    } catch (err) {
+      if (!isFsNotFoundError(err)) throw err;
+      skipped.push(path);
+    }
+    sincePaint += 1;
+    if (sincePaint >= READ_PROGRESS_EVERY) {
+      reportDropProgress(items, options);
+      sincePaint = 0;
+      await yieldToMain();
+    }
+  }
+  if (sincePaint > 0) {
+    reportDropProgress(items, options);
+    await yieldToMain();
+  }
+
+  for (const { entry, path } of dirs) {
+    await readDropDirectory(entry, `${path}/`, items, skipped, options);
   }
 }
 
@@ -60,35 +201,33 @@ async function walkDirectoryHandle(dirHandle, basePath, items, options) {
  */
 export async function collectFilesFromDropDirectory(dirEntry, basePath, options = {}) {
   const items = [];
-  const reader = dirEntry.createReader();
+  const skipped = [];
+  await readDropDirectory(dirEntry, basePath, items, skipped, options);
 
-  while (true) {
-    const batch = await new Promise((resolve, reject) => {
-      reader.readEntries(resolve, reject);
-    });
-    if (!batch.length) break;
-
-    for (const entry of batch) {
-      const path = basePath + entry.name;
-      if (entry.isFile) {
-        const file = await new Promise((resolve, reject) => {
-          /** @type {FileSystemFileEntry} */ (entry).file(resolve, reject);
-        });
-        items.push({ file, relativePath: path });
-      } else if (entry.isDirectory) {
-        const nested = await collectFilesFromDropDirectory(
-          /** @type {FileSystemDirectoryEntry} */ (entry),
-          `${path}/`,
-          options,
-        );
-        items.push(...nested);
-      }
-    }
-    options.onProgress?.({ done: items.length, total: 0, unit: "files" });
-    await yieldToMain();
+  if (!items.length && skipped.length) {
+    const err = new Error(unreadableFolderMessage());
+    err.name = "NotFoundError";
+    err.skipped = skipped;
+    throw err;
   }
 
   return items;
+}
+
+/**
+ * Copy drop entries during the drop event. Chrome clears DataTransfer after the
+ * event task, so this must run before any await.
+ * @param {DataTransfer | null | undefined} dataTransfer
+ */
+export function planDataTransfer(dataTransfer) {
+  const dtItems = [...(dataTransfer?.items || [])];
+  const planned = dtItems.map((dtItem) => {
+    const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+    const file = !entry?.isDirectory && typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
+    return { entry, file };
+  });
+  const fallbackFiles = Array.from(dataTransfer?.files || []);
+  return { planned, fallbackFiles };
 }
 
 /**
@@ -96,37 +235,59 @@ export async function collectFilesFromDropDirectory(dirEntry, basePath, options 
  * @param {DataTransfer | null | undefined} dataTransfer
  * @returns {Promise<FileItem[]>}
  */
-export async function collectItemsFromDataTransfer(dataTransfer) {
-  const dtItems = [...(dataTransfer?.items || [])];
+export async function collectItemsFromDataTransfer(dataTransfer, options = {}) {
+  return collectPlannedDrop(planDataTransfer(dataTransfer), options);
+}
+
+/**
+ * @param {ReturnType<typeof planDataTransfer>} plan
+ * @returns {Promise<FileItem[]>}
+ */
+export async function collectPlannedDrop(plan, options = {}) {
+  const planned = plan?.planned || [];
   const collected = [];
 
-  for (const dtItem of dtItems) {
-    const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+  for (const { entry, file } of planned) {
     if (entry?.isDirectory) {
       const nested = await collectFilesFromDropDirectory(
         /** @type {FileSystemDirectoryEntry} */ (entry),
         `${entry.name}/`,
+        options,
       );
       collected.push(...nested);
       continue;
     }
-    if (entry?.isFile || typeof dtItem.getAsFile === "function") {
-      const file = typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
-      if (file) collected.push({ file, relativePath: file.name });
+    if (file) {
+      collected.push({ file, relativePath: file.name });
+      continue;
+    }
+    if (entry?.isFile) {
+      try {
+        const read = await fileFromDropEntry(entry);
+        collected.push({ file: read, relativePath: entry.name || read.name });
+      } catch (err) {
+        if (!isFsNotFoundError(err)) throw err;
+      }
     }
   }
 
   if (collected.length) return collected;
 
-  return Array.from(dataTransfer?.files || []).map((file) => ({
+  return (plan?.fallbackFiles || []).map((file) => ({
     file,
     relativePath: file.webkitRelativePath || file.name,
   }));
 }
 
-/** @param {FileItem[]} items */
-export function computeFolderSelectionSummary(items) {
+/**
+ * @param {FileItem[]} items
+ * @param {{ nested?: boolean }} [options]
+ *   nested — count every subfolder. Skip it for the BT file-type summary; building
+ *   that index on an 18k-file project is a visible hitch when the project changes.
+ */
+export function computeFolderSelectionSummary(items, options = {}) {
   if (!items?.length) return null;
+  const includeNested = options.nested !== false;
   const byExt = new Map();
   /** @type {Map<string, number>} */
   const dirFileCounts = new Map();
@@ -142,6 +303,7 @@ export function computeFolderSelectionSummary(items) {
     const dotIx = fileName.lastIndexOf(".");
     const ext = dotIx > 0 ? fileName.slice(dotIx).toLowerCase() : "(no extension)";
     byExt.set(ext, (byExt.get(ext) || 0) + 1);
+    if (!includeNested) continue;
     let prefix = "";
     for (let i = 0; i < parts.length - 1; i += 1) {
       prefix += `${parts[i]}/`;

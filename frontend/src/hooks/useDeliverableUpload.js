@@ -34,7 +34,7 @@ import {
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
-import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
+import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer, folderReadErrorMessage } from "../lib/folderPicker.js";
 import { emptyUniversalManualTemplateMessageFromFile } from "../lib/deliverableManualTemplateValidation.js";
 import {
   deliverableMovementFromFilename,
@@ -770,7 +770,7 @@ export function useDeliverableUpload({
         appendItemsToQueue(items, dirHandle.name);
       } catch (err) {
         if (err?.name === "AbortError") return;
-        setBannerAlert({ summary: err?.message || "Could not open folder." });
+        setBannerAlert({ summary: folderReadErrorMessage(err, "Could not open folder.") });
       }
       return;
     }
@@ -794,7 +794,7 @@ export function useDeliverableUpload({
           : `${items.length} file(s)`;
       appendItemsToQueue(items, root);
     } catch (err) {
-      setBannerAlert({ summary: err?.message || "Could not read dropped files." });
+      setBannerAlert({ summary: folderReadErrorMessage(err, "Could not read dropped files.") });
     }
   };
 
