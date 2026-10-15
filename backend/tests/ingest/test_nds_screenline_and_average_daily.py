@@ -49,6 +49,11 @@ def test_nds_screenline_adapter_extracts_multilevel_grid() -> None:
     assert ds.metadata.deliverable_type == "Bikes and Peds"
     assert any(o.movement == "NB" for o in ds.observations)
     assert any(o.metric == "Pedestrian Count" for o in ds.observations)
+    # First interval counts are 0/1/2, which also look like channel numbers.
+    seven = [o for o in ds.observations if o.obs_timestamp == datetime(2026, 4, 14, 7, 0)]
+    assert seven
+    assert any(o.movement == "NB" and o.metric == "Pedestrian Count" and int(o.value) == 2 for o in seven)
+    assert any(o.obs_timestamp == datetime(2026, 4, 14, 7, 15) for o in ds.observations)
 
 
 def test_pedestrian_bikes_channel_columns_are_movement_only() -> None:
