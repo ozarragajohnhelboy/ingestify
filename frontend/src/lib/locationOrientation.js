@@ -134,11 +134,20 @@ export function boundDrawApproach(displayApproach, northPhysical) {
 
 /** NB/SB/EB/WB follow the same ring as the compass letters. */
 export function remapBoundLabel(bound, northPhysical) {
-  const raw = String(bound || "").trim().toUpperCase();
-  const cardinal = CARDINAL_BY_BOUND[raw];
+  const raw = String(bound || "").trim();
+  if (!raw) return null;
+  // Directed turn labels from Iterate / map badges: "SB → EB".
+  if (/\s*→\s*/.test(raw)) {
+    return raw
+      .split(/\s*→\s*/)
+      .map((part) => remapBoundLabel(part, northPhysical) || part.trim())
+      .join(" → ");
+  }
+  const token = raw.toUpperCase();
+  const cardinal = CARDINAL_BY_BOUND[token];
   if (!cardinal) return bound || null;
   const display = displayCardinalForPhysical(cardinal, northPhysical);
-  return display ? BOUND_BY_CARDINAL[display] : raw;
+  return display ? BOUND_BY_CARDINAL[display] : token;
 }
 
 /** NL/ET/… display prefix follows the new north; the CSV column is unchanged. */

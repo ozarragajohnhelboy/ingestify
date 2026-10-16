@@ -53,6 +53,7 @@ import {
 } from "../lib/connectionEdit.js";
 import { locationTravelApproaches, connectionVolumeSides } from "../lib/pinDirectionList.js";
 import {
+  defaultBoundForConnection,
   defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
   iterateChosenBoundsConnect,
@@ -1738,11 +1739,11 @@ export function BtFlowCompareModal({
         sideB,
       );
       if (!sideA || !sideB) {
-        locationNotices.push(`${headA} and ${headB} are not connected.`);
-        boundNotices.push(`No bounds connect between ${headA} and ${headB}.`);
+        locationNotices.push(`Note: ${headA} and ${headB} should not be compared directly.`);
+        boundNotices.push(`Note: ${headA} and ${headB} should not be compared directly.`);
         unlinkedPinIds.push(pinA.id, pinB.id);
       } else if (!boundsConnect) {
-        boundNotices.push(`${boundByPinId[pinA.id]} on ${headA} does not connect to ${boundByPinId[pinB.id]} on ${headB}.`);
+        boundNotices.push(`Note: ${headA} ${boundByPinId[pinA.id]} and ${headB} ${boundByPinId[pinB.id]} should not be compared directly.`);
       }
       const streams = iteratePanelSections(
         boundByPinId[pinA.id],
@@ -1754,9 +1755,11 @@ export function BtFlowCompareModal({
       for (const stream of streams) {
         const boundColA = stream.turnPair ? (stream.boundBySide?.[sideA] || stream.boundA) : stream.boundA;
         const boundColB = stream.turnPair ? (stream.boundBySide?.[sideB] || stream.boundB) : stream.boundB;
-        const slots = stream.mixedPair
-          ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
-          : iterateStreamSlots(boundColA, boundColB, pinA, pinB);
+        const slots = stream.slotA
+          ? { slotA: stream.slotA, slotB: stream.slotB }
+          : (stream.mixedPair
+            ? iterateMixedSlots(stream.boundA, stream.boundB, pinA, pinB, stream.useOppositeSlots)
+            : iterateStreamSlots(boundColA, boundColB, pinA, pinB));
         const endA = iterateMacroEnd(boundColA, pinA, pinB);
         const rows = minutes.map((m) => {
           const valsA = intervalSlotValues(files[i], maps[i][m].idx);
@@ -1839,10 +1842,20 @@ export function BtFlowCompareModal({
           labels,
         )
         : "";
+      const neighborSide = neighbor
+        ? locApproachOnPair(
+          corridorPairs,
+          pinLocCode(p, labels),
+          pinLocCode(neighbor, labels),
+          pinLocCode(neighbor, labels),
+          labels,
+        )
+        : "";
+      const connDefault = defaultBoundForConnection(connectedSide, neighborSide, connectedSide);
       const bound = sanitizeIterateBound(
         iterateBoundByPinId[p.id],
         bounds,
-        defaultIterateBoundFromConnection(connectedSide, bounds, horizontal),
+        connDefault || defaultIterateBoundFromConnection(connectedSide, bounds, horizontal),
       );
       boundByPinId[p.id] = bound;
       return {
@@ -2299,6 +2312,7 @@ export function BtFlowCompareModal({
             iterateAdjByPairKey={iterateAdjByPairKey}
             onIterateLocChange={handleIterateLocChange}
             onIterateBoundChange={handleIterateBoundChange}
+            iterateBoundByPinId={iterateBoundByPinId}
             onRequestClear={() => setShowClearConfirm(true)}
             canClear={mapPins.length > 0}
             onRequestUndo={undoLast}
