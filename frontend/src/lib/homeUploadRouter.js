@@ -1,3 +1,4 @@
+import { isIgnorableOsUploadFile } from "./folderPicker.js";
 import { getBaseName, getExtension, inferDominantProjectCode } from "./uploadClassification.js";
 import { detectMetrocountKind } from "../hooks/metrocountUpload.js";
 
@@ -10,12 +11,6 @@ export const HOME_UPLOAD_TARGET = {
   TRJ_CLOUD: "trj-cloud",
 };
 
-const IGNORED_BASENAMES = new Set([
-  ".ds_store",
-  "thumbs.db",
-  "desktop.ini",
-]);
-
 /** Tube-count PRN/TXT names: 00011394.txt, 00011394 E.txt, 00011394 EB.txt, 00011394 W_corrupted.txt */
 export function isMetrocountTubeFilename(fileName) {
   const base = getBaseName(String(fileName || ""));
@@ -25,8 +20,7 @@ export function isMetrocountTubeFilename(fileName) {
 }
 
 function isIgnorableItem(item) {
-  const base = getBaseName(item.relativePath || item.file?.name || "").toLowerCase();
-  return IGNORED_BASENAMES.has(base);
+  return isIgnorableOsUploadFile(item);
 }
 
 /**
