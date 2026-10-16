@@ -19,7 +19,7 @@ from app.ingest.extractors.config_extractor import (
     _study_date_from_preamble,
 )
 from app.ingest.model.canonical import Observation, StudyMetadata
-from app.ingest.numeric import is_present_obs_value
+from app.ingest.numeric import is_whole_count
 from app.ingest.readers import TableSheet
 from app.ingest.source_provenance import stamp_source_cell
 from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
@@ -244,10 +244,8 @@ def extract_nds_crosswalk_sheet(
             for col_idx, movement, segment in col_map:
                 raw = cells[col_idx] if col_idx < len(cells) else None
                 value = _dec(raw)
-                if not is_present_obs_value(value):
-                    continue
-                # Peak / summary junk occasionally leaks negative placeholders.
-                if value is not None and value < 0:
+                # Null template cells are skipped. 0 and other integers are counts.
+                if not is_whole_count(value) or value < 0:
                     continue
                 obs = Observation(
                     obs_timestamp=ts,

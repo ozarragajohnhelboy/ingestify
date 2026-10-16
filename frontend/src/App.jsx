@@ -272,6 +272,7 @@ export default function App() {
         rootName: routed.rootName,
         files: routed.files,
         projectId: routed.target === HOME_UPLOAD_TARGET.BT ? inferHomeProjectId(routed.items) : "",
+        skippedUnreadable: routed.skippedUnreadable,
       });
     }
     setFromHomeUpload(true);

@@ -123,12 +123,14 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
     assert vehicle_type_code_from_worksheet("Data - Total Trucks") == "BT-TOTAL-TRUCKS"
     assert vehicle_type_code_from_label("Total Trucks") == "BT-TOTAL-TRUCKS"
     assert vehicle_type_code_from_label("Motorcycle") == "BT-MOTORCYCLE"
-    assert vehicle_type_code_from_worksheet("Data - Total Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Bikes") == "BT-TOTAL-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Bikes") != vehicle_type_code_from_worksheet("Data - Bikes")
     assert vehicle_type_code_from_worksheet("Data - Total") == "BT-TOTALS"
-    assert vehicle_type_code_from_worksheet("Data - Total RTOR") == "BT-RTOR"
-    assert vehicle_type_code_from_worksheet("Data - Total Peds") == "BT-PEDS"
+    assert vehicle_type_code_from_worksheet("Data - Total RTOR") == "BT-TOTAL-RTOR"
+    assert vehicle_type_code_from_worksheet("Data - Total Peds") == "BT-TOTAL-PEDS"
     assert vehicle_type_code_from_worksheet("Data - Pedestrians (Crosswalks)") == "BT-PEDS"
-    assert vehicle_type_code_from_worksheet("Data - Total Crosswalks Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - Total Crosswalks Bikes") == "BT-TOTAL-CROSSWALKS-BIKES"
+    assert vehicle_type_code_from_worksheet("Data - ZZ New Class") == "BT-ZZ-NEW-CLASS"
     assert vehicle_type_code_from_worksheet("Peak Summary") is None
     assert vehicle_type_code_from_worksheet("HT%") is None
 
@@ -138,10 +140,14 @@ def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     assert vehicle_type_code_from_worksheet("Pedestrian") == "BT-PEDS"
     assert vehicle_type_code_from_worksheet("Car") == "BT-CARS"
     assert vehicle_type_code_from_worksheet("Bikes") == "BT-BIKES"
-    assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-SCOOTER"
-    assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-SCOOTER"
-    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (XWALK)") == "BT-SCOOTER"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-MOTORIZED-SCOOTER-XWALK"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (XWALK)") == "BT-NON-MOTORIZED-SCOOTER-XWALK"
+    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (TMC)") == "BT-NON-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Non Motorized Scooter (TMC)") == "BT-NON-MOTORIZED-SCOOTER-TMC"
+    assert vehicle_type_code_from_worksheet("Scooter") == "BT-SCOOTER"
     assert vehicle_type_code_from_worksheet("Others (XWALK)") == "BT-OTHERS"
+    assert vehicle_type_code_from_worksheet("Bikes (XWALK)") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Instructions") is None
     assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None
 

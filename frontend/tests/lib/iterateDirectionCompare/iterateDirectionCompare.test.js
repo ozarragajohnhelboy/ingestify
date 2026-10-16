@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { iterateSlotDif } from "../../../src/lib/flowCompareCore.js";
 import {
+  connectionAxisLabel,
+  defaultBoundForConnection,
   defaultIterateBound,
   defaultIterateBoundFromConnection,
+  directedConnectionStreams,
+  isTurnConnectionSides,
   iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
   dataTabConnectionEndBound,
@@ -55,12 +59,12 @@ describe("iterateDirectionCompare", () => {
       boundA: "NB",
       boundB: "NB",
       slotA: "ST",
-      slotB: "NT",
+      slotB: "SL",
     });
     expect(iterateSectionForBounds("EB", "EB")).toMatchObject({
       boundA: "EB",
       boundB: "EB",
-      slotA: "ET",
+      slotA: "WL",
       slotB: "WT",
     });
     expect(iterateDirectionSections("NB", "NB")).toEqual([
@@ -72,10 +76,10 @@ describe("iterateDirectionCompare", () => {
       boundA: "WB",
       boundB: "WB",
       slotA: "EL",
-      slotB: "WL",
+      slotB: "ET",
     });
     expect(iterateDirectionSections("SB", "SB")[0]).toMatchObject({
-      slotA: "SL",
+      slotA: "NT",
       slotB: "NL",
     });
   });
@@ -95,8 +99,8 @@ describe("iterateDirectionCompare", () => {
         boundA: "SB",
         boundB: "NB",
         title: "SB",
-        slotA: "SL",
-        slotB: "NT",
+        slotA: "NT",
+        slotB: "SL",
       },
     ];
     expect(iterateDirectionSections("NB", "SB")).toEqual(northSouth);
@@ -107,8 +111,8 @@ describe("iterateDirectionCompare", () => {
         boundA: "EB",
         boundB: "WB",
         title: "EB",
-        slotA: "ET",
-        slotB: "WL",
+        slotA: "WL",
+        slotB: "ET",
       },
       {
         stream: "WB",
@@ -135,8 +139,8 @@ describe("iterateDirectionCompare", () => {
     expect(iterateDirectionSections("SB", "WB")[0]).toMatchObject({
       boundA: "SB",
       boundB: "WB",
-      slotA: "SL",
-      slotB: "WL",
+      slotA: "NT",
+      slotB: "ET",
     });
     expect(iterateSectionForBounds("NB", "EB")).toEqual({
       stream: "NB|EB",
@@ -153,29 +157,44 @@ describe("iterateDirectionCompare", () => {
     expect(iterateSlotDif("EB", 100, 90)).toBe(-10);
   });
 
-  it("defaults each end of a data-tab connection to the bound facing the other location", () => {
-    expect(dataTabConnectionEndBound("h", "a")).toBe("EB");
-    expect(dataTabConnectionEndBound("h", "b")).toBe("WB");
-    expect(dataTabConnectionEndBound("v", "a")).toBe("SB");
-    expect(dataTabConnectionEndBound("v", "b")).toBe("NB");
+  it("defaults a data-tab connection to a fitting same flow", () => {
+    expect(dataTabConnectionEndBound("h")).toBe("EB");
+    expect(dataTabConnectionEndBound("v")).toBe("NB");
+  });
+
+  it("defaults both ends of a connection to a fitting flow from the legs", () => {
+    expect(defaultBoundForConnection("east", "west", "east")).toBe("EB");
+    expect(defaultBoundForConnection("west", "east", "west")).toBe("EB");
+    expect(defaultBoundForConnection("north", "south", "north")).toBe("NB");
+    expect(defaultBoundForConnection("south", "west", "south")).toBe("SB");
+    expect(defaultBoundForConnection("south", "west", "west")).toBe("EB");
+    expect(defaultBoundForConnection("east", "north", "north")).toBe("NB");
+    expect(defaultBoundForConnection("east", "north", "east")).toBe("WB");
+    expect(defaultBoundForConnection("", "", "")).toBe("");
   });
 
   it("uses the macro facing slot for the end each location sits on", () => {
     const west = { id: "001", lat: 34.07, lng: -118.03 };
     const east = { id: "003", lat: 34.07, lng: -118.01 };
-    expect(iterateStreamSlots("WB", "WB", west, east)).toEqual({ slotA: "EL", slotB: "WL" });
-    expect(iterateStreamSlots("WB", "WB", east, west)).toEqual({ slotA: "WL", slotB: "EL" });
+    expect(iterateStreamSlots("EB", "EB", west, east)).toEqual({ slotA: "WL", slotB: "WT" });
+    expect(iterateStreamSlots("WB", "WB", west, east)).toEqual({ slotA: "EL", slotB: "ET" });
+    expect(iterateStreamSlots("WB", "WB", east, west)).toEqual({ slotA: "ET", slotB: "EL" });
     expect(iterateStreamSlots("NB", "EB", west, east)).toEqual({ slotA: "ST", slotB: "WT" });
     const north = { id: "001", lat: 34.08, lng: -118.02 };
     const south = { id: "003", lat: 34.06, lng: -118.02 };
-    expect(iterateStreamSlots("SB", "EB", north, south)).toEqual({ slotA: "SL", slotB: "WT" });
-    expect(iterateStreamSlots("SB", "SB", south, north)).toEqual({ slotA: "NL", slotB: "SL" });
+    expect(iterateStreamSlots("SB", "EB", north, south)).toEqual({ slotA: "NT", slotB: "WT" });
+    expect(iterateStreamSlots("SB", "SB", south, north)).toEqual({ slotA: "NL", slotB: "NT" });
+    expect(iterateStreamSlots("NB", "NB", north, south)).toEqual({ slotA: "ST", slotB: "SL" });
   });
 
-  it("treats chosen bounds as connected only when they are the linked approaches", () => {
-    expect(iterateChosenBoundsConnect("EB", "WB", "east", "west")).toBe(true);
-    expect(iterateChosenBoundsConnect("WB", "EB", "east", "west")).toBe(true);
-    expect(iterateChosenBoundsConnect("NB", "SB", "north", "south")).toBe(true);
+  it("treats chosen bounds as a fit only for the same flow on a straight link", () => {
+    expect(iterateChosenBoundsConnect("EB", "EB", "east", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("WB", "WB", "west", "east")).toBe(true);
+    expect(iterateChosenBoundsConnect("EB", "WB", "east", "west")).toBe(false);
+    expect(iterateChosenBoundsConnect("WB", "EB", "east", "west")).toBe(false);
+    expect(iterateChosenBoundsConnect("NB", "NB", "north", "south")).toBe(true);
+    expect(iterateChosenBoundsConnect("SB", "SB", "south", "north")).toBe(true);
+    expect(iterateChosenBoundsConnect("NB", "SB", "north", "south")).toBe(false);
     expect(iterateChosenBoundsConnect("NB", "WB", "south", "west")).toBe(true);
     expect(iterateChosenBoundsConnect("SB", "EB", "west", "south")).toBe(true);
     expect(iterateChosenBoundsConnect("SB", "WB", "south", "west")).toBe(false);
@@ -190,51 +209,68 @@ describe("iterateDirectionCompare", () => {
     expect(iterateChosenBoundsConnect("EB", "WB", "", "")).toBe(false);
   });
 
-  it("shows two iterate tables when the chosen bounds connect and one when they do not", () => {
-    expect(iteratePanelSections("EB", "WB", true)).toEqual(iterateDirectionSections("EB", "WB"));
-    expect(iteratePanelSections("NB", "SB", true)).toEqual(iterateDirectionSections("NB", "SB"));
-    expect(iteratePanelSections("EB", "WB", false)).toHaveLength(1);
-    expect(iteratePanelSections("NB", "NB", true)).toHaveLength(1);
-    const turn = iteratePanelSections("SB", "EB", true, "south", "west");
-    expect(turn.map((section) => section.title)).toEqual(["SB → EB", "WB → NB"]);
-    expect(turn[0].boundBySide).toEqual({ south: "SB", west: "EB" });
-    expect(turn[1].boundBySide).toEqual({ south: "NB", west: "WB" });
-    expect(iteratePanelSections("NB", "WB", true, "west", "south")).toEqual(turn);
-    const northEast = iteratePanelSections("NB", "WB", true, "north", "east");
-    expect(northEast.map((section) => section.title)).toEqual(["NB → WB", "EB → SB"]);
-    expect(northEast[0].boundBySide).toEqual({ north: "NB", east: "WB" });
-    expect(northEast[1].boundBySide).toEqual({ north: "SB", east: "EB" });
-    expect(iteratePanelSections("EB", "SB", true, "east", "north")).toEqual(northEast);
-    expect(iteratePanelSections("EB", "WB", true, "east", "west")).toEqual(iterateDirectionSections("EB", "WB"));
+  it("reads the two connected legs for a straight link, out upstream and in downstream", () => {
+    const eb = iteratePanelSections("EB", "EB", true, "east", "west");
+    expect(eb).toHaveLength(1);
+    expect(eb[0].title).toBe("EB");
+    expect(eb[0].slotA).toBe("ET"); // east loc, east-leg OUT
+    expect(eb[0].slotB).toBe("WT"); // west loc, west-leg IN
+    expect(eb[0].boundA).toBe("EB");
+    expect(eb[0].boundB).toBe("EB");
+
+    const wb = iteratePanelSections("WB", "WB", true, "east", "west");
+    expect(wb).toHaveLength(1);
+    expect(wb[0].slotA).toBe("EL"); // east loc, east-leg IN
+    expect(wb[0].slotB).toBe("WL"); // west loc, west-leg OUT
+
+    const nb = iteratePanelSections("NB", "NB", true, "north", "south");
+    expect(nb).toHaveLength(1);
+    expect(nb[0].slotA).toBe("NT"); // north-leg loc, north-leg OUT
+    expect(nb[0].slotB).toBe("ST"); // south-leg loc, south-leg IN
+
+    const sb = iteratePanelSections("SB", "SB", true, "north", "south");
+    expect(sb[0].slotA).toBe("NL"); // north-leg loc, north-leg IN
+    expect(sb[0].slotB).toBe("SL"); // south-leg loc, south-leg OUT
   });
 
-  it("uses each chosen bound's geographic formula even when the approaches do not connect", () => {
-    const sections = iteratePanelSections("NB", "WB", false);
-    expect(iteratePanelSections("NB", "WB", true)).toEqual(sections);
-    expect(sections.map((section) => `${section.title}:${section.boundA}${section.boundB}:${section.useOppositeSlots}`)).toEqual([
-      "NB:NBWB:false",
-      "WB:NBWB:true",
-    ]);
-    const north = { id: "001", lat: 34.08, lng: -118.03 };
-    const southEast = { id: "003", lat: 34.06, lng: -118.01 };
-    expect(iterateMixedSlots("NB", "WB", north, southEast, false)).toEqual({
-      slotA: "ST",
-      slotB: "WL",
-    });
-    expect(iterateMixedSlots("NB", "WB", north, southEast, true)).toEqual({
-      slotA: "SL",
-      slotB: "WT",
-    });
-    const south = { id: "001", lat: 34.06, lng: -118.03 };
-    const northWest = { id: "003", lat: 34.08, lng: -118.05 };
-    expect(iterateMixedSlots("NB", "EB", south, northWest, false)).toEqual({
-      slotA: "NT",
-      slotB: "ET",
-    });
-    expect(iterateMixedSlots("WB", "SB", north, southEast, false)).toEqual({
-      slotA: "EL",
-      slotB: "NL",
-    });
+  it("reads the two connected legs for a turn, out upstream and in downstream", () => {
+    const sbEb = iteratePanelSections("SB", "EB", true, "south", "west");
+    expect(sbEb).toHaveLength(1);
+    expect(sbEb[0].title).toBe("SB → EB");
+    expect(sbEb[0].slotA).toBe("SL"); // south-leg OUT
+    expect(sbEb[0].slotB).toBe("WT"); // west-leg IN
+    expect(sbEb[0].boundBySide).toEqual({ south: "SB", west: "EB" });
+
+    const wbNb = iteratePanelSections("NB", "WB", true, "south", "west");
+    expect(wbNb[0].title).toBe("WB → NB");
+    expect(wbNb[0].slotA).toBe("ST"); // south-leg IN
+    expect(wbNb[0].slotB).toBe("WL"); // west-leg OUT
+
+    const northEast = iteratePanelSections("NB", "WB", true, "north", "east");
+    expect(northEast[0].title).toBe("NB → WB");
+    expect(northEast[0].slotA).toBe("NT"); // north-leg OUT
+    expect(northEast[0].slotB).toBe("EL"); // east-leg IN
+  });
+
+  it("exports both directed streams and axis labels for turn connections", () => {
+    expect(isTurnConnectionSides("south", "west")).toBe(true);
+    expect(isTurnConnectionSides("east", "west")).toBe(false);
+    expect(connectionAxisLabel("south", "west")).toBe("S↔W");
+    expect(connectionAxisLabel("east", "west")).toBe("W↔E");
+    expect(connectionAxisLabel("north", "south")).toBe("N↔S");
+
+    const streams = directedConnectionStreams("south", "west");
+    expect(streams.map((s) => s.title)).toEqual(["SB → EB", "WB → NB"]);
+    expect(streams[0]).toMatchObject({ slotA: "SL", slotB: "WT" });
+    expect(streams[1]).toMatchObject({ slotA: "ST", slotB: "WL" });
+  });
+
+  it("still shows one leg-based table and flags a pair that is not a fit", () => {
+    expect(iterateChosenBoundsConnect("EB", "WB", "east", "west")).toBe(false);
+    const sections = iteratePanelSections("EB", "WB", false, "east", "west");
+    expect(sections).toHaveLength(1);
+    expect(sections[0].slotA).toBe("ET"); // loc A east-leg OUT
+    expect(sections[0].slotB).toBe("WT"); // loc B west-leg IN
   });
 
   it("signs a same-bound Dif like iterate_2025 and keeps mixed bounds as loc B minus loc A", () => {

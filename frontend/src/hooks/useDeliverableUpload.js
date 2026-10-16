@@ -34,7 +34,7 @@ import {
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
-import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
+import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer, folderReadFailureSummary } from "../lib/folderPicker.js";
 import { emptyUniversalManualTemplateMessageFromFile } from "../lib/deliverableManualTemplateValidation.js";
 import {
   deliverableMovementFromFilename,
@@ -751,9 +751,12 @@ export function useDeliverableUpload({
     if (supportsDirectoryPicker) {
       try {
         const dirHandle = await window.showDirectoryPicker();
-        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`);
+        const unreadable = [];
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, {
+          onUnreadable: (entry) => unreadable.push(entry),
+        });
         if (!items.length) {
-          setBannerAlert({ summary: `The selected folder "${dirHandle.name}" is empty.` });
+          setBannerAlert({ summary: folderReadFailureSummary(unreadable, dirHandle.name) });
           return;
         }
         appendItemsToQueue(items, dirHandle.name);
@@ -771,9 +774,16 @@ export function useDeliverableUpload({
     e.stopPropagation();
     setFolderDragActive(false);
     try {
-      const items = await collectItemsFromDataTransfer(e.dataTransfer);
+      const unreadable = [];
+      const items = await collectItemsFromDataTransfer(e.dataTransfer, {
+        onUnreadable: (entry) => unreadable.push(entry),
+      });
       if (!items.length) {
-        setBannerAlert({ summary: "No files detected in the drop." });
+        setBannerAlert({
+          summary: unreadable.length
+            ? folderReadFailureSummary(unreadable, "dropped folder")
+            : "No files detected in the drop.",
+        });
         return;
       }
       const root = items[0]?.relativePath?.includes("/")
