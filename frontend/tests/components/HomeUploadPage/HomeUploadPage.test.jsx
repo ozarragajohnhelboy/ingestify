@@ -10,6 +10,7 @@ vi.mock("@/lib/folderPicker.js", () => ({
     return [{ file: new File(["a"], "26-430064 Cars-001.csv"), relativePath: "Day/26-430064 Cars-001.csv" }];
   },
   collectFilesFromDirectoryHandle: vi.fn(),
+  pickMultipleLocalFiles: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/lib/homeUploadRouter.js", () => ({

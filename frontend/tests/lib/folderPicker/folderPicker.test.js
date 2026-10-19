@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
+  collectItemsFromDataTransfer,
   computeFolderSelectionSummary,
   fileItemsFromFileList,
+  pickMultipleLocalFiles,
   prepareFolderUploadItems,
 } from "@/lib/folderPicker.js";
 import { isBtPreUploadCheckCsvPath } from "@/lib/uploadClassification.js";
@@ -283,6 +285,157 @@ describe("prepareFolderUploadItems", () => {
     ]);
     expect(prepared.keptRealFiles).toBe(false);
     expect(prepared.items).toEqual([]);
+  });
+});
+
+function directoryEntry(name, files) {
+  let listed = false;
+  return {
+    isDirectory: true,
+    isFile: false,
+    name,
+    createReader: () => ({
+      readEntries: (success) => {
+        if (!listed) {
+          listed = true;
+          success(
+            files.map((file) => ({
+              isFile: true,
+              isDirectory: false,
+              name: file.name,
+              file: (ok) => ok(file),
+            })),
+          );
+          return;
+        }
+        success([]);
+      },
+    }),
+  };
+}
+
+describe("collectItemsFromDataTransfer", () => {
+  it("keeps every loose csv when the drop list is cleared after the first file", async () => {
+    const files = [
+      new File(["a"], "25-150018 Cars-001.csv", { type: "text/csv" }),
+      new File(["b"], "25-150018 Cars-002.csv", { type: "text/csv" }),
+      new File(["c"], "25-150018 Cars-003.csv", { type: "text/csv" }),
+    ];
+    let cleared = false;
+    const dataTransfer = {
+      items: files.map((file, index) => ({
+        getAsFile: () => (cleared || index > 0 ? null : file),
+        webkitGetAsEntry: () =>
+          cleared
+            ? null
+            : {
+                isFile: true,
+                isDirectory: false,
+                name: file.name,
+              },
+      })),
+      get files() {
+        return cleared ? [] : files;
+      },
+    };
+
+    const collected = await collectItemsFromDataTransfer(dataTransfer, {
+      onFile: async () => {
+        cleared = true;
+      },
+    });
+
+    expect(collected.map((item) => item.relativePath)).toEqual([
+      "25-150018 Cars-001.csv",
+      "25-150018 Cars-002.csv",
+      "25-150018 Cars-003.csv",
+    ]);
+  });
+
+  it("walks a dropped folder without also queueing the flat file list", async () => {
+    const first = new File(["a"], "25-150018 Cars-001.csv", { type: "text/csv" });
+    const second = new File(["b"], "25-150018 Cars-002.csv", { type: "text/csv" });
+    const entry = directoryEntry("Project", [first, second]);
+    const dataTransfer = {
+      items: [
+        {
+          webkitGetAsEntry: () => entry,
+          getAsFile: () => null,
+        },
+      ],
+      files: [first, second],
+    };
+
+    const collected = await collectItemsFromDataTransfer(dataTransfer);
+
+    expect(collected.map((item) => item.relativePath)).toEqual([
+      "Project/25-150018 Cars-001.csv",
+      "Project/25-150018 Cars-002.csv",
+    ]);
+  });
+
+  it("reads every dropped folder even when the first folder yields", async () => {
+    const firstFile = new File(["a"], "25-150018 Cars-001.csv", { type: "text/csv" });
+    const secondFile = new File(["b"], "25-150018 Cars-002.csv", { type: "text/csv" });
+    const first = directoryEntry("Day1", [firstFile]);
+    const second = directoryEntry("Day2", [secondFile]);
+    let yielded = false;
+    const dataTransfer = {
+      files: [],
+      items: [
+        { webkitGetAsEntry: () => first, getAsFile: () => null },
+        {
+          webkitGetAsEntry: () => (yielded ? null : second),
+          getAsFile: () => null,
+        },
+      ],
+    };
+
+    const collected = await collectItemsFromDataTransfer(dataTransfer, {
+      onFile: async () => {
+        yielded = true;
+      },
+    });
+
+    expect(collected.map((item) => item.relativePath)).toEqual([
+      "Day1/25-150018 Cars-001.csv",
+      "Day2/25-150018 Cars-002.csv",
+    ]);
+  });
+});
+
+describe("pickMultipleLocalFiles", () => {
+  it("returns every file from the multi-file picker", async () => {
+    const first = new File(["a"], "25-150018 Cars-001.csv", { type: "text/csv" });
+    const second = new File(["b"], "25-150018 Cars-002.csv", { type: "text/csv" });
+    const showOpenFilePicker = vi.fn(async () => [
+      { getFile: async () => first },
+      { getFile: async () => second },
+    ]);
+    vi.stubGlobal("showOpenFilePicker", showOpenFilePicker);
+    try {
+      const files = await pickMultipleLocalFiles();
+      expect(showOpenFilePicker).toHaveBeenCalledWith({ multiple: true });
+      expect(files?.map((file) => file.name)).toEqual([
+        "25-150018 Cars-001.csv",
+        "25-150018 Cars-002.csv",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns null when the picker is cancelled", async () => {
+    vi.stubGlobal("showOpenFilePicker", async () => {
+      const err = new Error("cancelled");
+      err.name = "AbortError";
+      throw err;
+    });
+    try {
+      await expect(pickMultipleLocalFiles()).resolves.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -34,7 +34,12 @@ import {
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
 import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
-import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer, folderReadFailureSummary } from "../lib/folderPicker.js";
+import {
+  collectFilesFromDirectoryHandle,
+  collectItemsFromDataTransfer,
+  folderReadFailureSummary,
+  pickMultipleLocalFiles,
+} from "../lib/folderPicker.js";
 import { emptyUniversalManualTemplateMessageFromFile } from "../lib/deliverableManualTemplateValidation.js";
 import {
   deliverableMovementFromFilename,
@@ -740,8 +745,17 @@ export function useDeliverableUpload({
 
   const onSelectUploadBox = () => setSourceModalOpen(true);
 
-  const onPickLocalFiles = () => {
+  const onPickLocalFiles = async () => {
     setSourceModalOpen(false);
+    const picked = await pickMultipleLocalFiles();
+    if (picked === null) return;
+    if (picked?.length) {
+      appendItemsToQueue(
+        picked.map((file) => ({ file, relativePath: file.name })),
+        picked.length === 1 ? picked[0].name : `${picked.length} file(s)`,
+      );
+      return;
+    }
     window.setTimeout(() => fileInputRef.current?.click(), 0);
   };
 

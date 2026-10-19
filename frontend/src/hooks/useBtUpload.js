@@ -2481,10 +2481,22 @@ export function useBtUpload(shell = {}) {
     setFolderDragActive(false);
     resetUploadSession();
 
-    const dtItems = [...e.dataTransfer.items];
-    const files = dtItems
+    const listed = Array.from(e.dataTransfer?.files || []);
+    const dtItems = [...(e.dataTransfer?.items || [])];
+    let hasDirectory = false;
+    for (const dtItem of dtItems) {
+      let entry = null;
+      try {
+        entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+      } catch {
+        entry = null;
+      }
+      if (entry?.isDirectory) hasDirectory = true;
+    }
+    const fromItems = dtItems
       .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
       .filter(Boolean);
+    const files = !hasDirectory && listed.length ? listed : fromItems;
 
     if (!files.length) {
       setBannerAlert({ summary: "No files detected in the drop." });
