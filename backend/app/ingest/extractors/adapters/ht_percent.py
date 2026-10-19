@@ -129,6 +129,14 @@ def _stopped(row: list[Any]) -> bool:
     return any(head.startswith(prefix) for prefix in _STOP_PREFIXES)
 
 
+def _is_total_row(row: list[Any]) -> bool:
+    """Hourly Total / Total % rows on a GDOT Groups Printed sheet. Not intervals."""
+    head = _text(row[0] if row else "").rstrip(":").strip()
+    if not head or head.startswith("GRAND TOTAL"):
+        return False
+    return head in {"TOTAL", "TOTALS"} or head.startswith("TOTAL ") or head.startswith("TOTAL%")
+
+
 def extract_ht_percent_sheet(
     sheet: TableSheet,
     *,
@@ -167,6 +175,11 @@ def extract_ht_percent_sheet(
             row = matrix[idx]
             if _stopped(row):
                 return observations, []
+            # GDOT prints an hourly Total between 15-minute rows. Skip it and
+            # keep reading the next hour. Grand Total still ends the sheet.
+            if _is_total_row(row):
+                idx += 1
+                continue
             clock = _parse_time_only(row[0] if row else None)
             idx += 1
             if clock is None or not _in_window(clock, windows):
