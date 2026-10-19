@@ -3,6 +3,10 @@
 These sheets live in the same workbook as standard NL/NT TMC tabs, so the
 workbook matches `nds_tmc`. Extraction is invoked as a per-sheet fallback when
 the wide TMC layout does not produce observations.
+
+The reader renames repeated direction headers (EB, EB_1, NB_2). Those suffixes
+are the same bound. Extra legs (EAST LEG 2, NORTH LEG 3, …) keep their own
+movement (E2NB, N3EB) so a later leg is not collapsed into the first one.
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ _STOP_ROW_PREFIXES = (
 )
 _LEG_RE = re.compile(r"^(NORTH|SOUTH|EAST|WEST)\s+LEG(?:\s+(\d+))?$", re.I)
 _SCRAMBLE_RE = re.compile(r"^SCRAMBLE", re.I)
+# Reader dedupes repeated headers: EB, EB_1, NB_2 are the same bound.
+_READER_DUP_SUFFIX = re.compile(r"_\d+$")
 
 
 def _cells(row: list[Any]) -> list[str]:
@@ -67,9 +73,16 @@ def _is_leg_header_row(row: list[Any]) -> bool:
     return leg_hits >= 2
 
 
+def _direction_token(value: Any) -> str | None:
+    """EB / WB / NB / SB, including reader-renamed duplicates (NB_2 → NB)."""
+    text = _READER_DUP_SUFFIX.sub("", _norm_upper(value))
+    if text in _DIR_TOKENS:
+        return text
+    return None
+
+
 def _is_dir_header_row(row: list[Any]) -> bool:
-    cells = [_norm_upper(c) for c in row]
-    return sum(1 for c in cells if c in _DIR_TOKENS) >= 4
+    return sum(1 for cell in row if _direction_token(cell)) >= 4
 
 
 def _is_stop_row(row: list[Any]) -> bool:
@@ -89,20 +102,23 @@ def _leg_base(label: str) -> tuple[str | None, str | None]:
 
 
 def _movement_for(leg_label: str, direction: str) -> tuple[str | None, str | None]:
-    """Return (movement_code, segment) for a leg column + EB/WB/NB/SB."""
+    """Return (movement_code, segment) for a leg column + EB/WB/NB/SB.
+
+    EAST LEG + NB is ENB. EAST LEG 2 + NB is E2NB, NORTH LEG 3 + EB is N3EB.
+    The leg number scales with whatever ``LEG n`` column group is on the sheet.
+    """
     cardinal, suffix = _leg_base(leg_label)
-    direction_u = _norm_upper(direction)
-    if not cardinal or direction_u not in _DIR_TOKENS:
+    direction_u = _direction_token(direction)
+    if not cardinal or not direction_u:
         return None, None
     if cardinal == "SCRAMBLE":
         # Keep scramble crossings identifiable without inventing TMC codes.
         return f"SCRAMBLE-{direction_u}", str(suffix or leg_label).strip() or None
+    if suffix:
+        return f"{cardinal[0]}{suffix}{direction_u}", None
     code = _LEG_DIR_TO_PED.get((cardinal, direction_u))
     if not code:
         return None, None
-    # Extra legs (NORTH LEG 2) keep the standard ped code; distinguish via segment.
-    if suffix:
-        return code, f"{cardinal} LEG {suffix}"
     return code, None
 
 

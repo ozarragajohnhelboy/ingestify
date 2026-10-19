@@ -121,7 +121,10 @@ def test_ht_percent_sheet_maps_approach_turns_and_skips_totals() -> None:
     ws.append(["Start Time", "Left", "Thru", "Rgt", "Uturn", "Peds", "App. Total", "Left", "Peds", "Int. Total"])
     ws.append([time(6, 0), 2, 20, 1, 0, 1, 23, None, 0, 155])
     ws.append([time(6, 15), None, None, None, None, 0, 0, None, 0, 0])
-    ws.append(["Total", 2, 20, 1, 0, 1, 23, 0, 0, 155])
+    # Hourly rollup sits between intervals. Its counts must not be stored,
+    # and the next hour inside the window still must be.
+    ws.append(["Total", 99, 20, 1, 0, 1, 23, 0, 0, 155])
+    ws.append([time(7, 0), 4, 1, 0, 0, 3, 8, 0, 2, 10])
     ws.append([time(16, 45), 7, 82, 0, 0, 1, 89, 0, 0, 355])
     ws.append(["Grand Total", 9, 102, 1, 0, 2, 112, 0, 0, 510])
     ws.append(["Peak Hour Analysis from 06:00 AM - 09:00 AM"])
@@ -139,6 +142,10 @@ def test_ht_percent_sheet_maps_approach_turns_and_skips_totals() -> None:
     assert rows[(6, 0, "NU")] == 0
     assert rows[(6, 0, "NB")] == 1
     assert rows[(6, 0, "SB")] == 0
+    assert rows[(7, 0, "NL")] == 4
+    assert rows[(7, 0, "NB")] == 3
+    assert rows[(7, 0, "SB")] == 2
+    assert 99 not in rows.values()
     assert (6, 0, "SL") not in rows
     assert (6, 15, "NB") not in rows
     assert all(o.movement not in {"TOTAL", "APP. TOTAL", "INT. TOTAL"} for o in dataset.observations)
@@ -151,6 +158,90 @@ def test_ht_percent_sheet_maps_approach_turns_and_skips_totals() -> None:
         for o in printed
     )
     assert "Cars + HT" in dataset.metadata.extras["workbook_sheets"]
+
+
+def test_crosswalk_extra_legs_survive_duplicate_direction_headers() -> None:
+    """EAST LEG 2 / NORTH LEG n stay in the first period after header dedupe.
+
+    The reader renames the repeated EB/WB/NB/SB header to EB_1, NB_2, ….
+    Those columns are still counts. Extra leg n uses E2NB / N3EB / W4SB.
+    The TOTAL column and the TOTAL VOLUMES row are not stored.
+    """
+    from app.count_data.lookups import resolve_fact_movement_fields
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Data - Pedestrians (Crosswalks)"
+    ws.append(["Location:", "Main & 1st", None, None, None, None, "Date:", datetime(2026, 2, 10)])
+    ws.append(
+        [
+            "AM",
+            "NORTH LEG",
+            None,
+            "SOUTH LEG",
+            None,
+            "EAST LEG",
+            None,
+            "WEST LEG",
+            None,
+            "EAST LEG 2",
+            None,
+            "NORTH LEG 3",
+            None,
+            None,
+        ]
+    )
+    ws.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "NB", "SB", "EB", "WB", "TOTAL"])
+    ws.append([time(7, 0), 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 21])
+    ws.append(["TOTAL VOLUMES :", 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 99])
+    ws.append(
+        [
+            "PM",
+            "WEST LEG 4",
+            None,
+            "EAST LEG 10",
+            None,
+        ]
+    )
+    ws.append([None, "NB", "SB", "NB", "SB", "TOTAL"])
+    ws.append([time(16, 0), 7, 0, 8, 0, 15])
+
+    total = wb.create_sheet("Data - Total Peds")
+    total.append(["Location:", "Main & 1st", None, None, None, None, "Date:", datetime(2026, 2, 10)])
+    total.append(["AM", "NORTH LEG", None, "EAST LEG 2", None])
+    total.append([None, "EB", "WB", "NB", "SB", "TOTAL"])
+    total.append([time(7, 15), 0, 0, 4, 1, 5])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("extra-legs.xlsx", buf.getvalue())
+    dataset, _conf, extractor_id = pipeline.extract(workbook, project_hint="26-180016")
+    assert extractor_id == "nds_tmc"
+
+    peds = [o for o in dataset.observations if o.worksheet == "Data - Pedestrians (Crosswalks)"]
+    by_move = {(o.obs_timestamp.hour, o.movement): int(o.value) for o in peds}
+    assert by_move[(7, "NEB")] == 1
+    assert by_move[(7, "SEB")] == 2
+    assert by_move[(7, "ENB")] == 3
+    assert by_move[(7, "WNB")] == 4
+    assert by_move[(7, "E2NB")] == 5
+    assert by_move[(7, "N3EB")] == 6
+    assert by_move[(16, "W4NB")] == 7
+    assert by_move[(16, "E10NB")] == 8
+    assert all(o.vehicle_class == "BT-PEDS" for o in peds)
+    assert all(int(o.value) != 21 and int(o.value) != 99 and int(o.value) != 9 for o in peds)
+    assert "TOTAL" not in {o.movement for o in peds}
+
+    e2 = next(o for o in peds if o.movement == "E2NB")
+    n3 = next(o for o in peds if o.movement == "N3EB")
+    assert resolve_fact_movement_fields(e2)[:2] == ("E2", "N")
+    assert resolve_fact_movement_fields(n3)[:2] == ("N3", "E")
+
+    total_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
+    assert {(o.movement, int(o.value)) for o in total_obs} >= {("E2NB", 4), ("E2SB", 1), ("NEB", 0)}
+    assert all(o.vehicle_class == "BT-TOTAL-PEDS" for o in total_obs)
+    assert all(int(o.value) != 5 for o in total_obs)
 
 
 def test_nds_tmc_sets_vehicle_class_from_data_sheet_name() -> None:

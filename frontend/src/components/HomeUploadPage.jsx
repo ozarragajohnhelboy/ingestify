@@ -5,6 +5,7 @@ import {
   collectFilesFromDirectoryHandle,
   collectItemsFromDataTransfer,
   folderReadFailureSummary,
+  pickMultipleLocalFiles,
 } from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
 import {
@@ -133,10 +134,24 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     }
   };
 
-  const openFilePicker = () => {
+  const openFilePicker = async () => {
     if (busy) return;
     setError("");
     closeSourceModal();
+
+    const picked = await pickMultipleLocalFiles();
+    if (picked === null) return;
+    if (picked?.length) {
+      beginPick();
+      try {
+        await runRouting(picked.map((file) => ({ file, relativePath: file.name })));
+      } catch (err) {
+        setBusy(false);
+        setError(err?.message || "Could not read the selected files.");
+      }
+      return;
+    }
+
     window.setTimeout(() => fileInputRef.current?.click(), 0);
   };
 
@@ -192,7 +207,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         <h1 className={`text-xl font-bold ${theme.text}`}>Raw Files Upload</h1>
       </div>
 
-      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={onPickFiles} />
+      <input ref={fileInputRef} type="file" multiple className="sr-only" onChange={onPickFiles} />
       <input
         ref={folderInputRef}
         type="file"

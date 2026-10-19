@@ -760,7 +760,7 @@ export default function RawUploadWorkspace({
                 type="file"
                 multiple
                 accept={DELIVERABLE_FILE_ACCEPT}
-                className="hidden"
+                className="sr-only"
                 onChange={u.onPickFilesLegacy}
               />
               <input

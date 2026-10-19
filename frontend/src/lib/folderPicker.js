@@ -393,46 +393,111 @@ function readDropEntryFile(entry, relativePath) {
 }
 
 /**
+ * Copy loose files synchronously. Chrome clears DataTransfer after the drop handler
+ * yields, and getAsFile() then returns only the first file.
+ * @param {DataTransfer | null | undefined} dataTransfer
+ * @returns {File[]}
+ */
+function snapshotDataTransferFiles(dataTransfer) {
+  try {
+    return Array.from(dataTransfer?.files || []);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * @param {DataTransferItem} dtItem
+ * @returns {FileSystemEntry | null}
+ */
+function entryFromDataTransferItem(dtItem) {
+  if (typeof dtItem?.webkitGetAsEntry !== "function") return null;
+  try {
+    return dtItem.webkitGetAsEntry();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Collect files from a drag-and-drop DataTransfer, auto-detecting folders and loose files.
+ * Directory entries and the loose-file list are captured before the first await so a
+ * multi-file drop is not reduced to the first CSV.
  * @param {DataTransfer | null | undefined} dataTransfer
  * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
 export async function collectItemsFromDataTransfer(dataTransfer, options) {
+  const looseFiles = snapshotDataTransferFiles(dataTransfer);
   const dtItems = [...(dataTransfer?.items || [])];
-  const collected = [];
+  const directoryEntries = [];
+  const fileEntries = [];
 
   for (const dtItem of dtItems) {
-    const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+    const entry = entryFromDataTransferItem(dtItem);
     if (entry?.isDirectory) {
-      const nested = await collectFilesFromDropDirectory(
-        /** @type {FileSystemDirectoryEntry} */ (entry),
-        `${entry.name}/`,
-        options,
-      );
-      collected.push(...nested);
-      continue;
-    }
-    if (entry?.isFile || typeof dtItem.getAsFile === "function") {
-      const file = typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
-      if (file) {
-        collected.push({ file, relativePath: file.name });
-        await noteCollectedFile(options);
-      }
+      directoryEntries.push(/** @type {FileSystemDirectoryEntry} */ (entry));
+    } else if (entry?.isFile) {
+      fileEntries.push(/** @type {FileSystemFileEntry} */ (entry));
     }
   }
 
+  const collected = [];
+
+  for (const entry of directoryEntries) {
+    const nested = await collectFilesFromDropDirectory(entry, `${entry.name}/`, options);
+    collected.push(...nested);
+  }
+
+  // A successful folder walk already has the right relative paths. Only use the
+  // flat file list when nothing was collected (loose files, or a walk that
+  // produced no entries).
   if (collected.length) return collected;
 
-  const fallback = [];
-  for (const file of Array.from(dataTransfer?.files || [])) {
-    fallback.push({
-      file,
-      relativePath: file.webkitRelativePath || file.name,
-    });
-    await noteCollectedFile(options);
+  if (looseFiles.length) {
+    for (const file of looseFiles) {
+      collected.push({
+        file,
+        relativePath: file.webkitRelativePath || file.name,
+      });
+      await noteCollectedFile(options);
+    }
+    return collected;
   }
-  return fallback;
+
+  for (const entry of fileEntries) {
+    try {
+      const file = await readDropEntryFile(entry, entry.name);
+      collected.push({ file, relativePath: entry.name || file.name });
+      await noteCollectedFile(options);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      noteUnreadable(options, entry.name, err);
+    }
+  }
+  return collected;
+}
+
+/**
+ * Multi-file picker. Returns every chosen file, or null when the user cancels.
+ * `undefined` means the File System Access API is unavailable and the caller
+ * should open an `<input type="file" multiple>` instead.
+ * @returns {Promise<File[] | null | undefined>}
+ */
+export async function pickMultipleLocalFiles() {
+  const showOpenFilePicker = globalThis.showOpenFilePicker;
+  if (typeof showOpenFilePicker !== "function") return undefined;
+  try {
+    const handles = await showOpenFilePicker({ multiple: true });
+    const files = [];
+    for (const handle of handles || []) {
+      files.push(await handle.getFile());
+    }
+    return files;
+  } catch (err) {
+    if (err?.name === "AbortError") return null;
+    return undefined;
+  }
 }
 
 /** @param {FileItem[]} items */
