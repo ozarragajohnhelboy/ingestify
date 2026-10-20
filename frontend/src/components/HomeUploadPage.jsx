@@ -3,11 +3,15 @@ import { Spinner } from "./icons.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import {
   collectFilesFromDirectoryHandle,
-  collectItemsFromDataTransfer,
+  collectPlannedDrop,
+  fileItemsFromFileList,
+  folderReadErrorMessage,
   folderReadFailureSummary,
   pickMultipleLocalFiles,
+  planDataTransfer,
 } from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
+import { yieldToMain } from "../lib/yieldToMain.js";
 import {
   PICK_PROGRESS_PAINT_EVERY,
   createPickProgressReporter,
@@ -22,6 +26,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
   const [filesProcessed, setFilesProcessed] = useState(0);
   const [error, setError] = useState("");
   const fileInputRef = useRef(null);
@@ -34,14 +39,17 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
   const beginPick = () => {
     setBusy(true);
     setFilesProcessed(0);
+    setStatus("Reading folder…");
     setError("");
   };
 
   const runRouting = async (items, skippedUnreadable) => {
     setBusy(true);
+    setStatus("Classifying files…");
     setFilesProcessed(items.length);
     setError("");
     await yieldForPaint();
+    await yieldToMain();
     try {
       const routed = await routeHomeUpload(items);
       if (!routed.ok) {
@@ -50,10 +58,17 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       }
       await onLocalRouted({ ...routed, skippedUnreadable });
     } catch (err) {
-      setError(err?.message || "Could not classify the selected files.");
+      setError(folderReadErrorMessage(err, "Could not classify the selected files."));
     } finally {
       setBusy(false);
+      setStatus("");
     }
+  };
+
+  const noteReadProgress = ({ done }) => {
+    if (!done) return;
+    setFilesProcessed(done);
+    setStatus(`Reading folder… ${done.toLocaleString()} files`);
   };
 
   const itemsFromFileList = async (list) => {
@@ -71,6 +86,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         || processed === list.length
       ) {
         setFilesProcessed(processed);
+        setStatus(`Reading folder… ${processed.toLocaleString()} files`);
         await yieldForPaint();
       }
     }
@@ -86,7 +102,8 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       await runRouting(await itemsFromFileList(list));
     } catch (err) {
       setBusy(false);
-      setError(err?.message || "Could not read the selected files.");
+      setStatus("");
+      setError(folderReadErrorMessage(err, "Could not read the selected files."));
     }
   };
 
@@ -98,11 +115,15 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       return;
     }
     beginPick();
+    await yieldForPaint();
+    await yieldToMain();
     try {
-      await runRouting(await itemsFromFileList(list));
+      const items = await fileItemsFromFileList(list, noteReadProgress);
+      await runRouting(items);
     } catch (err) {
+      setError(folderReadErrorMessage(err, "Could not read the selected folder."));
       setBusy(false);
-      setError(err?.message || "Could not read the selected folder.");
+      setStatus("");
     }
   };
 
@@ -112,12 +133,20 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     setDragActive(false);
     if (busy) return;
 
+    const dropPlan = planDataTransfer(e.dataTransfer);
     beginPick();
+    await yieldForPaint();
+    await yieldToMain();
+
     try {
-      const onFile = createPickProgressReporter(setFilesProcessed);
+      const onFile = createPickProgressReporter((count) => {
+        setFilesProcessed(count);
+        setStatus(`Reading folder… ${count.toLocaleString()} files`);
+      });
       const unreadable = [];
-      const allItems = await collectItemsFromDataTransfer(e.dataTransfer, {
+      const allItems = await collectPlannedDrop(dropPlan, {
         onFile,
+        onProgress: noteReadProgress,
         onUnreadable: (entry) => unreadable.push(entry),
       });
       if (!allItems.length) {
@@ -125,12 +154,14 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
           ? folderReadFailureSummary(unreadable, "dropped folder")
           : "No files or folders detected in the drop.");
         setBusy(false);
+        setStatus("");
         return;
       }
       await runRouting(allItems, unreadable);
     } catch (err) {
+      setError(folderReadErrorMessage(err, "Could not read the dropped files or folders."));
       setBusy(false);
-      setError(err?.message || "Could not read the dropped files or folders.");
+      setStatus("");
     }
   };
 
@@ -165,23 +196,33 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       try {
         const dirHandle = await window.showDirectoryPicker();
         beginPick();
-        const onFile = createPickProgressReporter(setFilesProcessed);
+        await yieldForPaint();
+        await yieldToMain();
+        const onFile = createPickProgressReporter((count) => {
+          setFilesProcessed(count);
+          setStatus(`Reading folder… ${count.toLocaleString()} files`);
+        });
         const unreadable = [];
         const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, {
           onFile,
+          onProgress: noteReadProgress,
           onUnreadable: (entry) => unreadable.push(entry),
         });
         if (!items.length) {
           setBusy(false);
-          setError(folderReadFailureSummary(unreadable, dirHandle.name));
+          setStatus("");
+          setError(unreadable.length
+            ? folderReadFailureSummary(unreadable, dirHandle.name)
+            : `The selected folder "${dirHandle.name}" is empty.`);
           return;
         }
         await runRouting(items, unreadable);
         return;
       } catch (err) {
         if (err?.name === "AbortError") return;
+        setError(folderReadErrorMessage(err, "Could not open folder."));
         setBusy(false);
-        setError(err?.message || "Could not open folder.");
+        setStatus("");
         return;
       }
     }
@@ -260,6 +301,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
             <p className={`text-sm font-semibold ${theme.text}`} role="status" aria-live="polite">
               {formatFilesProcessedLabel(filesProcessed)}
             </p>
+            <p className={`text-sm ${theme.textSub}`}>{status || "Classifying files…"}</p>
           </>
         ) : (
           <>

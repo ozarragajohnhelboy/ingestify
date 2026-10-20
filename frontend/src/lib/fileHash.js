@@ -6,7 +6,7 @@
  */
 
 import { readFileSlice } from "./readFileBytes.js";
-import { frameBudget, yieldIfNeeded } from "./yieldToMain.js";
+import { frameBudget, yieldForInput, yieldIfNeeded } from "./yieldToMain.js";
 
 /** Read and hash this many bytes, then let the page paint. */
 export const HASH_SLICE_BYTES = 1024 * 1024;
@@ -201,6 +201,7 @@ export async function sha256HexOfFiles(files, options = {}) {
   const results = new Array(list.length);
   const budget = frameBudget();
   let next = 0;
+  let finished = 0;
 
   async function runner() {
     while (true) {
@@ -208,7 +209,9 @@ export async function sha256HexOfFiles(files, options = {}) {
       const i = next++;
       if (i >= list.length) return;
       results[i] = (await sha256HexOfFile(list[i], null, { ...options, budget })) || "";
-      await yieldIfNeeded(budget);
+      finished += 1;
+      if (finished % 8 === 0) await yieldForInput();
+      else await yieldIfNeeded(budget);
     }
   }
 

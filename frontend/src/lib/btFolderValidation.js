@@ -12,9 +12,12 @@ import {
   getExtension,
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
+  isBtStandaloneCsvDirectoryPath,
+  isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
   isBtCountFolderCsvValidationPath,
+  btSelectionPathFlags,
   btMixedFolderPickRequiresFlowedCsvLayout,
   isBtManualCountCsvInScope,
   selectionPathsIncludeFlowedFolder,
@@ -36,7 +39,7 @@ import {
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
 import { isStaleFileReadError, readFileSlice } from "./readFileBytes.js";
-import { frameBudget, yieldIfNeeded } from "./yieldToMain.js";
+import { frameBudget, yieldForInput, yieldIfNeeded } from "./yieldToMain.js";
 import {
   buildBtDataQualityModel,
   displayBtValidationFileLabel,
@@ -431,10 +434,12 @@ export function preUploadReviewCsvRows(fileItems, options = {}) {
 export function countFolderCsvPreflightRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems, options);
   const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+  const selectionFlags = btSelectionPathFlags(generatedPaths, options.pickRoot);
   const scopeOptions = {
     filePickMode: options.filePickMode,
     pickRoot: options.pickRoot,
     selectionPaths: generatedPaths,
+    ...selectionFlags,
   };
   return allCsvUploadRows(fileItems, options).filter((row) => {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
@@ -444,6 +449,152 @@ export function countFolderCsvPreflightRows(fileItems, options = {}) {
       relativePath,
     });
   });
+}
+
+const PLAN_YIELD_STRIDE = 128;
+
+async function yieldStride(budget, index) {
+  if ((index & (PLAN_YIELD_STRIDE - 1)) === PLAN_YIELD_STRIDE - 1) await yieldIfNeeded(budget);
+}
+
+/** Same plan as buildBtGeneratedUploadPlan, but it returns to the browser every few milliseconds. */
+async function buildUploadPlanYielding(items) {
+  const queued = items || [];
+  const uploadItems = new Array(queued.length);
+  const budget = frameBudget(8);
+  for (let i = 0; i < queued.length; i += 1) {
+    const item = queued[i];
+    const relativePath = item.relativePath;
+    uploadItems[i] = {
+      ...item,
+      generatedPath: btGeneratedObjectPath(relativePath),
+      generatedFolder: null,
+      fileName: getBaseName(relativePath),
+    };
+    await yieldStride(budget, i);
+  }
+  return { uploadItems, totalClassified: uploadItems.length };
+}
+
+/**
+ * True when local CSV preflight has at least one count-folder CSV.
+ * Stops at the first match so project select does not scan 20k paths up front.
+ */
+export function hasCountFolderCsvPreflight(fileItems, options = {}) {
+  const list = fileItems || [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    const relativePath = String(item.relativePath || item.file?.name || "").replace(/\\/g, "/");
+    if (getExtension(getBaseName(relativePath)) !== ".csv") continue;
+    const generatedPath = btGeneratedObjectPath(relativePath);
+    if (
+      isBtCanonicalFlowedDirectoryCsvPath(generatedPath)
+      || isBtCanonicalFlowedDirectoryCsvPath(relativePath)
+      || isBtStandaloneCsvDirectoryPath(generatedPath)
+      || isBtStandaloneCsvDirectoryPath(relativePath)
+      || isBtDayFolderCsvDirectoryPath(generatedPath)
+      || isBtDayFolderCsvDirectoryPath(relativePath)
+    ) {
+      return true;
+    }
+  }
+  return countFolderCsvPreflightRows(list, options).length > 0;
+}
+
+/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
+export async function allCsvUploadRowsAsync(fileItems, options = {}) {
+  const plan = await buildUploadPlanYielding(fileItems);
+  const byPath = new Map();
+  const budget = frameBudget(8);
+  const rows = plan.uploadItems;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    if (getExtension(getBaseName(pathKey)) === ".csv") byPath.set(pathKey, row);
+    await yieldStride(budget, i);
+  }
+  const list = fileItems || [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    const relativePath = item.relativePath || item.file?.name || "";
+    if (getExtension(getBaseName(relativePath)) !== ".csv") continue;
+    const generatedPath = btGeneratedObjectPath(relativePath);
+    const pathKey = String(generatedPath || relativePath).replace(/\\/g, "/");
+    if (!byPath.has(pathKey)) {
+      byPath.set(pathKey, {
+        ...item,
+        generatedPath: pathKey,
+        fileName: getBaseName(relativePath),
+      });
+    }
+    await yieldStride(budget, i);
+  }
+  return [...byPath.values()];
+}
+
+/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
+export async function plottableCsvUploadRowsAsync(fileItems, options = {}) {
+  const plan = await buildUploadPlanYielding(fileItems);
+  await yieldForInput();
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+  };
+  const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+  const mixedFolderRequiresFlowedCsvLayout = btMixedFolderPickRequiresFlowedCsvLayout(fileItems, scopeOptions);
+  const csvScope = resolveBtManualCountCsvScope(generatedPaths, scopeOptions);
+  const selectionHasFlowed = selectionPathsIncludeFlowedFolder(generatedPaths);
+  const budget = frameBudget(8);
+  const out = [];
+  const rows = plan.uploadItems;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (
+      isBtManualCountCsvInScope(row.generatedPath, csvScope, {
+        ...scopeOptions,
+        relativePath: row.relativePath,
+        selectionPaths: generatedPaths,
+        mixedFolderRequiresFlowedCsvLayout,
+        selectionHasFlowed,
+      })
+    ) {
+      out.push(row);
+    }
+    await yieldStride(budget, i);
+  }
+  return out;
+}
+
+/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
+export async function countFolderCsvPreflightRowsAsync(fileItems, options = {}) {
+  const plan = await buildUploadPlanYielding(fileItems);
+  await yieldForInput();
+  const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+  const selectionFlags = btSelectionPathFlags(generatedPaths, options.pickRoot);
+  const scopeOptions = {
+    filePickMode: options.filePickMode,
+    pickRoot: options.pickRoot,
+    selectionPaths: generatedPaths,
+    ...selectionFlags,
+  };
+  const csvRows = await allCsvUploadRowsAsync(fileItems, options);
+  const budget = frameBudget(8);
+  const out = [];
+  for (let i = 0; i < csvRows.length; i += 1) {
+    const row = csvRows[i];
+    const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
+    const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+    if (
+      isBtCountFolderCsvValidationPath(generatedPath, {
+        ...scopeOptions,
+        relativePath,
+      })
+    ) {
+      out.push(row);
+    }
+    await yieldStride(budget, i);
+  }
+  return out;
 }
 
 const MAX_VALIDATE_FILES = 30;
@@ -481,7 +632,8 @@ export async function mapWithConcurrency(items, concurrency, fn, signal, options
       results[i] = await fn(list[i], i);
       done += 1;
       options.onProgress?.({ done, total: list.length });
-      await yieldIfNeeded(budget);
+      if (done % 8 === 0) await yieldForInput();
+      else await yieldIfNeeded(budget);
     }
   }
 
@@ -632,9 +784,12 @@ export function csvTextHasMeaningfulCellContent(text) {
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
-  const rowsToScan = preUploadReviewCsvRows(fileItems, options);
+  const rowsToScan = (await allCsvUploadRowsAsync(fileItems, options)).filter((row) =>
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+  );
+  await yieldForInput();
   const plottablePathKeys = new Set(
-    plottableCsvUploadRows(fileItems, options).map((row) =>
+    (await plottableCsvUploadRowsAsync(fileItems, options)).map((row) =>
       String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
     ),
   );
@@ -728,7 +883,9 @@ export function formatLocalCsvValidationAlert(failures) {
  */
 export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
   const { signal } = options;
-  const rows = preUploadCheckCsvRows(fileItems, options);
+  const rows = (await plottableCsvUploadRowsAsync(fileItems, options)).filter((row) =>
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+  );
   if (rows.length < 2) return [];
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
@@ -1278,7 +1435,8 @@ export function validatePlottableCsvPathNames(fileItems, options = {}) {
   const { filePickMode, pickRoot, projectCode, typedProjectId, signal } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const rows = interleaveRowsBySourceFolder(preUploadCheckCsvRows(fileItems, { filePickMode, pickRoot }));
+  const rows = options.rows
+    ?? interleaveRowsBySourceFolder(preUploadCheckCsvRows(fileItems, { filePickMode, pickRoot }));
   const expected = normalizeTypedProjectBase(projectCode || typedProjectId || "");
 
   const results = [];
@@ -1337,12 +1495,16 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   const { signal, filePickMode, pickRoot, projectCode, typedProjectId } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-  const pathData = validatePlottableCsvPathNames(fileItems, options);
+  const rows = interleaveRowsBySourceFolder(
+    (await plottableCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) =>
+      isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    ),
+  );
+  await yieldForInput();
+  const pathData = validatePlottableCsvPathNames(fileItems, { ...options, rows });
   const pathByName = new Map(
     pathData.results.map((row) => [String(row.object_name || "").replace(/\\/g, "/"), row]),
   );
-
-  const rows = interleaveRowsBySourceFolder(preUploadCheckCsvRows(fileItems, { filePickMode, pickRoot }));
   if (!rows.length) return { results: [] };
 
   const apiRows = rows.filter((row) => {
