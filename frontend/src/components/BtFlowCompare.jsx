@@ -56,6 +56,8 @@ import {
   defaultBoundForConnection,
   defaultIterateBoundFromConnection,
   iterateBoundsForApproaches,
+  iterateDisplayApproaches,
+  iterateDisplaySide,
   iterateChosenBoundsConnect,
   iterateDisplayedDif,
   iteratePanelSections,
@@ -1557,10 +1559,15 @@ export function BtFlowCompareModal({
    */
   const livePairsRef = useRef(null);
   const [drawnCorridorPairs, setDrawnCorridorPairs] = useState(null);
+  /** Legs Iterate compares. Manual rotate does not rewrite these. */
+  const [iterateCorridorPairs, setIterateCorridorPairs] = useState(null);
   const handleCorridorPairsChange = useCallback((pairs) => {
     const next = Array.isArray(pairs) ? pairs : null;
     livePairsRef.current = next;
     setDrawnCorridorPairs(next);
+  }, []);
+  const handleIterateCorridorPairsChange = useCallback((pairs) => {
+    setIterateCorridorPairs(Array.isArray(pairs) ? pairs : null);
   }, []);
   const connectionPairs = useCallback(() => {
     const live = livePairsRef.current;
@@ -1730,8 +1737,10 @@ export function BtFlowCompareModal({
       const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
       const headA = iterateLocHeader(locCodeA, pinDisplayNames[pinA.id] || pinMatchName(pinA.id));
       const headB = iterateLocHeader(locCodeB, pinDisplayNames[pinB.id] || pinMatchName(pinB.id));
-      const sideA = locApproachOnPair(corridorPairs, locCodeA, locCodeB, locCodeA, labels);
-      const sideB = locApproachOnPair(corridorPairs, locCodeA, locCodeB, locCodeB, labels);
+      const physicalA = locApproachOnPair(corridorPairs, locCodeA, locCodeB, locCodeA, labels);
+      const physicalB = locApproachOnPair(corridorPairs, locCodeA, locCodeB, locCodeB, labels);
+      const sideA = iterateDisplaySide(physicalA, northApproachByPinId[pinA.id]) || physicalA;
+      const sideB = iterateDisplaySide(physicalB, northApproachByPinId[pinB.id]) || physicalB;
       const boundsConnect = iterateChosenBoundsConnect(
         boundByPinId[pinA.id],
         boundByPinId[pinB.id],
@@ -1794,7 +1803,7 @@ export function BtFlowCompareModal({
       }
     }
     return { sections, locationNotices, boundNotices, unlinkedPinIds };
-  }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames]);
+  }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
 
   const iterateChains = useMemo(() => {
     if (!iterateMode) return [];
@@ -1823,17 +1832,20 @@ export function BtFlowCompareModal({
     // Use the dashes drawn for every location. A pair picked in Iterate Mode
     // is connected only when that dash exists. Selecting 002 and 003 while
     // 001 sits between them is not a connection.
-    const corridorPairs = drawnCorridorPairs ?? effectiveCorridorNeighborPairs(mapPins, {
+    const corridorPairs = iterateCorridorPairs ?? drawnCorridorPairs ?? effectiveCorridorNeighborPairs(mapPins, {
       corridorOverrides: effectiveCorridorOverrides,
       labels,
     });
     const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
     const boundByPinId = {};
     const pinDirs = ordered.map((p, idx) => {
-      const travel = locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]);
+      const travel = iterateDisplayApproaches(
+        locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]),
+        northApproachByPinId[p.id],
+      );
       const bounds = iterateBoundsForApproaches(travel);
       const neighbor = ordered[idx + 1] || ordered[idx - 1];
-      const connectedSide = neighbor
+      const connectedPhysical = neighbor
         ? locApproachOnPair(
           corridorPairs,
           pinLocCode(p, labels),
@@ -1842,7 +1854,7 @@ export function BtFlowCompareModal({
           labels,
         )
         : "";
-      const neighborSide = neighbor
+      const neighborPhysical = neighbor
         ? locApproachOnPair(
           corridorPairs,
           pinLocCode(p, labels),
@@ -1851,6 +1863,8 @@ export function BtFlowCompareModal({
           labels,
         )
         : "";
+      const connectedSide = iterateDisplaySide(connectedPhysical, northApproachByPinId[p.id]) || connectedPhysical;
+      const neighborSide = iterateDisplaySide(neighborPhysical, northApproachByPinId[neighbor?.id]) || neighborPhysical;
       const connDefault = defaultBoundForConnection(connectedSide, neighborSide, connectedSide);
       const bound = sanitizeIterateBound(
         iterateBoundByPinId[p.id],
@@ -1880,7 +1894,7 @@ export function BtFlowCompareModal({
       locationNotices: built.locationNotices,
       boundNotices: built.boundNotices,
     }];
-  }, [iterateMode, mapPins, pinFileMap, pinGeometryFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs]);
+  }, [iterateMode, mapPins, pinFileMap, pinGeometryFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs, iterateCorridorPairs, northApproachByPinId]);
 
   // Drop saved file-stem pin titles so the map chip shows the location code.
   useEffect(() => {
@@ -2304,6 +2318,7 @@ export function BtFlowCompareModal({
             onConnectionListPick={handleConnectionListPick}
             onConnectionLegClick={handleConnectionLegClick}
             onCorridorPairsChange={handleCorridorPairsChange}
+            onIterateCorridorPairsChange={handleIterateCorridorPairsChange}
             activeSidesByLocCode={activeSidesByLocCode}
             onAddPin={handleAddPin}
             onRemovePin={handleRemovePin}

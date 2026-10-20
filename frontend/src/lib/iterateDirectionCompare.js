@@ -12,6 +12,7 @@
  */
 
 import { iterateSlotDif } from "./flowCompareCore.js";
+import { displayCardinalForPhysical } from "./locationOrientation.js";
 
 export const ITER_BOUNDS = ["NB", "SB", "EB", "WB"];
 
@@ -29,6 +30,18 @@ export const ITER_BOUND_SLOTS = {
  */
 const LEG_IN = { north: "NL", south: "ST", east: "EL", west: "WT" };
 const LEG_OUT = { north: "NT", south: "SL", east: "ET", west: "WL" };
+
+/**
+ * IN total for a bound that is not a fit with the other location.
+ * NB arrives on the south leg, EB on the west leg, SB on the north leg,
+ * WB on the east leg.
+ */
+const BOUND_IN_SLOT = {
+  NB: LEG_IN.south,
+  EB: LEG_IN.west,
+  SB: LEG_IN.north,
+  WB: LEG_IN.east,
+};
 
 const OPPOSITE_BOUND = { NB: "SB", SB: "NB", EB: "WB", WB: "EB" };
 const MAJOR_BOUND = { NB: "NB", SB: "NB", EB: "EB", WB: "EB" };
@@ -51,6 +64,26 @@ export function normalizeIterateBound(value) {
 
 export function iterateBoundForConnectionSide(side) {
   return APPROACH_TO_BOUND[String(side || "").trim().toLowerCase()] || "";
+}
+
+/**
+ * Compass direction Iterate should use for a physical leg.
+ * Clicking a leg's N/E/S/W badge turns this. A manual rotate of the drawing does not.
+ */
+export function iterateDisplaySide(physicalSide, northApproach) {
+  return displayCardinalForPhysical(physicalSide, northApproach) || "";
+}
+
+export function iterateDisplayApproaches(travelApproaches, northApproach) {
+  const seen = new Set();
+  const out = [];
+  for (const approach of travelApproaches || []) {
+    const side = iterateDisplaySide(approach, northApproach) || String(approach || "").trim().toLowerCase();
+    if (!side || seen.has(side)) continue;
+    seen.add(side);
+    out.push(side);
+  }
+  return out;
 }
 
 /**
@@ -122,33 +155,19 @@ function approachSide(raw) {
 }
 
 /**
- * Bound pairs that share a link, so the notice stays quiet.
- * An east–west link compares one flow: EB with EB, or WB with WB.
- * A north–south link compares NB with NB, or SB with SB.
- * A turn keeps two mixed pairs:
- * south–west and north–east are NB+WB and SB+EB;
- * north–west and south–east are NB+EB and SB+WB.
- */
-const CONNECTED_BOUND_PAIRS = {
-  "east|west": ["EB|EB", "WB|WB"],
-  "north|south": ["NB|NB", "SB|SB"],
-  "east|north": ["EB|SB", "NB|WB"],
-  "south|west": ["EB|SB", "NB|WB"],
-  "north|west": ["EB|NB", "SB|WB"],
-  "east|south": ["EB|NB", "SB|WB"],
-};
-
-/**
- * True when the chosen bounds are one of the pairs for this link.
- * Order does not matter. A missing link does not connect.
+ * True when each chosen bound sits on its own leg of one directed flow.
+ * EB+EB on an east–west link fits. On an east–north link, east WB with
+ * north NB fits, and so does east EB with north SB. The swapped pair
+ * (east NB with north WB) does not, even though the letters are the same.
+ * A missing link does not connect.
  */
 export function iterateChosenBoundsConnect(boundA, boundB, sideA, sideB) {
   const a = normalizeIterateBound(boundA);
   const b = normalizeIterateBound(boundB);
-  const sides = [approachSide(sideA), approachSide(sideB)].filter(Boolean).sort().join("|");
-  const pairs = CONNECTED_BOUND_PAIRS[sides];
-  if (!a || !b || !pairs) return false;
-  return pairs.includes([a, b].sort().join("|"));
+  const sideAn = approachSide(sideA);
+  const sideBn = approachSide(sideB);
+  if (!a || !b || !sideAn || !sideBn) return false;
+  return Boolean(directedTableForChoice(sideAn, sideBn, a, b));
 }
 
 /**
@@ -231,13 +250,46 @@ function directedSection(table, sideA, sideB) {
   };
 }
 
+/**
+ * Both legs show the same letter, after one compass was clicked.
+ * The bound that matches the letter leaves (OUT). The opposite bound
+ * arrives (IN). Two west legs: WB → EB, then EB ← WB.
+ */
+function sameSideSections(side) {
+  const outBound = APPROACH_TO_BOUND[side];
+  const inBound = OPPOSITE_BOUND[outBound];
+  if (!outBound || !inBound) return [];
+  const section = (boundA, boundB, title) => ({
+    stream: title.replace(/\s/g, ""),
+    title,
+    turnPair: false,
+    boundA,
+    boundB,
+    slotA: boundA === outBound ? LEG_OUT[side] : LEG_IN[side],
+    slotB: boundB === outBound ? LEG_OUT[side] : LEG_IN[side],
+    inSide: boundA === outBound ? "b" : "a",
+    mixedPair: false,
+    useOppositeSlots: false,
+    fixedSlots: true,
+  });
+  return [
+    section(outBound, inBound, `${outBound} → ${inBound}`),
+    section(inBound, outBound, `${inBound} ← ${outBound}`),
+  ];
+}
+
 /** The one directed table whose legs match the bounds the user picked. */
 function directedTableForChoice(sideA, sideB, boundA, boundB) {
-  const key = [sideA, sideB].sort().join("|");
+  const a = approachSide(sideA);
+  const b = approachSide(sideB);
+  if (a && a === b) {
+    return sameSideSections(a).find((section) => section.boundA === boundA && section.boundB === boundB) || null;
+  }
+  const key = [a, b].sort().join("|");
   const tables = DIRECTED_TABLES[key];
   if (!tables) return null;
-  const table = tables.find((t) => t.boundBySide[sideA] === boundA && t.boundBySide[sideB] === boundB);
-  return table ? directedSection(table, sideA, sideB) : null;
+  const table = tables.find((t) => t.boundBySide[a] === boundA && t.boundBySide[b] === boundB);
+  return table ? directedSection(table, a, b) : null;
 }
 
 /** True when the two connection legs form a turn (not opposite E–W / N–S). */
@@ -257,6 +309,7 @@ export function directedConnectionStreams(sideA, sideB) {
   const a = approachSide(sideA);
   const b = approachSide(sideB);
   if (!a || !b) return [];
+  if (a === b) return sameSideSections(a);
   const key = [a, b].sort().join("|");
   const tables = DIRECTED_TABLES[key];
   if (!tables) return [];
@@ -279,8 +332,8 @@ export function connectionAxisLabel(sideA, sideB) {
  * Iterate panel tables for one pair.
  * Each location reads the IN and OUT values of its connected leg. One table
  * shows OUT at the upstream leg against IN at the downstream leg, following
- * the bounds the user picked. A pair that is not a fit still shows one table
- * from the connected legs; a notice elsewhere says so.
+ * the bounds the user picked. A pair that is not a fit still shows one table,
+ * and each column is the IN of the leg for the bound that location picked.
  */
 export function iteratePanelSections(boundA, boundB, connected, sideA = "", sideB = "") {
   const a = sanitizeIterateBound(boundA, ITER_BOUNDS, "NB");
@@ -288,18 +341,19 @@ export function iteratePanelSections(boundA, boundB, connected, sideA = "", side
   const sideAn = approachSide(sideA);
   const sideBn = approachSide(sideB);
   if (sideAn && sideBn) {
-    const directed = directedTableForChoice(sideAn, sideBn, a, b);
-    if (directed) return [directed];
-    const { slotA, slotB, inSide } = legStreamSlots(sideAn, sideBn, sideAn);
+    if (connected) {
+      const directed = directedTableForChoice(sideAn, sideBn, a, b);
+      if (directed) return [directed];
+    }
     return [{
       stream: `${a}|${b}`,
       title: a === b ? a : "",
       turnPair: false,
       boundA: a,
       boundB: b,
-      slotA,
-      slotB,
-      inSide,
+      slotA: BOUND_IN_SLOT[a],
+      slotB: BOUND_IN_SLOT[b],
+      inSide: "",
       mixedPair: false,
       useOppositeSlots: false,
       fixedSlots: true,

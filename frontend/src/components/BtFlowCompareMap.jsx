@@ -7,6 +7,7 @@ import {
 } from "@react-google-maps/api";
 import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
+import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
 import {
   comparisonBadgeBoundLabel,
   sortComparisonBadgesByBound,
@@ -53,6 +54,7 @@ import {
 import {
   mapBoundsForGridView,
   normalizeLatLngBounds,
+  corridorPairsForIterate,
   resolveCorridorPairSides,
   resolveSchematicHeadings,
 } from "../lib/flowViewSync.js";
@@ -1337,7 +1339,7 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
         </p>
       ) : null}
       <div className="overflow-auto">
-        <table className={`w-full border-collapse text-[1em] leading-tight ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+        <table className={`w-full border-collapse text-[1em] leading-tight ${d ? "border border-[#1e3052] text-slate-100" : "border border-slate-200 text-black"}`}>
           <thead>
             <tr>
               <th className={`${thCls} text-left`}>Time</th>
@@ -1352,14 +1354,14 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
                     <span className="block">{seg.headB}</span>
                     {seg.boundB ? <span className="block font-bold">{seg.boundB}</span> : null}
                   </th>
-                  <th className={thCls}>Status</th>
+                  {BT_FLOW_STATUS_COLUMN_ENABLED ? <th className={thCls}>Status</th> : null}
                 </Fragment>
               ))}
             </tr>
           </thead>
           <tbody>
             {resolvedRows.map((r) => (
-              <tr key={r.label} className={globalViewStatusRowClass(iterateRowStatus(r), d)}>
+              <tr key={r.label} className={BT_FLOW_STATUS_COLUMN_ENABLED ? globalViewStatusRowClass(iterateRowStatus(r), d) : undefined}>
                 <td className={`${tdCls} text-left whitespace-nowrap`}>
                   {minutesToHHMM(intervalMinutes(r.label))}
                 </td>
@@ -1394,29 +1396,33 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
                         ariaLabel={`${segments[i]?.headB || "Loc B"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
                       />
                     </td>
-                    <td className={tdCls}>
-                      <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(seg.status, d)}`}>
-                        {globalViewStatusText(seg.status)}
-                      </span>
-                    </td>
+                    {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+                      <td className={tdCls}>
+                        <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(seg.status, d)}`}>
+                          {globalViewStatusText(seg.status)}
+                        </span>
+                      </td>
+                    ) : null}
                   </Fragment>
                 ))}
               </tr>
             ))}
           </tbody>
           <tfoot>
-            <tr className={globalViewStatusRowClass(iterateRowStatus({ segments: totals }), d)}>
+            <tr className={BT_FLOW_STATUS_COLUMN_ENABLED ? globalViewStatusRowClass(iterateRowStatus({ segments: totals }), d) : undefined}>
               <td className={`${tdCls} text-left font-bold`}>Total</td>
               {totals.map((total, i) => (
                 <Fragment key={`t-${i}`}>
                   <td className={`${tdCls} font-bold`}>{iterateSigned(total.dif)}</td>
                   <td className={tdCls} />
                   <td className={tdCls} />
-                  <td className={tdCls}>
-                    <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(total.status, d)}`}>
-                      {globalViewStatusText(total.status)}
-                    </span>
-                  </td>
+                  {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+                    <td className={tdCls}>
+                      <span className={`inline-block rounded border px-[0.35em] py-[0.1em] text-[0.85em] font-bold ${globalViewStatusChipClass(total.status, d)}`}>
+                        {globalViewStatusText(total.status)}
+                      </span>
+                    </td>
+                  ) : null}
                 </Fragment>
               ))}
             </tr>
@@ -3122,6 +3128,7 @@ export default function BtFlowCompareMap({
   onConnectionListPick = null,
   onConnectionLegClick = null,
   onCorridorPairsChange = null,
+  onIterateCorridorPairsChange = null,
   activeSidesByLocCode = {},
   onAddPin,
   onRemovePin,
@@ -3422,19 +3429,17 @@ export default function BtFlowCompareMap({
   const googleCorridors = useMemo(() => {
     if (!Array.isArray(roadGraphState.googleRoutes)) return null;
     return corridorsFromGoogleRoutes(enrichedRoadPins, roadGraphState.googleRoutes, {
-      headingOverrides: gridHeadingOffsetByPinId,
       locByIndex,
     });
-  }, [enrichedRoadPins, roadGraphState.googleRoutes, gridHeadingOffsetByPinId, locByIndex]);
+  }, [enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
 
-  // Street names on the leg tips are geocoded along these headings. Facing
-  // pairs are added after that, and must not rotate the diamonds again.
+  // Street names on the leg tips are geocoded along the road axis. A manual
+  // rotate only tilts the drawing, so it must not retarget which leg faces which street.
   const facingHeadings = useMemo(
     () => resolveSchematicHeadings(pins, {
-      gridHeadingOffsetByPinId,
       roadCorridors: googleCorridors,
     }),
-    [pins, gridHeadingOffsetByPinId, googleCorridors],
+    [pins, googleCorridors],
   );
   const facingHeadingKey = useMemo(() => {
     if (roadGraphState.status !== "ready" && roadGraphState.status !== "error") return "";
@@ -3508,7 +3513,7 @@ export default function BtFlowCompareMap({
     if (!Array.isArray(roadGraphState.googleRoutes) && !extra.length) return null;
     return {
       ...corridorsFromGoogleRoutes(enrichedRoadPins, merged, {
-        headingOverrides: extra.length ? facingHeadings : gridHeadingOffsetByPinId,
+        headingOverrides: extra.length ? facingHeadings : undefined,
         locByIndex,
       }),
       status: roadGraphState.status,
@@ -3521,20 +3526,21 @@ export default function BtFlowCompareMap({
     facingHeadingKey,
     facingRoutes,
     facingHeadings,
-    gridHeadingOffsetByPinId,
     locByIndex,
   ]);
 
-  const schematicHeadingByPinId = useMemo(
-    () => resolveSchematicHeadings(pins, {
-      gridHeadingOffsetByPinId,
-      roadCorridors,
-    }),
-    [pins, gridHeadingOffsetByPinId, roadCorridors],
-  );
+  // Manual rotate is stored on the pin. Iterate and the dash legs stay on the
+  // road axis, so spinning the traffic-flow drawing does not retarget a direction.
+  const iterateHeadingByPinId = useMemo(() => {
+    const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
+    const unrotated = googleList.length
+      ? corridorsFromGoogleRoutes(enrichedRoadPins, googleList, { locByIndex })
+      : null;
+    return resolveSchematicHeadings(pins, { roadCorridors: unrotated });
+  }, [pins, enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
 
-  // Sides are resolved once, here, so the dash lines, the badges and the Global
-  // View all read the same leg for a connection instead of each re-deriving it.
+  // Which leg a dash uses stays on the road axis. Manual rotate tilts the
+  // drawing and does not move the connection onto another direction.
   const corridorPairs = useMemo(() => {
     if (pins.length < 2) return [];
     const enriched = pins.map((pin) => {
@@ -3551,15 +3557,30 @@ export default function BtFlowCompareMap({
         pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
       }),
       enriched,
-      schematicHeadingByPinId,
+      iterateHeadingByPinId,
     );
-  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors, schematicHeadingByPinId]);
+  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors, iterateHeadingByPinId]);
+
+  const iterateCorridorPairs = useMemo(() => {
+    if (pins.length < 2) return [];
+    const enriched = pins.map((pin) => {
+      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
+      const fromLabel = labels?.[pin.id];
+      if (fromLabel == null || fromLabel === "") return pin;
+      return { ...pin, locIndex: fromLabel };
+    });
+    return corridorPairsForIterate(corridorPairs, enriched, iterateHeadingByPinId);
+  }, [pins, labels, corridorPairs, iterateHeadingByPinId]);
 
   // Edit Connections runs in the parent, so it needs the same pairs drawn here
   // (road network + overrides) — geometric guesses mark different legs occupied.
   useEffect(() => {
     onCorridorPairsChange?.(corridorPairs);
   }, [corridorPairs, onCorridorPairsChange]);
+
+  useEffect(() => {
+    onIterateCorridorPairsChange?.(iterateCorridorPairs);
+  }, [iterateCorridorPairs, onIterateCorridorPairsChange]);
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];

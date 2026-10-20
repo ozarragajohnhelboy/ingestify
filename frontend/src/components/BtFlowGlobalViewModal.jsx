@@ -17,6 +17,7 @@ import {
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
 import { locApproachOnPair } from "../lib/corridorOverrides.js";
+import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
 import { locationTravelApproaches } from "../lib/pinDirectionList.js";
 import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
@@ -37,6 +38,7 @@ import {
   globalViewConnectionPaint,
   globalViewDrawnLinks,
   globalViewGutterX,
+  globalViewGutterY,
   globalViewLinkSegments,
   globalViewDropRect,
   globalViewIntervalRows,
@@ -351,7 +353,7 @@ function chosenLocationBound(boundKey, pinId, volumeFile, geometryFile, sideSelf
   );
 }
 
-function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, d, onJump, onHold, onRelease }) {
+function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, gutterY = GUTTER_Y, d, onJump, onHold, onRelease }) {
   const mapRef = useRef(null);
   const dragRef = useRef(null);
   const overRef = useRef(false);
@@ -366,7 +368,7 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, d
   const originX = scrollBox.originX || 0;
   const originY = scrollBox.originY || 0;
   const pitchX = (tile.width + gutterX) * zoom;
-  const pitchY = (tile.height + GUTTER_Y) * zoom;
+  const pitchY = (tile.height + gutterY) * zoom;
   const contentPoint = (event) => {
     const rect = mapRef.current?.getBoundingClientRect();
     if (!rect || !scale) return null;
@@ -693,13 +695,15 @@ const ConnectionCard = memo(function ConnectionCard({
             {connection.street || (connection.direction === "v" ? "North / south corridor" : "East / west corridor")}
           </div>
         </div>
-        <span
-          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusChipCls(cardStatus, d)}`}
-        >
-          {flagged
-            ? `Needs review${reviewCount ? ` (${reviewCount})` : ""}`
-            : "Good"}
-        </span>
+        {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+          <span
+            className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusChipCls(cardStatus, d)}`}
+          >
+            {flagged
+              ? `Needs review${reviewCount ? ` (${reviewCount})` : ""}`
+              : "Good"}
+          </span>
+        ) : null}
       </div>
       {boundNotice ? (
         <p
@@ -755,7 +759,7 @@ const ConnectionCard = memo(function ConnectionCard({
                   {row.title}
                 </p>
               ) : null}
-              <table className={`w-full border-collapse ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+              <table className={`w-full border-collapse ${d ? "border border-[#1e3052] text-slate-100" : "border border-slate-200 text-black"}`}>
                 <thead>
                   <tr>
                     <th className={thTime}>Time</th>
@@ -772,12 +776,12 @@ const ConnectionCard = memo(function ConnectionCard({
                         <span className="mt-0.5 block font-bold">{row.boundB}</span>
                       ) : null}
                     </th>
-                    <th className={thCls}>Status</th>
+                    {BT_FLOW_STATUS_COLUMN_ENABLED ? <th className={thCls}>Status</th> : null}
                   </tr>
                 </thead>
                 <tbody>
                   {resolvedBody.map((entry) => (
-                    <tr key={entry.key} className={statusRowCls(entry.status, d)}>
+                    <tr key={entry.key} className={BT_FLOW_STATUS_COLUMN_ENABLED ? statusRowCls(entry.status, d) : undefined}>
                       <td className={tdTime}>{entry.time}</td>
                       <td className={`${tdCls} font-bold`}>{signedText(entry.diff)}</td>
                       <td className={tdCls}>
@@ -804,24 +808,28 @@ const ConnectionCard = memo(function ConnectionCard({
                           ariaLabel={`${bHead} ${row.boundB || ""} at ${entry.time}`.trim()}
                         />
                       </td>
-                      <td className={tdCls}>
-                        <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(entry.status, d)}`}>
-                          {statusLabel(entry.status)}
-                        </span>
-                      </td>
+                      {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+                        <td className={tdCls}>
+                          <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(entry.status, d)}`}>
+                            {statusLabel(entry.status)}
+                          </span>
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                   {totals ? (
-                    <tr className={statusRowCls(totals.status, d)}>
+                    <tr className={BT_FLOW_STATUS_COLUMN_ENABLED ? statusRowCls(totals.status, d) : undefined}>
                       <td className={`${tdTime} font-bold`}>Total</td>
                       <td className={`${tdCls} font-bold`}>{signedText(totals.diff)}</td>
                       <td className={`${tdCls} font-bold`}>{countText(totals.valA)}</td>
                       <td className={`${tdCls} font-bold`}>{countText(totals.valB)}</td>
-                      <td className={tdCls}>
-                        <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(totals.status, d)}`}>
-                          {statusLabel(totals.status)}
-                        </span>
-                      </td>
+                      {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+                        <td className={tdCls}>
+                          <span className={`inline-block rounded border px-1 py-0.5 text-[9px] font-bold ${statusChipCls(totals.status, d)}`}>
+                            {statusLabel(totals.status)}
+                          </span>
+                        </td>
+                      ) : null}
                     </tr>
                   ) : null}
                 </tbody>
@@ -1102,8 +1110,12 @@ export function BtFlowGlobalViewModal({
     () => globalViewGutterX(drawnLinks, { minGap: GUTTER_X }),
     [drawnLinks],
   );
+  const gutterY = useMemo(
+    () => globalViewGutterY(drawnLinks, { minGap: GUTTER_Y }),
+    [drawnLinks],
+  );
   const pitchX = tile.width + gutterX;
-  const pitchY = tile.height + GUTTER_Y;
+  const pitchY = tile.height + gutterY;
   const linkPlacements = useMemo(
     () => placeGlobalViewLinkChips(editedLayout.cells, drawnLinks, {
       tileW: tile.width,
@@ -1513,8 +1525,8 @@ export function BtFlowGlobalViewModal({
 
   const query = locQuery.trim().toLowerCase();
   const shownLinks = links.filter((link) => {
-    if (statusFilter === "good" && link.status !== GLOBAL_VIEW_GOOD) return false;
-    if (statusFilter === "review" && link.status === GLOBAL_VIEW_GOOD) return false;
+    if (BT_FLOW_STATUS_COLUMN_ENABLED && statusFilter === "good" && link.status !== GLOBAL_VIEW_GOOD) return false;
+    if (BT_FLOW_STATUS_COLUMN_ENABLED && statusFilter === "review" && link.status === GLOBAL_VIEW_GOOD) return false;
     if (!query) return true;
     return locMatchesQuery(link.aCode, "", query) || locMatchesQuery(link.bCode, "", query);
   });
@@ -1738,7 +1750,7 @@ export function BtFlowGlobalViewModal({
                     width: colCount * pitchX,
                     height: contentHeight,
                     gridTemplateColumns: `repeat(${colCount}, ${tile.width + gutterX}px)`,
-                    gridAutoRows: `${tile.height + GUTTER_Y}px`,
+                    gridAutoRows: `${tile.height + gutterY}px`,
                   }}
                 >
                   <svg
@@ -1914,6 +1926,7 @@ export function BtFlowGlobalViewModal({
                   tile={tile}
                   zoom={viewZoom}
                   gutterX={gutterX}
+                  gutterY={gutterY}
                   d={d}
                   onJump={jumpTo}
                   onHold={() => {
@@ -1930,18 +1943,20 @@ export function BtFlowGlobalViewModal({
             {dataReady ? (
               <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4 ${tab === "data" ? "" : "hidden"}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Status"
-                    value={statusFilter}
-                    onChange={(event) => setStatusFilter(event.target.value)}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold outline-none ${
-                      d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
-                    }`}
-                  >
-                    <option value="all">All statuses</option>
-                    <option value="good">Good</option>
-                    <option value="review">Needs review</option>
-                  </select>
+                  {BT_FLOW_STATUS_COLUMN_ENABLED ? (
+                    <select
+                      aria-label="Status"
+                      value={statusFilter}
+                      onChange={(event) => setStatusFilter(event.target.value)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold outline-none ${
+                        d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
+                      }`}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="good">Good</option>
+                      <option value="review">Needs review</option>
+                    </select>
+                  ) : null}
                   {hasFiles ? (
                     <button
                       type="button"

@@ -8,6 +8,14 @@ export const BT_DATA_VISUAL_ENABLED = true;
 /** BT Validation Part 3 — Flow Compare (map + interval comparison). */
 export const BT_FLOW_COMPARE_ENABLED = true;
 
+/**
+ * Good / Review on the Iterate panel and the Global View Data tab.
+ * When false, those tables drop the Status column, the row tint, the Data
+ * tab status badge, and the status filter. Schematic line colors and the
+ * percentage colors on the map, Grid View, and Global View stay.
+ */
+export const BT_FLOW_STATUS_COLUMN_ENABLED = false;
+
 /** BT Data Visual — export originally uploaded CSVs, grouped by vehicle type. */
 export const BT_CSV_EXPORT_ENABLED = true;
 

@@ -180,10 +180,9 @@ const CARDINAL_PICKER = [
 ];
 
 /**
- * Compass letter at the end of a leg — inside the road spin group so the badge
- * stays on that physical arm when tilted. Text is counter-rotated to stay
- * screen-upright. Clicking (when editable) sets that arm's letter; the other
- * three rotate with it. Roads / street names do not move.
+ * Compass letter at the end of a leg. It sits inside the road spin so the
+ * badge follows that arm when the drawing tilts. The letter itself stays put
+ * until the user clicks it. Text is counter-rotated so it stays upright.
  */
 function LegTipLabel({
   side,
@@ -636,7 +635,7 @@ export function IntersectionSchematic({
           <>
             <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} />
 
-            {/* N/S/E/W stay on the physical arm; only the letter remaps. */}
+            {/* Letters follow the arm. Rotate does not rewrite them. */}
             {ALL_LEG_SIDES.map((side) => (
               <g key={`tip-${side}`} opacity={legOpacity(side)}>
                 <LegTipLabel
@@ -685,7 +684,6 @@ export function IntersectionSchematic({
           </>
         ) : null}
 
-        {/* Slot cells can render above FlowArrowsCanvas so counts stay readable. */}
         {showSlots
           ? FLOW_SLOT_ORDER.map((slotKey) => (
             <AllFlowSlotCell
