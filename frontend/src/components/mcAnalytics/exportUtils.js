@@ -17,7 +17,7 @@ import {
   BorderStyle, ShadingType, AlignmentType,
 } from "docx";
 import * as XLSX from "xlsx";
-import { fmtTs } from "./utils.js";
+import { fmtTs, mcFhwaClassFromRow } from "./utils.js";
 
 // ═══════════════════════════════════════════════════════════
 // PALETTE
@@ -727,11 +727,8 @@ function directionLabelFromMovement(movement) {
 }
 
 function parseFhwaIndex(row) {
-  const firstType = String(row?.types?.[0] || row?.class_type || "").toUpperCase();
-  const matched   = firstType.match(/FHWA\s*([1-9]|1[0-3])/);
-  if (!matched) return null;
-  const n = Number(matched[1]);
-  return Number.isFinite(n) ? n : null;
+  // Full class number 1–13, including FHWA10–FHWA13.
+  return mcFhwaClassFromRow(row);
 }
 
 function boundTokenToMovementCol(token) {
@@ -1191,7 +1188,7 @@ function buildAllDirectionsExportSheets(rows, report, exportKind, metadata) {
   return sheets;
 }
 
-function buildStructuredExport(inputRows, report) {
+export function buildStructuredExport(inputRows, report) {
   const kind     = String(report?.kind || "volume").toLowerCase();
   const rows     = Array.isArray(inputRows) ? inputRows : [];
   const metadata = buildProjectMetadata(report);
