@@ -3,6 +3,7 @@ import {
   BT_DB_CHECK_ENABLED,
   BT_DATA_VISUAL_ENABLED,
   BT_FLOW_COMPARE_ENABLED,
+  BT_FLOW_STATUS_COLUMN_ENABLED,
   BT_GCS_APPEND_ON_REUPLOAD,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
   DELIVERABLE_ANALYTICS_EXPLORER_ENABLED,
@@ -29,6 +30,7 @@ describe("featureFlags", () => {
   it("exports BT upload flags", () => {
     expect(typeof BT_DB_CHECK_ENABLED).toBe("boolean");
     expect(typeof BT_FLOW_COMPARE_ENABLED).toBe("boolean");
+    expect(typeof BT_FLOW_STATUS_COLUMN_ENABLED).toBe("boolean");
     expect(typeof BT_GCS_APPEND_ON_REUPLOAD).toBe("boolean");
   });
 

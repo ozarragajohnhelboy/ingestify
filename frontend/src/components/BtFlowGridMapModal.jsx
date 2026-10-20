@@ -735,7 +735,7 @@ export function BtFlowGridMapModal({
                 locCode={locLabel}
                 sides={legSides}
                 extraLegs={extraLegs}
-                angleDeg={cardinalDeviationDeg(headingOffset)}
+                angleDeg={normalizeHeadingDeg(headingOffset)}
                 confirmedSides={confirmedSides}
                 onToggleSide={onToggleSide}
                 northApproach={northApproach}
@@ -748,7 +748,7 @@ export function BtFlowGridMapModal({
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
-                    transform: `rotate(${cardinalDeviationDeg(headingOffset)}deg)`,
+                    transform: `rotate(${normalizeHeadingDeg(headingOffset)}deg)`,
                     transformOrigin: "center center",
                   }}
                 >
@@ -772,7 +772,7 @@ export function BtFlowGridMapModal({
                 locCode={locLabel}
                 sides={legSides}
                 extraLegs={extraLegs}
-                angleDeg={cardinalDeviationDeg(headingOffset)}
+                angleDeg={normalizeHeadingDeg(headingOffset)}
                 layer="slots"
                 slotValues={slotValues}
                 northApproach={northApproach}

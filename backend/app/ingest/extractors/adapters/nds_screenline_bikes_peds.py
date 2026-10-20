@@ -224,7 +224,13 @@ def _is_direction_row(row: list[Any]) -> bool:
 
 
 def _is_channel_label_row(row: list[Any]) -> bool:
-    """Pedestrian A–H / Bikes 1–8 label row under the mode header."""
+    """Pedestrian A–H / Bikes 1–8 label row under the mode header.
+
+    Count cells are also 1–2 digit numbers. A clock in the TIME column means
+    this is an interval row (the 7:00 AM row was being swallowed as labels).
+    """
+    if row and _parse_time_only(row[0]) is not None:
+        return False
     labels = [str(c or "").strip() for c in row[1:] if str(c or "").strip()]
     if len(labels) < 3:
         return False

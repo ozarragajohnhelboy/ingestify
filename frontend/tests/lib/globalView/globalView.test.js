@@ -27,6 +27,8 @@ import {
   globalViewDrawnLinks,
   globalViewFaceLinks,
   globalViewGutterX,
+  globalViewGutterY,
+  globalViewLinkChipBox,
   globalViewLinkSegments,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
@@ -617,6 +619,53 @@ describe("placeGlobalViewLinkChips", () => {
     expect(placed[0].left).toBe(tile.tileW / 2);
   });
 
+  it("keeps a straight percentage centered when an elbow shares the gutter slot", () => {
+    const cells = [
+      { key: "051", row: 0, col: 0 },
+      { key: "052", row: 1, col: 0 },
+      { key: "056", row: 1, col: 1 },
+    ];
+    const placed = placeGlobalViewLinkChips(
+      cells,
+      [
+        {
+          key: "v-051-052",
+          direction: "v",
+          aCellKey: "051",
+          bCellKey: "052",
+          aCode: "051",
+          bCode: "052",
+          sideA: "south",
+          sideB: "north",
+          adjacent: true,
+          comparisons: [
+            { bound: "NB", text: "0% | -8 | 0%" },
+            { bound: "SB", text: "-2% | -43 | 2%" },
+          ],
+        },
+        {
+          key: "t-056-051",
+          direction: "v",
+          aCellKey: "056",
+          bCellKey: "051",
+          aCode: "056",
+          bCode: "051",
+          sideA: "west",
+          sideB: "north",
+          adjacent: false,
+          comparisons: [
+            { bound: "NB → EB", text: "-46% | -1017 | 86%" },
+            { bound: "WB → SB", text: "27% | +568 | -21%" },
+          ],
+        },
+      ],
+      tile,
+    );
+    const straight = placed.find((point) => point.key === "v-051-052");
+    expect(straight.left).toBe(tile.tileW / 2);
+    expect(straight.top).toBe(tile.tileH + (tile.pitchY - tile.tileH) / 2);
+  });
+
   it("keeps a skip-hop chip off the location sitting between the pair", () => {
     // 050 above, 055 in the middle, 054 below — the 050↔054 chip used to land on 055.
     const cells = [
@@ -913,6 +962,246 @@ describe("placeGlobalViewLinkChips", () => {
     });
   });
 
+  it("keeps an elbow away from a location it does not connect", () => {
+    const cells = [
+      { key: "009", row: 0, col: 1 },
+      { key: "054", row: 1, col: 1 },
+      { key: "015", row: 2, col: 0 },
+    ];
+    const link = {
+      key: "009-015",
+      aCellKey: "015",
+      bCellKey: "009",
+      aCode: "015",
+      bCode: "009",
+      sideA: "east",
+      sideB: "south",
+      comparisons: [
+        { bound: "SB → WB", text: "-78% | -1535 | 345%" },
+        { bound: "EB → NB", text: "677% | +1983 | -87%" },
+      ],
+    };
+    const [line] = globalViewLinkSegments(cells, [link], tile);
+    const stranger = {
+      left: 1 * tile.pitchX,
+      top: 1 * tile.pitchY,
+      right: 1 * tile.pitchX + tile.tileW,
+      bottom: 1 * tile.pitchY + tile.tileH,
+    };
+    const pointDistance = (x, y, rect) => {
+      const dx = Math.max(rect.left - x, 0, x - rect.right);
+      const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+      return Math.hypot(dx, dy);
+    };
+    let nearest = Infinity;
+    for (let i = 1; i < line.points.length; i += 1) {
+      const from = line.points[i - 1];
+      const to = line.points[i];
+      for (let step = 0; step <= 24; step += 1) {
+        const t = step / 24;
+        nearest = Math.min(nearest, pointDistance(
+          from.x + (to.x - from.x) * t,
+          from.y + (to.y - from.y) * t,
+          stranger,
+        ));
+      }
+    }
+    expect(nearest).toBeGreaterThanOrEqual(36);
+  });
+
+  it("routes a turn through the open gap instead of along the next location", () => {
+    const cells = [
+      { key: "051", row: 0, col: 0 },
+      { key: "052", row: 1, col: 0 },
+      { key: "053", row: 2, col: 0 },
+      { key: "056", row: 1, col: 1 },
+    ];
+    const link = {
+      key: "056-051",
+      aCellKey: "056",
+      bCellKey: "051",
+      aCode: "056",
+      bCode: "051",
+      sideA: "west",
+      sideB: "north",
+      comparisons: [
+        { bound: "NB → EB", text: "-46% | -1017 | 86%" },
+        { bound: "WB → SB", text: "27% | +568 | -21%" },
+      ],
+    };
+    const gapX = globalViewGutterX([link], { minGap: 148 });
+    const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 244 };
+    const [line] = globalViewLinkSegments(cells, [link], pitch);
+    const strangerRight = cells[1].col * pitch.pitchX + pitch.tileW;
+    let nearest = Infinity;
+    for (let i = 1; i < line.points.length; i += 1) {
+      const from = line.points[i - 1];
+      const to = line.points[i];
+      if (Math.abs(from.x - to.x) > 1) continue;
+      for (let step = 0; step <= 12; step += 1) {
+        const y = from.y + (to.y - from.y) * (step / 12);
+        if (y < pitch.pitchY || y > pitch.pitchY + pitch.tileH) continue;
+        nearest = Math.min(nearest, Math.abs(from.x - strangerRight));
+      }
+    }
+    expect(nearest).toBeGreaterThanOrEqual(80);
+    expect(line.points[0]).toEqual({
+      x: cells[3].col * pitch.pitchX,
+      y: cells[3].row * pitch.pitchY + pitch.tileH / 2,
+    });
+    expect(line.points[line.points.length - 1]).toEqual({
+      x: cells[0].col * pitch.pitchX + pitch.tileW / 2,
+      y: cells[0].row * pitch.pitchY,
+    });
+  });
+
+  it("keeps a percentage off a line that belongs to another connection", () => {
+    const cells = [
+      { key: "002", row: 0, col: 0 },
+      { key: "057", row: 1, col: 0 },
+      { key: "058", row: 1, col: 1 },
+      { key: "015", row: 2, col: 1 },
+      { key: "009", row: 0, col: 2 },
+      { key: "054", row: 1, col: 2 },
+      { key: "041", row: 2, col: 0 },
+    ];
+    const link = (key, a, b, sideA, sideB, direction, comparisons) => ({
+      key,
+      aCellKey: a,
+      bCellKey: b,
+      aCode: a,
+      bCode: b,
+      sideA,
+      sideB,
+      direction,
+      aCell: cells.find((cell) => cell.key === a),
+      bCell: cells.find((cell) => cell.key === b),
+      comparisons,
+    });
+    const links = [
+      link("002-054", "002", "054", "east", "north", "h", [
+        { bound: "NB → WB", text: "-75% | -1508 | 301%" },
+        { bound: "EB → SB", text: "270% | +2293 | -73%" },
+      ]),
+      link("009-015", "009", "015", "south", "east", "v", [
+        { bound: "SB → WB", text: "-78% | -1535 | 345%" },
+        { bound: "EB → NB", text: "677% | +1983 | -87%" },
+      ]),
+      link("054-041", "054", "041", "west", "south", "h", [
+        { bound: "SB → EB", text: "-100% | -3137 | 100%" },
+        { bound: "WB → NB", text: "-7% | -161 | 8%" },
+      ]),
+    ];
+    const gapX = globalViewGutterX(links, { minGap: 148 });
+    const gapY = globalViewGutterY(links, { minGap: 88 });
+    const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 156 + gapY };
+    const lines = globalViewLinkSegments(cells, links, pitch);
+    const chips = placeGlobalViewLinkChips(cells, links, pitch);
+    const chip = chips.find((item) => item.key === "009-015");
+    const other = lines.find((item) => item.key === "054-041");
+    const dist = (px, py, from, to) => {
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len2 = dx * dx + dy * dy;
+      const t = Math.max(0, Math.min(1, ((px - from.x) * dx + (py - from.y) * dy) / len2));
+      return Math.hypot(px - (from.x + t * dx), py - (from.y + t * dy));
+    };
+    const points = other.points || [
+      { x: other.x1, y: other.y1 },
+      { x: other.x2, y: other.y2 },
+    ];
+    let nearest = Infinity;
+    for (let i = 1; i < points.length; i += 1) {
+      nearest = Math.min(nearest, dist(chip.left, chip.top, points[i - 1], points[i]));
+    }
+    expect(nearest).toBeGreaterThan(14);
+    const own = lines.find((item) => item.key === "009-015");
+    let ownDist = Infinity;
+    for (let i = 1; i < own.points.length; i += 1) {
+      ownDist = Math.min(ownDist, dist(chip.left, chip.top, own.points[i - 1], own.points[i]));
+    }
+    expect(ownDist).toBeLessThan(2);
+  });
+
+  it("does not stack two elbow percentages on the same spot", () => {
+    const cells = [
+      { key: "002", row: 0, col: 0 },
+      { key: "057", row: 1, col: 0 },
+      { key: "058", row: 1, col: 1 },
+      { key: "015", row: 2, col: 1 },
+      { key: "009", row: 0, col: 2 },
+      { key: "054", row: 1, col: 2 },
+    ];
+    const links = [
+      {
+        key: "002-015",
+        aCellKey: "002",
+        bCellKey: "015",
+        aCode: "002",
+        bCode: "015",
+        sideA: "east",
+        sideB: "north",
+        direction: "h",
+        comparisons: [
+          { bound: "NB → WB", text: "-75% | -900 | 10%" },
+          { bound: "EB → SB", text: "270% | +1200 | -40%" },
+        ],
+      },
+      {
+        key: "009-015",
+        aCellKey: "009",
+        bCellKey: "015",
+        aCode: "009",
+        bCode: "015",
+        sideA: "south",
+        sideB: "east",
+        direction: "v",
+        comparisons: [
+          { bound: "SB → WB", text: "-78% | -1535 | 345%" },
+          { bound: "EB → NB", text: "677% | +1983 | -87%" },
+        ],
+      },
+    ];
+    const gapX = globalViewGutterX(links, { minGap: 148 });
+    const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 244 };
+    const placed = placeGlobalViewLinkChips(cells, links, pitch);
+    const box = (chip) => {
+      const size = globalViewLinkChipBox(chip.link);
+      return {
+        left: chip.left - size.halfW,
+        right: chip.left + size.halfW,
+        top: chip.top - size.halfH,
+        bottom: chip.top + size.halfH,
+      };
+    };
+    const [first, second] = placed.map(box);
+    const overlaps = first.right > second.left && first.left < second.right
+      && first.bottom > second.top && first.top < second.bottom;
+    expect(overlaps).toBe(false);
+    const grown = globalViewGutterY(links.map((link) => ({
+      ...link,
+      aCell: cells.find((cell) => cell.key === link.aCellKey),
+      bCell: cells.find((cell) => cell.key === link.bCellKey),
+    })), { minGap: 88 });
+    expect(grown).toBeGreaterThan(88);
+    const wide = { ...pitch, pitchY: 156 + grown };
+    const separated = globalViewLinkSegments(cells, links, wide);
+    const horizontals = separated.flatMap((line) => (line.points || []).slice(1).map((point, index) => {
+      const prev = line.points[index];
+      return Math.abs(prev.y - point.y) < 1.5 && Math.abs(prev.x - point.x) > 20 ? prev.y : null;
+    })).filter((y) => y != null);
+    for (let i = 0; i < horizontals.length; i += 1) {
+      for (let j = i + 1; j < horizontals.length; j += 1) {
+        expect(Math.abs(horizontals[i] - horizontals[j])).toBeGreaterThanOrEqual(70);
+      }
+    }
+    const lines = globalViewLinkSegments(cells, links, pitch);
+    for (const line of lines) {
+      expect(line.points[0].x).toBeTypeOf("number");
+      expect(line.points.length).toBeGreaterThan(2);
+    }
+  });
+
   it("does not draw a corridor line through a location seated between its ends", () => {
     const a = { id: "a", lat: 34, lng: -118.03 };
     const b = { id: "b", lat: 34, lng: -118.02 };
@@ -948,6 +1237,118 @@ describe("placeGlobalViewLinkChips", () => {
     expect(shortGap).toBe(148);
     expect(longGap).toBeGreaterThan(148);
     expect(longGap).toBeGreaterThan("125% | +4283 | -56%".length * 8);
+  });
+
+  it("moves the line and the location boxes apart when a turn percentage covers a block", () => {
+    const link = {
+      key: "t-045-024",
+      direction: "h",
+      aCellKey: "045",
+      bCellKey: "024",
+      aCode: "045",
+      bCode: "024",
+      sideA: "east",
+      sideB: "north",
+      adjacent: false,
+      aligned: false,
+      aCell: { col: 0, row: 0 },
+      bCell: { col: 1, row: 1 },
+      comparisons: [
+        { id: "nb-wb", bound: "NB → WB", text: "419% | +1014 | -81%" },
+        { id: "eb-sb", bound: "EB → SB", text: "-90% | -722 | 950%" },
+      ],
+    };
+    const cells = [
+      { key: "045", row: 0, col: 0, code: "045" },
+      { key: "024", row: 1, col: 1, code: "024" },
+    ];
+    const gapX = globalViewGutterX([link], { minGap: 148 });
+    const gapY = globalViewGutterY([link], { minGap: 88 });
+    expect(gapX).toBeGreaterThan(148);
+    const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 156 + gapY };
+    const [line] = globalViewLinkSegments(cells, [link], pitch);
+    const [chip] = placeGlobalViewLinkChips(cells, [link], pitch);
+    const box = globalViewLinkChipBox(link);
+    const distToLine = (px, py) => {
+      let best = Infinity;
+      for (let i = 1; i < line.points.length; i += 1) {
+        const ax = line.points[i - 1].x;
+        const ay = line.points[i - 1].y;
+        const bx = line.points[i].x;
+        const by = line.points[i].y;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+        best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+      }
+      return best;
+    };
+    expect(distToLine(chip.left, chip.top)).toBeLessThan(1);
+    for (const cell of cells) {
+      const left = cell.col * pitch.pitchX;
+      const top = cell.row * pitch.pitchY;
+      const overlaps = chip.left + box.halfW > left
+        && chip.left - box.halfW < left + pitch.tileW
+        && chip.top + box.halfH > top
+        && chip.top - box.halfH < top + pitch.tileH;
+      expect(overlaps).toBe(false);
+    }
+  });
+
+  it("lifts a north-leg percentage off the location when the label is taller than the stub", () => {
+    const link = {
+      key: "t-059-013",
+      direction: "h",
+      aCellKey: "059",
+      bCellKey: "013",
+      aCode: "059",
+      bCode: "013",
+      sideA: "north",
+      sideB: "north",
+      adjacent: false,
+      aligned: false,
+      aCell: { col: 0, row: 0 },
+      bCell: { col: 1, row: 1 },
+      comparisons: [
+        { id: "nb-a", bound: "NB", text: "100% | +343 | -100%" },
+        { id: "nb-b", bound: "NB", text: "100% | +685 | -100%" },
+      ],
+    };
+    const cells = [
+      { key: "059", row: 0, col: 0, code: "059" },
+      { key: "013", row: 1, col: 1, code: "013" },
+    ];
+    const gapX = globalViewGutterX([link], { minGap: 148 });
+    const gapY = globalViewGutterY([link], { minGap: 88 });
+    const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 156 + gapY };
+    const [line] = globalViewLinkSegments(cells, [link], pitch);
+    const [chip] = placeGlobalViewLinkChips(cells, [link], pitch);
+    const box = globalViewLinkChipBox(link);
+    const source = cells[0];
+    const sourceTop = source.row * pitch.pitchY;
+    const overlapsSource = chip.left + box.halfW > source.col * pitch.pitchX
+      && chip.left - box.halfW < source.col * pitch.pitchX + pitch.tileW
+      && chip.top + box.halfH > sourceTop
+      && chip.top - box.halfH < sourceTop + pitch.tileH;
+    expect(overlapsSource).toBe(false);
+    expect(line.points.length).toBeGreaterThanOrEqual(2);
+    const distToLine = (px, py) => {
+      let best = Infinity;
+      for (let i = 1; i < line.points.length; i += 1) {
+        const ax = line.points[i - 1].x;
+        const ay = line.points[i - 1].y;
+        const bx = line.points[i].x;
+        const by = line.points[i].y;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+        best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+      }
+      return best;
+    };
+    expect(distToLine(chip.left, chip.top)).toBeLessThan(1);
   });
 
   it("paints a connection thicker than the old hairline, in both themes", () => {

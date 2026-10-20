@@ -20,6 +20,7 @@ import {
   pinInLatLngBounds,
   pinsWithCenterInWorldBounds,
   projectPinsToMeterXY,
+  corridorPairsForIterate,
   resolveCorridorPairSides,
   resolveSchematicHeadings,
   schematicSideToward,
@@ -417,6 +418,17 @@ describe("resolveCorridorPairSides", () => {
     const tilted = resolveCorridorPairSides([pair], [locX, locY], { x: -60, y: -60 });
     expect(tilted[0].approachA).toBe("east");
     expect(tilted[0].approachB).toBe("west");
+  });
+
+  it("keeps Iterate legs when the drawing is rotated, and keeps a manual leg", () => {
+    const upright = resolveCorridorPairSides([pair], [locX, locY], { x: 0, y: 0 });
+    const rotatedDrawing = [{ ...upright[0], approachA: "east", approachB: "west" }];
+    const again = corridorPairsForIterate(rotatedDrawing, [locX, locY], { x: 0, y: 0 });
+    expect(again[0].approachA).toBe(upright[0].approachA);
+    expect(again[0].approachB).toBe(upright[0].approachB);
+
+    const manual = [{ ...pair, approachA: "west", approachB: "east", manual: true }];
+    expect(corridorPairsForIterate(manual, [locX, locY], { x: 0, y: 0 })[0].approachA).toBe("west");
   });
 
   it("keeps an authored side and never re-derives it", () => {

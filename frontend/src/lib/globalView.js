@@ -1274,21 +1274,39 @@ function pointAlongPolyline(points, distance) {
   return { x: last.x, y: last.y };
 }
 
-/** Half-size of a centered percentage chip (title + comparison rows). */
-function chipHalfSize(link) {
+/** Pixel box of the percentage stack (pair title + one row per comparison). */
+export function globalViewLinkChipBox(link) {
   const rows = Math.max(1, Array.isArray(link?.comparisons) ? link.comparisons.length : 1);
-  // Directed labels ("SB → EB -100% | -3137 | 100%") are wide; keep a margin.
-  const halfW = 110;
-  const halfH = Math.ceil((18 + rows * 22) / 2) + 4;
-  return { halfW, halfH };
+  const pair = `Loc ${link?.aCode || "000"} ↔ Loc ${link?.bCode || "000"}`;
+  let width = Math.ceil(pair.length * 6.2 + 16);
+  for (const entry of link?.comparisons || []) {
+    width = Math.max(width, globalViewComparisonChipWidth(entry));
+  }
+  const height = 22 + rows * 24;
+  return {
+    width,
+    height,
+    halfW: Math.ceil(width / 2),
+    halfH: Math.ceil(height / 2),
+  };
 }
 
-/**
- * True when a centered chip rectangle overlaps a location block other than
- * the link's own endpoints (those may be slightly under the chip in a tight
- * gutter; stranger boxes must stay readable).
- */
-function chipOverlapsTiles(cx, cy, halfW, halfH, cells, tileBoxFn, pad = 8, ignoreKeys = null) {
+/** Half-size of a centered percentage chip (title + comparison rows). */
+function chipHalfSize(link) {
+  const box = globalViewLinkChipBox(link);
+  return { halfW: box.halfW, halfH: box.halfH };
+}
+
+/** How far a turn must run out of its leg before the chip clears that block. */
+function bendLeadFor(link) {
+  const box = globalViewLinkChipBox(link);
+  const side = link?.sideA;
+  const along = side === "north" || side === "south" ? box.height : box.width;
+  return along + 20;
+}
+
+/** True when a centered chip rectangle covers a location block. */
+function chipOverlapsTiles(cx, cy, halfW, halfH, cells, tileBoxFn, pad = 4, ignoreKeys = null) {
   const left = cx - halfW;
   const right = cx + halfW;
   const top = cy - halfH;
@@ -1313,7 +1331,7 @@ function chipOverlapsTiles(cx, cy, halfW, halfH, cells, tileBoxFn, pad = 8, igno
  * block. Tries the path first, then small gutter offsets, so a line that
  * skirts another location does not cover that box with percentages.
  */
-function placeChipClearOfTiles(points, cells, tileBoxFn, halfW, halfH, ignoreKeys = null, pointOnTileFn = null) {
+function placeChipClearOfTiles(points, cells, tileBoxFn, halfW, halfH, ignoreKeys = null, pointOnTileFn = null, extraBlock = null) {
   const total = polylineLength(points);
   if (total < 1) {
     const fallback = points?.[0] || { x: 0, y: 0 };
@@ -1321,10 +1339,30 @@ function placeChipClearOfTiles(points, cells, tileBoxFn, halfW, halfH, ignoreKey
   }
   const clear = (x, y) => {
     if (pointOnTileFn?.(x, y)) return false;
-    return !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBoxFn, 8, ignoreKeys);
+    if (extraBlock?.(x, y)) return false;
+    return !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBoxFn, 4, ignoreKeys);
   };
+  const segments = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const len = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    if (len < 1) continue;
+    segments.push({ i, len });
+  }
+  segments.sort((a, b) => b.len - a.len);
+  const samples = [];
+  for (let t = 0.5; t >= 0.15; t -= 0.05) samples.push(Number(t.toFixed(2)));
+  for (let t = 0.55; t <= 0.85; t += 0.05) samples.push(Number(t.toFixed(2)));
+  for (const seg of segments) {
+    const from = points[seg.i - 1];
+    const to = points[seg.i];
+    for (const t of samples) {
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      if (clear(x, y)) return { x, y };
+    }
+  }
   const along = [];
-  for (let t = 0.12; t <= 0.88; t += 0.04) {
+  for (let t = 0.35; t <= 0.65; t += 0.05) {
     along.push(pointAlongPolyline(points, total * t));
   }
   const offsets = [
@@ -1423,8 +1461,29 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   };
 
   const clearChip = (x, y, halfW, halfH, ignoreKeys) => (
-    !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBox, 8, ignoreKeys)
+    !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBox, 4, ignoreKeys)
   );
+  const hitsPlacedChip = (x, y, halfW, halfH) => out.some((chip) => {
+    const box = chipHalfSize(chip.link);
+    return Math.abs(x - chip.left) < halfW + box.halfW + 8
+      && Math.abs(y - chip.top) < halfH + box.halfH + 8;
+  });
+  const segmentList = (link) => {
+    if (connectionBends(link.sideA, link.sideB)) return elbows.get(link.key) || [];
+    const ends = straightLinkEnds(at.get(link.aCellKey), at.get(link.bCellKey), tileW, tileH, pitchX, pitchY);
+    return ends ? [{ x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 }] : [];
+  };
+  // A percentage that sits on another connection's stroke reads as that pair.
+  const onForeignLine = (ownKey, x, y) => {
+    for (const other of raw) {
+      if (other.link.key === ownKey) continue;
+      const points = segmentList(other.link);
+      for (let i = 1; i < points.length; i += 1) {
+        if (pointSegmentDistance(x, y, points[i - 1], points[i]) < 14) return true;
+      }
+    }
+    return false;
+  };
 
   const raw = [];
   for (const link of links || []) {
@@ -1441,14 +1500,22 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   }
 
   const groups = new Map();
+  const bends = [];
   for (const item of raw) {
+    // An elbow is drawn on its own path, so it must not shove the straight
+    // percentage off the middle of the line it actually belongs to.
+    if (connectionBends(item.link.sideA, item.link.sideB)) {
+      bends.push(item);
+      continue;
+    }
     const key = `${item.slot.kind}|${item.slot.row}|${item.slot.col}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
 
+  const elbows = plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY);
   const out = [];
-  for (const group of groups.values()) {
+  for (const group of [...groups.values(), ...bends.map((item) => [item])]) {
     group.sort((left, right) => String(left.link.key).localeCompare(String(right.link.key)));
     const mid = (group.length - 1) / 2;
     for (let i = 0; i < group.length; i += 1) {
@@ -1461,14 +1528,13 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       const rows = Math.max(1, Array.isArray(item.link.comparisons) ? item.link.comparisons.length : 1);
       const step = verticalLink ? 136 : 16 + rows * 22;
       const { halfW, halfH } = chipHalfSize(item.link);
-      const ignoreKeys = new Set([item.link.aCellKey, item.link.bCellKey].filter(Boolean));
       let left = verticalLink ? pixel.left + stack * step : pixel.left;
       let top = verticalLink ? pixel.top : pixel.top + stack * step;
       // An elbow's gutter is not on the drawn path. Sit on the path so the
-      // percentages stay with the line when it turns — but keep the chip
-      // rectangle clear of every stranger location the line skirts.
+      // percentages stay with the line when it turns, and keep the whole chip
+      // off every location block — including the two ends of this link.
       if (connectionBends(item.link.sideA, item.link.sideB)) {
-        const points = bendLinkPoints(
+        const points = elbows.get(item.link.key) || bendLinkPoints(
           item.cellA,
           item.cellB,
           item.link.sideA,
@@ -1478,14 +1544,16 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
           pitchX,
           pitchY,
           cells,
+          bendLeadFor(item.link),
         );
         const onLine = placeChipClearOfTiles(
-          points, cells, tileBox, halfW, halfH, ignoreKeys, pointOnTile,
+          points, cells, tileBox, halfW, halfH, null, pointOnTile,
+          (x, y) => hitsPlacedChip(x, y, halfW, halfH) || onForeignLine(item.link.key, x, y),
         );
         left = onLine.x;
         top = onLine.y;
       } else {
-        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, ignoreKeys)) {
+        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, null)) {
           // Last-resort nudge into the nearest gutter so a stack never covers a block.
           if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
           else left = item.slot.col * pitchX + tileW + (pitchX - tileW) / 2;
@@ -1500,20 +1568,20 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
           const nextTop = verticalLink ? top - nudge : top;
           if (
             !pointOnTile(nextLeft, nextTop)
-            && clearChip(nextLeft, nextTop, halfW, halfH, ignoreKeys)
+            && clearChip(nextLeft, nextTop, halfW, halfH, null)
           ) {
             left = nextLeft;
             top = nextTop;
           }
         }
-        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, ignoreKeys)) {
+        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, null)) {
           const fallback = placeChipClearOfTiles(
             [{ x: left, y: top }, { x: left + (verticalLink ? 0 : 40), y: top + (verticalLink ? 40 : 0) }],
             cells,
             tileBox,
             halfW,
             halfH,
-            ignoreKeys,
+            null,
             pointOnTile,
           );
           left = fallback.x;
@@ -1602,6 +1670,18 @@ function tileRect(cell, tileW, tileH, pitchX, pitchY) {
   return { left, top, right: left + tileW, bottom: top + tileH };
 }
 
+/** Gap kept between a line and any location it does not actually connect. */
+const ROUTE_GAP = 40;
+
+function inflateRect(rect, pad) {
+  return {
+    left: rect.left - pad,
+    top: rect.top - pad,
+    right: rect.right + pad,
+    bottom: rect.bottom + pad,
+  };
+}
+
 /** True when the open segment crosses the inside of a location block. */
 function segmentHitsRect(p, q, rect) {
   const minX = rect.left + 1;
@@ -1663,28 +1743,40 @@ function movesIn(side, from, to) {
  * One elbow. The line leaves the first leg and stays on that heading until
  * it can turn once into the other leg. When that L would cross a block, it
  * still runs out of the first leg first and turns in the gutter beside the
- * second leg.
+ * second leg. A long percentage must not push that gutter run onto a
+ * location the link does not connect.
  */
-function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells = []) {
-  const margin = 16;
+function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells = [], lead = 16, busy = []) {
+  const chipLead = Math.max(16, lead);
   const a = edgeAnchor(cellA, sideA, tileW, tileH, pitchX, pitchY);
   const b = edgeAnchor(cellB, sideB, tileW, tileH, pitchX, pitchY);
-  const blocks = (cells && cells.length ? cells : [cellA, cellB])
-    .filter((cell) => Number.isFinite(cell?.col) && Number.isFinite(cell?.row))
-    .map((cell) => tileRect(cell, tileW, tileH, pitchX, pitchY));
+  const placed = (cells && cells.length ? cells : [cellA, cellB])
+    .filter((cell) => Number.isFinite(cell?.col) && Number.isFinite(cell?.row));
+  const blocks = placed.map((cell) => tileRect(cell, tileW, tileH, pitchX, pitchY));
+  const strangers = placed
+    .filter((cell) => cell !== cellA && cell !== cellB && cell.key !== cellA?.key && cell.key !== cellB?.key)
+    .map((cell) => inflateRect(tileRect(cell, tileW, tileH, pitchX, pitchY), ROUTE_GAP));
+  const lanes = Array.isArray(busy) ? busy : [];
+  const routeClear = (points) => (
+    segmentsClear(points, blocks)
+    && segmentsClear(points, strangers)
+    && segmentsClear(points, lanes)
+  );
   const dir = outwardOf(sideA);
   const vertical = dir.y !== 0;
   const corner = vertical ? { x: a.x, y: b.y } : { x: b.x, y: a.y };
   const pure = dedupePoints([a, corner, b]);
-  if (movesOut(sideA, a, corner) && movesIn(sideB, corner, b) && segmentsClear(pure, blocks)) {
+  if (movesOut(sideA, a, corner) && movesIn(sideB, corner, b) && routeClear(pure)) {
     return pure;
   }
 
-  const bOut = nudgeOut(sideB, b, margin);
+  // Approach the destination by a small gap. The chip width is not used here:
+  // a wide label used to park the long leg on the next location's edge.
+  const bOut = nudgeOut(sideB, b, ROUTE_GAP);
   const origin = vertical ? a.y : a.x;
   const port = vertical ? b.y : b.x;
   const sign = vertical ? dir.y : dir.x;
-  const want = Math.max(margin, (port - origin) * sign);
+  const want = Math.max(ROUTE_GAP, (port - origin) * sign);
   const at = (dist) => (vertical
     ? { x: a.x, y: a.y + dir.y * dist }
     : { x: a.x + dir.x * dist, y: a.y });
@@ -1693,24 +1785,208 @@ function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY
     const via = vertical ? { x: bOut.x, y: turn.y } : { x: turn.x, y: bOut.y };
     return dedupePoints([a, turn, via, bOut, b]);
   };
-  let travel = want;
-  if (!segmentsClear(pathFor(travel), blocks)) {
-    let lo = margin;
-    let hi = want;
-    let clear = margin;
-    for (let i = 0; i < 14; i += 1) {
+  let maxClear = Math.min(chipLead, Math.max(0, want));
+  const ideal = maxClear;
+  if (maxClear > 0 && !routeClear(pathFor(maxClear))) {
+    let lo = 0;
+    let hi = maxClear;
+    let clear = 0;
+    for (let i = 0; i < 16; i += 1) {
       const mid = (lo + hi) / 2;
-      if (segmentsClear(pathFor(mid), blocks)) {
+      if (routeClear(pathFor(mid))) {
         clear = mid;
         lo = mid;
       } else {
         hi = mid;
       }
     }
-    // Stop a gutter-width short of the block so the turn sits beside it, not on its edge.
-    travel = Math.max(margin, clear - margin);
+    maxClear = clear;
   }
-  return pathFor(travel);
+  // Stopping at the last legal pixel parks the long leg on the next location,
+  // and that location's own percentage then covers the line. Sit in the middle
+  // of the open gap instead.
+  let travel = maxClear;
+  if (maxClear + 8 < ideal) {
+    const preferred = Math.max(ROUTE_GAP, maxClear * 0.5);
+    if (routeClear(pathFor(preferred))) {
+      travel = preferred;
+    } else {
+      let lo = preferred;
+      let hi = maxClear;
+      let best = maxClear;
+      for (let i = 0; i < 12; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (routeClear(pathFor(mid))) {
+          best = mid;
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      travel = best;
+    }
+  }
+  const chosen = pathFor(travel);
+  // A lane that only exists by collapsing onto the leg is worse than crossing.
+  // Keep the open route when every separated lane is blocked.
+  if (lanes.length && (travel < 8 || !segmentsClear(chosen, lanes))) {
+    return bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells, lead, []);
+  }
+  return chosen;
+}
+
+/** Keep the next elbow off a line that already belongs to another connection. */
+const LANE_PAD = 22;
+
+function laneRect(p, q) {
+  return {
+    left: Math.min(p.x, q.x) - LANE_PAD,
+    right: Math.max(p.x, q.x) + LANE_PAD,
+    top: Math.min(p.y, q.y) - LANE_PAD,
+    bottom: Math.max(p.y, q.y) + LANE_PAD,
+  };
+}
+
+/** Parallel runs closer than this look like one line and share one percentage. */
+const LINE_SPREAD = 84;
+
+function pointSegmentDistance(px, py, from, to) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1) return Math.hypot(px - from.x, py - from.y);
+  const t = Math.max(0, Math.min(1, ((px - from.x) * dx + (py - from.y) * dy) / len2));
+  return Math.hypot(px - (from.x + t * dx), py - (from.y + t * dy));
+}
+
+function pushSegment(busySegs, from, to) {
+  if (Math.hypot(to.x - from.x, to.y - from.y) < 12) return;
+  busySegs.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y });
+}
+
+/**
+ * Slide a run that sits on another connection until the two lines are far
+ * enough apart for each percentage to belong to only one of them.
+ */
+function spreadFromBusy(points, busySegs, blockers) {
+  if (!busySegs.length || points.length < 3) return points;
+  const next = points.map((point) => ({ x: point.x, y: point.y }));
+  let moved = false;
+  for (let i = 1; i < next.length; i += 1) {
+    const from = next[i - 1];
+    const to = next[i];
+    const horizontal = Math.abs(from.y - to.y) < 1.5 && Math.abs(from.x - to.x) > 20;
+    const vertical = Math.abs(from.x - to.x) < 1.5 && Math.abs(from.y - to.y) > 20;
+    if (!horizontal && !vertical) continue;
+    for (const seg of busySegs) {
+      if (horizontal && Math.abs(seg.y1 - seg.y2) < 1.5) {
+        const overlaps = Math.min(from.x, to.x) < Math.max(seg.x1, seg.x2) - 4
+          && Math.max(from.x, to.x) > Math.min(seg.x1, seg.x2) + 4;
+        if (!overlaps || Math.abs(from.y - seg.y1) >= LINE_SPREAD) continue;
+        const target = from.y < seg.y1 ? seg.y1 - LINE_SPREAD : seg.y1 + LINE_SPREAD;
+        if (i - 1 > 0) from.y = target;
+        if (i < next.length - 1) to.y = target;
+        moved = true;
+      }
+      if (vertical && Math.abs(seg.x1 - seg.x2) < 1.5) {
+        const overlaps = Math.min(from.y, to.y) < Math.max(seg.y1, seg.y2) - 4
+          && Math.max(from.y, to.y) > Math.min(seg.y1, seg.y2) + 4;
+        if (!overlaps || Math.abs(from.x - seg.x1) >= LINE_SPREAD) continue;
+        const target = from.x < seg.x1 ? seg.x1 - LINE_SPREAD : seg.x1 + LINE_SPREAD;
+        if (i - 1 > 0) from.x = target;
+        if (i < next.length - 1) to.x = target;
+        moved = true;
+      }
+    }
+  }
+  if (!moved || !segmentsClear(next, blockers)) return points;
+  return next;
+}
+
+function rememberLane(busy, points) {
+  const list = points?.points || points;
+  if (Array.isArray(list)) {
+    for (let i = 1; i < list.length; i += 1) {
+      if (Math.hypot(list[i].x - list[i - 1].x, list[i].y - list[i - 1].y) < 12) continue;
+      busy.push(laneRect(list[i - 1], list[i]));
+    }
+    return;
+  }
+  if (points && Number.isFinite(points.x1) && Number.isFinite(points.x2)) {
+    busy.push(laneRect({ x: points.x1, y: points.y1 }, { x: points.x2, y: points.y2 }));
+  }
+}
+
+function straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY) {
+  const x1 = a.col * pitchX + tileW / 2;
+  const y1 = a.row * pitchY + tileH / 2;
+  const x2 = b.col * pitchX + tileW / 2;
+  const y2 = b.row * pitchY + tileH / 2;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  const inset = Math.abs(ux) >= Math.abs(uy)
+    ? (tileW / 2) / Math.max(Math.abs(ux), 1e-6)
+    : (tileH / 2) / Math.max(Math.abs(uy), 1e-6);
+  if (inset * 2 >= len - 1) return null;
+  return {
+    x1: x1 + ux * inset,
+    y1: y1 + uy * inset,
+    x2: x2 - ux * inset,
+    y2: y2 - uy * inset,
+  };
+}
+
+/**
+ * Elbow polylines for every turning link. Straight connections reserve their
+ * gutter first, then each elbow takes a free lane so two percentages are not
+ * drawn on the same stroke.
+ */
+function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
+  const at = new Map((cells || []).map((cell) => [cell.key, cell]));
+  const busy = [];
+  const busySegs = [];
+  const blockers = (cells || [])
+    .filter((cell) => Number.isFinite(cell?.col) && Number.isFinite(cell?.row))
+    .map((cell) => tileRect(cell, tileW, tileH, pitchX, pitchY));
+  const bends = [];
+  for (const link of links || []) {
+    const a = at.get(link.aCellKey);
+    const b = at.get(link.bCellKey);
+    if (!a || !b) continue;
+    if (connectionBends(link.sideA, link.sideB)) {
+      bends.push(link);
+      continue;
+    }
+    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY);
+    if (!ends) continue;
+    rememberLane(busy, ends);
+    pushSegment(busySegs, { x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 });
+  }
+  const paths = new Map();
+  for (const link of bends) {
+    const routed = bendLinkPoints(
+      at.get(link.aCellKey),
+      at.get(link.bCellKey),
+      link.sideA,
+      link.sideB,
+      tileW,
+      tileH,
+      pitchX,
+      pitchY,
+      cells,
+      bendLeadFor(link),
+      busy,
+    );
+    const points = spreadFromBusy(routed, busySegs, blockers);
+    paths.set(link.key, points);
+    rememberLane(busy, points);
+    for (let i = 1; i < points.length; i += 1) pushSegment(busySegs, points[i - 1], points[i]);
+  }
+  return paths;
 }
 
 /**
@@ -1725,13 +2001,14 @@ export function globalViewLinkSegments(cells = [], links = [], {
   pitchY = 244,
 } = {}) {
   const at = new Map((cells || []).map((cell) => [cell.key, cell]));
+  const elbows = plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY);
   const out = [];
   for (const link of links || []) {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
     if (connectionBends(link.sideA, link.sideB)) {
-      const points = bendLinkPoints(a, b, link.sideA, link.sideB, tileW, tileH, pitchX, pitchY, cells);
+      const points = elbows.get(link.key) || [];
       if (points.length < 2) continue;
       const first = points[0];
       const last = points[points.length - 1];
@@ -1746,26 +2023,14 @@ export function globalViewLinkSegments(cells = [], links = [], {
       });
       continue;
     }
-    const x1 = a.col * pitchX + tileW / 2;
-    const y1 = a.row * pitchY + tileH / 2;
-    const x2 = b.col * pitchX + tileW / 2;
-    const y2 = b.row * pitchY + tileH / 2;
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    if (len < 1) continue;
-    const ux = dx / len;
-    const uy = dy / len;
-    const inset = Math.abs(ux) >= Math.abs(uy)
-      ? (tileW / 2) / Math.max(Math.abs(ux), 1e-6)
-      : (tileH / 2) / Math.max(Math.abs(uy), 1e-6);
-    if (inset * 2 >= len - 1) continue;
+    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY);
+    if (!ends) continue;
     out.push({
       key: link.key,
-      x1: x1 + ux * inset,
-      y1: y1 + uy * inset,
-      x2: x2 - ux * inset,
-      y2: y2 - uy * inset,
+      x1: ends.x1,
+      y1: ends.y1,
+      x2: ends.x2,
+      y2: ends.y2,
       status: link.status || "",
     });
   }
@@ -1786,21 +2051,59 @@ export function globalViewComparisonChipWidth(entry) {
 
 /**
  * Horizontal gap between location blocks. Stays at the minimum until a
- * side-by-side percentage is wider than that gap, then opens up to fit it.
+ * side-by-side percentage is wider than that gap, then opens up so the chip
+ * sits between the blocks instead of covering them.
  */
-export function globalViewGutterX(links = [], { minGap = 148 } = {}) {
+export function globalViewGutterX(links = [], { minGap = 148, tileW = 172 } = {}) {
   let gap = minGap;
   for (const link of links || []) {
-    if (link?.direction === "v") continue;
-    const aCol = link?.aCell?.col;
-    const bCol = link?.bCell?.col;
-    if (Number.isFinite(aCol) && Number.isFinite(bCol) && Math.abs(aCol - bCol) > 1) continue;
-    for (const entry of link?.comparisons || []) {
-      const width = globalViewComparisonChipWidth(entry);
-      if (width > gap) gap = width;
+    const box = globalViewLinkChipBox(link);
+    if (linkChipAxis(link) === "h") {
+      const aCol = link?.aCell?.col;
+      const bCol = link?.bCell?.col;
+      if (Number.isFinite(aCol) && Number.isFinite(bCol) && Math.abs(aCol - bCol) > 1) continue;
+      const need = box.width + 20;
+      if (box.width > minGap && need > gap) gap = need;
+      continue;
     }
+    const sideRoom = Math.ceil((box.width - tileW) / 2) + 12;
+    if (box.width > tileW && sideRoom > gap) gap = sideRoom;
   }
   return gap;
+}
+
+/**
+ * Vertical gap between location blocks. Opens when a percentage stacked on a
+ * north/south leg is taller than the default gap.
+ */
+export function globalViewGutterY(links = [], { minGap = 88 } = {}) {
+  let gap = minGap;
+  for (const link of links || []) {
+    if (linkChipAxis(link) !== "v") continue;
+    const aRow = link?.aCell?.row;
+    const bRow = link?.bCell?.row;
+    if (Number.isFinite(aRow) && Number.isFinite(bRow) && Math.abs(aRow - bRow) > 1) continue;
+    const box = globalViewLinkChipBox(link);
+    const need = box.height + 20;
+    if (box.height > minGap && need > gap) gap = need;
+  }
+  // Two turns often share one horizontal band. One chip is ~70px, so the
+  // band has to fit both or the lines sit on top of each other.
+  const bends = (links || []).filter((link) => connectionBends(link?.sideA, link?.sideB));
+  if (bends.length >= 2) {
+    const tall = bends.reduce((max, link) => Math.max(max, globalViewLinkChipBox(link).height), 0);
+    const need = tall * 2 + 48;
+    if (need > gap) gap = need;
+  }
+  return gap;
+}
+
+function linkChipAxis(link) {
+  const side = link?.sideA;
+  if (side === "east" || side === "west") return "h";
+  if (side === "north" || side === "south") return "v";
+  if (connectionBends(link?.sideA, link?.sideB)) return link?.direction === "v" ? "v" : "h";
+  return link?.direction === "v" ? "v" : "h";
 }
 
 /** Screen pixels. Slim enough that a percentage chip stays readable on top. */

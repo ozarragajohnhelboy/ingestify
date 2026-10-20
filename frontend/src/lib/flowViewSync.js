@@ -650,6 +650,22 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
 }
 
 /**
+ * Sides for Iterate. A manual rotate only tilts the traffic-flow drawing, so
+ * those stored headings are left out and the legs stay on the unrotated
+ * schematic. A connection the user placed (`manual`) keeps the leg they chose.
+ */
+export function corridorPairsForIterate(pairs, pins, headingByPinId = {}) {
+  const stripped = (pairs || []).map((pair) => {
+    if (!pair || pair.manual) return pair;
+    const next = { ...pair };
+    delete next.approachA;
+    delete next.approachB;
+    return next;
+  });
+  return resolveCorridorPairSides(stripped, pins, headingByPinId);
+}
+
+/**
  * True when another pin's center lies on the layout segment (a skip-hop that
  * would draw a dash through an in-between schematic). End caps are ignored so
  * the pair's own frames do not count.
