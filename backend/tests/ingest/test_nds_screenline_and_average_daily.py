@@ -54,6 +54,8 @@ def test_nds_screenline_adapter_extracts_multilevel_grid() -> None:
     assert seven
     assert any(o.movement == "NB" and o.metric == "Pedestrian Count" and int(o.value) == 2 for o in seven)
     assert any(o.obs_timestamp == datetime(2026, 4, 14, 7, 15) for o in ds.observations)
+    seven_nb = [o for o in seven if o.movement == "NB"]
+    assert int(seven_nb[0].value) == 2
 
 
 def test_pedestrian_bikes_channel_columns_are_movement_only() -> None:

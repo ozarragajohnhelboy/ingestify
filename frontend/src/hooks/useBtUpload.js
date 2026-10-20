@@ -26,6 +26,9 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
   fileItemsFromFileList,
+  folderReadFailureSummary,
+  partialFolderReadHint,
+  prepareFolderUploadItems,
 } from "../lib/folderPicker.js";
 import {
   executeResumableUpload,
@@ -51,6 +54,7 @@ import {
   getExtension,
   getBaseName,
   isBtLocationsListPath,
+  isBtPreUploadCheckCsvPath,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
@@ -1853,10 +1857,21 @@ export function useBtUpload(shell = {}) {
     });
   };
 
-  const applyPickedItems = (items, rootName, { asTab, pickMode: pickModeOverride } = {}) => {
+  const applyPickedItems = (items, rootName, { asTab, pickMode: pickModeOverride, unreadable } = {}) => {
     const tab = asTab ?? activeUploadTab;
     const btMode = tab === "bt";
     const pickMode = pickModeOverride ?? (btMode ? filePickMode : "folder");
+    let skippedEmptyCount = 0;
+    if (pickMode === "folder") {
+      const prepared = prepareFolderUploadItems(items, {
+        keepEmpty: (item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
+      });
+      if (prepared.keptRealFiles) {
+        items = prepared.items;
+        skippedEmptyCount = prepared.skippedEmpty.length;
+      }
+    }
+    const pickedHint = partialFolderReadHint(unreadable, skippedEmptyCount);
     if (btMode) {
       filePickModeRef.current = pickMode;
     }
@@ -1884,7 +1899,11 @@ export function useBtUpload(shell = {}) {
     }
 
     const emptyFiles = items.filter((item) => !item?.file || item.file.size === 0);
-    if (emptyFiles.length) {
+    const emptyCsvsStayForCheck = btMode
+      && pickMode === "folder"
+      && emptyFiles.length > 0
+      && emptyFiles.every((item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""));
+    if (emptyFiles.length && !emptyCsvsStayForCheck) {
       const preview = emptyFiles
         .slice(0, 8)
         .map((item) => getBaseName(item.relativePath || item.file?.name || "") || "file")
@@ -1972,7 +1991,7 @@ export function useBtUpload(shell = {}) {
 
     setFolderLabel(rootName);
     setFileItems(queueItems);
-    setClientHint("");
+    setClientHint(pickedHint);
     if (!structural.ok) {
       const relaxed = validateBtFolderStructure(queueItems, {
         filePickMode: pickMode,
@@ -2093,7 +2112,7 @@ export function useBtUpload(shell = {}) {
     [btSelectedProjectCode, btPrevalidationByProjectCode, fileItems, filePickMode]
   );
 
-  const ingestFromHome = async ({ targetTab, items, pickMode = "folder", rootName = "upload", files, projectId: suggestedProjectId }) => {
+  const ingestFromHome = async ({ targetTab, items, pickMode = "folder", rootName = "upload", files, projectId: suggestedProjectId, skippedUnreadable }) => {
     resetUploadSession();
     setActiveUploadTab(targetTab);
     setProjectId(suggestedProjectId || "");
@@ -2123,7 +2142,7 @@ export function useBtUpload(shell = {}) {
 
     if (targetTab === "bt") {
       setFilePickMode(pickMode);
-      applyPickedItems(items, rootName, { asTab: "bt", pickMode });
+      applyPickedItems(items, rootName, { asTab: "bt", pickMode, unreadable: skippedUnreadable });
     }
   };
 
@@ -2263,10 +2282,12 @@ export function useBtUpload(shell = {}) {
       });
     };
     const allItems = [];
+    const unreadable = [];
     const rootNames = [];
     for (const dirEntry of dirEntries) {
       try {
         const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`, {
+          onUnreadable: (entry) => unreadable.push(entry),
           onProgress: ({ done }) => reportFolderRead(allItems.length + done),
         });
         allItems.push(...collected);
@@ -2279,6 +2300,15 @@ export function useBtUpload(shell = {}) {
         return;
       }
     }
+    if (!allItems.length) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      setBannerAlert({
+        summary: folderReadFailureSummary(unreadable, rootNames[0] || "folder"),
+      });
+      return;
+    }
     const multiLabel =
       rootNames.length === 1
         ? rootNames[0]
@@ -2286,7 +2316,7 @@ export function useBtUpload(shell = {}) {
         ? rootNames.join(", ")
         : `${rootNames.length} folders — ${allItems.length} files`;
     if (activeUploadTab === "bt") setFilePickMode("folder");
-    applyPickedItems(allItems, multiLabel, { pickMode: "folder" });
+    applyPickedItems(allItems, multiLabel, { pickMode: "folder", unreadable });
   };
 
   const onSelectFolder = async () => {
@@ -2310,19 +2340,30 @@ export function useBtUpload(shell = {}) {
             label: "Reading selected folder…",
           }, true);
         }
+        const unreadable = [];
         const { items } = await collectFilesFromDirectoryHandle(dirHandle, rootPrefix, {
-          onProgress: ({ done }) => {
+          onUnreadable: (entry) => unreadable.push(entry),
+          onProgress: ({ done, total }) => {
             if (activeUploadTab !== "bt") return;
             publishBtPrecheck({
               done,
-              total: 0,
+              total,
               unit: "files",
               label: "Reading selected folder…",
             });
           },
         });
+        if (!items.length) {
+          setFolderLabel("");
+          setFileItems([]);
+          setPostUploadMinimalUi(false);
+          setCsvValidating(false);
+          setBtPrecheckProgress(null);
+          setBannerAlert({ summary: folderReadFailureSummary(unreadable, dirHandle.name) });
+          return;
+        }
         if (activeUploadTab === "bt") setFilePickMode("folder");
-        applyPickedItems(items, dirHandle.name, { pickMode: "folder" });
+        applyPickedItems(items, dirHandle.name, { pickMode: "folder", unreadable });
       } catch (err) {
         if (err?.name === "AbortError") return;
         setFolderLabel("");
@@ -2440,10 +2481,22 @@ export function useBtUpload(shell = {}) {
     setFolderDragActive(false);
     resetUploadSession();
 
-    const dtItems = [...e.dataTransfer.items];
-    const files = dtItems
+    const listed = Array.from(e.dataTransfer?.files || []);
+    const dtItems = [...(e.dataTransfer?.items || [])];
+    let hasDirectory = false;
+    for (const dtItem of dtItems) {
+      let entry = null;
+      try {
+        entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+      } catch {
+        entry = null;
+      }
+      if (entry?.isDirectory) hasDirectory = true;
+    }
+    const fromItems = dtItems
       .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
       .filter(Boolean);
+    const files = !hasDirectory && listed.length ? listed : fromItems;
 
     if (!files.length) {
       setBannerAlert({ summary: "No files detected in the drop." });

@@ -247,4 +247,103 @@ describe("uploadFileResumable", () => {
 
     expect(fetchMock.mock.calls[1][1].headers["Content-Range"]).toBe("bytes 8-15/16");
   });
+
+  it("refreshes the file via options.reread when the browser loses the file handle", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const missing = Object.assign(
+      new Error("A requested file or directory could not be found at the time an operation was processed."),
+      { name: "NotFoundError" },
+    );
+    const fresh = new File([new Uint8Array([9, 8, 7, 6])], "fresh.bin");
+    let readAttempts = 0;
+    const stale = {
+      size: 4,
+      slice: () => ({
+        size: 4,
+        arrayBuffer: vi.fn(async () => {
+          readAttempts += 1;
+          if (readAttempts === 1) throw missing;
+          return fresh.slice(0, 4).arrayBuffer();
+        }),
+      }),
+    };
+    const reread = vi.fn(async () => fresh);
+
+    await uploadFileResumable("https://example.test/upload", stale, { chunkSize: 4, reread });
+
+    expect(reread).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the file via file.reread when options.reread is omitted", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const missing = Object.assign(new Error("missing"), { name: "NotFoundError" });
+    const fresh = new File([new Uint8Array([1, 1, 1, 1])], "fresh.bin");
+    let readAttempts = 0;
+    const stale = {
+      size: 4,
+      reread: vi.fn(async () => fresh),
+      slice: () => ({
+        size: 4,
+        arrayBuffer: vi.fn(async () => {
+          readAttempts += 1;
+          if (readAttempts === 1) throw missing;
+          return fresh.slice(0, 4).arrayBuffer();
+        }),
+      }),
+    };
+
+    await uploadFileResumable("https://example.test/upload", stale, { chunkSize: 4 });
+
+    expect(stale.reread).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries when a chunk PUT times out then completes", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error("GCS upload chunk timed out."), { code: "GCS_CHUNK_TIMEOUT" });
+        }
+        return new Response(null, { status: 200 });
+      }),
+    );
+    const file = new File([new Uint8Array(8)], "a.bin");
+
+    await uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 });
+
+    expect(calls).toBe(2);
+  });
+
+  it("throws when a chunk receives a non-success HTTP status", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("bad", { status: 418 })));
+    const file = new File([new Uint8Array(8)], "a.bin");
+
+    await expect(
+      uploadFileResumable("https://example.test/upload", file, { chunkSize: 8 }),
+    ).rejects.toThrow(/HTTP 418/i);
+  });
+
+  it("stops uploading when the signal is aborted between chunks", async () => {
+    const controller = new AbortController();
+    const file = new File([new Uint8Array(16)], "chunked.bin");
+    const fetchMock = vi.fn(async () => {
+      controller.abort();
+      return new Response(null, { status: 308, headers: { Range: "bytes=0-7" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      uploadFileResumable("https://example.test/upload", file, {
+        chunkSize: 8,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

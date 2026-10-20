@@ -237,27 +237,65 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByRole("columnheader", { name: "Dif" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Time" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Loc 001 EB" }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
-    // Loc 001 is only the west end here, so a swapped table would show WB.
+    // Both legs read the same eastbound flow, so both columns show EB.
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
     expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
     expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
-    expect(screen.queryByText(/does not connect/)).toBeNull();
+    // EB on both legs is a fit, so there is no notice yet.
+    expect(screen.queryByText(/should not be compared directly/)).toBeNull();
     const loc001 = screen.getAllByRole("group", { name: "Direction for Loc 001" })[0];
     const loc002Cards = screen.getAllByRole("group", { name: "Direction for Loc 002" });
     const loc002 = loc002Cards[0];
     const loc002OtherCard = loc002Cards[1];
     fireEvent.click(within(loc001).getByRole("button", { name: "NB" }));
     expect(within(loc001).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
-    expect(within(loc002).getByRole("button", { name: "WB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(loc002).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getAllByRole("columnheader", { name: "Loc 001 NB" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
-    expect(screen.getAllByRole("columnheader", { name: "Loc 002 WB" }).length).toBeGreaterThan(0);
-    expect(screen.getByText("NB on Loc 001 does not connect to WB on Loc 002.")).toBeTruthy();
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
+    expect(screen.getByText("Note: Loc 001 NB and Loc 002 EB should not be compared directly.")).toBeTruthy();
     fireEvent.click(within(loc002).getByRole("button", { name: "NB" }));
     expect(within(loc002).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(loc002OtherCard).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("follows the iterate panel bound choices", () => {
+    const cars = {
+      intervals: ["9/12/2024 7:00"],
+      movements: ["ET", "NT"],
+      series: { ET: { values: [10] }, NT: { values: [10] } },
+    };
+    const allTypes = {
+      intervals: ["9/12/2024 7:00"],
+      movements: ["ET", "NT", "ST", "WT"],
+      series: {
+        ET: { values: [10] },
+        NT: { values: [10] },
+        ST: { values: [8] },
+        WT: { values: [4] },
+      },
+    };
+    renderModal({
+      pins: [pinA, pinB, pinC],
+      pinFileMap: { "pin-a": cars, "pin-b": cars, "pin-c": cars },
+      pinGeometryFileMap: { "pin-a": allTypes, "pin-b": cars, "pin-c": cars },
+      boundByPinId: { "pin-a": "SB", "pin-b": "EB" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    const loc001 = screen.getByRole("group", { name: "Direction for Loc 001" });
+    const loc002Cards = screen.getAllByRole("group", { name: "Direction for Loc 002" });
+    expect(within(loc001).getByRole("button", { name: "WB" })).toBeTruthy();
+    expect(within(loc001).getByRole("button", { name: "SB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(loc002Cards[0]).queryByRole("button", { name: "WB" })).toBeNull();
+    expect(within(loc002Cards[0]).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("columnheader", { name: "Loc 001 SB" })).toBeTruthy();
+    expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
+    expect(screen.getByText("Note: Loc 001 SB and Loc 002 EB should not be compared directly.")).toBeTruthy();
+    fireEvent.click(within(loc002Cards[0]).getByRole("button", { name: "NB" }));
+    expect(within(loc002Cards[0]).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(loc002Cards[1]).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("filters the data tab by status and by location", () => {
@@ -476,14 +514,14 @@ describe("BtFlowGlobalViewModal", () => {
     };
     const fileB = {
       intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
-      movements: ["WT"],
-      series: { WT: { values: [150, 180] } },
+      movements: ["EU"],
+      series: { EU: { values: [150, 180] } },
     };
     renderModal({
       pins: [pinA, pinB],
       corridorPairs: [corridorPairs[0]],
       pinFileMap: { "pin-a": fileA, "pin-b": fileB },
-      nodeSlots: { "pin-a": ["ET"], "pin-b": ["WT"] },
+      nodeSlots: { "pin-a": ["WL"], "pin-b": ["WT"] },
     });
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     expect(screen.getByText("Needs review (1)")).toBeTruthy();
@@ -500,14 +538,14 @@ describe("BtFlowGlobalViewModal", () => {
     };
     const fileB = {
       intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 7:30"],
-      movements: ["ET"],
-      series: { ET: { values: [130, 1000, 1000] } },
+      movements: ["EU"],
+      series: { EU: { values: [130, 1000, 1000] } },
     };
     renderModal({
       pins: [pinA, pinB],
       corridorPairs: [corridorPairs[0]],
       pinFileMap: { "pin-a": fileA, "pin-b": fileB },
-      nodeSlots: { "pin-a": ["ET"], "pin-b": ["WT"] },
+      nodeSlots: { "pin-a": ["WL"], "pin-b": ["WT"] },
     });
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));

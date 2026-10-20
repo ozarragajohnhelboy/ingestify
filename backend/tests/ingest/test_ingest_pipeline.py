@@ -1041,7 +1041,10 @@ def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
 
     ped_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
     assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
-    assert all(o.vehicle_class == "BT-PEDS" for o in ped_obs)
+    assert all(o.vehicle_class == "BT-TOTAL-PEDS" for o in ped_obs)
+    cross_obs = [o for o in dataset.observations if o.worksheet == "Data - Pedestrians (Crosswalks)"]
+    assert cross_obs
+    assert all(o.vehicle_class == "BT-PEDS" for o in cross_obs)
 
     total_obs = [o for o in dataset.observations if o.worksheet == "Data - Total"]
     assert total_obs
@@ -1098,7 +1101,7 @@ def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
     assert by_sheet["Motorized Scooter (XWALK)"]
     assert all(o.vehicle_class == "BT-PEDS" for o in by_sheet["Pedestrian"])
     assert all(o.vehicle_class == "BT-BIKES" for o in by_sheet["Bikes"])
-    assert all(o.vehicle_class == "BT-SCOOTER" for o in by_sheet["Motorized Scooter (XWALK)"])
+    assert all(o.vehicle_class == "BT-MOTORIZED-SCOOTER-XWALK" for o in by_sheet["Motorized Scooter (XWALK)"])
     assert {o.movement for o in by_sheet["Pedestrian"]} >= {"NEB", "ENB"}
     assert any(o.movement == "NL" for o in by_sheet["Bikes"])
 
@@ -1689,6 +1692,43 @@ def test_specials_class_hash_columns_match_file_total() -> None:
     assert len(spot) == 1 and int(spot[0].value) == 1
 
 
+def test_specials_speed_old_template_does_not_assign_bt_auto() -> None:
+    """Old range columns are mph bins. They must not default the vehicle type to Auto."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import resolve_vehicle_type
+
+    wb = Workbook()
+    sheet = wb.active
+    sheet.title = "15min Speed"
+    sheet.append(["Prepared by National Data & Surveying Services"])
+    sheet.append(["SPEED"])
+    sheet.append(["Date:", datetime(2026, 6, 2)])
+    sheet.append(["Project #:", "82-005241"])
+    sheet.append([])
+    sheet.append([None, "North Bound", None, None])
+    sheet.append([None, "< 15", "15 - 19", "70 +"])
+    sheet.append([time(0, 30), 1, 2, 0])
+    sheet.append(["Totals", 1, 2, 0])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("82_5241_Speed.xlsx", buf.getvalue())
+    dataset, _confidence, extractor_id = pipeline.extract(workbook)
+    assert extractor_id == "nds_adt_speed"
+    speed_obs = [o for o in dataset.observations if o.metric == "Speed Bin Count"]
+    assert speed_obs
+    assert all(o.vehicle_class is None for o in speed_obs)
+    assert all((o.dimensions or {}).get("omit_vehicle_type") for o in speed_obs)
+    assert all(
+        resolve_vehicle_type(None, obs, filename="82_5241_Speed.xlsx") is None
+        for obs in speed_obs
+    )
+
+
 def test_specials_speed_old_template_stores_range_upper_bound() -> None:
     """Range columns store the upper bound. ``70 +`` is 75. Hourly and summary are skipped."""
     from datetime import datetime
@@ -1715,6 +1755,8 @@ def test_specials_speed_old_template_stores_range_upper_bound() -> None:
     assert all(speed_bound_from_observation(o) is not None for o in speed_obs)
     assert sum(int(o.value) for o in speed_obs) == 3471
     assert sum(int(o.value) for o in volume_obs) == 3471
+    assert all(o.vehicle_class is None for o in speed_obs)
+    assert all((o.dimensions or {}).get("omit_vehicle_type") for o in speed_obs)
     assert "Hourly Speed" not in {o.worksheet for o in dataset.observations}
     assert "15min Summary" not in {o.worksheet for o in dataset.observations}
     spot = [

@@ -350,6 +350,11 @@ def extract_nds_screenline_sheet(
         if idx >= len(matrix):
             break
         row = matrix[idx]
+        # The first interval (often 07:00) sits in this header window. Its
+        # counts are 0–99, which also match channel labels, so a clock in
+        # column 0 ends the header scan.
+        if _row_start_time(row[0] if row else None, study_date=study_date) is not None:
+            break
         if _is_screenline_facility_row(row) and facility_row is None:
             facility_row = row
             data_start = idx + 1

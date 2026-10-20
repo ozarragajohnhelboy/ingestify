@@ -543,15 +543,20 @@ def _extract_speed_sheet(
             dimensions: dict[str, Any] = {"speed_bin": bin_name}
             if speed_mph is not None:
                 dimensions["speed_mph"] = speed_mph
+            # Bin labels are mph ranges, not a vehicle class.
+            # The newer bound template still stores Auto. The old Special Speed
+            # range template never names a class, so it must not become BT-AUTO.
+            vehicle_class = "Auto"
+            if ranged:
+                vehicle_class = None
+                dimensions["omit_vehicle_type"] = True
             obs = Observation(
                 obs_timestamp=ts,
                 metric="Speed Bin Count",
                 value=value,
                 direction=direction,
                 movement=direction,
-                # Bin range is not a vehicle class (would break dim_vehicle_type lookup).
-                # Keep Auto for vehicle_type_id; stash the mph bin on lane + dimensions.
-                vehicle_class="Auto",
+                vehicle_class=vehicle_class,
                 lane=bin_name,
                 dimensions=dimensions,
                 worksheet=sheet.name,
