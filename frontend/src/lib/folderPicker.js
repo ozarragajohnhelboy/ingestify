@@ -159,6 +159,44 @@ export async function fileItemsFromFileList(fileList, onProgress) {
   return items;
 }
 
+/** Chromium NotFoundError text from both the File System Access API and drag-and-drop entries. */
+const FS_NOT_FOUND_RE = /could not be found at the time an operation was processed/i;
+
+export function isFsNotFoundError(err) {
+  return err?.name === "NotFoundError" || FS_NOT_FOUND_RE.test(String(err?.message || ""));
+}
+
+function unreadableFolderMessage() {
+  return "Could not read that folder. A file or directory was missing when it was opened. If the folder is still online-only in OneDrive, download it first. On Windows, a very long folder path can cause this too — move the folder closer to the drive root and try again.";
+}
+
+export function folderReadErrorMessage(err, fallback) {
+  if (isFsNotFoundError(err)) return unreadableFolderMessage();
+  return err?.message || fallback;
+}
+
+/**
+ * Windows Chrome throws NotFoundError from getFile() on some deep handles
+ * (path length). Resolving the same relative path from the picked root often still works.
+ * @param {FileSystemDirectoryHandle} rootHandle
+ * @param {string} relativePath
+ */
+async function readFileFromRoot(rootHandle, relativePath) {
+  const parts = String(relativePath || "").split("/").filter(Boolean);
+  if (!rootHandle || typeof rootHandle.getDirectoryHandle !== "function" || parts.length < 2) {
+    const err = new Error("File is not under the selected folder.");
+    err.name = "NotFoundError";
+    throw err;
+  }
+  let dir = rootHandle;
+  const start = parts[0] === rootHandle.name ? 1 : 0;
+  for (let i = start; i < parts.length - 1; i += 1) {
+    dir = await dir.getDirectoryHandle(parts[i]);
+  }
+  const fileHandle = await dir.getFileHandle(parts[parts.length - 1]);
+  return fileHandle.getFile();
+}
+
 /**
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} basePath
@@ -170,6 +208,7 @@ export async function fileItemsFromFileList(fileList, onProgress) {
  */
 export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", options = {}) {
   const items = [];
+  const skipped = [];
   const fileJobs = [];
   const pending = [{ handle: dirHandle, prefix: basePath }];
   const budget = frameBudget();
@@ -183,7 +222,9 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", 
       children = await listDirectoryChildren(current.handle);
     } catch (err) {
       if (err?.name === "AbortError") throw err;
-      noteUnreadable(options, current.prefix || basePath, err);
+      const prefix = current.prefix || basePath;
+      skipped.push(prefix);
+      noteUnreadable(options, prefix, err);
       continue;
     }
     for (const child of children) {
@@ -200,8 +241,8 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", 
   let readCount = 0;
   await mapLimited(fileJobs, DIRECTORY_READ_CONCURRENCY, async (job) => {
     try {
-      const file = await readFileFromHandle(job.handle, job.path);
-      const reread = () => readFileFromHandle(job.handle, job.path);
+      const file = await readDirectoryFile(job.handle, job.path, dirHandle);
+      const reread = () => readDirectoryFile(job.handle, job.path, dirHandle);
       try {
         Object.defineProperty(file, "reread", { value: reread, enumerable: false });
       } catch {
@@ -211,6 +252,7 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", 
       await noteCollectedFile(options);
     } catch (err) {
       if (err?.name === "AbortError") throw err;
+      skipped.push(job.path);
       noteUnreadable(options, job.path, err);
     }
     readCount += 1;
@@ -223,7 +265,23 @@ export async function collectFilesFromDirectoryHandle(dirHandle, basePath = "", 
     }
   });
 
-  return { items };
+  if (!items.length && skipped.length) {
+    const err = new Error(unreadableFolderMessage());
+    err.name = "NotFoundError";
+    err.skipped = skipped;
+    throw err;
+  }
+  return { items, skipped };
+}
+
+async function readDirectoryFile(handle, relativePath, rootHandle) {
+  try {
+    return await readFileFromHandle(handle, relativePath);
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    if (!isFsNotFoundError(err) && !isStaleFileReadError(err)) throw err;
+    return readFileFromRoot(rootHandle, relativePath);
+  }
 }
 
 async function listDirectoryChildren(dirHandle) {
@@ -279,6 +337,114 @@ async function mapLimited(items, limit, fn) {
   await Promise.all(Array.from({ length: workers }, () => worker()));
 }
 
+function readEntryBatch(reader) {
+  return new Promise((resolve, reject) => {
+    reader.readEntries(resolve, reject);
+  });
+}
+
+function fileFromDropEntry(entry) {
+  return new Promise((resolve, reject) => {
+    /** @type {FileSystemFileEntry} */ (entry).file(resolve, reject);
+  });
+}
+
+function reportDropProgress(items, options) {
+  options.onProgress?.({ done: items.length, total: 0, unit: "files" });
+}
+
+/**
+ * Read one dropped directory.
+ * Chrome throws NotFoundError if readEntries() is resumed after scheduler.yield
+ * or setTimeout, so this directory's reader is drained with no macrotask yield.
+ * File loading and the progress pause start only after that reader is finished,
+ * then each subfolder gets its own reader.
+ * @param {FileSystemDirectoryEntry} dirEntry
+ * @param {string} basePath
+ * @param {FileItem[]} items
+ * @param {string[]} skipped
+ */
+async function readDropDirectory(dirEntry, basePath, items, skipped, options) {
+  const reader = dirEntry.createReader();
+  /** @type {{ entry: FileSystemFileEntry, path: string, pending: Promise<File> }[]} */
+  const fileTasks = [];
+  /** @type {{ entry: FileSystemDirectoryEntry, path: string }[]} */
+  const dirs = [];
+
+  while (true) {
+    let batch;
+    try {
+      batch = await readEntryBatch(reader);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      // A macrotask between readEntries() calls on this same reader throws.
+      // Retry only before the first successful page, and never by yielding
+      // between pages that already came back.
+      if (!fileTasks.length && !dirs.length && isStaleFileReadError(err) && !isFsNotFoundError(err)) {
+        try {
+          batch = await readDirectoryEntries(reader);
+        } catch (retryErr) {
+          if (retryErr?.name === "AbortError") throw retryErr;
+          skipped.push(basePath);
+          noteUnreadable(options, basePath, retryErr);
+          break;
+        }
+      } else if (isFsNotFoundError(err)) {
+        const wrapped = new Error(unreadableFolderMessage());
+        wrapped.name = "NotFoundError";
+        throw wrapped;
+      } else {
+        skipped.push(basePath);
+        noteUnreadable(options, basePath, err);
+        break;
+      }
+    }
+    if (!batch?.length) break;
+    for (const entry of batch) {
+      const path = basePath + entry.name;
+      if (entry.isFile) {
+        // Start file() before the next await. A delayed call becomes NotFoundError.
+        fileTasks.push({ entry, path, pending: readDropEntryFile(entry, path) });
+      } else if (entry.isDirectory) {
+        dirs.push({ entry, path });
+      }
+    }
+  }
+
+  let sincePaint = 0;
+  for (const task of fileTasks) {
+    try {
+      const file = await task.pending;
+      const reread = () => readDropEntryFile(task.entry, task.path);
+      try {
+        Object.defineProperty(file, "reread", { value: reread, enumerable: false });
+      } catch {
+        /* ignore */
+      }
+      items.push({ file, relativePath: task.path, reread });
+      await noteCollectedFile(options);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      skipped.push(task.path);
+      noteUnreadable(options, task.path, err);
+    }
+    sincePaint += 1;
+    if (sincePaint >= READ_PROGRESS_EVERY) {
+      reportDropProgress(items, options);
+      sincePaint = 0;
+      await yieldToMain();
+    }
+  }
+  if (sincePaint > 0) {
+    reportDropProgress(items, options);
+    await yieldToMain();
+  }
+
+  for (const { entry, path } of dirs) {
+    await readDropDirectory(entry, `${path}/`, items, skipped, options);
+  }
+}
+
 /**
  * @param {FileSystemDirectoryEntry} dirEntry
  * @param {string} basePath
@@ -291,62 +457,14 @@ async function mapLimited(items, limit, fn) {
  */
 export async function collectFilesFromDropDirectory(dirEntry, basePath, options = {}) {
   const items = [];
-  const reader = dirEntry.createReader();
+  const skipped = [];
+  await readDropDirectory(dirEntry, basePath, items, skipped, options);
 
-  while (true) {
-    let batch;
-    try {
-      batch = await readDirectoryEntries(reader);
-    } catch (err) {
-      if (err?.name === "AbortError") throw err;
-      noteUnreadable(options, basePath, err);
-      break;
-    }
-    if (!batch.length) break;
-
-    const fileTasks = [];
-    const directories = [];
-    for (const entry of batch) {
-      const path = basePath + entry.name;
-      if (entry.isFile) {
-        // Start file() before any await. A delayed call becomes NotFoundError.
-        fileTasks.push({
-          path,
-          entry,
-          pending: readDropEntryFile(entry, path),
-        });
-      } else if (entry.isDirectory) {
-        directories.push({ entry, path });
-      }
-    }
-
-    for (const task of fileTasks) {
-      try {
-        const file = await task.pending;
-        const reread = () => readDropEntryFile(task.entry, task.path);
-        try {
-          Object.defineProperty(file, "reread", { value: reread, enumerable: false });
-        } catch {
-          /* ignore */
-        }
-        items.push({ file, relativePath: task.path, reread });
-        await noteCollectedFile(options);
-      } catch (err) {
-        if (err?.name === "AbortError") throw err;
-        noteUnreadable(options, task.path, err);
-      }
-    }
-
-    for (const dir of directories) {
-      const nested = await collectFilesFromDropDirectory(
-        /** @type {FileSystemDirectoryEntry} */ (dir.entry),
-        `${dir.path}/`,
-        options,
-      );
-      items.push(...nested);
-    }
-    options.onProgress?.({ done: items.length, total: 0, unit: "files" });
-    await yieldToMain();
+  if (!items.length && skipped.length) {
+    const err = new Error(unreadableFolderMessage());
+    err.name = "NotFoundError";
+    err.skipped = skipped;
+    throw err;
   }
 
   return items;
@@ -370,14 +488,11 @@ function readDirectoryEntries(reader) {
 }
 
 function readDropEntryFile(entry, relativePath) {
-  const once = () => new Promise((resolve, reject) => {
-    /** @type {FileSystemFileEntry} */ (entry).file(resolve, reject);
-  });
   return (async () => {
     let lastErr;
     for (let attempt = 0; attempt < GET_FILE_ATTEMPTS; attempt += 1) {
       try {
-        return await withTimeout(once(), GET_FILE_TIMEOUT_MS);
+        return await withTimeout(fileFromDropEntry(entry), GET_FILE_TIMEOUT_MS);
       } catch (err) {
         lastErr = err;
         if (err?.name === "AbortError") throw err;
@@ -420,6 +535,22 @@ function entryFromDataTransferItem(dtItem) {
 }
 
 /**
+ * Copy drop entries during the drop event. Chrome clears DataTransfer after the
+ * event task, so this must run before any await.
+ * @param {DataTransfer | null | undefined} dataTransfer
+ */
+export function planDataTransfer(dataTransfer) {
+  const dtItems = [...(dataTransfer?.items || [])];
+  const planned = dtItems.map((dtItem) => {
+    const entry = entryFromDataTransferItem(dtItem);
+    const file = !entry?.isDirectory && typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
+    return { entry, file };
+  });
+  const fallbackFiles = snapshotDataTransferFiles(dataTransfer);
+  return { planned, fallbackFiles };
+}
+
+/**
  * Collect files from a drag-and-drop DataTransfer, auto-detecting folders and loose files.
  * Directory entries and the loose-file list are captured before the first await so a
  * multi-file drop is not reduced to the first CSV.
@@ -427,35 +558,36 @@ function entryFromDataTransferItem(dtItem) {
  * @param {{ onFile?: () => void | Promise<void> }} [options]
  * @returns {Promise<FileItem[]>}
  */
-export async function collectItemsFromDataTransfer(dataTransfer, options) {
-  const looseFiles = snapshotDataTransferFiles(dataTransfer);
-  const dtItems = [...(dataTransfer?.items || [])];
-  const directoryEntries = [];
-  const fileEntries = [];
+export async function collectItemsFromDataTransfer(dataTransfer, options = {}) {
+  return collectPlannedDrop(planDataTransfer(dataTransfer), options);
+}
 
-  for (const dtItem of dtItems) {
-    const entry = entryFromDataTransferItem(dtItem);
-    if (entry?.isDirectory) {
-      directoryEntries.push(/** @type {FileSystemDirectoryEntry} */ (entry));
-    } else if (entry?.isFile) {
-      fileEntries.push(/** @type {FileSystemFileEntry} */ (entry));
-    }
-  }
-
+/**
+ * @param {ReturnType<typeof planDataTransfer>} plan
+ * @param {{ onFile?: () => void | Promise<void> }} [options]
+ * @returns {Promise<FileItem[]>}
+ */
+export async function collectPlannedDrop(plan, options = {}) {
+  const planned = plan?.planned || [];
   const collected = [];
+  let sawDirectory = false;
 
-  for (const entry of directoryEntries) {
-    const nested = await collectFilesFromDropDirectory(entry, `${entry.name}/`, options);
+  for (const { entry } of planned) {
+    if (!entry?.isDirectory) continue;
+    sawDirectory = true;
+    const nested = await collectFilesFromDropDirectory(
+      /** @type {FileSystemDirectoryEntry} */ (entry),
+      `${entry.name}/`,
+      options,
+    );
     collected.push(...nested);
   }
 
-  // A successful folder walk already has the right relative paths. Only use the
-  // flat file list when nothing was collected (loose files, or a walk that
-  // produced no entries).
-  if (collected.length) return collected;
-
-  if (looseFiles.length) {
-    for (const file of looseFiles) {
+  // A folder walk already has the right relative paths. Keep a sibling file that
+  // was captured with getAsFile(), but do not also queue the flat file list.
+  if (sawDirectory && collected.length) {
+    for (const { entry, file } of planned) {
+      if (entry?.isDirectory || !file) continue;
       collected.push({
         file,
         relativePath: file.webkitRelativePath || file.name,
@@ -465,14 +597,34 @@ export async function collectItemsFromDataTransfer(dataTransfer, options) {
     return collected;
   }
 
-  for (const entry of fileEntries) {
+  const fallbackFiles = plan?.fallbackFiles || [];
+  if (fallbackFiles.length) {
+    for (const file of fallbackFiles) {
+      collected.push({
+        file,
+        relativePath: file.webkitRelativePath || file.name,
+      });
+      await noteCollectedFile(options);
+    }
+    return collected;
+  }
+
+  for (const { entry } of planned) {
+    if (!entry?.isFile) continue;
     try {
       const file = await readDropEntryFile(entry, entry.name);
-      collected.push({ file, relativePath: entry.name || file.name });
+      const reread = () => readDropEntryFile(entry, entry.name);
+      try {
+        Object.defineProperty(file, "reread", { value: reread, enumerable: false });
+      } catch {
+        /* ignore */
+      }
+      collected.push({ file, relativePath: entry.name || file.name, reread });
       await noteCollectedFile(options);
     } catch (err) {
       if (err?.name === "AbortError") throw err;
-      noteUnreadable(options, entry.name, err);
+      if (!isFsNotFoundError(err)) noteUnreadable(options, entry.name, err);
+      else noteUnreadable(options, entry.name, err);
     }
   }
   return collected;
@@ -500,9 +652,15 @@ export async function pickMultipleLocalFiles() {
   }
 }
 
-/** @param {FileItem[]} items */
-export function computeFolderSelectionSummary(items) {
+/**
+ * @param {FileItem[]} items
+ * @param {{ nested?: boolean }} [options]
+ *   nested — count every subfolder. Skip it for the BT file-type summary; building
+ *   that index on an 18k-file project is a visible hitch when the project changes.
+ */
+export function computeFolderSelectionSummary(items, options = {}) {
   if (!items?.length) return null;
+  const includeNested = options.nested !== false;
   const byExt = new Map();
   /** @type {Map<string, number>} */
   const dirFileCounts = new Map();
@@ -518,6 +676,7 @@ export function computeFolderSelectionSummary(items) {
     const dotIx = fileName.lastIndexOf(".");
     const ext = dotIx > 0 ? fileName.slice(dotIx).toLowerCase() : "(no extension)";
     byExt.set(ext, (byExt.get(ext) || 0) + 1);
+    if (!includeNested) continue;
     let prefix = "";
     for (let i = 0; i < parts.length - 1; i += 1) {
       prefix += `${parts[i]}/`;

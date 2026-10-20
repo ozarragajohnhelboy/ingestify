@@ -399,6 +399,20 @@ function selectionHasCanonicalFlowedCsvDirectory(selectionPaths) {
 }
 
 /**
+ * Scan a selection once. Per-file checks must reuse this — scanning every path
+ * for every file freezes the tab on a 20k-file folder.
+ * @param {string[]} selectionPaths
+ * @param {string | null | undefined} pickRoot
+ */
+export function btSelectionPathFlags(selectionPaths, pickRoot) {
+  const paths = selectionPaths || [];
+  return {
+    hasCanonicalFlowedCsv: selectionHasCanonicalFlowedCsvDirectory(paths),
+    csvDirectoryUpload: batchIsCsvDirectoryUpload(paths, pickRoot),
+  };
+}
+
+/**
  * CSV/… without Flowed/ in the path (user picked Flowed→CSV or the CSV folder).
  *
  * @param {string} path
@@ -463,7 +477,9 @@ export function isBtCountFolderCsvValidationPath(path, options = {}) {
     ? normalizeBtUploadPath(options.relativePath)
     : norm;
   const candidates = [norm, relativePath].filter((p, index, list) => list.indexOf(p) === index);
-  const selectionPaths = (options.selectionPaths || candidates).map((p) => normalizeBtUploadPath(p));
+  // Do not normalize the whole selection here. This runs once per file, and copying
+  // 20k paths each time froze the tab during "Preparing pre-upload check".
+  const selectionPaths = options.selectionPaths || candidates.map((p) => normalizeBtUploadPath(p));
 
   for (const candidate of candidates) {
     if (isBtCanonicalFlowedDirectoryCsvPath(candidate)) return true;
@@ -478,6 +494,8 @@ export function isBtCountFolderCsvValidationPath(path, options = {}) {
     if (
       isBtStrictCountCsvFolderPathForSelection(candidate, selectionPaths, {
         pickRoot: options.pickRoot,
+        hasCanonicalFlowedCsv: options.hasCanonicalFlowedCsv,
+        csvDirectoryUpload: options.csvDirectoryUpload,
       })
     ) {
       return true;
@@ -534,8 +552,12 @@ function batchIsCsvDirectoryUpload(selectionPaths, pickRoot) {
  */
 export function isBtStrictCountCsvFolderPathForSelection(path, selectionPaths, options = {}) {
   if (isBtStrictCountCsvFolderPath(path)) return true;
-  if (selectionHasCanonicalFlowedCsvDirectory(selectionPaths)) return false;
-  if (!batchIsCsvDirectoryUpload(selectionPaths, options.pickRoot)) return false;
+  const hasCanonical = options.hasCanonicalFlowedCsv
+    ?? selectionHasCanonicalFlowedCsvDirectory(selectionPaths);
+  if (hasCanonical) return false;
+  const csvDirectoryUpload = options.csvDirectoryUpload
+    ?? batchIsCsvDirectoryUpload(selectionPaths, options.pickRoot);
+  if (!csvDirectoryUpload) return false;
   return isBtStandaloneCsvDirectoryPath(path);
 }
 
@@ -615,8 +637,12 @@ export function isBtFlowedCsvDatabasePath(generatedPath, relativePath, options =
   }
   if (candidates.some((p) => isBtCanonicalFlowedDirectoryCsvPath(p))) return true;
   const selectionPaths = options.selectionPaths || candidates;
-  if (selectionHasCanonicalFlowedCsvDirectory(selectionPaths)) return false;
-  if (!batchIsCsvDirectoryUpload(selectionPaths, options.pickRoot)) return false;
+  const hasCanonical = options.hasCanonicalFlowedCsv
+    ?? selectionHasCanonicalFlowedCsvDirectory(selectionPaths);
+  if (hasCanonical) return false;
+  const csvDirectoryUpload = options.csvDirectoryUpload
+    ?? batchIsCsvDirectoryUpload(selectionPaths, options.pickRoot);
+  if (!csvDirectoryUpload) return false;
   return candidates.some((p) => isBtStandaloneCsvDirectoryPath(p));
 }
 
@@ -1089,13 +1115,16 @@ export function findCsvFilesWithMalformedProjectId(fileItems, options = {}) {
   if (options.plottableOnly) {
     const plan = buildBtGeneratedUploadPlan(items);
     const generatedPaths = plan.uploadItems.map((row) => row.generatedPath);
+    const selectionFlags = btSelectionPathFlags(generatedPaths, options.pickRoot);
     items = plan.uploadItems.filter((row) =>
       isBtStrictCountCsvFolderPathForSelection(row.generatedPath, generatedPaths, {
         pickRoot: options.pickRoot,
+        ...selectionFlags,
       })
       || isBtFlowedCsvDatabasePath(row.generatedPath, row.relativePath, {
         pickRoot: options.pickRoot,
         selectionPaths: generatedPaths,
+        ...selectionFlags,
       }),
     );
   }

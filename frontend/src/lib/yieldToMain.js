@@ -7,6 +7,16 @@ export function yieldToMain() {
   });
 }
 
+/**
+ * A real timer turn. scheduler.yield() can keep a long file scan marked
+ * unresponsive; setTimeout lets clicks and scrolling run between files.
+ */
+export function yieldForInput() {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
 /** Yield only after this much main-thread time, so fast work stays fast. */
 export function frameBudget(ms = 12) {
   return { until: 0, ms };
@@ -19,6 +29,7 @@ export async function yieldIfNeeded(budget) {
     return;
   }
   if (now < budget.until) return;
-  await yieldToMain();
+  // setTimeout, not scheduler.yield: a continuation can still be marked unresponsive.
+  await yieldForInput();
   budget.until = performance.now() + budget.ms;
 }
