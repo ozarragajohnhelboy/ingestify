@@ -2366,6 +2366,47 @@ describe("findMisspelledClassificationsInUpload", () => {
     expect(rows[0].fileName).toBe("26-020098 S Bik-001.csv");
     expect(findMissingClassificationsAcrossLocations(items, { preUploadScope: true })).toEqual([]);
   });
+
+  it("pre-upload scope ignores archive trees even when csvRows lists every CSV", () => {
+    const project = "26-130218";
+    const csvFile = (name) => ({
+      file: new File(["TIME\n08:00,1"], name, { type: "text/csv" }),
+    });
+    const inFolder = (folder, loc, types) => types.map((type) => ({
+      relativePath: `${project}/${folder}/${project} ${type}-${loc}.csv`,
+      generatedPath: `${folder}/${project} ${type}-${loc}.csv`,
+      ...csvFile(`${project} ${type}-${loc}.csv`),
+    }));
+    const items = [
+      ...inFolder("Delta Archive ST/Processed Original/RTOR", "001", ["RTOR", "Cars"]),
+      ...inFolder("Delta Archive ST/Processed Original/RTOR", "002", ["Cars"]),
+      ...inFolder("Delta Archive ST/Flowed/CSV", "001", ["RTOR", "Cars"]),
+      ...inFolder("Delta Archive ST/Flowed/CSV", "002", ["Cars"]),
+      ...inFolder("Delta Archive ST/Processed/CSV", "001", ["RTOR", "Cars"]),
+      ...inFolder("Delta Archive ST/Processed/CSV", "002", ["Cars"]),
+      ...inFolder("NO WE 6/CSV", "001", ["RTOR", "Cars"]),
+      ...inFolder("NO WE 6/CSV", "002", ["Cars"]),
+    ];
+    const csvRows = items.map((item) => ({
+      ...item,
+      generatedPath: item.generatedPath,
+      relativePath: item.relativePath,
+    }));
+    const gaps = findMissingClassificationsAcrossLocations(items, {
+      preUploadScope: true,
+      csvRows,
+    });
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        loc: "002",
+        type: "RTOR",
+        exampleGeneratedPath: expect.stringMatching(/Flowed\/CSV/i),
+      }),
+    ]);
+    expect(gaps.some((gap) => /Processed Original|Processed\/CSV|NO WE 6/i.test(
+      String(gap.exampleGeneratedPath || gap.sourceFolder || ""),
+    ))).toBe(false);
+  });
 });
 
 describe("formatMisspelledClassificationAlert", () => {

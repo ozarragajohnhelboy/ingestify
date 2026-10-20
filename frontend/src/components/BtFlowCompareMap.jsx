@@ -76,6 +76,7 @@ import {
   clearGoogleDirectionsCache,
   corridorsFromGoogleRoutes,
   loadGoogleRoadCorridors,
+  mergeFacingApproaches,
   pairsFromFacingStreets,
 } from "../lib/googleRoadCorridors.js";
 import {
@@ -101,6 +102,7 @@ import {
 import {
   formatPinDirectionRowLabel,
   pinDirectionRowsForSlots,
+  volumeSchematicSides,
 } from "../lib/pinDirectionList.js";
 import {
   FLOW_INFO_BOX_SIDE_OFFSET_PX,
@@ -3505,11 +3507,16 @@ export default function BtFlowCompareMap({
     const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
     const facingKey = `${roadPinKey}::${facingHeadingKey}`;
     const extra = facingRoutes.key === facingKey ? facingRoutes.routes : [];
-    const known = new Set(googleList.map((route) => route?.key).filter(Boolean));
-    const merged = [
-      ...googleList,
-      ...extra.filter((route) => route?.key && !known.has(route.key)),
-    ];
+    // A curve can leave 001's south leg and enter 003's west leg while 003
+    // sits due south. The compass drive would attach that dash to 003's north
+    // leg. The facing street names keep the real legs for the grid and Global View.
+    const merged = mergeFacingApproaches(
+      googleList,
+      extra,
+      enrichedRoadPins,
+      locByIndex,
+      facingHeadings,
+    );
     if (!Array.isArray(roadGraphState.googleRoutes) && !extra.length) return null;
     return {
       ...corridorsFromGoogleRoutes(enrichedRoadPins, merged, {
@@ -3539,6 +3546,18 @@ export default function BtFlowCompareMap({
     return resolveSchematicHeadings(pins, { roadCorridors: unrotated });
   }, [pins, enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
 
+  const legsWithVolumeByPinId = useMemo(() => {
+    const map = new Map();
+    for (const pin of pins) {
+      if (pin?.id == null) continue;
+      const file = pinFileMap?.[pin.id] || null;
+      const geometryFile = pinGeometryFileMap?.[pin.id] || file;
+      if (!geometryFile) continue;
+      map.set(pin.id, new Set(volumeSchematicSides(file, geometryFile)));
+    }
+    return map;
+  }, [pins, pinFileMap, pinGeometryFileMap]);
+
   // Which leg a dash uses stays on the road axis. Manual rotate tilts the
   // drawing and does not move the connection onto another direction.
   const corridorPairs = useMemo(() => {
@@ -3558,8 +3577,17 @@ export default function BtFlowCompareMap({
       }),
       enriched,
       iterateHeadingByPinId,
+      { legsWithVolumeByPinId },
     );
-  }, [pins, labels, locByIndex, corridorOverrides, roadCorridors, iterateHeadingByPinId]);
+  }, [
+    pins,
+    labels,
+    locByIndex,
+    corridorOverrides,
+    roadCorridors,
+    iterateHeadingByPinId,
+    legsWithVolumeByPinId,
+  ]);
 
   const iterateCorridorPairs = useMemo(() => {
     if (pins.length < 2) return [];

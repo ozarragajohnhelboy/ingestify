@@ -1723,7 +1723,9 @@ export function useBtUpload(shell = {}) {
         publishBtPrecheck(patch);
       };
     const classificationIssues = async () => {
-      const csvRows = await allCsvUploadRowsAsync(items, csvValidationOptions);
+      const csvRows = (await allCsvUploadRowsAsync(items, csvValidationOptions)).filter((row) =>
+        isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+      );
       const scoped = { ...csvValidationOptions, csvRows };
       const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
       const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
