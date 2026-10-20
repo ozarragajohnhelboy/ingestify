@@ -9,6 +9,8 @@ import {
   isTurnConnectionSides,
   iterateBoundForConnectionSide,
   iterateBoundsForApproaches,
+  iterateDisplayApproaches,
+  iterateDisplaySide,
   dataTabConnectionEndBound,
   iterateChosenBoundsConnect,
   iterateDirectionSections,
@@ -22,6 +24,13 @@ import {
 } from "../../../src/lib/iterateDirectionCompare.js";
 
 describe("iterateDirectionCompare", () => {
+  it("follows a leg direction change and ignores an unrotated compass", () => {
+    expect(iterateDisplaySide("east", null)).toBe("east");
+    expect(iterateDisplaySide("east", "east")).toBe("north");
+    expect(iterateDisplayApproaches(["east", "south"], "east")).toEqual(["north", "east"]);
+    expect(iterateBoundsForApproaches(iterateDisplayApproaches(["east", "south"], "east"))).toEqual(["NB", "EB"]);
+  });
+
   it("lists only bounds that loc has travel for", () => {
     expect(iterateBoundsForApproaches(["north", "south"])).toEqual(["NB", "SB"]);
     expect(iterateBoundsForApproaches(["east"])).toEqual(["EB"]);
@@ -196,11 +205,15 @@ describe("iterateDirectionCompare", () => {
     expect(iterateChosenBoundsConnect("SB", "SB", "south", "north")).toBe(true);
     expect(iterateChosenBoundsConnect("NB", "SB", "north", "south")).toBe(false);
     expect(iterateChosenBoundsConnect("NB", "WB", "south", "west")).toBe(true);
-    expect(iterateChosenBoundsConnect("SB", "EB", "west", "south")).toBe(true);
+    expect(iterateChosenBoundsConnect("EB", "SB", "west", "south")).toBe(true);
+    expect(iterateChosenBoundsConnect("SB", "EB", "west", "south")).toBe(false);
     expect(iterateChosenBoundsConnect("SB", "WB", "south", "west")).toBe(false);
     expect(iterateChosenBoundsConnect("NB", "EB", "south", "west")).toBe(false);
     expect(iterateChosenBoundsConnect("NB", "WB", "north", "east")).toBe(true);
+    expect(iterateChosenBoundsConnect("WB", "NB", "east", "north")).toBe(true);
+    expect(iterateChosenBoundsConnect("NB", "WB", "east", "north")).toBe(false);
     expect(iterateChosenBoundsConnect("EB", "SB", "east", "north")).toBe(true);
+    expect(iterateChosenBoundsConnect("SB", "EB", "east", "north")).toBe(false);
     expect(iterateChosenBoundsConnect("NB", "EB", "north", "west")).toBe(true);
     expect(iterateChosenBoundsConnect("SB", "WB", "north", "west")).toBe(true);
     expect(iterateChosenBoundsConnect("NB", "WB", "north", "west")).toBe(false);
@@ -250,6 +263,41 @@ describe("iterateDirectionCompare", () => {
     expect(northEast[0].title).toBe("NB → WB");
     expect(northEast[0].slotA).toBe("NT"); // north-leg OUT
     expect(northEast[0].slotB).toBe("EL"); // east-leg IN
+
+    // East leg stays E; the facing west leg is clicked to N.
+    const turned = iteratePanelSections("WB", "NB", true, "east", "north");
+    expect(turned[0].title).toBe("NB → WB");
+    expect(turned[0].slotA).toBe("EL");
+    expect(turned[0].slotB).toBe("NT");
+    const otherWay = iteratePanelSections("EB", "SB", true, "east", "north");
+    expect(otherWay[0].title).toBe("EB → SB");
+    const swapped = iteratePanelSections("NB", "WB", false, "east", "north");
+    expect(swapped[0].title).toBe("");
+  });
+
+  it("keeps a flow when both legs show the same letter", () => {
+    expect(iterateChosenBoundsConnect("WB", "EB", "west", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("EB", "WB", "west", "west")).toBe(true);
+    expect(iterateChosenBoundsConnect("WB", "WB", "west", "west")).toBe(false);
+    expect(iterateChosenBoundsConnect("EB", "EB", "west", "west")).toBe(false);
+
+    const forward = iteratePanelSections("WB", "EB", true, "west", "west");
+    expect(forward).toHaveLength(1);
+    expect(forward[0].title).toBe("WB → EB");
+    expect(forward[0].boundA).toBe("WB");
+    expect(forward[0].boundB).toBe("EB");
+    expect(forward[0].slotA).toBe("WL");
+    expect(forward[0].slotB).toBe("WT");
+
+    const back = iteratePanelSections("EB", "WB", true, "west", "west");
+    expect(back[0].title).toBe("EB ← WB");
+    expect(back[0].slotA).toBe("WT");
+    expect(back[0].slotB).toBe("WL");
+
+    const north = iteratePanelSections("NB", "SB", true, "north", "north");
+    expect(north[0].title).toBe("NB → SB");
+    expect(north[0].slotA).toBe("NT");
+    expect(north[0].slotB).toBe("NL");
   });
 
   it("exports both directed streams and axis labels for turn connections", () => {
@@ -265,12 +313,22 @@ describe("iterateDirectionCompare", () => {
     expect(streams[1]).toMatchObject({ slotA: "ST", slotB: "WL" });
   });
 
-  it("still shows one leg-based table and flags a pair that is not a fit", () => {
+  it("reads each chosen bound's leg IN when the pair is not a fit", () => {
     expect(iterateChosenBoundsConnect("EB", "WB", "east", "west")).toBe(false);
     const sections = iteratePanelSections("EB", "WB", false, "east", "west");
     expect(sections).toHaveLength(1);
-    expect(sections[0].slotA).toBe("ET"); // loc A east-leg OUT
-    expect(sections[0].slotB).toBe("WT"); // loc B west-leg IN
+    expect(sections[0].slotA).toBe("WT"); // EB is the west-leg IN
+    expect(sections[0].slotB).toBe("EL"); // WB is the east-leg IN
+    expect(sections[0].boundA).toBe("EB");
+    expect(sections[0].boundB).toBe("WB");
+
+    const nbSb = iteratePanelSections("NB", "SB", false, "east", "west");
+    expect(nbSb[0].slotA).toBe("ST"); // NB is the south-leg IN
+    expect(nbSb[0].slotB).toBe("NL"); // SB is the north-leg IN
+
+    const swapped = iteratePanelSections("WB", "EB", false, "east", "west");
+    expect(swapped[0].slotA).toBe("EL");
+    expect(swapped[0].slotB).toBe("WT");
   });
 
   it("signs a same-bound Dif like iterate_2025 and keeps mixed bounds as loc B minus loc A", () => {

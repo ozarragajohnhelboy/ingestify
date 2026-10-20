@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { BtFlowGlobalViewModal } from "@/components/BtFlowGlobalViewModal.jsx";
+import { BT_FLOW_STATUS_COLUMN_ENABLED } from "@/lib/featureFlags.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 const theme = getUploadTheme(false);
@@ -232,7 +233,11 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     expect(screen.getAllByText("Loc 001 ↔ Loc 002").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Needs review (1)").length).toBeGreaterThan(0);
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.getAllByText("Needs review (1)").length).toBeGreaterThan(0);
+    } else {
+      expect(screen.queryByText(/Needs review/)).toBeNull();
+    }
     // Iterate-panel shape with a Status flag instead of the percentages.
     expect(screen.getAllByRole("columnheader", { name: "Dif" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Time" }).length).toBeGreaterThan(0);
@@ -240,9 +245,14 @@ describe("BtFlowGlobalViewModal", () => {
     // Both legs read the same eastbound flow, so both columns show EB.
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
-    expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
+    } else {
+      expect(screen.queryByRole("columnheader", { name: "Status" })).toBeNull();
+      expect(screen.queryByText("Review")).toBeNull();
+    }
     expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
-    expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
     // EB on both legs is a fit, so there is no notice yet.
     expect(screen.queryByText(/should not be compared directly/)).toBeNull();
     const loc001 = screen.getAllByRole("group", { name: "Direction for Loc 001" })[0];
@@ -301,10 +311,14 @@ describe("BtFlowGlobalViewModal", () => {
   it("filters the data tab by status and by location", () => {
     renderModal();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "review" } });
-    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
-    expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
-    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "all" } });
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "review" } });
+      expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+      expect(screen.getAllByText("Loc 002 ↔ Loc 003").length).toBeGreaterThan(0);
+      fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "all" } });
+    } else {
+      expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
+    }
     fireEvent.change(screen.getByRole("searchbox", { name: "Search location" }), { target: { value: "001" } });
     expect(screen.getAllByText("Loc 001 ↔ Loc 002").length).toBeGreaterThan(0);
     expect(screen.queryByText("Loc 002 ↔ Loc 003")).toBeNull();
@@ -524,10 +538,17 @@ describe("BtFlowGlobalViewModal", () => {
       nodeSlots: { "pin-a": ["WL"], "pin-b": ["WT"] },
     });
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
-    expect(screen.getByText("Needs review (1)")).toBeTruthy();
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.getByText("Needs review (1)")).toBeTruthy();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
-    expect(screen.getByText("Needs review (2)")).toBeTruthy();
-    expect(screen.queryByText("Needs review (1)")).toBeNull();
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.getByText("Needs review (2)")).toBeTruthy();
+      expect(screen.queryByText("Needs review (1)")).toBeNull();
+    } else {
+      expect(screen.queryByText(/Needs review/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
+    }
   });
 
   it("keeps Good when the total is within 5% even if one interval is not", () => {
@@ -549,9 +570,15 @@ describe("BtFlowGlobalViewModal", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
-    expect(screen.queryByText(/Needs review \(/)).toBeNull();
-    expect(screen.getAllByText("Good").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.queryByText(/Needs review \(/)).toBeNull();
+      expect(screen.getAllByText("Good").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Review").length).toBeGreaterThan(0);
+    } else {
+      expect(screen.queryByText("Good")).toBeNull();
+      expect(screen.queryByText("Review")).toBeNull();
+      expect(screen.queryByText(/Needs review/)).toBeNull();
+    }
   });
 
   it("filters schematic and data counts from the Days dropdown", () => {
