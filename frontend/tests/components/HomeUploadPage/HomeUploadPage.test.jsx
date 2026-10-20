@@ -4,14 +4,22 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import HomeUploadPage from "@/components/HomeUploadPage.jsx";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
-vi.mock("@/lib/folderPicker.js", () => ({
-  collectItemsFromDataTransfer: async (_transfer, options) => {
+vi.mock("@/lib/folderPicker.js", () => {
+  const oneFile = async (_transfer, options) => {
     await options.onFile();
     return [{ file: new File(["a"], "26-430064 Cars-001.csv"), relativePath: "Day/26-430064 Cars-001.csv" }];
-  },
-  collectFilesFromDirectoryHandle: vi.fn(),
-  pickMultipleLocalFiles: vi.fn(async () => undefined),
-}));
+  };
+  return {
+    planDataTransfer: (transfer) => ({ planned: [], fallbackFiles: [], transfer }),
+    collectPlannedDrop: oneFile,
+    collectItemsFromDataTransfer: oneFile,
+    collectFilesFromDirectoryHandle: vi.fn(),
+    fileItemsFromFileList: async (list) => list,
+    folderReadErrorMessage: (err, fallback) => err?.message || fallback,
+    folderReadFailureSummary: (_unreadable, name) => `Could not read "${name}".`,
+    pickMultipleLocalFiles: vi.fn(async () => undefined),
+  };
+});
 
 vi.mock("@/lib/homeUploadRouter.js", () => ({
   routeHomeUpload: () => new Promise(() => {}),

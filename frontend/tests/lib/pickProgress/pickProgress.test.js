@@ -12,6 +12,9 @@ describe("pick progress labels", () => {
     expect(formatFilesProcessedLabel(1)).toBe("Processing 1 file…");
     expect(formatFilesProcessedLabel(1280)).toBe("Processing 1,280 files…");
     expect(formatFilesRenderedLabel(40, 1280)).toBe("Rendering 40 of 1,280 files…");
+    expect(formatFilesRenderedLabel("nope", undefined)).toBe("Rendering 0 of 0 files…");
+    expect(formatFilesRenderedLabel(10, 2)).toBe("Rendering 10 of 10 files…");
+    expect(formatFilesProcessedLabel("nope")).toBe("Reading files…");
   });
 });
 
