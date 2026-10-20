@@ -1002,4 +1002,41 @@ describe("flowCompareCore", () => {
     const grouped = groupPinComparisonsByPartner(badges, "p1", (id) => id);
     expect(grouped.map((g) => g.partnerId)).toEqual(["p3"]);
   });
+
+  it("uses Iterate directed labels for turn connections (south↔west)", () => {
+    const loc001 = { id: "p1", locIndex: "001", lat: 29.965, lng: -95.280 };
+    const loc003 = { id: "p3", locIndex: "003", lat: 29.960, lng: -95.275 };
+    const cells = {
+      // WB → NB: IN ST@south=50, OUT WL@west=49 → Iterate DIF +1
+      p1: { SL: "20", ST: "50", NT: "0", NL: "0", WL: "0", WT: "0", EL: "0", ET: "0" },
+      p3: { WL: "49", WT: "18", SL: "0", ST: "0", NT: "0", NL: "0", EL: "0", ET: "0" },
+    };
+    const badges = computeMapComparisonBadges(
+      [loc001, loc003],
+      cells,
+      {},
+      {},
+      {
+        pairs: [{
+          a: loc001,
+          b: loc003,
+          key: "p1|p3",
+          approachA: "south",
+          approachB: "west",
+        }],
+      },
+    );
+    expect(badges.every((b) => b.direction === "turn")).toBe(true);
+    expect([...new Set(badges.map((b) => b.boundLabel))].sort()).toEqual([
+      "SB → EB",
+      "WB → NB",
+    ]);
+    expect(badges.every((b) => b.axisLabel === "S↔W")).toBe(true);
+    const wbNb = badges.find((b) => b.boundLabel === "WB → NB");
+    expect(wbNb.cmp.diff).toBe(1);
+    expect(wbNb.cmp.text).toContain("| +1 |");
+    const grouped = groupPinComparisonsByPartner(badges, "p1", () => "003");
+    expect(grouped[0].axisLabel).toBe("S↔W");
+    expect(badgesForPinLegSide(badges, "p1", "south", "p3").length).toBe(2);
+  });
 });

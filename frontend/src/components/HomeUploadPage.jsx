@@ -6,6 +6,8 @@ import {
   collectPlannedDrop,
   fileItemsFromFileList,
   folderReadErrorMessage,
+  folderReadFailureSummary,
+  pickMultipleLocalFiles,
   planDataTransfer,
 } from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
@@ -41,7 +43,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     setError("");
   };
 
-  const runRouting = async (items) => {
+  const runRouting = async (items, skippedUnreadable) => {
     setBusy(true);
     setStatus("Classifying files…");
     setFilesProcessed(items.length);
@@ -54,7 +56,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         setError(routed.message);
         return;
       }
-      await onLocalRouted(routed);
+      await onLocalRouted({ ...routed, skippedUnreadable });
     } catch (err) {
       setError(folderReadErrorMessage(err, "Could not classify the selected files."));
     } finally {
@@ -141,17 +143,21 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         setFilesProcessed(count);
         setStatus(`Reading folder… ${count.toLocaleString()} files`);
       });
+      const unreadable = [];
       const allItems = await collectPlannedDrop(dropPlan, {
         onFile,
         onProgress: noteReadProgress,
+        onUnreadable: (entry) => unreadable.push(entry),
       });
       if (!allItems.length) {
-        setError("No files or folders detected in the drop.");
+        setError(unreadable.length
+          ? folderReadFailureSummary(unreadable, "dropped folder")
+          : "No files or folders detected in the drop.");
         setBusy(false);
         setStatus("");
         return;
       }
-      await runRouting(allItems);
+      await runRouting(allItems, unreadable);
     } catch (err) {
       setError(folderReadErrorMessage(err, "Could not read the dropped files or folders."));
       setBusy(false);
@@ -159,10 +165,24 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     }
   };
 
-  const openFilePicker = () => {
+  const openFilePicker = async () => {
     if (busy) return;
     setError("");
     closeSourceModal();
+
+    const picked = await pickMultipleLocalFiles();
+    if (picked === null) return;
+    if (picked?.length) {
+      beginPick();
+      try {
+        await runRouting(picked.map((file) => ({ file, relativePath: file.name })));
+      } catch (err) {
+        setBusy(false);
+        setError(err?.message || "Could not read the selected files.");
+      }
+      return;
+    }
+
     window.setTimeout(() => fileInputRef.current?.click(), 0);
   };
 
@@ -182,17 +202,21 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
           setFilesProcessed(count);
           setStatus(`Reading folder… ${count.toLocaleString()} files`);
         });
+        const unreadable = [];
         const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`, {
           onFile,
           onProgress: noteReadProgress,
+          onUnreadable: (entry) => unreadable.push(entry),
         });
         if (!items.length) {
           setBusy(false);
           setStatus("");
-          setError(`The selected folder "${dirHandle.name}" is empty.`);
+          setError(unreadable.length
+            ? folderReadFailureSummary(unreadable, dirHandle.name)
+            : `The selected folder "${dirHandle.name}" is empty.`);
           return;
         }
-        await runRouting(items);
+        await runRouting(items, unreadable);
         return;
       } catch (err) {
         if (err?.name === "AbortError") return;
@@ -224,7 +248,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
         <h1 className={`text-xl font-bold ${theme.text}`}>Raw Files Upload</h1>
       </div>
 
-      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={onPickFiles} />
+      <input ref={fileInputRef} type="file" multiple className="sr-only" onChange={onPickFiles} />
       <input
         ref={folderInputRef}
         type="file"

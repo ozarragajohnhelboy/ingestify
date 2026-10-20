@@ -32,11 +32,19 @@ import {
 } from "./flowCompareCore.js";
 import { pinLocCode } from "./corridorOverrides.js";
 import { filterFilesByUploadDays } from "./uploadDayScope.js";
+import {
+  directedConnectionStreams,
+  isTurnConnectionSides,
+} from "./iterateDirectionCompare.js";
 
 export const GLOBAL_VIEW_GOOD = "good";
 export const GLOBAL_VIEW_REVIEW = "review";
 
 const BOUND_ORDER = { NB: 0, SB: 1, EB: 2, WB: 3 };
+
+function boundSortKey(label) {
+  return String(label || "").trim().toUpperCase().split(/\s*→\s*/)[0].trim();
+}
 
 /** The schematic sheet is packed into this many columns (a 30×30 view). */
 export const GLOBAL_VIEW_GRID_SIZE = 30;
@@ -878,13 +886,28 @@ export function buildGlobalViewLayout({
   for (const { west, east } of horizontal) addLink(west, east, "h");
   for (const { north, south } of vertical) addLink(north, south, "v");
 
+  // Turn pairs often land on the same row/column (classified as h/v). Nudge the
+  // far block onto a diagonal so the line stays a clean one-elbow L.
+  const nudgedCells = nudgeTurnConnectedCells(cells, links);
+  const nudgedByKey = new Map(nudgedCells.map((cell) => [cell.key, cell]));
+  const nudgedLinks = links.map((link) => {
+    const cellA = nudgedByKey.get(link.aCellKey);
+    const cellB = nudgedByKey.get(link.bCellKey);
+    return {
+      ...link,
+      adjacent: cellsShareSide(link.direction, cellA, cellB),
+      aligned: cellsShareAxis(link.direction, cellA, cellB)
+        && !cellSitsBetween(link.direction, cellA, cellB, nudgedCells),
+    };
+  });
+
   return {
-    cells,
-    links,
+    cells: nudgedCells,
+    links: nudgedLinks,
     codeByPinId,
     pinIdByCode,
-    rowCount: cells.length ? Math.max(...cells.map((cell) => cell.row)) + 1 : 0,
-    colCount: cells.length ? Math.max(...cells.map((cell) => cell.col)) + 1 : 0,
+    rowCount: nudgedCells.length ? Math.max(...nudgedCells.map((cell) => cell.row)) + 1 : 0,
+    colCount: nudgedCells.length ? Math.max(...nudgedCells.map((cell) => cell.col)) + 1 : 0,
   };
 }
 
@@ -907,6 +930,70 @@ function cellsShareSide(direction, a, b) {
   if (!a || !b) return false;
   if (direction === "h") return a.row === b.row && Math.abs(a.col - b.col) === 1;
   return a.col === b.col && Math.abs(a.row - b.row) === 1;
+}
+
+/**
+ * Preferred B offset from A so a turn (e.g. south→west) gets a clean one-elbow
+ * line. Same-row / same-column placement puts the corner on a block and forces
+ * a multi-bend detour — move B onto the diagonal instead.
+ */
+function turnPartnerDelta(sideA, sideB) {
+  const leave = { north: [-1, 0], south: [1, 0], east: [0, 1], west: [0, -1] };
+  const beyondEntry = { north: [1, 0], south: [-1, 0], east: [0, -1], west: [0, 1] };
+  const [dr1, dc1] = leave[sideA] || [0, 0];
+  const [dr2, dc2] = beyondEntry[sideB] || [0, 0];
+  const dRow = dr1 + dr2;
+  const dCol = dc1 + dc2;
+  if (!dRow && !dCol) return { dRow: 1, dCol: 1 };
+  return { dRow: dRow || (dCol ? 0 : 1), dCol: dCol || (dRow ? 0 : 1) };
+}
+
+function findFreeSchematicCell(taken, preferRow, preferCol) {
+  const preferred = `${preferRow}|${preferCol}`;
+  if (!taken.has(preferred)) return { row: preferRow, col: preferCol };
+  for (let step = 1; step <= GLOBAL_VIEW_GRID_SIZE * 2; step += 1) {
+    const candidates = [
+      { row: preferRow, col: preferCol + step },
+      { row: preferRow, col: preferCol - step },
+      { row: preferRow + step, col: preferCol },
+      { row: preferRow - step, col: preferCol },
+      { row: preferRow + step, col: preferCol + step },
+      { row: preferRow + step, col: preferCol - step },
+      { row: preferRow - step, col: preferCol + step },
+      { row: preferRow - step, col: preferCol - step },
+    ];
+    for (const spot of candidates) {
+      if (!taken.has(`${spot.row}|${spot.col}`)) return spot;
+    }
+  }
+  return { row: preferRow, col: preferCol + GLOBAL_VIEW_GRID_SIZE };
+}
+
+/**
+ * Slide turn-connected blocks onto a diagonal so the schematic can draw a
+ * single L (linear legs) instead of weaving around a same-axis neighbor.
+ */
+function nudgeTurnConnectedCells(cells, links) {
+  if (!cells?.length || !links?.length) return cells || [];
+  const list = cells.map((cell) => ({ ...cell }));
+  const byKey = new Map(list.map((cell) => [cell.key, cell]));
+  const taken = new Set(list.map((cell) => `${cell.row}|${cell.col}`));
+  for (const link of links) {
+    if (!connectionBends(link.sideA, link.sideB)) continue;
+    const a = byKey.get(link.aCellKey);
+    const b = byKey.get(link.bCellKey);
+    if (!a || !b) continue;
+    if (a.row !== b.row && a.col !== b.col) continue;
+    const { dRow, dCol } = turnPartnerDelta(link.sideA, link.sideB);
+    const preferRow = a.row + dRow;
+    const preferCol = a.col + dCol;
+    taken.delete(`${b.row}|${b.col}`);
+    const spot = findFreeSchematicCell(taken, preferRow, preferCol);
+    b.row = spot.row;
+    b.col = spot.col;
+    taken.add(`${b.row}|${b.col}`);
+  }
+  return normalizeSchematicCells(list);
 }
 
 function cellsShareAxis(direction, a, b) {
@@ -1187,27 +1274,81 @@ function pointAlongPolyline(points, distance) {
   return { x: last.x, y: last.y };
 }
 
-/** Middle of the drawn path, slid along it if that point sits on a block. */
-function pointOnPolylineClearOfTiles(points, hitsTile) {
-  const total = polylineLength(points);
-  if (total < 1) return points?.[0] || { x: 0, y: 0 };
-  const mid = pointAlongPolyline(points, total / 2);
-  if (!hitsTile(mid.x, mid.y)) return mid;
-  const step = Math.max(12, total / 24);
-  for (let dist = step; dist < total / 2; dist += step) {
-    const ahead = pointAlongPolyline(points, total / 2 + dist);
-    if (!hitsTile(ahead.x, ahead.y)) return ahead;
-    const back = pointAlongPolyline(points, total / 2 - dist);
-    if (!hitsTile(back.x, back.y)) return back;
+/** Half-size of a centered percentage chip (title + comparison rows). */
+function chipHalfSize(link) {
+  const rows = Math.max(1, Array.isArray(link?.comparisons) ? link.comparisons.length : 1);
+  // Directed labels ("SB → EB -100% | -3137 | 100%") are wide; keep a margin.
+  const halfW = 110;
+  const halfH = Math.ceil((18 + rows * 22) / 2) + 4;
+  return { halfW, halfH };
+}
+
+/**
+ * True when a centered chip rectangle overlaps a location block other than
+ * the link's own endpoints (those may be slightly under the chip in a tight
+ * gutter; stranger boxes must stay readable).
+ */
+function chipOverlapsTiles(cx, cy, halfW, halfH, cells, tileBoxFn, pad = 8, ignoreKeys = null) {
+  const left = cx - halfW;
+  const right = cx + halfW;
+  const top = cy - halfH;
+  const bottom = cy + halfH;
+  for (const cell of cells || []) {
+    if (ignoreKeys?.has?.(cell.key)) continue;
+    const box = tileBoxFn(cell.row, cell.col);
+    if (
+      right >= box.left - pad
+      && left <= box.right + pad
+      && bottom >= box.top - pad
+      && top <= box.bottom + pad
+    ) {
+      return true;
+    }
   }
-  return mid;
+  return false;
+}
+
+/**
+ * Pick a point near the drawn path where the full chip clears every stranger
+ * block. Tries the path first, then small gutter offsets, so a line that
+ * skirts another location does not cover that box with percentages.
+ */
+function placeChipClearOfTiles(points, cells, tileBoxFn, halfW, halfH, ignoreKeys = null, pointOnTileFn = null) {
+  const total = polylineLength(points);
+  if (total < 1) {
+    const fallback = points?.[0] || { x: 0, y: 0 };
+    return fallback;
+  }
+  const clear = (x, y) => {
+    if (pointOnTileFn?.(x, y)) return false;
+    return !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBoxFn, 8, ignoreKeys);
+  };
+  const along = [];
+  for (let t = 0.12; t <= 0.88; t += 0.04) {
+    along.push(pointAlongPolyline(points, total * t));
+  }
+  const offsets = [
+    [0, 0],
+    [0, 36], [0, -36], [36, 0], [-36, 0],
+    [0, 56], [0, -56], [56, 0], [-56, 0],
+    [28, 28], [28, -28], [-28, 28], [-28, -28],
+    [0, 80], [0, -80], [80, 0], [-80, 0],
+  ];
+  for (const point of along) {
+    for (const [dx, dy] of offsets) {
+      const x = point.x + dx;
+      const y = point.y + dy;
+      if (clear(x, y)) return { x, y };
+    }
+  }
+  return pointAlongPolyline(points, total / 2);
 }
 
 /**
  * Pixel placement for connection chips. A straight link sits in the gutter
  * on that line. An elbow sits on the drawn path itself, so the percentages
- * stay with the line whatever shape it takes. A chip never lands on a
- * location block, including one sitting between the pair.
+ * stay with the line whatever shape it takes. A chip never covers a
+ * location block — including one the line only passes near.
  */
 export function placeGlobalViewLinkChips(cells = [], links = [], {
   tileW = 172,
@@ -1223,7 +1364,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
     right: col * pitchX + tileW,
     bottom: row * pitchY + tileH,
   });
-  const hitsTile = (x, y) => {
+  const pointOnTile = (x, y) => {
     for (const cell of cells || []) {
       const box = tileBox(cell.row, cell.col);
       if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return true;
@@ -1281,6 +1422,10 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
     };
   };
 
+  const clearChip = (x, y, halfW, halfH, ignoreKeys) => (
+    !chipOverlapsTiles(x, y, halfW, halfH, cells, tileBox, 8, ignoreKeys)
+  );
+
   const raw = [];
   for (const link of links || []) {
     const a = at.get(link.aCellKey);
@@ -1315,10 +1460,13 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       // 16px pair label; a sideways stack has to clear the pair label width.
       const rows = Math.max(1, Array.isArray(item.link.comparisons) ? item.link.comparisons.length : 1);
       const step = verticalLink ? 136 : 16 + rows * 22;
+      const { halfW, halfH } = chipHalfSize(item.link);
+      const ignoreKeys = new Set([item.link.aCellKey, item.link.bCellKey].filter(Boolean));
       let left = verticalLink ? pixel.left + stack * step : pixel.left;
       let top = verticalLink ? pixel.top : pixel.top + stack * step;
       // An elbow's gutter is not on the drawn path. Sit on the path so the
-      // percentages stay with the line when it turns.
+      // percentages stay with the line when it turns — but keep the chip
+      // rectangle clear of every stranger location the line skirts.
       if (connectionBends(item.link.sideA, item.link.sideB)) {
         const points = bendLinkPoints(
           item.cellA,
@@ -1329,27 +1477,47 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
           tileH,
           pitchX,
           pitchY,
+          cells,
         );
-        const onLine = pointOnPolylineClearOfTiles(points, hitsTile);
+        const onLine = placeChipClearOfTiles(
+          points, cells, tileBox, halfW, halfH, ignoreKeys, pointOnTile,
+        );
         left = onLine.x;
         top = onLine.y;
       } else {
-        if (hitsTile(left, top)) {
+        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, ignoreKeys)) {
           // Last-resort nudge into the nearest gutter so a stack never covers a block.
           if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
           else left = item.slot.col * pitchX + tileW + (pitchX - tileW) / 2;
         }
         // An across connection names its partner, so the chip is much taller than
         // the gap it sits in and covers the block it points at. NB/SB moves up,
-        // WB/EB moves left, but never onto a location block.
+        // WB/EB moves left, but never onto any location block (center) or a
+        // stranger box (full chip).
         if (item.link.adjacent === false) {
           const nudge = 80;
           const nextLeft = verticalLink ? left : left - nudge;
           const nextTop = verticalLink ? top - nudge : top;
-          if (!hitsTile(nextLeft, nextTop)) {
+          if (
+            !pointOnTile(nextLeft, nextTop)
+            && clearChip(nextLeft, nextTop, halfW, halfH, ignoreKeys)
+          ) {
             left = nextLeft;
             top = nextTop;
           }
+        }
+        if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, ignoreKeys)) {
+          const fallback = placeChipClearOfTiles(
+            [{ x: left, y: top }, { x: left + (verticalLink ? 0 : 40), y: top + (verticalLink ? 40 : 0) }],
+            cells,
+            tileBox,
+            halfW,
+            halfH,
+            ignoreKeys,
+            pointOnTile,
+          );
+          left = fallback.x;
+          top = fallback.y;
         }
       }
       out.push({
@@ -1367,11 +1535,14 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
 
 /**
  * Links the sheet should draw. A pair on the same row or column follows the
- * grid even when a blank block sits between them. A diagonal, which shares
- * neither, is the chord that cuts across other locations.
+ * grid even when a blank block sits between them. A plain diagonal chord
+ * (opposite legs, no shared axis) is skipped because it cuts across other
+ * locations. A turn (south→west, …) is kept: those sit on a diagonal on
+ * purpose so the L can leave each connected leg.
  */
 export function globalViewDrawnLinks(links = []) {
   return (links || []).filter((link) => {
+    if (connectionBends(link?.sideA, link?.sideB)) return true;
     if (link?.aligned === true) return true;
     if (link?.aligned === false) return false;
     return link?.adjacent !== false;
@@ -1417,18 +1588,129 @@ function dedupePoints(points) {
   return out;
 }
 
-/** Elbow that leaves each block on its real leg, then meets in the gutter. */
-function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY) {
-  const stub = Math.max(8, Math.min(pitchX - tileW, pitchY - tileH) / 2);
+function outwardOf(side) {
+  if (side === "north") return { x: 0, y: -1 };
+  if (side === "south") return { x: 0, y: 1 };
+  if (side === "west") return { x: -1, y: 0 };
+  if (side === "east") return { x: 1, y: 0 };
+  return { x: 0, y: 0 };
+}
+
+function tileRect(cell, tileW, tileH, pitchX, pitchY) {
+  const left = cell.col * pitchX;
+  const top = cell.row * pitchY;
+  return { left, top, right: left + tileW, bottom: top + tileH };
+}
+
+/** True when the open segment crosses the inside of a location block. */
+function segmentHitsRect(p, q, rect) {
+  const minX = rect.left + 1;
+  const maxX = rect.right - 1;
+  const minY = rect.top + 1;
+  const maxY = rect.bottom - 1;
+  if (maxX <= minX || maxY <= minY) return false;
+  let u1 = 0;
+  let u2 = 1;
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  const edges = [
+    [-dx, p.x - minX],
+    [dx, maxX - p.x],
+    [-dy, p.y - minY],
+    [dy, maxY - p.y],
+  ];
+  for (const [pi, qi] of edges) {
+    if (Math.abs(pi) < 1e-9) {
+      if (qi < 0) return false;
+    } else {
+      const t = qi / pi;
+      if (pi < 0) {
+        if (t > u2) return false;
+        if (t > u1) u1 = t;
+      } else {
+        if (t < u1) return false;
+        if (t < u2) u2 = t;
+      }
+    }
+  }
+  return u1 < u2 && u2 > 0 && u1 < 1;
+}
+
+function segmentsClear(points, rects) {
+  for (let i = 1; i < points.length; i += 1) {
+    if (rects.some((rect) => segmentHitsRect(points[i - 1], points[i], rect))) return false;
+  }
+  return true;
+}
+
+function movesOut(side, from, to) {
+  const dir = outwardOf(side);
+  const vx = to.x - from.x;
+  const vy = to.y - from.y;
+  if (Math.hypot(vx, vy) < 1) return true;
+  return vx * dir.x + vy * dir.y > 0.5;
+}
+
+function movesIn(side, from, to) {
+  const dir = outwardOf(side);
+  const vx = to.x - from.x;
+  const vy = to.y - from.y;
+  if (Math.hypot(vx, vy) < 1) return true;
+  return vx * dir.x + vy * dir.y < -0.5;
+}
+
+/**
+ * One elbow. The line leaves the first leg and stays on that heading until
+ * it can turn once into the other leg. When that L would cross a block, it
+ * still runs out of the first leg first and turns in the gutter beside the
+ * second leg.
+ */
+function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells = []) {
+  const margin = 16;
   const a = edgeAnchor(cellA, sideA, tileW, tileH, pitchX, pitchY);
   const b = edgeAnchor(cellB, sideB, tileW, tileH, pitchX, pitchY);
-  const aOut = nudgeOut(sideA, a, stub);
-  const bOut = nudgeOut(sideB, b, stub);
-  const aIsVerticalEdge = sideA === "east" || sideA === "west";
-  const corner = aIsVerticalEdge
-    ? { x: aOut.x, y: bOut.y }
-    : { x: bOut.x, y: aOut.y };
-  return dedupePoints([a, aOut, corner, bOut, b]);
+  const blocks = (cells && cells.length ? cells : [cellA, cellB])
+    .filter((cell) => Number.isFinite(cell?.col) && Number.isFinite(cell?.row))
+    .map((cell) => tileRect(cell, tileW, tileH, pitchX, pitchY));
+  const dir = outwardOf(sideA);
+  const vertical = dir.y !== 0;
+  const corner = vertical ? { x: a.x, y: b.y } : { x: b.x, y: a.y };
+  const pure = dedupePoints([a, corner, b]);
+  if (movesOut(sideA, a, corner) && movesIn(sideB, corner, b) && segmentsClear(pure, blocks)) {
+    return pure;
+  }
+
+  const bOut = nudgeOut(sideB, b, margin);
+  const origin = vertical ? a.y : a.x;
+  const port = vertical ? b.y : b.x;
+  const sign = vertical ? dir.y : dir.x;
+  const want = Math.max(margin, (port - origin) * sign);
+  const at = (dist) => (vertical
+    ? { x: a.x, y: a.y + dir.y * dist }
+    : { x: a.x + dir.x * dist, y: a.y });
+  const pathFor = (dist) => {
+    const turn = at(dist);
+    const via = vertical ? { x: bOut.x, y: turn.y } : { x: turn.x, y: bOut.y };
+    return dedupePoints([a, turn, via, bOut, b]);
+  };
+  let travel = want;
+  if (!segmentsClear(pathFor(travel), blocks)) {
+    let lo = margin;
+    let hi = want;
+    let clear = margin;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (lo + hi) / 2;
+      if (segmentsClear(pathFor(mid), blocks)) {
+        clear = mid;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    // Stop a gutter-width short of the block so the turn sits beside it, not on its edge.
+    travel = Math.max(margin, clear - margin);
+  }
+  return pathFor(travel);
 }
 
 /**
@@ -1449,7 +1731,7 @@ export function globalViewLinkSegments(cells = [], links = [], {
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
     if (connectionBends(link.sideA, link.sideB)) {
-      const points = bendLinkPoints(a, b, link.sideA, link.sideB, tileW, tileH, pitchX, pitchY);
+      const points = bendLinkPoints(a, b, link.sideA, link.sideB, tileW, tileH, pitchX, pitchY, cells);
       if (points.length < 2) continue;
       const first = points[0];
       const last = points[points.length - 1];
@@ -1591,14 +1873,14 @@ export function assignGlobalViewCode(assignments, cellKey, rawCode, pinIdByCode 
 
 function sortByBound(entries) {
   return [...entries].sort((a, b) => (
-    (BOUND_ORDER[a.bound] ?? 9) - (BOUND_ORDER[b.bound] ?? 9)
+    (BOUND_ORDER[boundSortKey(a.bound)] ?? 9) - (BOUND_ORDER[boundSortKey(b.bound)] ?? 9)
   ) || String(a.id).localeCompare(String(b.id)));
 }
 
 /**
  * Facing-slot comparisons for one connection, from the same In/Out values the
  * grid view shows. A straight corridor compares the opposite edges (EB/WB or
- * NB/SB). An L compares the two legs that are actually connected.
+ * NB/SB). An L uses Iterate directed streams ("SB → EB", "WB → NB", …).
  */
 export function globalViewComparisons(direction, aPinId, bPinId, cells = {}, nodeSlots = {}, sides = null) {
   const a = pinKey(aPinId);
@@ -1606,24 +1888,58 @@ export function globalViewComparisons(direction, aPinId, bPinId, cells = {}, nod
   if (!a || !b || a === b) return [];
   const sideA = normalizeSide(sides?.sideA) || (direction === "v" ? "south" : "east");
   const sideB = normalizeSide(sides?.sideB) || (direction === "v" ? "north" : "west");
+  const slotsA = nodeSlots?.[a] || [];
+  const slotsB = nodeSlots?.[b] || [];
+  const valsA = cells?.[a] || {};
+  const valsB = cells?.[b] || {};
+
+  const out = [];
+  if (isTurnConnectionSides(sideA, sideB)) {
+    // Same as map badges / Iterate: DIF = IN − OUT (flowCompare OUT then IN).
+    for (const stream of directedConnectionStreams(sideA, sideB)) {
+      const inOnA = stream.inSide === "a";
+      const outSlot = inOnA ? stream.slotB : stream.slotA;
+      const inSlot = inOnA ? stream.slotA : stream.slotB;
+      const outVals = inOnA ? valsB : valsA;
+      const inVals = inOnA ? valsA : valsB;
+      const outSlots = inOnA ? slotsB : slotsA;
+      const inSlots = inOnA ? slotsA : slotsB;
+      if (!outSlot || !inSlot) continue;
+      if (!slotVisible(outSlots, outSlot) || !slotVisible(inSlots, inSlot)) continue;
+      const cmp = flowCompare(outVals[outSlot], inVals[inSlot]);
+      if (!cmp.text) continue;
+      out.push({
+        id: `${direction}-${a}-${b}-${outSlot}-${inSlot}`,
+        bound: stream.title || null,
+        aSlot: outSlot,
+        bSlot: inSlot,
+        valA: outVals[outSlot] ?? "",
+        valB: inVals[inSlot] ?? "",
+        text: cmp.text,
+        tone: cmp.tone,
+        diff: cmp.diff,
+        pctA: cmp.pctA,
+        pctB: cmp.pctB,
+        status: globalViewStatusForCmp(cmp),
+      });
+    }
+    return sortByBound(out);
+  }
+
   const edgeA = APPROACH_EDGE_SLOTS[sideA];
   const edgeB = APPROACH_EDGE_SLOTS[sideB];
   const pairs = [
     { aKey: edgeA.out, bKey: edgeB.in, bound: APPROACH_BOUND[sideA] },
     { aKey: edgeA.in, bKey: edgeB.out, bound: APPROACH_BOUND[sideB] },
   ];
-  const slotsA = nodeSlots?.[a] || [];
-  const slotsB = nodeSlots?.[b] || [];
-  const valsA = cells?.[a] || {};
-  const valsB = cells?.[b] || {};
-  const out = [];
   for (const { aKey, bKey, bound } of pairs) {
+    if (!aKey || !bKey) continue;
     if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) continue;
     const cmp = flowCompare(valsA[aKey], valsB[bKey]);
     if (!cmp.text) continue;
     out.push({
       id: `${direction}-${a}-${b}-${aKey}-${bKey}`,
-      bound: comparisonBadgeBoundLabel({ aSlot: aKey, bSlot: bKey }) || bound,
+      bound: bound || comparisonBadgeBoundLabel({ aSlot: aKey, bSlot: bKey }) || null,
       aSlot: aKey,
       bSlot: bKey,
       valA: valsA[aKey] ?? "",

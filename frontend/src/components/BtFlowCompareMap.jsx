@@ -918,7 +918,7 @@ function PinMarker({
                             <p className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
                               Loc {group.partnerLabel}
                               <span className="ml-1 font-normal opacity-70">
-                                ({group.direction === "v" ? "N↔S" : "W↔E"})
+                                ({group.axisLabel || (group.direction === "v" ? "N↔S" : group.direction === "h" ? "W↔E" : "")})
                               </span>
                             </p>
                           ) : null}
@@ -1868,7 +1868,7 @@ function MapIteratePanel({
                               type="button"
                               aria-pressed={on}
                               disabled={!onIterateBoundChange || (pin.bounds.length < 2 && on)}
-                              title={pin.unlinked ? `${bound} does not connect` : `Compare ${pin.label} ${bound}`}
+                              title={pin.unlinked ? `${pin.label} ${bound} should not be compared directly` : `Compare ${pin.label} ${bound}`}
                               onClick={() => onIterateBoundChange?.(pin.id, bound)}
                               className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                                 on
@@ -3129,6 +3129,7 @@ export default function BtFlowCompareMap({
   iterateAdjByPairKey = {},
   onIterateLocChange,
   onIterateBoundChange = null,
+  iterateBoundByPinId = {},
   projectId,
   fileLocIndexes = [],
   fillViewport = false,
@@ -3577,7 +3578,7 @@ export default function BtFlowCompareMap({
   }, [pins, badges, badgePinLabel]);
 
   const badgesOverlayKey = useMemo(
-    () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
+    () => badges.map((b) => `${b.id}:${b.boundLabel || ""}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
   );
 
@@ -5010,6 +5011,8 @@ export default function BtFlowCompareMap({
           cells={cells}
           nodeSlots={nodeSlots}
           pinFileMap={pinFileMap}
+          pinGeometryFileMap={pinGeometryFileMap}
+          boundByPinId={iterateBoundByPinId}
           files={files}
           selectedTypes={selectedTypes}
           flowTypes={flowTypes}

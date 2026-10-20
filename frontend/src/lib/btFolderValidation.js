@@ -38,6 +38,7 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { isStaleFileReadError, readFileSlice } from "./readFileBytes.js";
 import { frameBudget, yieldForInput, yieldIfNeeded } from "./yieldToMain.js";
 import {
   buildBtDataQualityModel,
@@ -812,7 +813,19 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       }
 
       const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
-      const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
+      let bytes;
+      try {
+        bytes = new Uint8Array(await readFileSlice(file, 0, readLen, {
+          signal,
+          reread: row.reread || file?.reread,
+        }));
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        if (isStaleFileReadError(err)) {
+          return { label, error: "The browser could not read this file. Select the folder again." };
+        }
+        throw err;
+      }
 
       if (looksLikeBinaryCsvBytes(bytes)) {
         return { label, error: "Corrupted or invalid CSV (binary content detected)." };
@@ -1360,9 +1373,12 @@ export function formatMissingClassificationAlert(gaps) {
  * @param {File} file
  * @param {number} maxBytes
  */
-export async function readFileBase64Limited(file, maxBytes = MAX_BYTES_PER_FILE) {
-  const slice = file.size > maxBytes ? file.slice(0, maxBytes) : file;
-  const buffer = await slice.arrayBuffer();
+export async function readFileBase64Limited(file, maxBytes = MAX_BYTES_PER_FILE, options = {}) {
+  const readLen = Math.min(Number(file?.size) || 0, maxBytes);
+  const buffer = await readFileSlice(file, 0, readLen, {
+    signal: options.signal,
+    reread: options.reread || file?.reread,
+  });
   const bytes = new Uint8Array(buffer);
   const parts = [];
   const chunk = 0x8000;
@@ -1389,7 +1405,10 @@ export async function buildCsvValidationPayloadFromRows(rows, options = {}) {
     async (row) => {
       const item = {
         object_name: row.generatedPath,
-        content_b64: await readFileBase64Limited(row.file),
+        content_b64: await readFileBase64Limited(row.file, MAX_BYTES_PER_FILE, {
+          signal,
+          reread: row.reread || row.file?.reread,
+        }),
         truncated: row.file.size > MAX_BYTES_PER_FILE,
       };
       options.onFile?.();

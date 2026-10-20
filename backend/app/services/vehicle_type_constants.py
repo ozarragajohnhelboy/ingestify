@@ -189,6 +189,52 @@ _CSV_BT_SEED: list[dict] = [
         "legacy_codes": ["SCOOTER"],
         "sort_order": 205,
     },
+    # Dallas deliverables put motorized vs non-motorized, and XWALK vs TMC,
+    # on separate worksheets. Those must not collapse into BT-SCOOTER.
+    {
+        "type_code": "BT-MOTORIZED-SCOOTER-XWALK",
+        "display_name": "BT Motorized Scooter (XWALK)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Motorized Scooter (XWALK)",
+        "legacy_codes": ["MOTORIZED SCOOTER (XWALK)", "MOTORIZED SCOOTER XWALK"],
+        "sort_order": 208,
+    },
+    {
+        "type_code": "BT-MOTORIZED-SCOOTER-TMC",
+        "display_name": "BT Motorized Scooter (TMC)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Motorized Scooter (TMC)",
+        "legacy_codes": ["MOTORIZED SCOOTER (TMC)", "MOTORIZED SCOOTER TMC"],
+        "sort_order": 209,
+    },
+    {
+        "type_code": "BT-NON-MOTORIZED-SCOOTER-XWALK",
+        "display_name": "BT Non-Motorized Scooter (XWALK)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Non-Motorized Scooter (XWALK)",
+        "legacy_codes": [
+            "NON-MOTORIZED SCOOTER (XWALK)",
+            "NON MOTORIZED SCOOTER (XWALK)",
+            "NON-MOTORIZED SCOOTER XWALK",
+        ],
+        "sort_order": 210,
+    },
+    {
+        "type_code": "BT-NON-MOTORIZED-SCOOTER-TMC",
+        "display_name": "BT Non-Motorized Scooter (TMC)",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Non-Motorized Scooter (TMC)",
+        "legacy_codes": [
+            "NON-MOTORIZED SCOOTER (TMC)",
+            "NON MOTORIZED SCOOTER (TMC)",
+            "NON-MOTORIZED SCOOTER TMC",
+        ],
+        "sort_order": 211,
+    },
     {
         "type_code": "BT-OTHERS",
         "display_name": "BT Others",
@@ -340,42 +386,41 @@ def _match_bt_alias(haystack: str, *, allow_short_exact: bool = True) -> str | N
     return best_code
 
 
-def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
-    """Map sheet titles like 'Data - Bikes' / 'Pedestrian' to a seeded BT type_code.
+def _exact_bt_code(label: str) -> str | None:
+    """Exact alias only. 'Total Bikes' must not collapse to 'Bikes'."""
+    for candidate in (label, _PAREN_RE.sub("", label).strip()):
+        key = _norm_type_key(candidate)
+        code = _BT_ALIAS_TO_TYPE_CODE.get(key) if key else None
+        if code:
+            return code
+    return None
 
-    Prefers Data-/Total- tabs (ALG multi-class workbooks). Also accepts bare mode
-    tabs used by Dallas-style peds/bikes deliverables (Pedestrian, Bikes,
-    Motorized Scooter (XWALK), …). Non-count sheets (Peak Summary, HT%, …) stay None.
+
+def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
+    """Map 'Data - HT' → BT-HT and 'Data - Total Bikes' → BT-TOTAL-BIKES.
+
+    The class is the text after one Data-/Total- prefix. Known aliases win
+    (Total Trucks, Pedestrians). Anything else becomes BT-{label} so new
+    worksheet names plot without a seed row. Bare Dallas tabs (Pedestrian,
+    Bikes, Others) stay alias-matched, including Bikes (XWALK). Motorized and
+    non-motorized scooter tabs keep XWALK and TMC as separate classes.
+    Peak Summary and HT% stay None.
     """
     raw = str(sheet_name or "").strip()
     if not raw:
         return None
-
-    has_data_total_prefix = bool(_SHEET_PREFIX_RE.match(raw))
-    if not has_data_total_prefix and _NON_COUNT_SHEET_RE.search(raw):
+    prefixed = bool(_SHEET_PREFIX_RE.match(raw))
+    if not prefixed and _NON_COUNT_SHEET_RE.search(raw):
         return None
+    label = _SHEET_PREFIX_RE.sub("", raw, count=1).strip() if prefixed else raw
+    if not label:
+        return None
+    exact = _exact_bt_code(label)
+    if exact:
+        return exact
+    if prefixed or _norm_type_key(label).startswith("TOTAL"):
+        from app.services.vehicle_type_lookup import normalize_bt_type_code
 
-    remainder = raw
-    if has_data_total_prefix:
-        once = _SHEET_PREFIX_RE.sub("", raw, count=1).strip()
-        once_key = _norm_type_key(once)
-        # "Data - Total Trucks" is its own class. Further stripping would
-        # reduce it to "Trucks" (BT-TRUCKS) instead of BT-TOTAL-TRUCKS.
-        if once_key and once_key in _BT_ALIAS_TO_TYPE_CODE:
-            return _BT_ALIAS_TO_TYPE_CODE[once_key]
-        for _ in range(3):
-            updated = _SHEET_PREFIX_RE.sub("", remainder, count=1).strip()
-            if updated == remainder:
-                break
-            remainder = updated
-        if not remainder:
-            return None
-
-    candidates = [remainder, _PAREN_RE.sub("", remainder).strip(), raw]
-    for candidate in candidates:
-        key = _norm_type_key(candidate)
-        if key and key in _BT_ALIAS_TO_TYPE_CODE:
-            return _BT_ALIAS_TO_TYPE_CODE[key]
-
-    haystack = _norm_type_key(_PAREN_RE.sub("", remainder).strip() or remainder)
-    return _match_bt_alias(haystack, allow_short_exact=has_data_total_prefix)
+        return normalize_bt_type_code(label)
+    haystack = _norm_type_key(_PAREN_RE.sub("", label).strip() or label)
+    return _match_bt_alias(haystack, allow_short_exact=False)

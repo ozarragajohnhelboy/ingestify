@@ -16,6 +16,8 @@ vi.mock("@/lib/folderPicker.js", () => {
     collectFilesFromDirectoryHandle: vi.fn(),
     fileItemsFromFileList: async (list) => list,
     folderReadErrorMessage: (err, fallback) => err?.message || fallback,
+    folderReadFailureSummary: (_unreadable, name) => `Could not read "${name}".`,
+    pickMultipleLocalFiles: vi.fn(async () => undefined),
   };
 });
 
