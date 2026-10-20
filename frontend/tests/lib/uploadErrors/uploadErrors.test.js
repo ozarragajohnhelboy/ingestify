@@ -44,4 +44,16 @@ describe("friendlyTopLevelApiError", () => {
     expect(out.summary).toBe("Too big.");
     expect(out.technical).toContain("req-1");
   });
+
+  it("uses a string API detail instead of the axios status text", () => {
+    const out = friendlyTopLevelApiError(
+      {
+        message: "Request failed with status code 404",
+        response: { status: 404, data: { detail: "Upload job not found or expired." } },
+      },
+      "req-404"
+    );
+    expect(out.summary).toBe("Upload job not found or expired.");
+    expect(out.technical).toContain("req-404");
+  });
 });

@@ -165,6 +165,8 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
 }
 
 const DELIVERABLE_JOB_POLL_MS = 2000;
+/** A status poll can 404 once if it hits a worker that has not seen the job yet. */
+const DELIVERABLE_MISSING_JOB_RETRIES = 8;
 
 /**
  * @param {File[]} files
@@ -210,30 +212,50 @@ function buildDeliverableUploadForm(files, options = {}) {
  * @param {string | undefined} requestId
  * @param {{ signal?: AbortSignal, onStatus?: (status: object) => void }} [options]
  */
+function isMissingDeliverableJobError(err) {
+  if (err?.response?.status === 404) return true;
+  const message = String(err?.message || "").toLowerCase();
+  return message.includes("status code 404") || message.includes("upload job not found");
+}
+
 export async function waitForDeliverableUploadJob(jobId, requestId, options = {}) {
   const deadline = Date.now() + DELIVERABLE_UPLOAD_TIMEOUT_CAP_MS;
+  const pollMs = options.pollMs ?? DELIVERABLE_JOB_POLL_MS;
+  const missingLimit = options.missingJobRetries ?? DELIVERABLE_MISSING_JOB_RETRIES;
+  let missingStreak = 0;
   while (Date.now() < deadline) {
     if (options.signal?.aborted) {
       throw new Error("Upload was cancelled.");
     }
-    const { data } = await api.get(`/deliverable/upload/jobs/${encodeURIComponent(jobId)}`, {
-      headers: correlationHeaders(requestId),
-      timeout: 60_000,
-      signal: options.signal,
-    });
-    options.onStatus?.(data);
-    if (data.status === "completed") {
-      return {
-        registered: data.registered ?? [],
-        request_id: data.request_id || requestId,
-        total_files: data.total_files ?? 0,
-      };
-    }
-    if (data.status === "failed") {
-      throw new Error(data.error || "Deliverable upload processing failed.");
+    try {
+      const { data } = await api.get(`/deliverable/upload/jobs/${encodeURIComponent(jobId)}`, {
+        headers: correlationHeaders(requestId),
+        timeout: 60_000,
+        signal: options.signal,
+      });
+      missingStreak = 0;
+      options.onStatus?.(data);
+      if (data.status === "completed") {
+        return {
+          registered: data.registered ?? [],
+          request_id: data.request_id || requestId,
+          total_files: data.total_files ?? 0,
+        };
+      }
+      if (data.status === "failed") {
+        throw new Error(data.error || "Deliverable upload processing failed.");
+      }
+    } catch (err) {
+      if (options.signal?.aborted) {
+        throw new Error("Upload was cancelled.");
+      }
+      if (!isMissingDeliverableJobError(err) || missingStreak >= missingLimit) {
+        throw err;
+      }
+      missingStreak += 1;
     }
     await new Promise((resolve) => {
-      setTimeout(resolve, DELIVERABLE_JOB_POLL_MS);
+      setTimeout(resolve, pollMs);
     });
   }
   throw new Error(

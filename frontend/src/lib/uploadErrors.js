@@ -149,7 +149,12 @@ export function friendlyTopLevelApiError(err, requestId) {
   const status = err?.response?.status;
   const detail = err?.response?.data?.detail;
   const code = typeof detail === "object" && detail && !Array.isArray(detail) ? detail.error : null;
-  const message = typeof detail === "object" && detail && !Array.isArray(detail) ? detail.message : null;
+  const message =
+    typeof detail === "string"
+      ? detail
+      : typeof detail === "object" && detail && !Array.isArray(detail)
+        ? detail.message
+        : null;
 
   if (status === 502 || status === 503) {
     return {
