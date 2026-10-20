@@ -27,6 +27,7 @@ import {
   computeFolderSelectionSummary,
   fileItemsFromFileList,
   folderReadFailureSummary,
+  isEmptyCsvUploadItem,
   partialFolderReadHint,
   prepareFolderUploadItems,
 } from "../lib/folderPicker.js";
@@ -226,6 +227,8 @@ export function useBtUpload(shell = {}) {
   const csvValidationInFlightRef = useRef(0);
   /** Latest csvValidationOk for await-after-optimistic-unlock. */
   const csvValidationOkRef = useRef(csvValidationOk);
+  /** Empty CSV in Flowed/CSV or a direct child of the uploaded folder. Keeps Upload disabled. */
+  const btBlockingEmptyCsvRef = useRef(false);
   /** Resolves when server-side CSV parse finishes (after optimistic local unlock). */
   const btCsvForegroundValidationRef = useRef(null);
   const btCsvValidationAbortRef = useRef(null);
@@ -1590,12 +1593,13 @@ export function useBtUpload(shell = {}) {
     };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
+      const uploadOk = btBlockingEmptyCsvRef.current ? false : ok;
       if (projectCode && signature) {
-        storeBtPrevalidationResult(projectCode, signature, { csvValidationOk: ok, bannerAlert });
+        storeBtPrevalidationResult(projectCode, signature, { csvValidationOk: uploadOk, bannerAlert });
       }
       if (background) return;
       setBannerAlert(bannerAlert);
-      setCsvValidationOk(ok);
+      setCsvValidationOk(uploadOk);
       setCsvValidating(false);
       setBtPrecheckProgress(null);
       btPrecheckLabelRef.current = "";
@@ -1688,12 +1692,13 @@ export function useBtUpload(shell = {}) {
     };
 
     const applyValidationResult = (bannerAlert, csvValidationOk) => {
+      const uploadOk = btBlockingEmptyCsvRef.current ? false : csvValidationOk;
       if (projectCode && signature) {
-        storeBtPrevalidationResult(projectCode, signature, { bannerAlert, csvValidationOk });
+        storeBtPrevalidationResult(projectCode, signature, { bannerAlert, csvValidationOk: uploadOk });
       }
       if (background || isStale()) return;
       setBannerAlert(bannerAlert);
-      setCsvValidationOk(csvValidationOk);
+      setCsvValidationOk(uploadOk);
     };
 
     const requestId = newRequestId();
@@ -1866,17 +1871,15 @@ export function useBtUpload(shell = {}) {
     const tab = asTab ?? activeUploadTab;
     const btMode = tab === "bt";
     const pickMode = pickModeOverride ?? (btMode ? filePickMode : "folder");
-    let skippedEmptyCount = 0;
     if (pickMode === "folder") {
-      const prepared = prepareFolderUploadItems(items, {
-        keepEmpty: (item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
-      });
-      if (prepared.keptRealFiles) {
-        items = prepared.items;
-        skippedEmptyCount = prepared.skippedEmpty.length;
-      }
+      items = prepareFolderUploadItems(items).items;
     }
-    const pickedHint = partialFolderReadHint(unreadable, skippedEmptyCount);
+    const blockingEmpty = items.filter((item) =>
+      isEmptyCsvUploadItem(item)
+      && isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
+    );
+    btBlockingEmptyCsvRef.current = blockingEmpty.length > 0;
+    const pickedHint = partialFolderReadHint(unreadable, blockingEmpty);
     if (btMode) {
       filePickModeRef.current = pickMode;
     }
@@ -1896,35 +1899,9 @@ export function useBtUpload(shell = {}) {
       setCsvValidationOk(false);
       setCsvValidating(false);
       setBannerAlert({
-        summary: folderName
+        summary: pickedHint || (folderName
           ? `The folder "${folderName}" is empty. Select a folder that contains files.`
-          : "The selected folder is empty. Select a folder that contains files.",
-      });
-      return;
-    }
-
-    const emptyFiles = items.filter((item) => !item?.file || item.file.size === 0);
-    const emptyCsvsStayForCheck = btMode
-      && pickMode === "folder"
-      && emptyFiles.length > 0
-      && emptyFiles.every((item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""));
-    if (emptyFiles.length && !emptyCsvsStayForCheck) {
-      const preview = emptyFiles
-        .slice(0, 8)
-        .map((item) => getBaseName(item.relativePath || item.file?.name || "") || "file")
-        .join("\n");
-      const more = emptyFiles.length > 8 ? `\n(+${emptyFiles.length - 8} more)` : "";
-      setFolderLabel(rootName);
-      setFileItems(items);
-      setClientHint("");
-      setCsvValidationOk(false);
-      setCsvValidating(false);
-      setBannerAlert({
-        summary:
-          emptyFiles.length === 1
-            ? `The selected file "${preview}" is empty. Choose a file that has content.`
-            : `${emptyFiles.length} selected file(s) are empty. Choose files that have content.`,
-        technical: emptyFiles.length > 1 ? `${preview}${more}` : undefined,
+          : "The selected folder is empty. Select a folder that contains files."),
       });
       return;
     }

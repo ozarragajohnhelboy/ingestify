@@ -1788,7 +1788,7 @@ export default function RawUploadWorkspace({
                   u.fileItems.length ? u.theme.warning : u.theme.errBox
                 }`}
               >
-                {u.clientHint}
+                <p className="whitespace-pre-wrap break-all">{u.clientHint}</p>
               </div>
             )}
 
@@ -2102,9 +2102,16 @@ export default function RawUploadWorkspace({
                   </p>
                 )}
                 {u.isDeliverableUpload && u.hasFileReadError && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Some files could not be read. Remove them from the queue and add them again.
-                  </p>
+                  <div className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    <p>Some files could not be read. Remove them from the queue and add them again.</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 break-all">
+                      {u.fileItems.filter((item) => item.fileReadStatus === "error").map((item) => (
+                        <li key={item.itemKey || item.relativePath}>
+                          {item.relativePath}{item.fileReadError ? ` — ${item.fileReadError}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
