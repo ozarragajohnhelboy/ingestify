@@ -54,7 +54,6 @@ import {
 import {
   mapBoundsForGridView,
   normalizeLatLngBounds,
-  corridorPairsForIterate,
   resolveCorridorPairSides,
   resolveSchematicHeadings,
 } from "../lib/flowViewSync.js";
@@ -76,7 +75,6 @@ import {
   clearGoogleDirectionsCache,
   corridorsFromGoogleRoutes,
   loadGoogleRoadCorridors,
-  mergeFacingApproaches,
   pairsFromFacingStreets,
 } from "../lib/googleRoadCorridors.js";
 import {
@@ -3503,25 +3501,33 @@ export default function BtFlowCompareMap({
     };
   }, [facingHeadingKey, isLoaded, roadPinKey]);
 
+  const legsWithVolumeByPinId = useMemo(() => {
+    const map = new Map();
+    for (const pin of pins) {
+      if (pin?.id == null) continue;
+      const file = pinFileMap?.[pin.id] || null;
+      const geometryFile = pinGeometryFileMap?.[pin.id] || file;
+      if (!geometryFile) continue;
+      map.set(pin.id, new Set(volumeSchematicSides(file, geometryFile)));
+    }
+    return map;
+  }, [pins, pinFileMap, pinGeometryFileMap]);
+
   const roadCorridors = useMemo(() => {
     const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
     const facingKey = `${roadPinKey}::${facingHeadingKey}`;
     const extra = facingRoutes.key === facingKey ? facingRoutes.routes : [];
-    // A curve can leave 001's south leg and enter 003's west leg while 003
-    // sits due south. The compass drive would attach that dash to 003's north
-    // leg. The facing street names keep the real legs for the grid and Global View.
-    const merged = mergeFacingApproaches(
-      googleList,
-      extra,
-      enrichedRoadPins,
-      locByIndex,
-      facingHeadings,
-    );
+    const known = new Set(googleList.map((route) => route?.key).filter(Boolean));
+    const merged = [
+      ...googleList,
+      ...extra.filter((route) => route?.key && !known.has(route.key)),
+    ];
     if (!Array.isArray(roadGraphState.googleRoutes) && !extra.length) return null;
     return {
       ...corridorsFromGoogleRoutes(enrichedRoadPins, merged, {
         headingOverrides: extra.length ? facingHeadings : undefined,
         locByIndex,
+        legsWithVolumeByPinId,
       }),
       status: roadGraphState.status,
     };
@@ -3534,6 +3540,7 @@ export default function BtFlowCompareMap({
     facingRoutes,
     facingHeadings,
     locByIndex,
+    legsWithVolumeByPinId,
   ]);
 
   // Manual rotate is stored on the pin. Iterate and the dash legs stay on the
@@ -3545,18 +3552,6 @@ export default function BtFlowCompareMap({
       : null;
     return resolveSchematicHeadings(pins, { roadCorridors: unrotated });
   }, [pins, enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
-
-  const legsWithVolumeByPinId = useMemo(() => {
-    const map = new Map();
-    for (const pin of pins) {
-      if (pin?.id == null) continue;
-      const file = pinFileMap?.[pin.id] || null;
-      const geometryFile = pinGeometryFileMap?.[pin.id] || file;
-      if (!geometryFile) continue;
-      map.set(pin.id, new Set(volumeSchematicSides(file, geometryFile)));
-    }
-    return map;
-  }, [pins, pinFileMap, pinGeometryFileMap]);
 
   // Which leg a dash uses stays on the road axis. Manual rotate tilts the
   // drawing and does not move the connection onto another direction.
@@ -3589,26 +3584,17 @@ export default function BtFlowCompareMap({
     legsWithVolumeByPinId,
   ]);
 
-  const iterateCorridorPairs = useMemo(() => {
-    if (pins.length < 2) return [];
-    const enriched = pins.map((pin) => {
-      if (!pin || pin.locIndex != null || pin.loc_index != null) return pin;
-      const fromLabel = labels?.[pin.id];
-      if (fromLabel == null || fromLabel === "") return pin;
-      return { ...pin, locIndex: fromLabel };
-    });
-    return corridorPairsForIterate(corridorPairs, enriched, iterateHeadingByPinId);
-  }, [pins, labels, corridorPairs, iterateHeadingByPinId]);
-
   // Edit Connections runs in the parent, so it needs the same pairs drawn here
   // (road network + overrides) — geometric guesses mark different legs occupied.
   useEffect(() => {
     onCorridorPairsChange?.(corridorPairs);
   }, [corridorPairs, onCorridorPairsChange]);
 
+  // corridorPairs already uses the unrotated road axis, so Iterate gets the
+  // same legs the Grid View and Global View draw.
   useEffect(() => {
-    onIterateCorridorPairsChange?.(iterateCorridorPairs);
-  }, [iterateCorridorPairs, onIterateCorridorPairsChange]);
+    onIterateCorridorPairsChange?.(corridorPairs);
+  }, [corridorPairs, onIterateCorridorPairsChange]);
 
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
