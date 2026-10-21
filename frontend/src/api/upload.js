@@ -1,4 +1,5 @@
 import { api } from "./client.js";
+import { emptyBtPlotStats, mergeBtPlotStats, summarizeBtPlotFiles } from "../lib/btPlotStats.js";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
 import { isNetworkInterruptionError, withTransientStatusRetry } from "../lib/networkRetry.js";
 import { startServerWaitProgress } from "../lib/uploadProgress.js";
@@ -399,15 +400,13 @@ export async function settleBulkPlotItems(
   const onPlotChunkComplete = options.onPlotChunkComplete;
   const signal = options.signal;
   if (!plotItems?.length) {
-    return { plotted: 0, failed: 0, failures: [] };
+    return emptyBtPlotStats();
   }
 
   const chunkSize = options.plotBulkMaxItems ?? DEFAULT_PLOT_BULK_MAX_ITEMS;
   const chunks = chunkPlotItems(plotItems, chunkSize);
 
-  let plotted = 0;
-  let failed = 0;
-  const failures = [];
+  let stats = emptyBtPlotStats();
 
   for (let i = 0; i < chunks.length; i++) {
     if (signal?.aborted) {
@@ -448,21 +447,13 @@ export async function settleBulkPlotItems(
     });
 
     const files = Array.isArray(data?.files) ? data.files : [];
-    for (const row of files) {
-      if (row?.plotted) plotted += 1;
-      else {
-        failed += 1;
-        if (row?.skipped_reason) {
-          failures.push({ object_name: row.object_name, reason: row.skipped_reason });
-        }
-      }
-    }
+    stats = mergeBtPlotStats(stats, summarizeBtPlotFiles(files));
 
     onPlotChunkComplete?.({ files, chunkIndex: i, totalChunks: chunks.length });
   }
 
   onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
-  return { plotted, failed, failures };
+  return stats;
 }
 
 /**
