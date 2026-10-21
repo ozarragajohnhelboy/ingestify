@@ -6,6 +6,7 @@ import {
   googleCorridorCandidates,
   judgeGoogleRoute,
   loadGoogleRoadCorridors,
+  mergeFacingApproaches,
   pairsFromFacingStreets,
   routeIsSameRoad,
   streetFromDirectionsInstructions,
@@ -66,6 +67,23 @@ describe("google road corridors", () => {
     expect(corridors.pairs[0].approachA).toBe("south");
     expect(corridors.pairs[0].approachB).toBe("north");
     expect(corridors.pairs[0].street).toBe("Valley Boulevard");
+  });
+
+  it("keeps the leg the road leaves on when that road bends toward the other pin", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02 };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02 };
+    const westOfSouth = { lat: 34.01, lng: -118.02 - 0.00022 };
+    const bend = { lat: 34.012, lng: -118.02 - 0.00022 };
+    const path = [northPin, bend, westOfSouth, southPin];
+    const judged = judgeGoogleRoute(northPin, southPin, {
+      distanceM: haversineMeters(northPin, southPin),
+      path,
+      street: "Heritage Ranch Rd",
+    }, [northPin, southPin]);
+    expect(judged.leaveBearing).toBeGreaterThan(150);
+    expect(judged.leaveBearing).toBeLessThan(210);
+    expect(judged.arriveBearing).toBeGreaterThan(250);
+    expect(judged.arriveBearing).toBeLessThan(290);
   });
 
   it("keeps a direct drive and names the departure sides", () => {
@@ -435,6 +453,140 @@ describe("google road corridors", () => {
       { a: 0, n: 0 },
     );
     expect(routes).toEqual([]);
+  });
+
+  it("connects a south leg to a west leg when one name is a couplet of the other", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02, locIndex: "001" };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02, locIndex: "003" };
+    const routes = pairsFromFacingStreets(
+      [northPin, southPin],
+      {
+        "001": { south: "Heritage Ranch Road / Rancho Vista Blvd", east: "Buena Vista Blvd" },
+        "003": { north: "Calle Del Sol", west: "Rancho Vista Blvd" },
+      },
+      { "001": -40, "003": -40 },
+    );
+    expect(routes).toHaveLength(1);
+    const sideByPin = { [routes[0].aId]: routes[0].approachA, [routes[0].bId]: routes[0].approachB };
+    expect(sideByPin["001"]).toBe("south");
+    expect(sideByPin["003"]).toBe("west");
+    const locByIndex = new Map([
+      ["001", { loc_street_ns: "Heritage Ranch Road / Rancho Vista Blvd", loc_street_ew: "Buena Vista Blvd" }],
+      ["003", { loc_street_ns: "Calle Del Sol", loc_street_ew: "Rancho Vista Blvd" }],
+    ]);
+    const drive = {
+      key: "001|003",
+      aId: "001",
+      bId: "003",
+      dist: 1100,
+      leaveBearing: 180,
+      arriveBearing: 0,
+      street: "Heritage Ranch Rd",
+    };
+    const [merged] = mergeFacingApproaches([drive], routes, [northPin, southPin], locByIndex, {
+      "001": -40,
+      "003": -40,
+    });
+    expect(merged.approachA).toBe("south");
+    expect(merged.approachB).toBe("west");
+  });
+
+  it("connects a south leg to a west leg when that is the shared street", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02 };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02 };
+    const routes = pairsFromFacingStreets(
+      [northPin, southPin],
+      {
+        "001": { south: "Heritage Blvd", east: "Cross St" },
+        "003": { north: "Rancho Vista Blvd", west: "Heritage Blvd" },
+      },
+      { "001": 0, "003": 0 },
+    );
+    expect(routes).toHaveLength(1);
+    const sideByPin = { [routes[0].aId]: routes[0].approachA, [routes[0].bId]: routes[0].approachB };
+    expect(sideByPin["001"]).toBe("south");
+    expect(sideByPin["003"]).toBe("west");
+  });
+
+  it("keeps the opposite legs when those streets already match", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02 };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02 };
+    const routes = pairsFromFacingStreets(
+      [northPin, southPin],
+      {
+        "001": { south: "Heritage Blvd", east: "Cross St" },
+        "003": { north: "Heritage Blvd", west: "Other Rd" },
+      },
+      { "001": 0, "003": 0 },
+    );
+    expect(routes).toHaveLength(1);
+    const sideByPin = { [routes[0].aId]: routes[0].approachA, [routes[0].bId]: routes[0].approachB };
+    expect(sideByPin["001"]).toBe("south");
+    expect(sideByPin["003"]).toBe("north");
+  });
+
+  it("uses the curved street legs when the compass legs do not share a name", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02, locIndex: "001" };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02, locIndex: "003" };
+    const locByIndex = new Map([
+      ["001", { loc_street_ns: "Heritage Blvd", loc_street_ew: "Cross St" }],
+      ["003", { loc_street_ns: "Rancho Vista Blvd", loc_street_ew: "Heritage Blvd" }],
+    ]);
+    const drive = {
+      key: "001|003",
+      aId: "001",
+      bId: "003",
+      dist: 900,
+      leaveBearing: 180,
+      arriveBearing: 0,
+      street: "Heritage Blvd",
+    };
+    const facing = {
+      key: "001|003",
+      aId: "003",
+      bId: "001",
+      approachA: "west",
+      approachB: "south",
+      street: "Heritage Blvd",
+    };
+    const [merged] = mergeFacingApproaches([drive], [facing], [northPin, southPin], locByIndex, {});
+    expect(merged.approachA).toBe("south");
+    expect(merged.approachB).toBe("west");
+    const corridors = corridorsFromGoogleRoutes([northPin, southPin], [merged], {
+      locByIndex,
+      headingOverrides: { "001": 0, "003": 0 },
+    });
+    expect(corridors.pairs[0].approachA).toBe("south");
+    expect(corridors.pairs[0].approachB).toBe("west");
+  });
+
+  it("does not rewrite a compass pair whose legs already share a street", () => {
+    const northPin = { id: "001", lat: 34.02, lng: -118.02, locIndex: "001" };
+    const southPin = { id: "003", lat: 34.01, lng: -118.02, locIndex: "003" };
+    const locByIndex = new Map([
+      ["001", { loc_street_ns: "Valley Boulevard", loc_street_ew: "Peck Rd" }],
+      ["003", { loc_street_ns: "Valley Blvd", loc_street_ew: "Peck Rd" }],
+    ]);
+    const drive = {
+      key: "001|003",
+      aId: "001",
+      bId: "003",
+      dist: 400,
+      leaveBearing: 180,
+      arriveBearing: 0,
+      street: "Peck Rd",
+    };
+    const facing = {
+      key: "001|003",
+      aId: "001",
+      bId: "003",
+      approachA: "east",
+      approachB: "west",
+      street: "Peck Rd",
+    };
+    const [merged] = mergeFacingApproaches([drive], [facing], [northPin, southPin], locByIndex, {});
+    expect(merged.approachA).toBeUndefined();
+    expect(merged.approachB).toBeUndefined();
   });
 
   it("connects a far diagonal pair when one name has a direction prefix", () => {

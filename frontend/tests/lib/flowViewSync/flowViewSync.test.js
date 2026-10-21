@@ -517,6 +517,54 @@ describe("resolveCorridorPairSides", () => {
     const noCoords = [{ a: { id: "a" }, b: { id: "b" }, key: "a|b" }];
     expect(resolveCorridorPairSides(noCoords, [])[0]).toBe(noCoords[0]);
   });
+
+  it("moves a dash off a leg with no traffic onto the nearest leg that has it", () => {
+    const p001 = { id: "p1", lat: 34.002, lng: -117.0005 };
+    const p003 = { id: "p3", lat: 34.0, lng: -117.0 };
+    const pair = { a: p001, b: p003, key: "p1|p3", approachA: "south", approachB: "north", dist: 220 };
+    const legsWithVolumeByPinId = new Map([
+      ["p1", new Set(["north", "south", "east"])],
+      ["p3", new Set(["south", "east", "west"])],
+    ]);
+    const [moved] = resolveCorridorPairSides([pair], [p001, p003], {}, { legsWithVolumeByPinId });
+    expect(moved.approachA).toBe("south");
+    expect(moved.approachB).toBe("west");
+
+    const [kept] = resolveCorridorPairSides([{ ...pair, manual: true }], [p001, p003], {}, {
+      legsWithVolumeByPinId,
+    });
+    expect(kept.approachB).toBe("north");
+
+    const [noCounts] = resolveCorridorPairSides([pair], [p001, p003], {});
+    expect(noCounts.approachB).toBe("north");
+  });
+
+  it("keeps an empty leg when the live leg is already another location's connection", () => {
+    const p029 = { id: "p29", lat: 34.002, lng: -117.0006 };
+    const p030 = { id: "p30", lat: 34.0, lng: -117.0 };
+    const p031 = { id: "p31", lat: 34.0, lng: -117.002 };
+    const legsWithVolumeByPinId = new Map([
+      ["p29", new Set(["north", "south", "east"])],
+      ["p30", new Set(["south", "east", "west"])],
+      ["p31", new Set(["north", "south", "east"])],
+    ]);
+    const resolved = resolveCorridorPairSides(
+      [
+        { a: p029, b: p030, key: "p29|p30", approachA: "south", approachB: "north", dist: 220 },
+        { a: p031, b: p030, key: "p30|p31", approachA: "east", approachB: "west", dist: 180 },
+      ],
+      [p029, p030, p031],
+      {},
+      { legsWithVolumeByPinId },
+    );
+    const up = resolved.find((pair) => pair.key === "p29|p30");
+    const side = resolved.find((pair) => pair.key === "p30|p31");
+    expect(resolved).toHaveLength(2);
+    expect(up.approachA).toBe("south");
+    expect(up.approachB).toBe("north");
+    expect(side.approachA).toBe("east");
+    expect(side.approachB).toBe("west");
+  });
 });
 
 describe("resolveSchematicHeadings", () => {

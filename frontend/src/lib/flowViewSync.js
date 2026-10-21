@@ -454,6 +454,7 @@ export function mapCoordsForGridView({
 
 /** Mean meters per degree of latitude (WGS84-ish). */
 const METERS_PER_DEG_LAT = 111_320;
+const OPPOSITE_SIDE = { north: "south", south: "north", east: "west", west: "east" };
 
 /**
  * Project pins to canvas-style XY (x east, y south) with uniform meters.
@@ -564,7 +565,9 @@ export function resolveSchematicHeadings(pins, options = {}) {
  * connects only the next facing location, so the dash is not moved onto
  * another side.
  */
-export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
+export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
+  legsWithVolumeByPinId = null,
+} = {}) {
   const list = pairs || [];
   if (!list.length) return list;
   const xy = projectPinsToMeterXY(pins);
@@ -600,6 +603,43 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
   const onlySide = (preset, ranked) => {
     const side = preset || ranked[0];
     return side ? [side] : [];
+  };
+  // A curved road can reach a tilted pin closer to its empty leg's compass
+  // bearing than to the leg it really joins. The move happens only after every
+  // neighbor has claimed a leg, and only onto a leg nobody else is using.
+  const facingScore = (fromId, toId, headingId, side) => {
+    const from = xy[fromId];
+    const to = xy[toId];
+    const dx = Number(to?.x) - Number(from?.x);
+    const dy = Number(to?.y) - Number(from?.y);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return -1;
+    const rad = ((Number(headingByPinId?.[headingId]) || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
+    const len = Math.hypot(lx, ly) || 1;
+    const score = { east: lx / len, west: -lx / len, south: ly / len, north: -ly / len };
+    return score[side] ?? -1;
+  };
+  const relocateEmpty = (pair, pinId, side, ranked, fromId, toId) => {
+    if (pair?.manual || pinId == null || !side) return side;
+    const live = legsWithVolumeByPinId?.get?.(pinId);
+    if (!live?.size || live.has(side)) return side;
+    const alt = (ranked || []).find((option) => (
+      option
+      && option !== side
+      && option !== OPPOSITE_SIDE[side]
+      && live.has(option)
+      && !usedOf(pinId).has(option)
+      && facingScore(fromId, toId, pinId, option) > 0
+    ));
+    if (!alt) return side;
+    release(pinId, side);
+    const claimed = claim(pinId, [alt]);
+    if (claimed) return claimed;
+    claim(pinId, [side]);
+    return side;
   };
 
   // A connection the user drew claims its leg first. Shorter automatic links
@@ -642,6 +682,28 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}) {
         ? pair
         : { ...pair, approachA, approachB },
     );
+  }
+  for (const pair of claimOrder) {
+    const next = resolved.get(pair);
+    if (!next?.a?.id || next.manual) continue;
+    const approachA = relocateEmpty(
+      next,
+      next.a.id,
+      next.approachA,
+      rankedBetween(next.a.id, next.b.id, next.a.id),
+      next.a.id,
+      next.b.id,
+    );
+    const approachB = relocateEmpty(
+      next,
+      next.b.id,
+      next.approachB,
+      rankedBetween(next.b.id, next.a.id, next.b.id),
+      next.b.id,
+      next.a.id,
+    );
+    if (approachA === next.approachA && approachB === next.approachB) continue;
+    resolved.set(pair, { ...next, approachA, approachB });
   }
   return list.flatMap((pair) => {
     const next = resolved.get(pair);

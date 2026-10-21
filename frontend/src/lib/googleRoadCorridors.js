@@ -167,11 +167,27 @@ function walkPath(path, fromStart, meters) {
   return seq[seq.length - 1];
 }
 
-function outwardBearing(path, fromStart, sampleM = LEG_SAMPLE_M) {
+function bearingAlong(path, fromStart, meters) {
   const origin = fromStart ? path[0] : path[path.length - 1];
-  const sample = walkPath(path, fromStart, sampleM);
+  const sample = walkPath(path, fromStart, meters);
   if (!origin || !sample || haversineMeters(origin, sample) < 1) return null;
   return bearingDeg(origin, sample);
+}
+
+/**
+ * Direction the road leaves the pin. A straight road uses the longer sample so
+ * a short snap onto the centerline does not pick the leg. A bend within that
+ * sample uses the first meters instead: the road can leave 003's west leg and
+ * already be heading north toward 001 by 40m, and the dash has to stay on the
+ * leg it actually left.
+ */
+function outwardBearing(path, fromStart, sampleM = LEG_SAMPLE_M) {
+  const near = bearingAlong(path, fromStart, 12);
+  const far = bearingAlong(path, fromStart, sampleM);
+  if (near == null) return far;
+  if (far == null) return near;
+  if (angleDelta(near, far) >= 28) return near;
+  return far;
 }
 
 /** Closest point on the path: meters off the road, and meters along it. */
@@ -459,11 +475,25 @@ export function corridorsFromGoogleRoutes(pins, routes, {
 
 const SIDE_BEARING = { north: 0, east: 90, south: 180, west: 270 };
 const FACING_PAIRS = [
+  // Opposite legs first, so a straight corridor keeps its own street.
   { from: "east", to: "west" },
   { from: "north", to: "south" },
+  // A road can leave the south leg and enter the west leg after a curve.
+  // Those named legs beat a compass north/south guess.
+  { from: "south", to: "west" },
+  { from: "west", to: "south" },
+  { from: "south", to: "east" },
+  { from: "east", to: "south" },
+  { from: "north", to: "east" },
+  { from: "east", to: "north" },
+  { from: "north", to: "west" },
+  { from: "west", to: "north" },
 ];
-/** How far the other pin may sit off the named leg and still count as facing it. */
-const FACING_AIM_DEG = 120;
+/**
+ * How far the other pin may sit off the named leg and still count as facing it.
+ * A west leg can face a pin that sits north once the intersection is tilted.
+ */
+const FACING_AIM_DEG = 135;
 /** Same street on facing legs can span a long arterial, not only a short hop. */
 const FACING_MAX_M = 30000;
 /** A pin this close to the segment, and between the ends, is the next intersection. */
@@ -519,7 +549,15 @@ function facingStreetCore(name) {
   return rest;
 }
 
-function facingStreetsMatch(a, b) {
+/** "Heritage Ranch Rd / Rancho Vista Blvd" is both of those roads. */
+function streetAliases(name) {
+  const text = String(name || "").trim();
+  if (!text) return [];
+  const parts = text.split(/\s*\/\s*/).map((part) => part.trim()).filter(Boolean);
+  return parts.length ? parts : [text];
+}
+
+function oneStreetMatches(a, b) {
   const ka = facingStreetKey(a);
   const kb = facingStreetKey(b);
   if (!ka || !kb) return false;
@@ -527,6 +565,13 @@ function facingStreetsMatch(a, b) {
   const ca = facingStreetCore(a);
   const cb = facingStreetCore(b);
   return Boolean(ca) && ca === cb;
+}
+
+function facingStreetsMatch(a, b) {
+  const left = streetAliases(a);
+  const right = streetAliases(b);
+  if (!left.length || !right.length) return false;
+  return left.some((one) => right.some((two) => oneStreetMatches(one, two)));
 }
 
 function sideTrueBearing(heading, side) {
@@ -600,10 +645,13 @@ function nearAndAhead(origin, far, mid, originDist, span) {
 /**
  * Pairs whose facing legs already show the same street.
  * East of one pin matches west of the next pin along that leg, and north
- * matches south. The nearest facing pin wins. Any other location between
- * them blocks the longer hop, so a shared street name cannot jump 001.
- * `approachA` / `approachB` are the named legs, so a diagonal on the map
- * still leaves the leg the user is looking at.
+ * matches south. A turn is included too: south of one pin can be the same
+ * street as west of the next when the road curves. Opposite legs are tried
+ * first, so a straight corridor is not rewritten into a turn. The nearest
+ * facing pin wins. Any other location between them blocks the longer hop,
+ * so a shared street name cannot jump 001. `approachA` / `approachB` are
+ * the named legs, so a diagonal on the map still leaves the leg the user
+ * is looking at.
  */
 export function pairsFromFacingStreets(pins, streetsByPinId, headingByPinId = {}, {
   maxM = FACING_MAX_M,
@@ -656,6 +704,78 @@ export function pairsFromFacingStreets(pins, streetsByPinId, headingByPinId = {}
     }
   }
   return routes;
+}
+
+function bearingSidesShareListedStreet(route, pinById, locByIndex, headingByPinId) {
+  if (!locByIndex) return true;
+  const a = pinById.get(route?.aId);
+  const b = pinById.get(route?.bId);
+  if (!a || !b) return true;
+  const sideA = route.approachA || (
+    Number.isFinite(route.leaveBearing)
+      ? sideForBearing(route.leaveBearing, headingByPinId?.[a.id])
+      : ""
+  );
+  const sideB = route.approachB || (
+    Number.isFinite(route.arriveBearing)
+      ? sideForBearing(route.arriveBearing, headingByPinId?.[b.id])
+      : ""
+  );
+  if (!sideA || !sideB) return true;
+  const listedA = streetNameForPinApproach(a, sideA, locByIndex);
+  const listedB = streetNameForPinApproach(b, sideB, locByIndex);
+  // A blank compass leg is not a shared street. The named facing leg can
+  // replace it. Two filled names that are the same road, including a couplet
+  // ("Heritage Ranch Rd / Rancho Vista Blvd"), stay on the compass pair.
+  if (!listedA || !listedB) return false;
+  return facingStreetsMatch(listedA, listedB);
+}
+
+/**
+ * A driving route names its legs from the compass. That is wrong when the
+ * road curves: 001's south leg and 003's west leg can be the same street
+ * while 003 sits due south, so the compass picks 003's north leg.
+ * The facing-street route already names those legs. Use it when the compass
+ * legs do not share a street. A compass pair whose own legs already share a
+ * name stays as it is.
+ */
+export function mergeFacingApproaches(routes, facingRoutes, pins, locByIndex, headingByPinId = {}) {
+  const pinById = new Map(geoPins(pins).map((pin) => [pin.id, pin]));
+  const facingByKey = new Map();
+  for (const route of facingRoutes || []) {
+    if (route?.key && route.approachA && route.approachB) facingByKey.set(route.key, route);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const route of routes || []) {
+    if (route?.key) seen.add(route.key);
+    const facing = route?.key ? facingByKey.get(route.key) : null;
+    const sideByPin = facing
+      ? { [facing.aId]: facing.approachA, [facing.bId]: facing.approachB }
+      : null;
+    const approachA = sideByPin?.[route?.aId];
+    const approachB = sideByPin?.[route?.bId];
+    if (
+      !facing
+      || !approachA
+      || !approachB
+      || bearingSidesShareListedStreet(route, pinById, locByIndex, headingByPinId)
+    ) {
+      out.push(route);
+      continue;
+    }
+    out.push({
+      ...route,
+      approachA,
+      approachB,
+      street: facing.street || route.street,
+    });
+  }
+  for (const route of facingRoutes || []) {
+    if (!route?.key || seen.has(route.key)) continue;
+    out.push(route);
+  }
+  return out;
 }
 
 /**

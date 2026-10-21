@@ -809,7 +809,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       const label = displayBtValidationFileLabel(displayPath || pathKey, baseName);
       const file = row.file;
       if (!file || file.size === 0) {
-        return { label, error: "File is empty." };
+        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
       }
 
       const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
@@ -839,7 +839,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       }
 
       if (!text.trim() || !csvTextHasMeaningfulCellContent(text)) {
-        return { label, error: "File is empty." };
+        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
       }
 
       if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
@@ -1038,17 +1038,27 @@ function matchesClassificationScope(scope, filter) {
   return (scope || "") === (filter || "");
 }
 
-/** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
-function forEachClassificationCsvType(fileItems, options, fn) {
-  // An explicit csvRows list keeps day-folder and full manual-count scans.
-  // preUploadScope, when no list is passed, checks Flowed/CSV and direct children only.
-  // Otherwise every manual-count CSV is scanned, including Day folders.
-  const scopeFilter = options.sourceFolder;
+function classificationCsvRowsForOptions(fileItems, options = {}) {
   const rows = options.csvRows
     ? options.csvRows
     : options.preUploadScope
       ? preUploadCheckCsvRows(fileItems, options)
       : allCsvUploadRows(fileItems, options);
+  // preUploadScope still applies when a full csvRows list is passed (upload
+  // validation builds that list asynchronously for every CSV in the pick).
+  if (!options.preUploadScope) return rows;
+  return rows.filter((row) =>
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+  );
+}
+
+/** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
+function forEachClassificationCsvType(fileItems, options, fn) {
+  // An explicit csvRows list keeps day-folder and full manual-count scans.
+  // preUploadScope checks Flowed/CSV and direct children only, even when that
+  // list includes archive / processed / nested CSVs.
+  const scopeFilter = options.sourceFolder;
+  const rows = classificationCsvRowsForOptions(fileItems, options);
   for (const row of rows) {
     const generatedPath = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const fileName = getBaseName(generatedPath);

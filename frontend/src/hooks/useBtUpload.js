@@ -1733,7 +1733,9 @@ export function useBtUpload(shell = {}) {
         publishBtPrecheck(patch);
       };
     const classificationIssues = async () => {
-      const csvRows = await allCsvUploadRowsAsync(items, csvValidationOptions);
+      const csvRows = (await allCsvUploadRowsAsync(items, csvValidationOptions)).filter((row) =>
+        isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+      );
       const scoped = { ...csvValidationOptions, csvRows };
       const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
       const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
@@ -1761,13 +1763,10 @@ export function useBtUpload(shell = {}) {
         });
         if (isStale()) return;
         if (localFailures.length) {
-          const localAlert = formatLocalCsvValidationAlert(localFailures);
-          applyValidationResult(
-            await withClassificationReport(localAlert, {
-              blockingCategories: localAlert?.categories,
-            }, localScanItems),
-            false,
-          );
+          // Keep this as the red banner with Details. Folding it into the
+          // location report drops the file list, so an empty Flowed/CSV file
+          // blocks upload with no notification.
+          applyValidationResult(formatLocalCsvValidationAlert(localFailures), false);
           return;
         }
 
