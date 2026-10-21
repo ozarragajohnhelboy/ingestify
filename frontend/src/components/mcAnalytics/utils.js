@@ -1200,7 +1200,7 @@ export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, 
     return {
       title: header,
       status: "Outside collection window",
-      detail: "No intervals are tracked for this time on this day.",
+      detail: null,
     };
   }
 
@@ -1212,34 +1212,18 @@ export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, 
     return {
       title: header,
       status: statusLabel,
-      detail: count === 0
-        ? `Count is 0 — interval is recorded in the file/database (not a gap).`
-        : `Total count: ${count.toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
+      detail: `Count: ${count.toLocaleString()}`,
       meta: intervalLine,
     };
   }
-  if (slot.status === "missing_timestamp") {
+  if (slot.status === "missing_timestamp" || slot.status === "missing_data") {
+    const laneLabel = slot.missingLanes?.length
+      ? slot.missingLanes.map((lane) => `Lane ${lane}`).join(", ")
+      : null;
     return {
       title: header,
       status: "Missing data",
-      detail: "No interval_start row exists for this hour in the full survey day (00:00–23:00).",
-      meta: intervalLine,
-    };
-  }
-  if (slot.status === "missing_data") {
-    if (slot.missingLanes?.length) {
-      const laneLabel = slot.missingLanes.map((lane) => `Lane ${lane}`).join(", ");
-      return {
-        title: header,
-        status: statusLabel,
-        detail: `Expected lane data is missing at this interval (${laneLabel}).`,
-        meta: intervalLine,
-      };
-    }
-    return {
-      title: header,
-      status: statusLabel,
-      detail: "A row exists for this timestamp but count_value is null. Re-upload or fix the saved row.",
+      detail: laneLabel,
       meta: intervalLine,
     };
   }

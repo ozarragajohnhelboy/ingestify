@@ -1,7 +1,7 @@
 /** Persisted light/dark preference across login → landing (and later visits). */
 const STORAGE_KEY = "bt-theme-dark";
 
-/** Default dark when nothing is stored (seamless / first visit). */
+/** Light unless the user has saved a dark preference. */
 export function readThemeIsDark() {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
@@ -10,7 +10,7 @@ export function readThemeIsDark() {
   } catch {
     /* private mode / blocked storage */
   }
-  return true;
+  return false;
 }
 
 export function writeThemeIsDark(isDark) {

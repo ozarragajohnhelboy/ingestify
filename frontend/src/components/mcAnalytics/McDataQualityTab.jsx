@@ -89,7 +89,7 @@ function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
       >
         {rows.length === 0 ? (
           <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
-            Count reported by validation — no row-level detail available.
+            No details.
           </div>
         ) : (
           rows.map((row, idx) => (
@@ -294,7 +294,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           label="Issue Rate"
           value={`${issueRate}%`}
           accent={Number(issueRate) > 5 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-slate-200" : "text-slate-800")}
-          sub="issues ÷ total rows"
         />
       </div>
 
@@ -302,12 +301,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
 
       <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Issue Breakdown">
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-4">
-          <div>
-            <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
-            <p className={`text-[11px] mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-              Click categories with issues to expand row-level details — multiple can stay open at once.
-            </p>
-          </div>
+          <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
           {totalIssues > 0 && (
             <p className={`text-[11px] font-semibold tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
               {totalIssues.toLocaleString()} total issue{totalIssues === 1 ? "" : "s"}
@@ -318,7 +312,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
         <div className="space-y-3">
           {breakdown.map((issue) => {
             const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
-            const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
             const color = categoryColor(issue.key, d);
             const chipCls = issueChipCls(issue.count, d, "default");
             const section = detailByKey[issue.key];
@@ -347,18 +340,11 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                         {issue.label}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {totalIssues > 0 && issue.count > 0 && (
-                        <span className={`text-[10px] font-medium tabular-nums ${d ? "text-slate-500" : "text-slate-400"}`}>
-                          {sharePct}% of issues
-                        </span>
-                      )}
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${chipCls}`}>
-                        {issue.count > 0
-                          ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
-                          : "None"}
-                      </span>
-                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${chipCls}`}>
+                      {hasDetails
+                        ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                        : "None"}
+                    </span>
                   </div>
                   <div
                     className="relative h-6 rounded-lg overflow-hidden"
@@ -372,11 +358,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                         opacity: issue.count > 0 ? 0.85 : 0,
                       }}
                     />
-                    {issue.count > 0 && barPct >= 18 && (
-                      <div className="absolute inset-y-0 left-0 flex items-center px-2.5 text-[11px] font-semibold text-white drop-shadow-sm">
-                        {issue.count.toLocaleString()}
-                      </div>
-                    )}
                   </div>
                 </div>
 
@@ -397,20 +378,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           })}
         </div>
       </div>
-
-      {totalIssues === 0 && (
-        <div className={`${card} px-4 py-12 text-center`}>
-          <div className={`inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-4 ${d ? "bg-emerald-500/15 ring-1 ring-emerald-500/25" : "bg-emerald-50 ring-1 ring-emerald-100"}`}>
-            <svg className={`w-8 h-8 ${d ? "text-emerald-400" : "text-emerald-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-          </div>
-          <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>Quality Score: 100</p>
-          <p className={`text-sm max-w-md mx-auto ${d ? "text-slate-400" : "text-slate-500"}`}>
-            No data quality issues detected. This dataset is ready for reporting and export.
-          </p>
-        </div>
-      )}
     </div>
   );
 }

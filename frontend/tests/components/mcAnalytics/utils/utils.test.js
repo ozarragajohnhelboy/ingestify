@@ -232,7 +232,7 @@ describe("formatCoverageSlotTooltip", () => {
       15,
     );
     expect(tip.status).toBe("With data");
-    expect(tip.detail).toMatch(/Count is 0/i);
+    expect(tip.detail).toBe("Count: 0");
   });
 
   it("describes hourly window from interval_start", () => {
@@ -259,9 +259,9 @@ describe("formatCoverageSlotTooltip", () => {
       60,
     );
     expect(missingData.status).toBe("Missing data");
-    expect(missingData.detail).toMatch(/count_value is null/i);
+    expect(missingData.detail).toBeNull();
     expect(missingTimestamp.status).toBe("Missing data");
-    expect(missingTimestamp.detail).toMatch(/No interval_start row exists/i);
+    expect(missingTimestamp.detail).toBeNull();
   });
 });
 

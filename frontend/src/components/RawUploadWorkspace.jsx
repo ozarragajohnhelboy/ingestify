@@ -13,10 +13,7 @@ import {
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
 } from "../lib/featureFlags.js";
-import {
-  isMetrocountLocationOnlyGroup,
-  metrocountProjectDisplayLabel,
-} from "../lib/uploadConstants.js";
+import { isMetrocountLocationOnlyGroup } from "../lib/uploadConstants.js";
 import {
   parseProjectInput,
   isTrjIdInput,
@@ -31,8 +28,7 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { FILE_LIST_REVEAL_CHUNK, formatFilesRenderedLabel } from "../lib/pickProgress.js";
-import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
-import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
+import { normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
 import {
@@ -1533,7 +1529,6 @@ export default function RawUploadWorkspace({
                         </p>
                       ) : locationOnly ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Location-only group — files map to <span className="font-mono">loc_index</span> under project{" "}
                           <span className="font-mono">NO_PROJ_ID</span>.
                         </p>
                       ) : null}
@@ -1705,15 +1700,7 @@ export default function RawUploadWorkspace({
                         {u.metrocountPrevalidation.failedFiles === 1 ? "" : "s"} pass pre-upload validation.
                       </p>
                     ) : (
-                      <p className={u.theme.textSub}>
-                        All {u.metrocountPrevalidation.okFiles} file
-                        {u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} in this project group passed
-                        pre-upload validation.
-                        {!u.metrocountAllBucketsPrevalidationReady && !u.metrocountSingleGroupMode && u.metrocountAllPlan.tasks.length > u.metrocountPlan.tasks.length ? (
-                          <span className="block mt-1 text-amber-600/90">
-                            Other project groups still need validation before upload.
-                          </span>
-                        ) : null}
+                      <p>
                       </p>
                     )}
                     <ul className="space-y-2 max-h-64 overflow-y-auto">
@@ -2662,20 +2649,6 @@ export default function RawUploadWorkspace({
                                 <p className={`font-mono text-xs font-semibold break-all ${u.theme.text}`}>
                                   {row.fileName}
                                 </p>
-                                {row.projectId ? (
-                                  <p className={`mt-0.5 text-[10px] ${u.theme.textMuted}`}>
-                                    Project:{" "}
-                                    <span className="font-mono font-semibold text-inherit">
-                                      {metrocountProjectDisplayLabel(row.projectId)}
-                                    </span>
-                                    {row.locIndex ? (
-                                      <>
-                                        {" "}
-                                        · loc_index: <span className="font-mono">{row.locIndex}</span>
-                                      </>
-                                    ) : null}
-                                  </p>
-                                ) : null}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
                                 <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
@@ -2752,21 +2725,7 @@ export default function RawUploadWorkspace({
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
                                 {row.validation.displaySections?.length > 0 ? (
-                                  <>
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                      {(row.validation.checks || []).filter((check) => check.status !== "pass").map((check) => (
-                                        <div
-                                          key={`${row.id}-${check.key}`}
-                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
-                                        >
-                                          <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
-                                          <span className="text-[12px] font-semibold">
-                                            {metrocountCheckCardLabel(check, row.validation.checkIssueCounts)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                    <div className="space-y-3">
+                                  <div className="space-y-3">
                                       {row.validation.displaySections.map((section) => (
                                         <div
                                           key={`${row.id}-${section.key}`}
@@ -2778,7 +2737,6 @@ export default function RawUploadWorkspace({
                                             </span>
                                             <span className={`text-xs font-semibold ${u.theme.text}`}>
                                               {section.title}
-                                              {section.count > 1 ? ` (${section.count})` : ""}
                                             </span>
                                           </div>
                                           {(section.items || []).length > 0 ? (
@@ -2797,7 +2755,6 @@ export default function RawUploadWorkspace({
                                         </div>
                                       ))}
                                     </div>
-                                  </>
                                 ) : (
                                   <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
                                     <span className="text-emerald-500 text-sm">✓</span>

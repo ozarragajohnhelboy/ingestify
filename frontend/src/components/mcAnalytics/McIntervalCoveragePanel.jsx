@@ -54,7 +54,6 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
   const { visibleRows, showPagination, page, totalPages, rangeLabel } = pagination;
   const coveragePct = coverageTimeline.coverage;
   const slotMinutes = coverageTimeline.slotMinutes ?? 15;
-  const slotsPerDay = coverageTimeline.slotsPerDay ?? Math.round(1440 / slotMinutes);
   const coverageTone = coveragePct >= 95
     ? (d ? "text-green-400" : "text-green-600")
     : coveragePct >= 80
@@ -79,9 +78,6 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
       <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
         <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>
           Interval Coverage
-          <span className={`ml-2 font-medium normal-case tracking-normal ${d ? "text-slate-500" : "text-slate-400"}`}>
-            ({slotMinutes >= 60 ? "hourly" : "15-min"} · {slotsPerDay}/day)
-          </span>
         </p>
         <div className="flex items-center gap-2 flex-wrap">
           <DailyStatsPaginationControls

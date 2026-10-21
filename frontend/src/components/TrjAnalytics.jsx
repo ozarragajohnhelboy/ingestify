@@ -203,6 +203,11 @@ function trjExportProgressDetail(progress, exportNumber, exportTotal) {
   }
   return prefix ? `${prefix} - ${detail}` : detail;
 }
+function trjCountPhrase(count, singular, plural) {
+  const n = Number(count) || 0;
+  return `${n.toLocaleString()} ${n === 1 ? singular : plural}`;
+}
+
 // `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
 // Breakdown drop-downs read the same as the File Results validation list.
 const TRJ_DATA_QUALITY_SECTIONS = [
@@ -221,12 +226,12 @@ const TRJ_DATA_QUALITY_SECTIONS = [
     detail: (item) => `${item.file_name} - ${item.detail}`,
   },
   { scope: "file", key: "empty_intervals", label: "No Trajectory Data", detail: (item) => item.detail },
-  { scope: "file", key: "null_intervals", label: "Missing Time", detail: (item) => `${item.interval} - ${item.count} record(s)` },
-  { scope: "file", key: "null_movements", label: "Missing Movement", detail: (item) => `${item.interval} - ${item.count} record(s)` },
-  { scope: "file", key: "null_count_values", label: "Missing Count", detail: (item) => `${item.interval} - ${item.count} record(s)` },
-  { scope: "file", key: "unexpected_count_values", label: "Invalid Count", detail: (item) => `${item.interval} - ${item.count} record(s)` },
-  { scope: "file", key: "invalid_type_codes", label: "Invalid Type Code", detail: (item) => item.detail || `${item.interval} - ${item.count} record(s)` },
-  { scope: "file", key: "missing_entry_exit", label: "Missing Entry/Exit", detail: (item) => `${item.interval} - ${item.count} value(s)` },
+  { scope: "file", key: "null_intervals", label: "Missing Time", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
+  { scope: "file", key: "null_movements", label: "Missing Movement", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
+  { scope: "file", key: "null_count_values", label: "Missing Count", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
+  { scope: "file", key: "unexpected_count_values", label: "Invalid Count", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
+  { scope: "file", key: "invalid_type_codes", label: "Invalid Type Code", detail: (item) => item.detail || `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
+  { scope: "file", key: "missing_entry_exit", label: "Missing Entry or Exit", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "value", "values")}` },
   {
     scope: "file",
     key: "row_count_mismatches",
@@ -234,24 +239,6 @@ const TRJ_DATA_QUALITY_SECTIONS = [
     detail: (item) => `${item.interval} - expected ${item.expected}, saved ${item.actual}`,
   },
 ];
-const QUALITY_IMPACT_WEIGHTS = {
-  "Latest Run": { weight: 50, cap: 50, impact: "Critical" },
-  "Missing Data": { weight: 0.75, cap: 30, impact: "Highest" },
-  "Missing Files": { weight: 0.65, cap: 20, impact: "Highest" },
-  "No Trajectory Data": { weight: 0.5, cap: 15, impact: "High" },
-  "Count Mismatch": { weight: 0.7, cap: 20, impact: "High" },
-  "Missing Count": { weight: 0.4, cap: 10, impact: "Medium" },
-  "Invalid Count": { weight: 0.45, cap: 12, impact: "Medium" },
-  "Invalid Type Code": { weight: 0.35, cap: 10, impact: "Medium" },
-  "Missing Time": { weight: 0.4, cap: 10, impact: "Medium" },
-  "Missing Movement": { weight: 0.3, cap: 8, impact: "Medium" },
-  "Missing Entry/Exit": { weight: 0.3, cap: 8, impact: "Medium" },
-  "File Timestamp": { weight: 0.25, cap: 5, impact: "Low" },
-  "Volume Drops/Spikes": { weight: 0.1, cap: 8, impact: "Review" },
-  // A flatline is a sustained zero outage (hours of a direction not counted),
-  // so it weighs much heavier per occurrence than a single drop/spike.
-  "Flatlines": { weight: 1.5, cap: 12, impact: "High" },
-};
 
 // Bucket a coverage slot's issues into a single category so each problem cell
 // is colored by the most meaningful issue it carries. Precedence (highest
@@ -3394,6 +3381,9 @@ export default function TrjAnalytics({
     () => paginateCoverageRows(coverageWithIssues?.rows, { page: coveragePage }),
     [coverageWithIssues, coveragePage],
   );
+  const coverageMissingFileCount = coverageWithIssues
+    ? (coverageWithIssues.missingFiles > 0 ? coverageWithIssues.missingFiles : coverageWithIssues.missing)
+    : 0;
 
   useEffect(() => {
     setCoveragePage(0);
@@ -3611,15 +3601,6 @@ export default function TrjAnalytics({
     },
   ];
   const displayedTotalIssues = qualityIssueBreakdown.reduce((sum, issue) => sum + (Number(issue.count) || 0), 0);
-  const weightedQualityBreakdown = qualityIssueBreakdown.map((issue) => {
-    const impact = QUALITY_IMPACT_WEIGHTS[issue.label] || { weight: 0.25, cap: 10, impact: "Low" };
-    const penalty = Math.min(impact.cap, (Number(issue.count) || 0) * impact.weight);
-    return { ...issue, ...impact, penalty };
-  });
-  const displayedTotalPenalty = weightedQualityBreakdown.reduce((sum, issue) => sum + issue.penalty, 0);
-  const displayedQualityScore = displayedTotalIssues > 0
-    ? Math.max(0, Number((100 - displayedTotalPenalty).toFixed(1)))
-    : 100;
   const displayedCleanRows = Math.max(0, dataQuality.totalRows - displayedTotalIssues);
   const noData = rows.length === 0;
 
@@ -5639,22 +5620,7 @@ export default function TrjAnalytics({
           {/* ── Data Quality Tab ──────────────────────────────────────── */}
           {chartTab === "quality" && (
             <div className="space-y-4">
-              {/* Quality Score Overview */}
-              <div className={`${card} p-4`}>
-                <div className="flex items-center justify-between mb-4">
-                  <p className={secTitle}>Data Quality Score</p>
-                  <span className={`text-3xl font-bold ${
-                    displayedQualityScore >= 95 ? (d ? "text-green-400" : "text-green-600") :
-                    displayedQualityScore >= 85 ? (d ? "text-yellow-400" : "text-yellow-600") :
-                    (d ? "text-red-400" : "text-red-600")
-                  }`}>
-                    {displayedQualityScore}%
-                  </span>
-                </div>
-                <p className={`-mt-3 mb-4 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Weighted by traffic-count impact. Missing files and missing saved data reduce the score more than review-only anomalies.
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "0ms" }}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Rows</p>
                     <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.totalRows.toLocaleString()}</p>
@@ -5676,7 +5642,6 @@ export default function TrjAnalytics({
                     <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.zeroValues.toLocaleString()}</p>
                   </div>
                 </div>
-              </div>
 
               {/* Interval Coverage Timeline */}
               {coverageWithIssues && (
@@ -5711,16 +5676,13 @@ export default function TrjAnalytics({
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
                       <span className={d ? "text-slate-300" : "text-slate-600"}>
-                        {(coverageWithIssues.missingFiles > 0
-                          ? coverageWithIssues.missingFiles
-                          : coverageWithIssues.missing
-                        ).toLocaleString()} missing file
+                        {coverageMissingFileCount.toLocaleString()} missing file{coverageMissingFileCount === 1 ? "" : "s"}
                       </span>
                     </span>
                     {coverageWithIssues.issueCounts.anomaly > 0 && (
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.anomaly }} />
-                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.anomaly.toLocaleString()} volume/flatline</span>
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{trjCountPhrase(coverageWithIssues.issueCounts.anomaly, "volume or flatline issue", "volume or flatline issues")}</span>
                       </span>
                     )}
                     {coverageWithIssues.issueCounts.missingData > 0 && (
@@ -5775,7 +5737,7 @@ export default function TrjAnalytics({
                     // problem file once with its issue types underneath.
                     const byFile = new Map();
                     for (const it of slotIssues) {
-                      const key = it.file || "(run-level)";
+                      const key = it.file || "Run";
                       if (!byFile.has(key)) byFile.set(key, []);
                       byFile.get(key).push(it);
                     }
@@ -5866,12 +5828,18 @@ export default function TrjAnalytics({
                         <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
                           <div
                               className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
-                              style={{ width: `${pct}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
+                              style={{ width: `${issue.count > 0 ? pct : 0}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
                           />
-                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
-                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
-                          </div>
                         </div>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${
+                          issue.count > 0
+                            ? (d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200")
+                            : (d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200")
+                        }`}>
+                          {issue.count > 0
+                            ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                            : "None"}
+                        </span>
                         </div>
                         {expandable && expanded && (
                           <div className={`ml-4 mt-1 mb-1.5 rounded-md border ${d ? "border-slate-700/50 bg-slate-800/30" : "border-slate-200 bg-slate-50"}`}>
@@ -5902,36 +5870,9 @@ export default function TrjAnalytics({
                 </div>
               </div>
 
-              {/* Scoring Weights */}
-              <div className={`${card} p-4`}>
-                <div className="flex items-center justify-between mb-3">
-                  <p className={secTitle}>Scoring Weights</p>
-                  <span className={`text-[11px] font-semibold ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    Penalty: {displayedTotalPenalty.toFixed(1)} pts
-                  </span>
-                </div>
-                <p className={`mb-3 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Formula: 100 - sum(min(issue count x weight, max penalty)).
-                </p>
-                <div className="space-y-1.5">
-                  {weightedQualityBreakdown.filter((issue) => issue.count > 0).map((issue, idx) => (
-                    <div key={issue.label} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise grid grid-cols-[1fr_auto_auto_auto] gap-2 rounded-md px-2 py-1.5 text-[11px] transition-colors duration-150 ${d ? "bg-slate-700/30 text-slate-300 hover:bg-slate-600/40" : "bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
-                      <span className="font-medium">{issue.label}</span>
-                      <span>{issue.impact}</span>
-                      <span>{issue.count.toLocaleString()} x {issue.weight}</span>
-                      <span className="font-semibold text-red-400">-{issue.penalty.toFixed(1)}</span>
-                    </div>
-                  ))}
-                  {displayedTotalIssues === 0 && (
-                    <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>No weighted penalties.</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Extreme Values Details */}
               {dataQuality.extremeValues.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Extreme Values Detected (Top 10)</p>
+                  <p className={secTitle}>Extreme Values</p>
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                     {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
                       <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
@@ -5941,7 +5882,7 @@ export default function TrjAnalytics({
                             {item.value.toLocaleString()}
                           </span>
                           <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                            (threshold: {item.threshold.toLocaleString()})
+                            Threshold: {item.threshold.toLocaleString()}
                           </span>
                         </div>
                       </div>
@@ -5953,36 +5894,19 @@ export default function TrjAnalytics({
               {/* Duplicate Timestamps Details */}
               {dataQuality.duplicateTimestamps.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Duplicate Timestamps (Top 10)</p>
+                  <p className={secTitle}>Duplicate Timestamps</p>
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                     {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
                       <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
                         <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
                         <div className="flex items-center gap-2">
                           <span className={d ? "text-slate-400" : "text-slate-600"}>
-                            {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
+                            {item.movement} / Lane {item.lane}{item.direction ? ` / Direction ${item.direction}` : ''}
                           </span>
                         </div>
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
-
-              {/* No Issues Message */}
-              {displayedTotalIssues === 0 && (
-                <div className={`${card} px-4 py-10 text-center`}>
-                  <div className={`inline-flex items-center justify-center w-16 h-16 rounded-full mb-3 ${d ? "bg-green-500/20" : "bg-green-100"}`}>
-                    <svg className={`w-8 h-8 ${d ? "text-green-400" : "text-green-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                  </div>
-                  <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>
-                    Excellent Data Quality!
-                  </p>
-                  <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
-                    No data quality issues detected in this file.
-                  </p>
                 </div>
               )}
             </div>
