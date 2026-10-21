@@ -1,6 +1,7 @@
 import { initResumableUpload, initResumableUploadBulk } from "../api/upload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
+import { emptyBtPlotStats, mergeBtPlotStats } from "./btPlotStats.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
 import { gcsUploadObjectName } from "./gcsAppendPaths.js";
@@ -345,12 +346,6 @@ export function startGcsPipelinedBtPlot(options = {}) {
 
   const total = Math.max(0, Number(expectedPlottable) || 0);
 
-  const mergeStats = (acc, part) => ({
-    plotted: (acc?.plotted || 0) + (part?.plotted || 0),
-    failed: (acc?.failed || 0) + (part?.failed || 0),
-    failures: [...(acc?.failures || []), ...(part?.failures || [])],
-  });
-
   const throwIfAborted = () => {
     if (!signal?.aborted) return;
     throw new DOMException("Aborted", "AbortError");
@@ -426,9 +421,9 @@ export function startGcsPipelinedBtPlot(options = {}) {
         parts.push(await runBatch(backfillBatch, { backfill: true }));
       }
       if (!parts.length) {
-        return { plotted: 0, failed: 0, failures: [] };
+        return emptyBtPlotStats();
       }
-      return parts.reduce((acc, part) => mergeStats(acc, part), { plotted: 0, failed: 0, failures: [] });
+      return parts.reduce((acc, part) => mergeBtPlotStats(acc, part), emptyBtPlotStats());
     })();
     return finishPromise;
   };

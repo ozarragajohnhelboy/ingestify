@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isBtPreUploadCheckCsvPath } from "@/lib/uploadClassification.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -7,12 +6,13 @@ import {
   computeFolderSelectionSummary,
   fileItemsFromFileList,
   pickMultipleLocalFiles,
+  partialFolderReadHint,
   prepareFolderUploadItems,
-} from "../../../src/lib/folderPicker.js";
+} from "@/lib/folderPicker.js";
 
 const { yieldState } = vi.hoisted(() => ({ yieldState: { ticks: 0 } }));
 
-vi.mock("../../../src/lib/yieldToMain.js", () => ({
+vi.mock("@/lib/yieldToMain.js", () => ({
   frameBudget: () => ({ until: 0, ms: 12 }),
   yieldIfNeeded: async () => {},
   yieldForInput: async () => {},
@@ -439,51 +439,45 @@ describe("collectFilesFromDropDirectory", () => {
 });
 
 describe("prepareFolderUploadItems", () => {
-  it("drops empty notes and OS junk when the folder still has real files", () => {
-    const csv = new File(["a"], "26-020098 Cars-001.csv");
-    const empty = new File([], "notes.txt");
-    const ini = new File(["x"], "desktop.ini");
+  it("keeps empty files and drops OS junk", () => {
     const prepared = prepareFolderUploadItems([
-      { file: ini, relativePath: "Proj/Spotcheck/desktop.ini" },
-      { file: empty, relativePath: "Proj/CS Notes/notes.txt" },
-      { file: csv, relativePath: "Proj/Day 1/26-020098 Cars-001.csv" },
+      { file: new File(["x"], "desktop.ini"), relativePath: "Proj/Spotcheck/desktop.ini" },
+      { file: new File([], "notes.txt"), relativePath: "Proj/CS Notes/notes.txt" },
+      { file: new File([], "empty.csv"), relativePath: "Proj/Flowed/CSV/empty.csv" },
+      { file: new File([], "nested.csv"), relativePath: "Proj/Day 1/nested.csv" },
+      { file: new File(["a"], "good.csv"), relativePath: "Proj/Day 1/good.csv" },
     ]);
 
     expect(prepared.keptRealFiles).toBe(true);
-    expect(prepared.items).toHaveLength(1);
-    expect(prepared.items[0].relativePath).toContain("Cars-001.csv");
-    expect(prepared.skippedEmpty).toHaveLength(1);
+    expect(prepared.items.map((item) => item.relativePath)).toEqual([
+      "Proj/CS Notes/notes.txt",
+      "Proj/Flowed/CSV/empty.csv",
+      "Proj/Day 1/nested.csv",
+      "Proj/Day 1/good.csv",
+    ]);
     expect(prepared.skippedJunk).toHaveLength(1);
   });
+});
 
-  it("keeps empty Flowed/CSV and direct-child CSVs so they can still be flagged", () => {
-    const keepEmpty = (item) => isBtPreUploadCheckCsvPath(item.relativePath);
-    const prepared = prepareFolderUploadItems([
-      { file: new File([], "empty.csv"), relativePath: "Proj/Flowed/CSV/empty.csv" },
-      { file: new File([], "root.csv"), relativePath: "Proj/root.csv" },
-      { file: new File([], "nested.csv"), relativePath: "Proj/Day 1/nested.csv" },
-      { file: new File([], "notes.txt"), relativePath: "Proj/notes.txt" },
-      { file: new File(["TIME,NL\n"], "good.csv"), relativePath: "Proj/Flowed/CSV/good.csv" },
-    ], { keepEmpty });
-
-    expect(prepared.keptRealFiles).toBe(true);
-    expect(prepared.items.map((item) => item.relativePath).sort()).toEqual([
-      "Proj/Flowed/CSV/empty.csv",
-      "Proj/Flowed/CSV/good.csv",
-      "Proj/root.csv",
-    ]);
-    expect(prepared.skippedEmpty.map((item) => item.relativePath).sort()).toEqual([
-      "Proj/Day 1/nested.csv",
-      "Proj/notes.txt",
-    ]);
-  });
-
-  it("keeps an empty selection blocked when nothing real remains", () => {
-    const prepared = prepareFolderUploadItems([
-      { file: new File([], "notes.txt"), relativePath: "Proj/notes.txt" },
-    ]);
-    expect(prepared.keptRealFiles).toBe(false);
-    expect(prepared.items).toEqual([]);
+describe("partialFolderReadHint", () => {
+  it("lists every blocking empty CSV and every unreadable file", () => {
+    const hint = partialFolderReadHint(
+      [{ relativePath: "Proj/locked.xlsx", message: "Timed out while reading the file." }],
+      [
+        { relativePath: "Proj/Flowed/CSV/a.csv" },
+        { relativePath: "Proj/b.csv" },
+      ],
+    );
+    expect(hint).toBe(
+      [
+        "2 empty CSV files in Flowed/CSV or directly under the uploaded folder. Upload stays disabled:",
+        "Proj/Flowed/CSV/a.csv",
+        "Proj/b.csv",
+        "",
+        "1 file could not be read and was left out:",
+        "Proj/locked.xlsx — Timed out while reading the file.",
+      ].join("\n"),
+    );
   });
 });
 

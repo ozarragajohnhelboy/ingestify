@@ -28,6 +28,7 @@ import {
   fileItemsFromFileList,
   folderReadErrorMessage,
   folderReadFailureSummary,
+  isEmptyCsvUploadItem,
   partialFolderReadHint,
   prepareFolderUploadItems,
 } from "../lib/folderPicker.js";
@@ -36,6 +37,7 @@ import {
   newRequestId,
   startGcsPipelinedBtPlot,
 } from "../lib/executeResumableUpload.js";
+import { btPlotStatsEnableAnalytics, emptyBtPlotStats } from "../lib/btPlotStats.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -179,7 +181,7 @@ async function runBtPlotSettlement({
       signal,
     });
   }
-  return { plotted: 0, failed: 0, failures: [] };
+  return emptyBtPlotStats();
 }
 
 export function useBtUpload(shell = {}) {
@@ -228,6 +230,8 @@ export function useBtUpload(shell = {}) {
   const csvValidationInFlightRef = useRef(0);
   /** Latest csvValidationOk for await-after-optimistic-unlock. */
   const csvValidationOkRef = useRef(csvValidationOk);
+  /** Empty CSV in Flowed/CSV or a direct child of the uploaded folder. Keeps Upload disabled. */
+  const btBlockingEmptyCsvRef = useRef(false);
   /** Resolves when server-side CSV parse finishes (after optimistic local unlock). */
   const btCsvForegroundValidationRef = useRef(null);
   const btCsvValidationAbortRef = useRef(null);
@@ -762,7 +766,7 @@ export function useBtUpload(shell = {}) {
     Number(result?.plot_failed || 0) > 0 &&
     Number(result?.plot_plotted || 0) === 0;
 
-  const btHasPlottedCsvToDb = Number(result?.plot_plotted || 0) > 0;
+  const btHasPlottedCsvToDb = btPlotStatsEnableAnalytics({ csvPlotted: result?.plot_csv_plotted });
   const showBtDbValidationTab =
     BT_DB_CHECK_ENABLED &&
     isBtUpload &&
@@ -1146,14 +1150,18 @@ export function useBtUpload(shell = {}) {
 
   const runDataVisual = async (
     uploadedList = plottableUploadedCsvs,
-    { keepExisting = false } = {},
+    { keepExisting = false, trafficCountsPlotted = null } = {},
   ) => {
     if (!BT_DATA_VISUAL_ENABLED) return;
     const csvFiles = isBtUpload
       ? filterBtPlottableCsvUploads(uploadedList, btDbPlotOptions)
       : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
-    if (isBtUpload && Number(result?.plot_plotted || 0) <= 0) return;
+    const countsWerePlotted =
+      trafficCountsPlotted == null
+        ? btPlotStatsEnableAnalytics({ csvPlotted: result?.plot_csv_plotted })
+        : Boolean(trafficCountsPlotted);
+    if (isBtUpload && !countsWerePlotted) return;
 
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
@@ -1229,7 +1237,7 @@ export function useBtUpload(shell = {}) {
   };
 
   const startBtPostUploadAnalytics = (uploadedList, plotFailuresArg = null, plotStatsArg = null) => {
-    if (plotStatsArg && Number(plotStatsArg.plotted || 0) <= 0) return;
+    if (plotStatsArg && !btPlotStatsEnableAnalytics(plotStatsArg)) return;
     startBtPostUploadDbValidation(uploadedList, plotFailuresArg, plotStatsArg);
     const csvFiles = syncDataVisualAllowlist(uploadedList);
     if (!BT_DATA_VISUAL_ENABLED || !csvFiles.length) return;
@@ -1241,7 +1249,7 @@ export function useBtUpload(shell = {}) {
       dataVisualDuringPlotMergedRef.current,
       dataVisualAllowlistRef.current,
     );
-    void runDataVisual(uploadedList, { keepExisting: true });
+    void runDataVisual(uploadedList, { keepExisting: true, trafficCountsPlotted: true });
   };
 
   const onToggleDataVisual = () => {
@@ -1598,12 +1606,13 @@ export function useBtUpload(shell = {}) {
     };
 
     const skipCsvCheck = (ok, bannerAlert = null) => {
+      const uploadOk = btBlockingEmptyCsvRef.current ? false : ok;
       if (projectCode && signature) {
-        storeBtPrevalidationResult(projectCode, signature, { csvValidationOk: ok, bannerAlert });
+        storeBtPrevalidationResult(projectCode, signature, { csvValidationOk: uploadOk, bannerAlert });
       }
       if (background) return;
       setBannerAlert(bannerAlert);
-      setCsvValidationOk(ok);
+      setCsvValidationOk(uploadOk);
       setCsvValidating(false);
       setBtPrecheckProgress(null);
       btPrecheckLabelRef.current = "";
@@ -1707,12 +1716,13 @@ export function useBtUpload(shell = {}) {
     };
 
     const applyValidationResult = (bannerAlert, csvValidationOk) => {
+      const uploadOk = btBlockingEmptyCsvRef.current ? false : csvValidationOk;
       if (projectCode && signature) {
-        storeBtPrevalidationResult(projectCode, signature, { bannerAlert, csvValidationOk });
+        storeBtPrevalidationResult(projectCode, signature, { bannerAlert, csvValidationOk: uploadOk });
       }
       if (background || isStale()) return;
       setBannerAlert(bannerAlert);
-      setCsvValidationOk(csvValidationOk);
+      setCsvValidationOk(uploadOk);
     };
 
     const requestId = newRequestId();
@@ -1893,17 +1903,15 @@ export function useBtUpload(shell = {}) {
     const tab = asTab ?? activeUploadTab;
     const btMode = tab === "bt";
     const pickMode = pickModeOverride ?? (btMode ? filePickMode : "folder");
-    let skippedEmptyCount = 0;
     if (pickMode === "folder") {
-      const prepared = prepareFolderUploadItems(items, {
-        keepEmpty: (item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
-      });
-      if (prepared.keptRealFiles) {
-        items = prepared.items;
-        skippedEmptyCount = prepared.skippedEmpty.length;
-      }
+      items = prepareFolderUploadItems(items).items;
     }
-    const pickedHint = partialFolderReadHint(unreadable, skippedEmptyCount);
+    const blockingEmpty = items.filter((item) =>
+      isEmptyCsvUploadItem(item)
+      && isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
+    );
+    btBlockingEmptyCsvRef.current = blockingEmpty.length > 0;
+    const pickedHint = partialFolderReadHint(unreadable, blockingEmpty);
     if (btMode) {
       filePickModeRef.current = pickMode;
     }
@@ -1923,35 +1931,9 @@ export function useBtUpload(shell = {}) {
       setCsvValidationOk(false);
       setCsvValidating(false);
       setBannerAlert({
-        summary: folderName
+        summary: pickedHint || (folderName
           ? `The folder "${folderName}" is empty. Select a folder that contains files.`
-          : "The selected folder is empty. Select a folder that contains files.",
-      });
-      return;
-    }
-
-    const emptyFiles = items.filter((item) => !item?.file || item.file.size === 0);
-    const emptyCsvsStayForCheck = btMode
-      && pickMode === "folder"
-      && emptyFiles.length > 0
-      && emptyFiles.every((item) => isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""));
-    if (emptyFiles.length && !emptyCsvsStayForCheck) {
-      const preview = emptyFiles
-        .slice(0, 8)
-        .map((item) => getBaseName(item.relativePath || item.file?.name || "") || "file")
-        .join("\n");
-      const more = emptyFiles.length > 8 ? `\n(+${emptyFiles.length - 8} more)` : "";
-      setFolderLabel(rootName);
-      setFileItems(items);
-      setClientHint("");
-      setCsvValidationOk(false);
-      setCsvValidating(false);
-      setBannerAlert({
-        summary:
-          emptyFiles.length === 1
-            ? `The selected file "${preview}" is empty. Choose a file that has content.`
-            : `${emptyFiles.length} selected file(s) are empty. Choose files that have content.`,
-        technical: emptyFiles.length > 1 ? `${preview}${more}` : undefined,
+          : "The selected folder is empty. Select a folder that contains files."),
       });
       return;
     }
@@ -3243,11 +3225,11 @@ export function useBtUpload(shell = {}) {
         try {
           plotStats = btPlottableCount
             ? await plotSession.finish()
-            : { plotted: 0, failed: 0, failures: [] };
+            : emptyBtPlotStats();
         } catch (plotErr) {
           if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
           plotStats = {
-            plotted: 0,
+            ...emptyBtPlotStats(),
             failed: tasks.length,
             failures: [{ object_name: "database", reason: plotErr?.message || String(plotErr) }],
           };
@@ -3273,6 +3255,7 @@ export function useBtUpload(shell = {}) {
                 ...prev,
                 plot_pending: 0,
                 plot_plotted: plotStats.plotted,
+                plot_csv_plotted: plotStats.csvPlotted,
                 plot_failed: plotStats.failed,
                 plot_failures: plotStats.failures || [],
               }
@@ -3286,7 +3269,8 @@ export function useBtUpload(shell = {}) {
           });
         } else {
           const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded, btDbPlotOptions).length;
-          if (expectedCsvPlots > 0 && plotStats.plotted < expectedCsvPlots) {
+          const csvPlotted = Number(plotStats.csvPlotted || 0);
+          if (expectedCsvPlots > 0 && csvPlotted < expectedCsvPlots) {
             // File pick: keep the red banner and hide DB Check (handled via plot_* flags).
             // Folder pick: no red banner — surface failures inside DB Check instead.
             if (filePickMode === "files") {
@@ -3302,7 +3286,7 @@ export function useBtUpload(shell = {}) {
                   ? `\n(+${plotStats.failures.length - 5} more)`
                   : "";
               setBannerAlert({
-                summary: `Only ${plotStats.plotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the file(s) after fixing the problem.`,
+                summary: `Only ${csvPlotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the file(s) after fixing the problem.`,
                 technical: failedLines
                   ? `${failedLines}${more}\nRequest id: ${requestId}`
                   : `Request id: ${requestId}`,
@@ -3320,7 +3304,7 @@ export function useBtUpload(shell = {}) {
           setDbValidationResult(null);
           setDbValidationError(null);
           resetDataVisual();
-        } else if (Number(plotStats.plotted || 0) > 0) {
+        } else if (btPlotStatsEnableAnalytics(plotStats)) {
           startBtPostUploadAnalytics(uploaded, plotStats.failures || null, plotStats);
         } else {
           resetDataVisual();
@@ -3562,7 +3546,7 @@ export function useBtUpload(shell = {}) {
         try {
           await (retryPlottableCount
             ? retryPlotSession.finish()
-            : Promise.resolve({ plotted: 0, failed: 0, failures: [] }));
+            : Promise.resolve(emptyBtPlotStats()));
         } catch (plotErr) {
           if (isRawUploadNetworkFailure(plotErr) || plotErr?.code === "NETWORK_INTERRUPTED") throw plotErr;
         }

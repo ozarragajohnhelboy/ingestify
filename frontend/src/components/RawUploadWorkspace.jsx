@@ -1788,7 +1788,7 @@ export default function RawUploadWorkspace({
                   u.fileItems.length ? u.theme.warning : u.theme.errBox
                 }`}
               >
-                {u.clientHint}
+                <p className="whitespace-pre-wrap break-all">{u.clientHint}</p>
               </div>
             )}
 
@@ -2102,9 +2102,16 @@ export default function RawUploadWorkspace({
                   </p>
                 )}
                 {u.isDeliverableUpload && u.hasFileReadError && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Some files could not be read. Remove them from the queue and add them again.
-                  </p>
+                  <div className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    <p>Some files could not be read. Remove them from the queue and add them again.</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 break-all">
+                      {u.fileItems.filter((item) => item.fileReadStatus === "error").map((item) => (
+                        <li key={item.itemKey || item.relativePath}>
+                          {item.relativePath}{item.fileReadError ? ` — ${item.fileReadError}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -2296,11 +2303,8 @@ export default function RawUploadWorkspace({
             )}
             {u.isDeliverableUpload && u.result?.duplicateSkipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-1">
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   Skipped — already in database
-                </p>
-                <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
-                  These files match an earlier upload (same content hash) and were not sent again.
                 </p>
                 <ul className="space-y-2 text-sm max-h-64 overflow-y-auto">
                   {u.result.duplicateSkipped.map((row) => (
@@ -2309,12 +2313,6 @@ export default function RawUploadWorkspace({
                       className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}
                     >
                       <p className={`font-mono text-xs break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
-                      <p className={`mt-1 text-xs ${u.theme.textSub}`}>
-                        {row.etl_message || "Already uploaded (duplicate skipped)."}
-                        {Number(row.existing_count) > 0
-                          ? ` ${row.existing_count} matching record(s) in the database.`
-                          : null}
-                      </p>
                     </li>
                   ))}
                 </ul>

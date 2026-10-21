@@ -5,6 +5,7 @@ export const BT_UPLOAD_ALLOWED_EXTENSIONS = [
   ".xls",
   ".xlsx",
   ".xlsm",
+  ".xlsb",
   ".kmz",
   ".kml",
   ".pdf",
@@ -17,7 +18,9 @@ export const BT_UPLOAD_ALLOWED_EXTENSIONS = [
   ".zip",
   ".tmp",
   ".jxr",
-  ".webp"
+  ".webp",
+  ".pptx",
+  ".db"
 ];
 
 export const BT_UPLOAD_FILE_ACCEPT = BT_UPLOAD_ALLOWED_EXTENSIONS.join(",");

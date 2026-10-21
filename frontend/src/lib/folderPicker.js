@@ -66,31 +66,26 @@ export function isIgnorableOsUploadFile(item) {
   return OS_JUNK_BASENAMES.has(base.toLowerCase());
 }
 
+function uploadItemPath(item) {
+  return String(item?.relativePath || item?.file?.name || item || "").replace(/\\/g, "/");
+}
+
+/** Zero-byte CSV. Path rules decide whether it blocks upload. */
+export function isEmptyCsvUploadItem(item) {
+  const base = uploadItemPath(item).split("/").filter(Boolean).pop() || "";
+  return (!item?.file || Number(item.file.size) === 0) && base.toLowerCase().endsWith(".csv");
+}
+
 /**
- * Folder picks can include empty notes and desktop.ini / Thumbs.db.
- * Drop those when the folder still has real files, so one placeholder does not
- * block the project. Empty CSVs that `keepEmpty` retains stay in the queue so
- * Flowed/CSV and direct-child CSV checks can still flag them.
- * File picks are left unchanged by the caller.
+ * Drop OS junk only. Empty files stay so path rules can block or upload them.
  * @param {FileItem[]} items
- * @param {{ keepEmpty?: (item: FileItem) => boolean }} [options]
  */
-export function prepareFolderUploadItems(items, options = {}) {
-  const keepEmpty = options.keepEmpty;
+export function prepareFolderUploadItems(items) {
   const skippedJunk = [];
-  const skippedEmpty = [];
   const kept = [];
   for (const item of items || []) {
     if (isIgnorableOsUploadFile(item)) {
       skippedJunk.push(item);
-      continue;
-    }
-    if (!item?.file || Number(item.file.size) === 0) {
-      if (typeof keepEmpty === "function" && keepEmpty(item)) {
-        kept.push(item);
-        continue;
-      }
-      skippedEmpty.push(item);
       continue;
     }
     kept.push(item);
@@ -98,28 +93,36 @@ export function prepareFolderUploadItems(items, options = {}) {
   return {
     items: kept,
     skippedJunk,
-    skippedEmpty,
+    skippedEmpty: [],
     keptRealFiles: kept.length > 0,
   };
 }
 
 /**
  * @param {UnreadableFile[] | null | undefined} unreadable
- * @param {number} [skippedEmptyCount]
+ * @param {FileItem[] | null | undefined} skippedEmpty
  */
-export function partialFolderReadHint(unreadable, skippedEmptyCount = 0) {
+export function partialFolderReadHint(unreadable, skippedEmpty = []) {
   const notes = [];
-  const emptyCount = Math.max(0, Math.floor(Number(skippedEmptyCount) || 0));
-  if (emptyCount > 0) {
-    notes.push(`${emptyCount} empty file${emptyCount === 1 ? "" : "s"} were left out.`);
-  }
-  const missed = unreadable?.length || 0;
-  if (missed > 0) {
+  const empty = Array.isArray(skippedEmpty) ? skippedEmpty : [];
+  if (empty.length) {
+    const names = empty.map(uploadItemPath).filter(Boolean);
     notes.push(
-      `${missed} file${missed === 1 ? "" : "s"} could not be read and were left out so the rest of the folder can upload.`,
+      `${names.length} empty CSV file${names.length === 1 ? "" : "s"} in Flowed/CSV or directly under the uploaded folder. Upload stays disabled:\n${names.join("\n")}`,
     );
   }
-  return notes.join(" ");
+  const missed = Array.isArray(unreadable) ? unreadable : [];
+  if (missed.length) {
+    const lines = missed.map((entry) => {
+      const path = uploadItemPath(entry);
+      const message = String(entry?.message || "").trim();
+      return message && path ? `${path} — ${message}` : path;
+    }).filter(Boolean);
+    notes.push(
+      `${lines.length} file${lines.length === 1 ? "" : "s"} could not be read and ${lines.length === 1 ? "was" : "were"} left out:\n${lines.join("\n")}`,
+    );
+  }
+  return notes.join("\n\n");
 }
 
 /**
