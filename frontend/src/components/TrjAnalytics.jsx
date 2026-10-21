@@ -211,19 +211,12 @@ function trjCountPhrase(count, singular, plural) {
 // `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
 // Breakdown drop-downs read the same as the File Results validation list.
 const TRJ_DATA_QUALITY_SECTIONS = [
-  { scope: "run", key: "missing_latest_run", label: "Latest Run", detail: (item) => item.detail },
   { scope: "run", key: "missing_intervals", label: "Missing Files", detail: (item) => item.detail },
   {
     scope: "run",
     key: "db_missing_intervals",
     label: "Missing Data",
     detail: (item) => `${item.detail}${item.file_name ? ` Source file: ${item.file_name}.` : ""}`,
-  },
-  {
-    scope: "run",
-    key: "files_without_capture_time",
-    label: "File Timestamp",
-    detail: (item) => `${item.file_name} - ${item.detail}`,
   },
   { scope: "file", key: "empty_intervals", label: "No Trajectory Data", detail: (item) => item.detail },
   { scope: "file", key: "null_intervals", label: "Missing Time", detail: (item) => `${item.interval} - ${trjCountPhrase(item.count, "record", "records")}` },
@@ -1360,6 +1353,7 @@ export default function TrjAnalytics({
   const percentileSelectValue = speedPercentileSelectValue(speedPercentileRank, speedPercentileCustom);
   // Issue Breakdown rows with details expand into a File-Results-style drop-down.
   const [expandedIssues, setExpandedIssues] = useState(() => new Set());
+  const [clearBreakdownOpen, setClearBreakdownOpen] = useState(false);
   // Statistics-per-Day cross-highlight: hovering a period/peak block in the
   // table lights up its slot range on that day's bar chart (and vice-versa).
   // { dayKey, start, end, source: "table" | "chart" }
@@ -3601,7 +3595,21 @@ export default function TrjAnalytics({
     },
   ];
   const displayedTotalIssues = qualityIssueBreakdown.reduce((sum, issue) => sum + (Number(issue.count) || 0), 0);
-  const displayedCleanRows = Math.max(0, dataQuality.totalRows - displayedTotalIssues);
+  const rankedQualityIssues = [...qualityIssueBreakdown].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+  const clearQualityCategories = rankedQualityIssues.filter((issue) => !(Number(issue.count) > 0));
+  const primaryQualityCategories = displayedTotalIssues > 0
+    ? rankedQualityIssues.filter((issue) => Number(issue.count) > 0)
+    : rankedQualityIssues;
+  const qualityCategoriesAffected = qualityIssueBreakdown.filter((issue) => (Number(issue.count) || 0) > 0).length;
+  const qualityCategoryTotal = qualityIssueBreakdown.length;
+  const trjIntervalsWithData = coverageWithIssues
+    ? (Number(coverageWithIssues.present) || 0) + (Number(coverageWithIssues.empty) || 0)
+    : null;
+  const trjIntervalsMissing = coverageWithIssues ? (Number(coverageWithIssues.missing) || 0) : null;
+  const trjIntervalsExpected = trjIntervalsWithData == null ? null : trjIntervalsWithData + trjIntervalsMissing;
+  const trjCoveragePct = trjIntervalsExpected > 0
+    ? Math.round((trjIntervalsWithData / trjIntervalsExpected) * 100)
+    : null;
   const noData = rows.length === 0;
 
   // Visibility pills for the Volume Over Time chart. "All" (the whole-volume
@@ -5620,34 +5628,58 @@ export default function TrjAnalytics({
           {/* ── Data Quality Tab ──────────────────────────────────────── */}
           {chartTab === "quality" && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "0ms" }}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Rows</p>
-                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.totalRows.toLocaleString()}</p>
-                  </div>
-                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "70ms" }}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Issues</p>
-                    <p className={`text-lg font-bold ${displayedTotalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-green-400" : "text-green-600")}`}>
-                      {displayedTotalIssues.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "140ms" }}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Clean Rows</p>
-                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
-                      {displayedCleanRows.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "210ms" }}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Zero Values</p>
-                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.zeroValues.toLocaleString()}</p>
-                  </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>Total Rows</p>
+                  <p className={`text-xl font-bold tabular-nums leading-tight ${d ? "text-sky-400" : "text-sky-700"}`}>{dataQuality.totalRows.toLocaleString()}</p>
                 </div>
+                <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>Total Issues</p>
+                  <p className={`text-xl font-bold tabular-nums leading-tight ${displayedTotalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-emerald-400" : "text-emerald-600")}`}>
+                    {displayedTotalIssues.toLocaleString()}
+                  </p>
+                </div>
+                <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>Categories Affected</p>
+                  <p className={`text-xl font-bold tabular-nums leading-tight ${qualityCategoriesAffected > 0 ? (d ? "text-amber-400" : "text-amber-600") : (d ? "text-emerald-400" : "text-emerald-600")}`}>
+                    {qualityCategoriesAffected.toLocaleString()}
+                  </p>
+                  <p className={`text-[11px] mt-1 truncate ${d ? "text-slate-500" : "text-slate-500"}`}>
+                    {qualityCategoriesAffected === 0
+                      ? "All clear"
+                      : `of ${qualityCategoryTotal} ${qualityCategoryTotal === 1 ? "category" : "categories"}`}
+                  </p>
+                </div>
+                <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>Coverage</p>
+                  <p className={`text-xl font-bold tabular-nums leading-tight break-words ${
+                    trjCoveragePct == null
+                      ? (d ? "text-slate-400" : "text-slate-500")
+                      : trjCoveragePct >= 95
+                        ? (d ? "text-emerald-400" : "text-emerald-600")
+                        : trjCoveragePct >= 80
+                          ? (d ? "text-amber-400" : "text-amber-600")
+                          : (d ? "text-red-400" : "text-red-600")
+                  }`}>
+                    {trjIntervalsExpected > 0
+                      ? `${trjIntervalsWithData.toLocaleString()} of ${trjIntervalsExpected.toLocaleString()} ${trjIntervalsExpected === 1 ? "interval" : "intervals"}`
+                      : "—"}
+                  </p>
+                  {trjIntervalsMissing != null ? (
+                    <p className={`text-[11px] mt-1 truncate ${d ? "text-slate-500" : "text-slate-500"}`}>
+                      {trjIntervalsMissing === 0
+                        ? "All intervals present"
+                        : `${trjIntervalsMissing.toLocaleString()} interval${trjIntervalsMissing === 1 ? "" : "s"} missing`}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
 
               {/* Interval Coverage Timeline */}
               {coverageWithIssues && (
-                <div className={`${card} p-4`}>
+                <div className={`${card} p-4 sm:p-5`}>
                   <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-                    <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+                    <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>
                       Interval Coverage
                     </p>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -5787,13 +5819,49 @@ export default function TrjAnalytics({
                 </div>
               )}
 
-              {/* Issue Breakdown */}
-              <div className={`${card} p-4`}>
-                <p className={secTitle}>Issue Breakdown</p>
-                <div className="space-y-2">
-                  {qualityIssueBreakdown.map((issue, idx, issues) => {
-                    const maxCount = Math.max(...issues.map((item) => item.count), 1);
-                    const pct = (issue.count / maxCount) * 100;
+              <div className={`${card} p-4 sm:p-5`}>
+                <div
+                  className={`flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 ${(displayedTotalIssues > 0 || clearBreakdownOpen) ? "mb-4" : ""} ${displayedTotalIssues === 0 ? "cursor-pointer" : ""}`}
+                  onClick={displayedTotalIssues === 0 ? () => setClearBreakdownOpen((open) => !open) : undefined}
+                  onKeyDown={displayedTotalIssues === 0 ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setClearBreakdownOpen((open) => !open); } } : undefined}
+                  role={displayedTotalIssues === 0 ? "button" : undefined}
+                  tabIndex={displayedTotalIssues === 0 ? 0 : undefined}
+                  aria-expanded={displayedTotalIssues === 0 ? clearBreakdownOpen : undefined}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {displayedTotalIssues === 0 && (
+                      <span className={`text-[10px] transition-transform duration-200 shrink-0 ${clearBreakdownOpen ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+                    )}
+                    <p className={`text-xs font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
+                    {displayedTotalIssues > 0 && clearQualityCategories.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setClearBreakdownOpen((open) => !open)}
+                        aria-expanded={clearBreakdownOpen}
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-800"}`}
+                      >
+                        <span>
+                          {clearQualityCategories.length} other {clearQualityCategories.length === 1 ? "category" : "categories"}
+                        </span>
+                        <span className={`text-[10px] transition-transform duration-200 ${clearBreakdownOpen ? "rotate-90" : ""}`}>▶</span>
+                      </button>
+                    )}
+                  </div>
+                  {displayedTotalIssues > 0 ? (
+                    <p className={`text-[11px] font-semibold tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      {displayedTotalIssues.toLocaleString()} total issue{displayedTotalIssues === 1 ? "" : "s"}
+                    </p>
+                  ) : (
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200"}`}>
+                      None
+                    </span>
+                  )}
+                </div>
+                <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${(displayedTotalIssues > 0 || clearBreakdownOpen) ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+                <div className={`overflow-hidden ${(displayedTotalIssues > 0 || clearBreakdownOpen) ? "" : "pointer-events-none"}`} aria-hidden={!(displayedTotalIssues > 0 || clearBreakdownOpen)}>
+                <div className="space-y-3">
+                  {primaryQualityCategories.map((issue, idx) => {
+                    const pct = displayedTotalIssues > 0 ? (issue.count / displayedTotalIssues) * 100 : 0;
                     const details = issue.details || [];
                     const expandable = issue.count > 0 && details.length > 0;
                     const expanded = expandedIssues.has(issue.label);
@@ -5805,47 +5873,54 @@ export default function TrjAnalytics({
                         return next;
                       });
                     return (
-                      <div key={idx}>
+                      <div key={issue.label || idx}>
                         <div
                           role={expandable ? "button" : undefined}
                           tabIndex={expandable ? 0 : undefined}
                           aria-expanded={expandable ? expanded : undefined}
                           onClick={expandable ? toggle : undefined}
                           onKeyDown={expandable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } } : undefined}
-                          className={`group flex items-center gap-3 rounded-md -mx-1 px-1 py-0.5 transition-colors duration-150 hover:bg-slate-500/10 ${expandable ? "cursor-pointer" : ""}`}
+                          className={expandable ? "cursor-pointer" : undefined}
                         >
-                          <div className={`text-[11px] font-medium w-40 flex items-center gap-1 transition-colors ${d ? "text-slate-300 group-hover:text-slate-100" : "text-slate-700 group-hover:text-slate-900"}`}>
-                            {expandable && (
-                              <svg
-                                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${expanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}
-                                fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                              >
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                              </svg>
-                            )}
-                            <span className={expandable ? "" : "pl-4"}>{issue.label}</span>
-                        </div>
-                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                          <div className="flex items-center justify-between gap-3 mb-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {expandable && (
+                                <span className={`text-[10px] transition-transform shrink-0 ${expanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+                              )}
+                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: issue.color }} />
+                              <span className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}>
+                                {issue.label}
+                              </span>
+                            </div>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${
+                              issue.count > 0
+                                ? (d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200")
+                                : (d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200")
+                            }`}>
+                              {issue.count > 0
+                                ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                                : "None"}
+                            </span>
+                          </div>
                           <div
-                              className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
-                              style={{ width: `${issue.count > 0 ? pct : 0}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
-                          />
-                        </div>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${
-                          issue.count > 0
-                            ? (d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200")
-                            : (d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200")
-                        }`}>
-                          {issue.count > 0
-                            ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
-                            : "None"}
-                        </span>
+                            className="relative h-6 rounded-lg overflow-hidden"
+                            style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
+                              style={{
+                                width: `${issue.count > 0 ? Math.max(pct, 4) : 0}%`,
+                                backgroundColor: issue.color,
+                                opacity: issue.count > 0 ? 0.85 : 0,
+                              }}
+                            />
+                          </div>
                         </div>
                         {expandable && expanded && (
-                          <div className={`ml-4 mt-1 mb-1.5 rounded-md border ${d ? "border-slate-700/50 bg-slate-800/30" : "border-slate-200 bg-slate-50"}`}>
+                          <div className={`ml-4 mt-2 rounded-lg border ${d ? "border-slate-700/50 bg-slate-800/30" : "border-slate-200 bg-slate-50"}`}>
                             <div className={`max-h-52 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} divide-y ${d ? "divide-slate-700/40" : "divide-slate-200/70"}`}>
                               {details.slice(0, 50).map((item, dIdx) => (
-                                <div key={dIdx} className="flex items-start gap-2 px-2.5 py-1.5 text-[11px]">
+                                <div key={dIdx} className="flex items-start gap-2 px-3 py-1.5 text-[11px]">
                                   {item.file ? (
                                     <span className={`font-mono font-medium shrink-0 max-w-[40%] truncate ${d ? "text-sky-300" : "text-sky-700"}`} title={item.file}>
                                       {item.file}
@@ -5857,7 +5932,7 @@ export default function TrjAnalytics({
                                 </div>
                               ))}
                               {details.length > 50 && (
-                                <div className={`px-2.5 py-1.5 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                                <div className={`px-3 py-1.5 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
                                   +{(details.length - 50).toLocaleString()} more
                                 </div>
                               )}
@@ -5868,47 +5943,38 @@ export default function TrjAnalytics({
                     );
                   })}
                 </div>
+                {displayedTotalIssues > 0 && clearQualityCategories.length > 0 && (
+                  <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${clearBreakdownOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+                    <div className={`overflow-hidden ${clearBreakdownOpen ? "" : "pointer-events-none"}`} aria-hidden={!clearBreakdownOpen}>
+                      <div className="space-y-3 pt-3">
+                        {clearQualityCategories.map((issue, idx) => {
+                          return (
+                            <div key={issue.label || idx}>
+                              <div className="flex items-center justify-between gap-3 mb-1">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: issue.color }} />
+                                  <span className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}>
+                                    {issue.label}
+                                  </span>
+                                </div>
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200"}`}>
+                                  None
+                                </span>
+                              </div>
+                              <div
+                                className="relative h-6 rounded-lg overflow-hidden"
+                                style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                </div>
+                </div>
               </div>
-
-              {dataQuality.extremeValues.length > 0 && (
-                <div className={`${card} p-4`}>
-                  <p className={secTitle}>Extreme Values</p>
-                  <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
-                      <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
-                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
-                        <div className="flex items-center gap-2">
-                          <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
-                            {item.value.toLocaleString()}
-                          </span>
-                          <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                            Threshold: {item.threshold.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Duplicate Timestamps Details */}
-              {dataQuality.duplicateTimestamps.length > 0 && (
-                <div className={`${card} p-4`}>
-                  <p className={secTitle}>Duplicate Timestamps</p>
-                  <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
-                      <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
-                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
-                        <div className="flex items-center gap-2">
-                          <span className={d ? "text-slate-400" : "text-slate-600"}>
-                            {item.movement} / Lane {item.lane}{item.direction ? ` / Direction ${item.direction}` : ''}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </>

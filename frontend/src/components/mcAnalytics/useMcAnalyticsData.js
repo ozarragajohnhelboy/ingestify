@@ -359,6 +359,68 @@ function buildDataQualityFromValidationReport(
   };
 }
 
+/** Same unfiltered Data Quality model the analytics tab shows for one uploaded file. */
+export function buildMcFileDataQuality(file) {
+  const normalizedRows = normalizeMcAnalyticsRows(file?.rows ?? []);
+  const activeTransId = String(
+    file?.transId || file?.source_trans_id || file?.run_trans_id || "",
+  ).trim();
+  const rawRows = !activeTransId
+    ? normalizedRows
+    : normalizedRows.filter((row) => {
+      const rowTransId = String(row?.__sourceTransId || row?.source_trans_id || row?.run_trans_id || "").trim();
+      return !rowTransId || rowTransId === activeTransId;
+    });
+  const declaredKind = String(file?.kind || "VOLUME").toLowerCase();
+  const hasClassTypes = rawRows.some((row) => mcFhwaClassFromRow(row) != null);
+  const kind = declaredKind === "class" || hasClassTypes ? "class" : "volume";
+  const intervalMinutes = detectNativeIntervalMinutes(rawRows);
+  const timestamps = rawRows.map((row) => row.interval_start).filter(Boolean).sort();
+  const timeSpanBounds = timestamps.length
+    ? { start: timestamps[0], end: timestamps[timestamps.length - 1] }
+    : null;
+  const byTs = new Map();
+  for (const row of rawRows) {
+    if (!row.interval_start) continue;
+    const key = chartIntervalBucketKey(row.interval_start, intervalMinutes);
+    byTs.set(key, (byTs.get(key) ?? 0) + (row.count_value ?? 0));
+  }
+  const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const includeDate = !!(
+    timeSpanBounds
+    && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10)
+  );
+  const series = sorted.length
+    ? expandTimeSeriesToIntervalGrid(
+      sorted.map(([ts, count]) => ({
+        ts,
+        label: fmtIntervalLabel(ts, { includeDate, intervalMinutes }),
+        count,
+      })),
+      intervalMinutes,
+      timeSpanBounds,
+      { includeDate, padToSurveyDays: true },
+    )
+    : [];
+  const suddenShiftMetrics = detectSuddenShifts(series, intervalMinutes);
+  const missingFileKeys = buildMissingIntervalKeys(file?.validation_report, rawRows);
+  const coverageTimeline = computeIntervalCoverageTimeline(rawRows, missingFileKeys, {
+    days: DAYS,
+    slotMinutes: intervalMinutes >= 60 ? 60 : 15,
+    kind,
+  });
+  const sourceQuality = parseMcSourceQualityIssues(file?.raw_text, kind, file?.validation_report);
+  return buildDataQualityFromValidationReport(
+    file?.validation_report,
+    suddenShiftMetrics,
+    rawRows,
+    kind,
+    activeTransId,
+    sourceQuality,
+    coverageTimeline,
+  );
+}
+
 export function resetFilters(setters) {
   const {
     setHourRange,

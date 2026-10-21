@@ -193,11 +193,16 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
   const { card } = theme;
   const dataQuality = useMemo(() => buildBtDataQualityModel(result), [result]);
   const [expandedKey, setExpandedKey] = useState(null);
+  const [clearBreakdownOpen, setClearBreakdownOpen] = useState(false);
 
   const filesChecked = result?.files_checked ?? result?.results?.length ?? 0;
   const totalFiles = result?.total_files || filesChecked;
   const breakdown = dataQuality.issueBreakdown.filter((item) => !HIDDEN_BT_QUALITY_KEYS.has(item.key));
   const totalIssues = breakdown.reduce((sum, item) => sum + item.count, 0);
+  const orderedBreakdown = [...breakdown].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+  const clearRows = orderedBreakdown.filter((item) => !(item.count > 0));
+  const primaryRows = totalIssues > 0 ? orderedBreakdown.filter((item) => item.count > 0) : orderedBreakdown;
+  const breakdownOpen = totalIssues > 0 || clearBreakdownOpen;
   const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
   const filesWithIssues = dataQuality.filesWithIssues;
 
@@ -257,12 +262,46 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
       </div>
 
       <div className={`${card} p-4 sm:p-5`}>
-        <p className={`text-xs font-bold uppercase tracking-wider mb-4 ${d ? "text-slate-400" : "text-slate-500"}`}>
-          Issue Breakdown
-        </p>
+        <div
+          className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${breakdownOpen ? "mb-4" : ""} ${totalIssues === 0 ? "cursor-pointer" : ""}`}
+          onClick={totalIssues === 0 ? () => setClearBreakdownOpen((open) => !open) : undefined}
+          onKeyDown={totalIssues === 0 ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setClearBreakdownOpen((open) => !open); } } : undefined}
+          role={totalIssues === 0 ? "button" : undefined}
+          tabIndex={totalIssues === 0 ? 0 : undefined}
+          aria-expanded={totalIssues === 0 ? clearBreakdownOpen : undefined}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            {totalIssues === 0 && (
+              <span className={`text-[10px] transition-transform duration-200 shrink-0 ${clearBreakdownOpen ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+            )}
+            <p className={`text-xs font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
+              Issue Breakdown
+            </p>
+            {totalIssues > 0 && clearRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearBreakdownOpen((open) => !open)}
+                aria-expanded={clearBreakdownOpen}
+                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-800"}`}
+              >
+                <span>
+                  {clearRows.length} other {clearRows.length === 1 ? "category" : "categories"}
+                </span>
+                <span className={`text-[10px] transition-transform duration-200 ${clearBreakdownOpen ? "rotate-90" : ""}`}>▶</span>
+              </button>
+            )}
+          </div>
+          {totalIssues === 0 ? (
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${issueChipCls(0, d)}`}>
+              None
+            </span>
+          ) : null}
+        </div>
 
+        <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${breakdownOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+        <div className={`overflow-hidden ${breakdownOpen ? "" : "pointer-events-none"}`} aria-hidden={!breakdownOpen}>
         <div className="space-y-3">
-          {breakdown.map((issue) => {
+          {primaryRows.map((issue) => {
             const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
             const color = categoryColor(issue.key, d);
             const chipTone =
@@ -345,6 +384,38 @@ export function BtDataQualityContent({ d, theme, result, loading }) {
               </div>
             );
           })}
+        </div>
+        {totalIssues > 0 && clearRows.length > 0 && (
+          <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${clearBreakdownOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+            <div className={`overflow-hidden ${clearBreakdownOpen ? "" : "pointer-events-none"}`} aria-hidden={!clearBreakdownOpen}>
+              <div className="space-y-3 pt-3">
+                {clearRows.map((issue) => {
+                  const color = categoryColor(issue.key, d);
+                  return (
+                    <div key={issue.key}>
+                      <div className="flex items-center justify-between gap-3 mb-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                          <span className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`} title={issue.label}>
+                            {issue.label}
+                          </span>
+                        </div>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${issueChipCls(0, d)}`}>
+                          None
+                        </span>
+                      </div>
+                      <div
+                        className="relative h-6 rounded-lg overflow-hidden"
+                        style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+        </div>
         </div>
       </div>
     </div>

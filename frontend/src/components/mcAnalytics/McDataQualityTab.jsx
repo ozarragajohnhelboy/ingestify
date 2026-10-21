@@ -55,7 +55,7 @@ function MetricTile({ d, label, value, accent, sub }) {
     <div className={`rounded-xl border px-4 py-3 min-w-0 overflow-hidden ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
       <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 truncate ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
       <p className={`text-xl font-bold tabular-nums leading-tight break-words ${accent}`} title={String(value)}>{value}</p>
-      {sub && <p className={`text-[11px] mt-1 truncate ${d ? "text-slate-500" : "text-slate-500"}`}>{sub}</p>}
+      {sub ? <p className={`text-[11px] mt-1 truncate ${d ? "text-slate-500" : "text-slate-500"}`}>{sub}</p> : null}
     </div>
   );
 }
@@ -113,6 +113,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   const totalRows = dataQuality.totalRows || 0;
   const totalIssues = dataQuality.totalIssues || 0;
   const [expandedKeys, setExpandedKeys] = useState(() => new Set());
+  const [clearBreakdownOpen, setClearBreakdownOpen] = useState(false);
 
   const toggleExpanded = (key) => {
     setExpandedKeys((prev) => {
@@ -124,7 +125,34 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   };
 
   const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
-  const issueRate = totalRows > 0 ? ((totalIssues / totalRows) * 100).toFixed(1) : "0.0";
+  const orderedBreakdown = [...breakdown].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+  const issueRows = orderedBreakdown.filter((item) => item.count > 0);
+  const clearRows = orderedBreakdown.filter((item) => !(item.count > 0));
+  const primaryRows = totalIssues > 0 ? issueRows : orderedBreakdown;
+  const breakdownOpen = totalIssues > 0 || clearBreakdownOpen;
+  const presentIntervals = coverageTimeline ? Number(coverageTimeline.present) || 0 : null;
+  const missingIntervals = coverageTimeline
+    ? (Number(coverageTimeline.missingData) || 0) + (Number(coverageTimeline.missingTimestamp) || 0)
+    : null;
+  const expectedIntervals = presentIntervals == null || missingIntervals == null
+    ? null
+    : presentIntervals + missingIntervals;
+  const coveragePct = expectedIntervals > 0 ? Math.round((presentIntervals / expectedIntervals) * 100) : null;
+  const coverageAccent = coveragePct == null
+    ? (d ? "text-slate-400" : "text-slate-500")
+    : coveragePct >= 95
+      ? (d ? "text-emerald-400" : "text-emerald-600")
+      : coveragePct >= 80
+        ? (d ? "text-amber-400" : "text-amber-600")
+        : (d ? "text-red-400" : "text-red-600");
+  const coverageValue = expectedIntervals > 0
+    ? `${presentIntervals.toLocaleString()} of ${expectedIntervals.toLocaleString()} ${expectedIntervals === 1 ? "interval" : "intervals"}`
+    : "—";
+  const coverageSub = missingIntervals == null
+    ? null
+    : missingIntervals === 0
+      ? "All intervals present"
+      : `${missingIntervals.toLocaleString()} interval${missingIntervals === 1 ? "" : "s"} missing`;
 
   const missingDataColumns = {
     template: "1fr auto",
@@ -267,6 +295,73 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
 
   const detailByKey = Object.fromEntries(detailSections.map((section) => [section.key, section]));
 
+  const renderBreakdownCategory = (issue) => {
+    const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
+    const color = categoryColor(issue.key, d);
+    const chipCls = issueChipCls(issue.count, d, "default");
+    const section = detailByKey[issue.key];
+    const isExpanded = expandedKeys.has(issue.key);
+    const hasDetails = issue.count > 0;
+
+    return (
+      <div key={issue.key}>
+        <div
+          className={`group ${hasDetails ? "cursor-pointer" : ""}`}
+          onClick={hasDetails ? () => toggleExpanded(issue.key) : undefined}
+          onKeyDown={hasDetails ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleExpanded(issue.key); } } : undefined}
+          role={hasDetails ? "button" : undefined}
+          tabIndex={hasDetails ? 0 : undefined}
+        >
+          <div className="flex items-center justify-between gap-3 mb-1">
+            <div className="flex items-center gap-2 min-w-0">
+              {hasDetails && (
+                <span className={`text-[10px] transition-transform shrink-0 ${isExpanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+              )}
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+              <span
+                className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}
+                title={issue.label}
+              >
+                {issue.label}
+              </span>
+            </div>
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${chipCls}`}>
+              {hasDetails
+                ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                : "None"}
+            </span>
+          </div>
+          <div
+            className="relative h-6 rounded-lg overflow-hidden"
+            style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+          >
+            <div
+              className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
+              style={{
+                width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
+                background: issueGradientFill(issue.key, d, color),
+                opacity: issue.count > 0 ? 0.85 : 0,
+              }}
+            />
+          </div>
+        </div>
+
+        {hasDetails && isExpanded && section && (
+          <div className="mt-2 ml-4">
+            <IssueDetailTable
+              d={d}
+              card={card}
+              categoryKey={section.key}
+              count={issue.count}
+              rows={section.rows}
+              columns={section.columns}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-mc-chart-export="Data Quality Summary">
@@ -278,7 +373,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
         />
         <MetricTile
           d={d}
-          label="Quality Issues"
+          label="Total Issues"
           value={totalIssues.toLocaleString()}
           accent={totalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-emerald-400" : "text-emerald-600")}
         />
@@ -287,95 +382,73 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           label="Categories Affected"
           value={categoriesWithIssues.toLocaleString()}
           accent={categoriesWithIssues > 0 ? (d ? "text-amber-400" : "text-amber-600") : (d ? "text-emerald-400" : "text-emerald-600")}
-          sub={categoriesWithIssues === 0 ? "All clear" : `of ${breakdown.length} checked`}
+          sub={categoriesWithIssues === 0 ? "All clear" : `of ${breakdown.length} ${breakdown.length === 1 ? "category" : "categories"}`}
         />
         <MetricTile
           d={d}
-          label="Issue Rate"
-          value={`${issueRate}%`}
-          accent={Number(issueRate) > 5 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-slate-200" : "text-slate-800")}
+          label="Coverage"
+          value={coverageValue}
+          accent={coverageAccent}
+          sub={coverageSub}
         />
       </div>
 
       <McIntervalCoveragePanel d={d} theme={theme} coverageTimeline={coverageTimeline} />
 
       <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Issue Breakdown">
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-4">
-          <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
-          {totalIssues > 0 && (
+        <div
+          className={`flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 ${breakdownOpen ? "mb-4" : ""} ${totalIssues === 0 ? "cursor-pointer" : ""}`}
+          onClick={totalIssues === 0 ? () => setClearBreakdownOpen((open) => !open) : undefined}
+          onKeyDown={totalIssues === 0 ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setClearBreakdownOpen((open) => !open); } } : undefined}
+          role={totalIssues === 0 ? "button" : undefined}
+          tabIndex={totalIssues === 0 ? 0 : undefined}
+          aria-expanded={totalIssues === 0 ? clearBreakdownOpen : undefined}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            {totalIssues === 0 && (
+              <span className={`text-[10px] transition-transform duration-200 shrink-0 ${clearBreakdownOpen ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+            )}
+            <p className={`text-xs font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
+            {totalIssues > 0 && clearRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearBreakdownOpen((open) => !open)}
+                aria-expanded={clearBreakdownOpen}
+                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-800"}`}
+              >
+                <span>
+                  {clearRows.length} other {clearRows.length === 1 ? "category" : "categories"}
+                </span>
+                <span className={`text-[10px] transition-transform duration-200 ${clearBreakdownOpen ? "rotate-90" : ""}`}>▶</span>
+              </button>
+            )}
+          </div>
+          {totalIssues > 0 ? (
             <p className={`text-[11px] font-semibold tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
               {totalIssues.toLocaleString()} total issue{totalIssues === 1 ? "" : "s"}
             </p>
+          ) : (
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${issueChipCls(0, d)}`}>
+              None
+            </span>
           )}
         </div>
 
+        <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${breakdownOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+        <div className={`overflow-hidden ${breakdownOpen ? "" : "pointer-events-none"}`} aria-hidden={!breakdownOpen}>
         <div className="space-y-3">
-          {breakdown.map((issue) => {
-            const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
-            const color = categoryColor(issue.key, d);
-            const chipCls = issueChipCls(issue.count, d, "default");
-            const section = detailByKey[issue.key];
-            const isExpanded = expandedKeys.has(issue.key);
-            const hasDetails = issue.count > 0;
-
-            return (
-              <div key={issue.key}>
-                <div
-                  className={`group ${hasDetails ? "cursor-pointer" : ""}`}
-                  onClick={hasDetails ? () => toggleExpanded(issue.key) : undefined}
-                  onKeyDown={hasDetails ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleExpanded(issue.key); } } : undefined}
-                  role={hasDetails ? "button" : undefined}
-                  tabIndex={hasDetails ? 0 : undefined}
-                >
-                  <div className="flex items-center justify-between gap-3 mb-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {hasDetails && (
-                        <span className={`text-[10px] transition-transform shrink-0 ${isExpanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
-                      )}
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                      <span
-                        className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}
-                        title={issue.label}
-                      >
-                        {issue.label}
-                      </span>
-                    </div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums shrink-0 ${chipCls}`}>
-                      {hasDetails
-                        ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
-                        : "None"}
-                    </span>
-                  </div>
-                  <div
-                    className="relative h-6 rounded-lg overflow-hidden"
-                    style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
-                  >
-                    <div
-                      className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
-                      style={{
-                        width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
-                        background: issueGradientFill(issue.key, d, color),
-                        opacity: issue.count > 0 ? 0.85 : 0,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {hasDetails && isExpanded && section && (
-                  <div className="mt-2 ml-4">
-                    <IssueDetailTable
-                      d={d}
-                      card={card}
-                      categoryKey={section.key}
-                      count={issue.count}
-                      rows={section.rows}
-                      columns={section.columns}
-                    />
-                  </div>
-                )}
+          {primaryRows.map(renderBreakdownCategory)}
+        </div>
+        {totalIssues > 0 && clearRows.length > 0 && (
+          <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${clearBreakdownOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+            <div className={`overflow-hidden ${clearBreakdownOpen ? "" : "pointer-events-none"}`} aria-hidden={!clearBreakdownOpen}>
+              <div className="space-y-3 pt-3">
+                {clearRows.map(renderBreakdownCategory)}
               </div>
-            );
-          })}
+            </div>
+          </div>
+        )}
+        </div>
         </div>
       </div>
     </div>
