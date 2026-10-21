@@ -470,7 +470,7 @@ describe("partialFolderReadHint", () => {
     );
     expect(hint).toBe(
       [
-        "2 empty CSV files in Flowed/CSV or directly under the uploaded folder. Upload stays disabled:",
+        "2 empty CSV files block only the project they belong to. Other projects can still upload:",
         "Proj/Flowed/CSV/a.csv",
         "Proj/b.csv",
         "",

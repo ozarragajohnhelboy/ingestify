@@ -254,6 +254,7 @@ function buildDetectFailureResult(task) {
     ok: false,
     uploaded_filename: task.relativePath || task.file?.name || "",
     error: friendlyDeliverableFailure(task.detectError),
+    rawError: task.detectError || "",
   };
 }
 
@@ -873,7 +874,10 @@ export function useDeliverableUpload({
 
       try {
         await logFailedDeliverableFiles(
-          priorFailures.map((row) => fileBaseName(row.uploaded_filename)),
+          priorFailures.map((row) => ({
+            filename: fileBaseName(row.uploaded_filename),
+            error: row.rawError || row.error || "",
+          })),
           requestId,
         );
         if (!tasks.length) {
@@ -1072,7 +1076,10 @@ export function useDeliverableUpload({
           await logFailedDeliverableFiles(
             validation.tasks
               .filter((item) => item.detectStatus === "error")
-              .map((item) => fileBaseName(item.relativePath || item.file?.name)),
+              .map((item) => ({
+                filename: fileBaseName(item.relativePath || item.file?.name),
+                error: item.detectError || "",
+              })),
             requestId,
           );
           setBannerAlert({

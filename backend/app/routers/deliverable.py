@@ -19,6 +19,10 @@ from app.rate_limit import limiter
 from app.deliverable.upload_jobs import DeliverableUploadWork, enqueue_deliverable_upload, get_deliverable_upload_job
 from app.services import deliverable_store
 from app.services.ad_identity import resolve_request_created_by
+from app.services.unknown_template_email import (
+    notify_unknown_template_job_rows,
+    queue_unknown_template_notices,
+)
 
 router = APIRouter(prefix="/api/deliverable", tags=["deliverable"])
 settings = get_settings()
@@ -280,27 +284,22 @@ def download_deliverable_template(
 def log_unparsed_deliverable_attempt(
     request: Request,
     filenames: Annotated[str, Form()] = "",
+    errors: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> Response:
     """One failed fact per file that failed or matched no parser."""
-    names: list[str] = []
-    raw = (filenames or "").strip()
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            parsed = [raw]
-        if isinstance(parsed, list):
-            names = [str(item) for item in parsed if str(item or "").strip()]
-        elif str(parsed or "").strip():
-            names = [str(parsed)]
+    names, error_list = deliverable_store.parse_failed_deliverable_log_form(filenames, errors)
+    notices: list[dict[str, str]] = []
     if names:
-        deliverable_store.log_failed_deliverable_files(
+        notices = deliverable_store.log_failed_deliverable_files(
             db,
             filenames=names,
+            errors=error_list,
             created_by=resolve_request_created_by(request),
         )
+        queue_unknown_template_notices(db, notices)
         db.commit()
+    notify_unknown_template_job_rows(notices)
     return Response(status_code=204)
 
 

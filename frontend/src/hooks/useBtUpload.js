@@ -28,7 +28,6 @@ import {
   fileItemsFromFileList,
   folderReadErrorMessage,
   folderReadFailureSummary,
-  isEmptyCsvUploadItem,
   partialFolderReadHint,
   prepareFolderUploadItems,
 } from "../lib/folderPicker.js";
@@ -58,6 +57,7 @@ import {
   getBaseName,
   isBtLocationsListPath,
   isBtPreUploadCheckCsvPath,
+  resolveBtPreUploadCsvMode,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
@@ -129,6 +129,7 @@ import {
   hasCountFolderCsvPreflight,
   allCsvUploadRowsAsync,
   preUploadReviewCsvRows,
+  btPreUploadEmptyCsvItems,
   btCsvLocalPreflightFileItems,
   csvValidationFileResultsForObjectNames,
   mapWithConcurrency,
@@ -230,8 +231,6 @@ export function useBtUpload(shell = {}) {
   const csvValidationInFlightRef = useRef(0);
   /** Latest csvValidationOk for await-after-optimistic-unlock. */
   const csvValidationOkRef = useRef(csvValidationOk);
-  /** Empty CSV in Flowed/CSV or a direct child of the uploaded folder. Keeps Upload disabled. */
-  const btBlockingEmptyCsvRef = useRef(false);
   /** Resolves when server-side CSV parse finishes (after optimistic local unlock). */
   const btCsvForegroundValidationRef = useRef(null);
   const btCsvValidationAbortRef = useRef(null);
@@ -1605,8 +1604,10 @@ export function useBtUpload(shell = {}) {
       preUploadScope: true,
     };
 
+    const blocksOnEmpty = btPreUploadEmptyCsvItems(items, csvValidationOptions).length > 0;
+
     const skipCsvCheck = (ok, bannerAlert = null) => {
-      const uploadOk = btBlockingEmptyCsvRef.current ? false : ok;
+      const uploadOk = blocksOnEmpty ? false : ok;
       if (projectCode && signature) {
         storeBtPrevalidationResult(projectCode, signature, { csvValidationOk: uploadOk, bannerAlert });
       }
@@ -1716,7 +1717,7 @@ export function useBtUpload(shell = {}) {
     };
 
     const applyValidationResult = (bannerAlert, csvValidationOk) => {
-      const uploadOk = btBlockingEmptyCsvRef.current ? false : csvValidationOk;
+      const uploadOk = blocksOnEmpty ? false : csvValidationOk;
       if (projectCode && signature) {
         storeBtPrevalidationResult(projectCode, signature, { bannerAlert, csvValidationOk: uploadOk });
       }
@@ -1733,7 +1734,10 @@ export function useBtUpload(shell = {}) {
         publishBtPrecheck(patch);
       };
     const classificationIssues = async () => {
-      const csvRows = await allCsvUploadRowsAsync(items, csvValidationOptions);
+      const preUploadMode = resolveBtPreUploadCsvMode(items, csvValidationOptions);
+      const csvRows = (await allCsvUploadRowsAsync(items, csvValidationOptions)).filter((row) =>
+        isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, preUploadMode),
+      );
       const scoped = { ...csvValidationOptions, csvRows };
       const misspelledClassifications = findMisspelledClassificationsInUpload(items, scoped);
       const classificationGaps = findMissingClassificationsAcrossLocations(items, scoped);
@@ -1906,11 +1910,7 @@ export function useBtUpload(shell = {}) {
     if (pickMode === "folder") {
       items = prepareFolderUploadItems(items).items;
     }
-    const blockingEmpty = items.filter((item) =>
-      isEmptyCsvUploadItem(item)
-      && isBtPreUploadCheckCsvPath(item.relativePath || item.file?.name || ""),
-    );
-    btBlockingEmptyCsvRef.current = blockingEmpty.length > 0;
+    const blockingEmpty = btPreUploadEmptyCsvItems(items, { filePickMode: pickMode });
     const pickedHint = partialFolderReadHint(unreadable, blockingEmpty);
     if (btMode) {
       filePickModeRef.current = pickMode;
@@ -2006,7 +2006,7 @@ export function useBtUpload(shell = {}) {
     setFolderLabel(rootName);
     setFileItems(queueItems);
     setClientHint(pickedHint);
-    if (!structural.ok) {
+    if (!structural.ok && !(btMode && mixedOnPick?.codes?.length)) {
       const relaxed = validateBtFolderStructure(queueItems, {
         filePickMode: pickMode,
         pickRoot: rootName,

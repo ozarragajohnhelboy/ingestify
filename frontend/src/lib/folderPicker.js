@@ -108,7 +108,7 @@ export function partialFolderReadHint(unreadable, skippedEmpty = []) {
   if (empty.length) {
     const names = empty.map(uploadItemPath).filter(Boolean);
     notes.push(
-      `${names.length} empty CSV file${names.length === 1 ? "" : "s"} in Flowed/CSV or directly under the uploaded folder. Upload stays disabled:\n${names.join("\n")}`,
+      `${names.length} empty CSV file${names.length === 1 ? "" : "s"} block only the project they belong to. Other projects can still upload:\n${names.join("\n")}`,
     );
   }
   const missed = Array.isArray(unreadable) ? unreadable : [];

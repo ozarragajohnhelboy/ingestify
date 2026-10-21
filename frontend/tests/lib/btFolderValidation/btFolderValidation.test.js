@@ -1304,7 +1304,7 @@ describe("preUploadCheckCsvRows", () => {
     file: { name: relativePath.split("/").pop() },
   });
 
-  it("checks Flowed/CSV plottable files and skips loose or nested files in the same upload", () => {
+  it("checks Flowed/CSV and a CSV directly in the uploaded folder, and skips nested files", () => {
     const rows = preUploadCheckCsvRows([
       csv("Project/Flowed/CSV/26-430064 Cars-001.csv"),
       csv("Project/26-430064 Bikes-002.csv"),
@@ -1315,6 +1315,7 @@ describe("preUploadCheckCsvRows", () => {
     ]);
     expect(rows.map((row) => row.relativePath)).toEqual([
       "Project/Flowed/CSV/26-430064 Cars-001.csv",
+      "Project/26-430064 Bikes-002.csv",
     ]);
   });
 

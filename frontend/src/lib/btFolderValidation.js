@@ -16,6 +16,7 @@ import {
   isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
+  isBtManualCountCsvFileName,
   isBtCountFolderCsvValidationPath,
   btSelectionPathFlags,
   btMixedFolderPickRequiresFlowedCsvLayout,
@@ -407,9 +408,22 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function preUploadCheckCsvRows(fileItems, options = {}) {
-  return plottableCsvUploadRows(fileItems, options).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
-  );
+  const seen = new Set();
+  const rows = [];
+  const add = (row) => {
+    const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+    const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
+    if (!isBtPreUploadCheckCsvPath(relativePath, generatedPath)) return;
+    const fileName = getBaseName(generatedPath || relativePath);
+    if (!isBtManualCountCsvFileName(fileName)) return;
+    const key = relativePath || generatedPath;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    rows.push(row);
+  };
+  for (const row of plottableCsvUploadRows(fileItems, options)) add(row);
+  for (const row of allCsvUploadRows(fileItems, options)) add(row);
+  return rows;
 }
 
 /**
@@ -1496,9 +1510,12 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
   const rows = interleaveRowsBySourceFolder(
-    (await plottableCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) =>
-      isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
-    ),
+    (await allCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) => {
+      const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+      const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
+      return isBtPreUploadCheckCsvPath(relativePath, generatedPath)
+        && isBtManualCountCsvFileName(getBaseName(generatedPath || relativePath));
+    }),
   );
   await yieldForInput();
   const pathData = validatePlottableCsvPathNames(fileItems, { ...options, rows });

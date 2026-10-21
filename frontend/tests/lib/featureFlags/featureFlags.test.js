@@ -13,6 +13,7 @@ import {
   DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
   DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
+  UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED,
   SIDEBAR_NAV_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   SIDEBAR_NAV_TAB_DEFS,
@@ -46,6 +47,10 @@ describe("featureFlags", () => {
     expect(DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED).toBe(true);
     expect(DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED).toBe(false);
     expect(DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED).toBe(true);
+  });
+
+  it("ships unknown-template email off until the flag is edited", () => {
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED).toBe(false);
   });
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {

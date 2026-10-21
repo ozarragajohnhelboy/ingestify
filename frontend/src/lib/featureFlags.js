@@ -86,6 +86,14 @@ export const DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST = [
   "Summary",
 ];
 
+/**
+ * Email when an unknown deliverable template is logged on tbl_deliv_job_trans.
+ * The Gmail account is GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, and
+ * GMAIL_NOTIFY_TO in .env. GMAIL_NOTIFY_TO may list several addresses,
+ * separated by commas. The backend reads this switch from this file.
+ */
+export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;
+
 /** Deliverable tab inside Data Analytics Explorer. */
 export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
 

@@ -723,6 +723,8 @@ export function btFolderPickIncludesCanonicalFlowedCsv(fileItems) {
 export function btMixedFolderPickRequiresFlowedCsvLayout(fileItems, options = {}) {
   if (options.filePickMode === "files") return false;
   if (isBtRestrictedFolderPickRoot(options.pickRoot)) return false;
+  // CSVs that sit only in the selected folder are a valid fallback when Flowed/CSV is absent.
+  if (resolveBtPreUploadCsvMode(fileItems, options) === "direct") return false;
   if (btFolderPickIsPlottableCsvOnly(fileItems)) return false;
   return !btFolderPickIncludesCanonicalFlowedCsv(fileItems);
 }
@@ -879,19 +881,75 @@ export function isBtDirectChildOfUploadedFolder(relativePath) {
 }
 
 /**
- * Pre-upload checks run only on plottable DB CSVs in Flowed/CSV, or CSVs that are
- * direct children of the uploaded folder. Other files are left unchecked.
+ * Which CSVs a folder selection may pre-check, in order:
+ * - "flowed"  → Flowed/CSV exists, so only those files are checked and uploaded as counts
+ * - "direct"  → no Flowed/CSV, and every CSV sits directly in the selected folder
+ * - "blocked" → no Flowed/CSV, and some CSV is nested in a subfolder (upload stays off)
+ * - "files"   → File(s) pick
+ * - "none"    → no CSV files
+ *
+ * @param {Array<{ relativePath?: string; generatedPath?: string; file?: { name?: string } }> | string[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
+ * @returns {"flowed" | "direct" | "blocked" | "files" | "none"}
+ */
+export function resolveBtPreUploadCsvMode(fileItems, options = {}) {
+  if (options.filePickMode === "files") return "files";
+  let hasFlowed = false;
+  let hasNestedCsv = false;
+  let hasDirectCsv = false;
+  for (const item of fileItems || []) {
+    const relativePath = String(
+      typeof item === "string" ? item : (item?.relativePath || item?.file?.name || ""),
+    ).replace(/\\/g, "/");
+    const generatedPath = String(
+      typeof item === "string" ? "" : (item?.generatedPath || ""),
+    ).replace(/\\/g, "/");
+    const names = [relativePath, generatedPath].filter(Boolean);
+    if (!names.some((p) => getExtension(getBaseName(p)) === ".csv")) continue;
+    if (names.some((p) => isBtCanonicalFlowedDirectoryCsvPath(p))) {
+      hasFlowed = true;
+      continue;
+    }
+    const primary = relativePath || generatedPath;
+    if (isBtDirectChildOfUploadedFolder(primary)) {
+      hasDirectCsv = true;
+      continue;
+    }
+    const countName = isBtManualCountCsvFileName(getBaseName(primary));
+    const underArchive = names.some((p) => {
+      const folders = p.split("/").filter(Boolean);
+      folders.pop();
+      return folders.some((seg) =>
+        BT_NON_CANONICAL_FLOWED_PARENTS.has(String(seg || "").trim().toLowerCase()),
+      );
+    });
+    if (underArchive) continue;
+    if (countName) hasNestedCsv = true;
+  }
+  if (hasFlowed) return "flowed";
+  if (hasNestedCsv) return "blocked";
+  if (hasDirectCsv) return "direct";
+  return "none";
+}
+
+/**
+ * Pre-upload checks follow resolveBtPreUploadCsvMode.
+ * With no mode, a single path matches Flowed/CSV or a direct child.
  *
  * @param {string | null | undefined} relativePath
  * @param {string | null | undefined} [generatedPath]
+ * @param {"flowed" | "direct" | "blocked" | "files" | "none" | null} [mode]
  */
-export function isBtPreUploadCheckCsvPath(relativePath, generatedPath = "") {
+export function isBtPreUploadCheckCsvPath(relativePath, generatedPath = "", mode = null) {
   const rel = String(relativePath || "").replace(/\\/g, "/");
   const gen = String(generatedPath || "").replace(/\\/g, "/");
-  if (isBtCanonicalFlowedDirectoryCsvPath(rel) || isBtCanonicalFlowedDirectoryCsvPath(gen)) {
-    return true;
-  }
-  return isBtDirectChildOfUploadedFolder(rel);
+  const flowed = isBtCanonicalFlowedDirectoryCsvPath(rel) || isBtCanonicalFlowedDirectoryCsvPath(gen);
+  const direct = isBtDirectChildOfUploadedFolder(rel);
+  if (mode === "flowed") return flowed;
+  if (mode === "direct") return direct;
+  if (mode === "files") return flowed || direct;
+  if (mode === "blocked" || mode === "none") return false;
+  return flowed || direct;
 }
 
 /**

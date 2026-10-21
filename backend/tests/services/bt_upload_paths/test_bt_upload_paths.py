@@ -162,18 +162,21 @@ def test_only_flowed_csv_directories_are_plotted() -> None:
         assert classify_bt_plot_path(path, selection_object_names=full) is None
 
 
-def test_validate_csv_path_matches_plot_scope_for_flowed_batch() -> None:
-    """Pre-upload validate-csvs uses the same scope as DB plot (Flowed/CSV only in mixed trees)."""
+def test_validate_csv_path_includes_flowed_csv_and_direct_children() -> None:
+    """Pre-upload checks Flowed/CSV and a count CSV that sits in the uploaded folder."""
     full = [
         "Flowed/CSV/26-120066 Cars-002.csv",
-        "Day 1 CSV/26-120066 Cars-003.csv",
+        "Project/26-120066 Bikes-009.csv",
+        "26-120066 Cars-010.csv",
+        "Project/Day 1 CSV/26-120066 Cars-003.csv",
         "Project/Bikes/26-120066 Bikes-001.csv",
     ]
-    flowed = full[0]
-    for path in full[1:]:
+    assert is_valid_bt_csv_validation_path(full[0], selection_object_names=full) is True
+    assert is_valid_bt_csv_validation_path(full[1], selection_object_names=full) is True
+    assert is_valid_bt_csv_validation_path(full[2], selection_object_names=full) is True
+    for path in full[3:]:
         assert is_valid_bt_csv_validation_path(path, selection_object_names=full) is False
-        assert classify_bt_plot_path(path, selection_object_names=full) is None
-    assert is_valid_bt_csv_validation_path(flowed, selection_object_names=full) is True
+    assert classify_bt_plot_path(full[1], selection_object_names=full) is None
 
 
 def test_normalize_plot_object_name() -> None:
