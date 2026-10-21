@@ -2793,16 +2793,18 @@ export default function RawUploadWorkspace({
                                           key={`${row.id}-${section.key}`}
                                           className={`rounded-lg border px-3 py-2 ${u.d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}
                                         >
-                                          <div className="flex items-center gap-2 mb-1.5">
-                                            <span className={section.severity === "error" ? "text-red-500" : "text-amber-500"}>
-                                              {section.severity === "error" ? "✕" : "⚠"}
-                                            </span>
+                                          <div className="flex items-center justify-between gap-2 mb-1.5">
                                             <span className={`text-xs font-semibold ${u.theme.text}`}>
                                               {section.title}
                                             </span>
+                                            {section.count > 0 ? (
+                                              <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${u.d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200"}`}>
+                                                {section.count.toLocaleString()} issue{section.count === 1 ? "" : "s"}
+                                              </span>
+                                            ) : null}
                                           </div>
                                           {(section.items || []).length > 0 ? (
-                                            <ul className="space-y-0.5 pl-5">
+                                            <ul className="space-y-0.5">
                                               {(section.items || []).map((item, idx) => (
                                                 <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
                                                   {item}
@@ -2810,7 +2812,7 @@ export default function RawUploadWorkspace({
                                               ))}
                                             </ul>
                                           ) : section.summary ? (
-                                            <p className={`text-xs leading-relaxed pl-5 ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                            <p className={`text-xs leading-relaxed ${u.d ? "text-slate-300" : "text-slate-700"}`}>
                                               {section.summary}
                                             </p>
                                           ) : null}

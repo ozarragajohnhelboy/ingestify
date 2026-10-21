@@ -3502,7 +3502,8 @@ export default function TrjAnalytics({
       key: col.slot,
       slot: col.slot,
       label: col.label,
-      // Shorter start-time when this column is transposed into a vertical row.
+      title: col.label,
+      // Start time only — same as vertical row labels, so 15-min headers don't overflow.
       rowLabel: timeMode === "raw" ? fmtTimeSlotLabel(col.slot, intervalMinutes) : col.label,
     })),
     [heatmap, timeMode, intervalMinutes],
@@ -4610,9 +4611,10 @@ export default function TrjAnalytics({
                     }
                     return col.label;
                   }
+                  const header = col.rowLabel || col.label;
                   return timeMode === "raw"
-                    ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
-                    : (col.slot % 3 === 0 ? col.label : "");
+                    ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{header}</span>
+                    : (col.slot % 3 === 0 ? header : "");
                 }}
                 columns={overviewLayout === "vertical" ? volumeRowMeta : volumeColMeta}
                 rows={overviewLayout === "vertical" ? volumeColMeta : volumeRowMeta}
