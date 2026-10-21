@@ -4,6 +4,8 @@ import io
 import uuid
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.ingest.extractors.registry import ExtractorRegistry
 from app.ingest.pipeline import IngestPipeline
 from app.ingest.readers import ReaderRegistry
@@ -1738,9 +1740,13 @@ def test_specials_speed_old_template_stores_range_upper_bound() -> None:
 
     path = Path(r"C:\Users\nds-25217\Downloads\82_5241_Speed.xls")
     if not path.is_file():
-        return
+        pytest.skip("Local speed workbook not present")
+    try:
+        payload = path.read_bytes()
+    except MemoryError:
+        pytest.skip("Local speed workbook too large to load in this environment")
     pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
-    workbook = pipeline.read(path.name, path.read_bytes())
+    workbook = pipeline.read(path.name, payload)
     dataset, confidence, extractor_id = pipeline.extract(workbook)
     assert extractor_id == "nds_adt_speed"
     assert confidence >= 0.9
