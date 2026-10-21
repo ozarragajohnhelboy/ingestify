@@ -1763,13 +1763,10 @@ export function useBtUpload(shell = {}) {
         });
         if (isStale()) return;
         if (localFailures.length) {
-          const localAlert = formatLocalCsvValidationAlert(localFailures);
-          applyValidationResult(
-            await withClassificationReport(localAlert, {
-              blockingCategories: localAlert?.categories,
-            }, localScanItems),
-            false,
-          );
+          // Keep this as the red banner with Details. Folding it into the
+          // location report drops the file list, so an empty Flowed/CSV file
+          // blocks upload with no notification.
+          applyValidationResult(formatLocalCsvValidationAlert(localFailures), false);
           return;
         }
 

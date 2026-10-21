@@ -892,7 +892,7 @@ describe("validatePlottableCsvsLocally", () => {
     const file = new File([], "26-430064 Cars-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("reports local preflight progress", async () => {
@@ -920,7 +920,7 @@ describe("validatePlottableCsvsLocally", () => {
   it("flags whitespace-only csv", async () => {
     const file = new File(["   \n  "], "26-430064 Cars-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("flags comma-only csv with no cell values", async () => {
@@ -929,7 +929,7 @@ describe("validatePlottableCsvsLocally", () => {
     });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("checks a comma-only csv that is a direct child and skips nested class and day folders", async () => {
@@ -942,7 +942,7 @@ describe("validatePlottableCsvsLocally", () => {
     ]);
     expect(failures).toHaveLength(1);
     expect(failures[0].label).toBe("Project/25-140415 Bikes-001.csv");
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("reports empty or corrupt csvs only for the selected project in a mixed folder", async () => {
@@ -985,7 +985,7 @@ describe("validatePlottableCsvsLocally", () => {
     );
     expect(selectedFailures).toHaveLength(1);
     expect(selectedFailures[0].label).toMatch(/26-120066 Cars-001_Empty_Data\.csv/);
-    expect(selectedFailures[0].error).toMatch(/empty/i);
+    expect(selectedFailures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
     expect(formatLocalCsvValidationAlert(selectedFailures).summary).toMatch(
       /1 CSV file\(s\) are empty or corrupted/i,
     );
@@ -1018,7 +1018,7 @@ describe("validatePlottableCsvsLocally", () => {
       { relativePath: "26-430064/Notes BT/25-140415 Bikes-001_Empty_Data.csv", file: empty },
     ]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
     expect(failures[0].label).toMatch(/Empty_Data/i);
   });
 
@@ -1029,7 +1029,7 @@ describe("validatePlottableCsvsLocally", () => {
         file: null,
       },
     ]);
-    expect(failures[0].error).toMatch(/empty/i);
+    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("flags a corrupted csv that is a direct child of the uploaded folder", async () => {
@@ -1166,7 +1166,7 @@ describe("validatePlottableCsvsLocally", () => {
     ]);
     expect(emptyHandle).toHaveLength(1);
     expect(emptyHandle[0].label).toBe("Flowed/csv/Cars/26-430064 Cars-001.csv");
-    expect(emptyHandle[0].error).toMatch(/empty/i);
+    expect(emptyHandle[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
   });
 
   it("detects TIME header with CR LF line endings", async () => {
