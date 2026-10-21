@@ -509,6 +509,39 @@ export function locationTravelApproaches(file) {
   return activeApproachesFromSeries(file, null, null);
 }
 
+const MOVEMENT_TURN = { L: "left", T: "through", R: "right", U: "uturn" };
+
+/**
+ * Travel directions Iterate can offer, including a turn that leaves toward a
+ * leg the diagram does not have. A missing west leg has no eastbound through,
+ * but a southbound left and a northbound right still travel east, so EB stays
+ * a choice. The diagram legs themselves stay on `locationTravelApproaches`.
+ */
+export function travelApproachesIncludingTurns(file) {
+  const live = new Set(locationTravelApproaches(file));
+  const intervals = file?.intervals || [];
+  const series = file?.series || {};
+  if (!intervals.length) return [...live];
+  for (const mv of file?.movements || []) {
+    const parsed = parseMovementLeg(mv);
+    const turn = MOVEMENT_LEG_RE.exec(String(mv || "").trim())?.[3]?.toUpperCase();
+    const template = MOVEMENT_TURN[turn];
+    if (!parsed || !template || template === "through") continue;
+    const dest = arrowDestinationApproach(template, parsed.approach);
+    if (!dest || live.has(dest)) continue;
+    const values = series[mv]?.values || [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      const v = values[i];
+      if (v == null) continue;
+      if (Number(v) > 0) {
+        live.add(dest);
+        break;
+      }
+    }
+  }
+  return APPROACH_ORDER.filter((approach) => live.has(approach));
+}
+
 /**
  * The leg each bound owns: NB traffic enters from the south, so NB volume
  * proves the SOUTH arm. One bound therefore lights exactly one arm — a bound

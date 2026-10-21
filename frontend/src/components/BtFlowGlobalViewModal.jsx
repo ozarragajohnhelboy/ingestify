@@ -18,7 +18,7 @@ import {
 } from "../lib/iterateDirectionCompare.js";
 import { locApproachOnPair } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
-import { locationTravelApproaches } from "../lib/pinDirectionList.js";
+import { travelApproachesIncludingTurns } from "../lib/pinDirectionList.js";
 import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -319,7 +319,7 @@ function dataTabBoundKey(connectionKey, pinId) {
 }
 
 function boundsForLocation(volumeFile, geometryFile) {
-  const found = iterateBoundsForApproaches(locationTravelApproaches(geometryFile || volumeFile));
+  const found = iterateBoundsForApproaches(travelApproachesIncludingTurns(geometryFile || volumeFile));
   return found.length ? found : ITER_BOUNDS;
 }
 

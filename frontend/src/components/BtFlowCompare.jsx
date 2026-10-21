@@ -51,7 +51,7 @@ import {
   toggleConnectionDash,
   unselectConnectionCode,
 } from "../lib/connectionEdit.js";
-import { locationTravelApproaches, connectionVolumeSides } from "../lib/pinDirectionList.js";
+import { travelApproachesIncludingTurns, connectionVolumeSides } from "../lib/pinDirectionList.js";
 import {
   defaultBoundForConnection,
   defaultIterateBoundFromConnection,
@@ -1840,7 +1840,7 @@ export function BtFlowCompareModal({
     const boundByPinId = {};
     const pinDirs = ordered.map((p, idx) => {
       const travel = iterateDisplayApproaches(
-        locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]),
+        travelApproachesIncludingTurns(pinGeometryFileMap[p.id] || pinFileMap[p.id]),
         northApproachByPinId[p.id],
       );
       const bounds = iterateBoundsForApproaches(travel);
