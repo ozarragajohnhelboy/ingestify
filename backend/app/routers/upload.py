@@ -489,14 +489,13 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
         if not is_valid_bt_csv_validation_path(
             name, selection_object_names=selection_names
         ):
+            # Nested day, class, and archive CSVs are not traffic-data paths.
+            # Skip them instead of failing the batch, so upload stays enabled.
             results.append(
                 ValidateCsvResult(
                     object_name=name or item.object_name,
-                    ok=False,
-                    errors=[
-                        "Not in scope for validation "
-                        "(check Flowed/CSV files, or a CSV placed directly in the uploaded folder)."
-                    ],
+                    ok=True,
+                    errors=[],
                 )
             )
             continue

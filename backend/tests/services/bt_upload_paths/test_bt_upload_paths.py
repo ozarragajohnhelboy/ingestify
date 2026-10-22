@@ -179,6 +179,20 @@ def test_validate_csv_path_includes_flowed_csv_and_direct_children() -> None:
     assert classify_bt_plot_path(full[1], selection_object_names=full) is None
 
 
+def test_nested_csvs_are_not_validation_paths_even_without_flowed() -> None:
+    """Empty or corrupt copies outside Flowed/CSV and direct children must not be validated."""
+    nested = [
+        "Project/Day 1 CSV/26-120066 Cars-003.csv",
+        "Project/Bikes/26-120066 Bikes-001.csv",
+        "Project/Export/26-120066 Cars-001.csv",
+        "Project/Data Archive BT/Flowed/26-120066 Cars-001.csv",
+        "Project/Data Archive BT/Processed/CSV/26-120066 Cars-001.csv",
+    ]
+    for path in nested:
+        assert is_valid_bt_csv_validation_path(path, selection_object_names=nested) is False
+        assert is_valid_bt_csv_validation_path(path) is False
+
+
 def test_normalize_plot_object_name() -> None:
     from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 

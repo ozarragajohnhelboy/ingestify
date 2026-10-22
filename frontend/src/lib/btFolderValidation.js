@@ -12,8 +12,6 @@ import {
   getExtension,
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
-  isBtStandaloneCsvDirectoryPath,
-  isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
   resolveBtPreUploadCsvMode,
@@ -443,8 +441,8 @@ export function preUploadReviewCsvRows(fileItems, options = {}) {
 }
 
 /**
- * CSV rows in Flowed/CSV or CSV count folders (includes paths omitted from the plot queue).
- * Used for empty/corrupt preflight, separate from the narrower pre-upload content check.
+ * CSV rows eligible for empty/corrupt preflight: Flowed/CSV, or a CSV that is a
+ * direct child of the uploaded folder. Nested day, class, and archive copies are omitted.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  */
 export function countFolderCsvPreflightRows(fileItems, options = {}) {
@@ -504,17 +502,15 @@ export function hasCountFolderCsvPreflight(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) !== ".csv") continue;
     const generatedPath = btGeneratedObjectPath(relativePath);
     if (
-      isBtCanonicalFlowedDirectoryCsvPath(generatedPath)
-      || isBtCanonicalFlowedDirectoryCsvPath(relativePath)
-      || isBtStandaloneCsvDirectoryPath(generatedPath)
-      || isBtStandaloneCsvDirectoryPath(relativePath)
-      || isBtDayFolderCsvDirectoryPath(generatedPath)
-      || isBtDayFolderCsvDirectoryPath(relativePath)
+      isBtCountFolderCsvValidationPath(generatedPath, {
+        ...options,
+        relativePath,
+      })
     ) {
       return true;
     }
   }
-  return countFolderCsvPreflightRows(list, options).length > 0;
+  return false;
 }
 
 /** @param {import("./uploadClassification.js").FileItem[]} fileItems */
