@@ -437,6 +437,30 @@ export const UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE =
   "This deliverable template is unknown and has no parser. Your upload was recorded, and the template will be added if it is valid.";
 
 /**
+ * Collapse folder-upload failures that share one user-facing message.
+ * A single file stays as its own row; several files with the same wording
+ * become one message plus the filenames it applies to.
+ * @param {Array<{ uploaded_filename?: string, error?: string }>} parseErrors
+ * @returns {Array<{ message: string, files: string[] }>}
+ */
+export function groupDeliverableParseErrors(parseErrors) {
+  const groups = [];
+  const indexByMessage = new Map();
+  for (const row of parseErrors || []) {
+    const message = String(row?.error || "").trim() || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
+    const file = String(row?.uploaded_filename || "").trim();
+    const existing = indexByMessage.get(message);
+    if (existing == null) {
+      indexByMessage.set(message, groups.length);
+      groups.push({ message, files: file ? [file] : [] });
+    } else if (file) {
+      groups[existing].files.push(file);
+    }
+  }
+  return groups;
+}
+
+/**
  * Short user-facing reason when a deliverable file cannot be identified or uploaded.
  * @param {string | null | undefined} error
  */

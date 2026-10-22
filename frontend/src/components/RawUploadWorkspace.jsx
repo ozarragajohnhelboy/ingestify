@@ -25,6 +25,7 @@ import {
 } from "../lib/uploadClassification.js";
 import {
   DELIVERABLE_PRN_MOVEMENT_OPTIONS,
+  groupDeliverableParseErrors,
   UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
 } from "../lib/deliverableUploadHelpers.js";
 import { DELIVERABLE_FILE_ACCEPT } from "../lib/deliverableExtensions.js";
@@ -2403,12 +2404,31 @@ export default function RawUploadWorkspace({
                     ? (u.result.parseErrors.length === 1 ? "Unknown template" : "Unknown templates")
                     : (u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved")}
                 </p>
-                <ul className="space-y-2 text-sm">
-                  {u.result.parseErrors.map((row) => (
-                    <li key={row.uploaded_filename}>
-                      <span className="font-mono">{row.uploaded_filename}</span>
-                      {": "}
-                      {row.error || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
+                <ul className="space-y-3 text-sm">
+                  {groupDeliverableParseErrors(u.result.parseErrors).map((group) => (
+                    <li key={group.message}>
+                      {group.files.length > 1 ? (
+                        <>
+                          <p className="leading-relaxed">{group.message}</p>
+                          <ul className="mt-2 space-y-1">
+                            {group.files.map((name, index) => (
+                              <li key={`${name}-${index}`} className="font-mono text-xs break-all">
+                                {name}
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      ) : (
+                        <>
+                          {group.files[0] ? (
+                            <>
+                              <span className="font-mono break-all">{group.files[0]}</span>
+                              {": "}
+                            </>
+                          ) : null}
+                          {group.message}
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>

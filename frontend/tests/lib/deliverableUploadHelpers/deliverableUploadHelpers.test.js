@@ -7,6 +7,7 @@ import {
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   friendlyDeliverableFailure,
+  groupDeliverableParseErrors,
   UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
@@ -220,6 +221,47 @@ describe("formatDeliverableDetectSummary", () => {
         parsed_format: "pdf",
       })
     ).toBe("Supporting file");
+  });
+});
+
+describe("groupDeliverableParseErrors", () => {
+  it("shows one shared message for a folder of unknown templates", () => {
+    const groups = groupDeliverableParseErrors([
+      {
+        uploaded_filename: "unknown_deliv/Safe Gap Time Computation - 011.xlsx",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+      {
+        uploaded_filename: "unknown_deliv/Safe Gap Time Computation - 012.xlsx",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+      {
+        uploaded_filename: "unknown_deliv/trj map.csv",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+    ]);
+    expect(groups).toEqual([
+      {
+        message: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+        files: [
+          "unknown_deliv/Safe Gap Time Computation - 011.xlsx",
+          "unknown_deliv/Safe Gap Time Computation - 012.xlsx",
+          "unknown_deliv/trj map.csv",
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a single file on its own row and splits different messages", () => {
+    const groups = groupDeliverableParseErrors([
+      { uploaded_filename: "a.xlsx", error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE },
+      { uploaded_filename: "b.csv", error: "Could not read this file." },
+      { uploaded_filename: "c.csv", error: "Could not read this file." },
+    ]);
+    expect(groups).toEqual([
+      { message: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE, files: ["a.xlsx"] },
+      { message: "Could not read this file.", files: ["b.csv", "c.csv"] },
+    ]);
   });
 });
 
