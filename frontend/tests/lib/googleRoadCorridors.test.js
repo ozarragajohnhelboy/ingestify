@@ -4,6 +4,7 @@ import { resolveCorridorPairSides } from "../../src/lib/flowViewSync.js";
 import { buildGlobalViewLayout } from "../../src/lib/globalView.js";
 import {
   confirmFacingRoutes,
+  corridorLegToward,
   corridorsFromGoogleRoutes,
   googleCorridorCandidates,
   judgeGoogleRoute,
@@ -488,6 +489,33 @@ describe("google road corridors", () => {
     });
     expect(corridors.pairs[0].approachA).toBe("south");
     expect(corridors.pairs[0].approachB).toBe("west");
+  });
+
+  it("skips a leg when the count set is empty instead of using all four sides", () => {
+    const pin = { lat: 34.01, lng: -118.02 };
+    const other = { lat: 34.0, lng: -118.02 };
+    expect(corridorLegToward(pin, other, {
+      heading: 0,
+      routeBearing: 180,
+      liveLegs: new Set(),
+    })).toBeNull();
+    expect(corridorLegToward(pin, other, {
+      heading: 0,
+      routeBearing: 180,
+      liveLegs: null,
+    })).toBe("south");
+  });
+
+  it("does not put the dash on the missing east leg of a 3-leg location", () => {
+    const pin = { lat: 34.0, lng: -118.01 };
+    const other = { lat: 34.0, lng: -118.0 };
+    const side = corridorLegToward(pin, other, {
+      heading: 0,
+      routeBearing: 90,
+      liveLegs: new Set(["north", "south", "west"]),
+    });
+    expect(side).not.toBe("east");
+    expect(["north", "south", "west"]).toContain(side);
   });
 
   it("keeps the Rankin Rd legs when the drive starts on a frontage road", () => {

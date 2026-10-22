@@ -464,10 +464,10 @@ export function corridorsFromGoogleRoutes(pins, routes, {
     snappedPinIds.add(route.b.id);
     if (!legsByPinId[route.a.id]) legsByPinId[route.a.id] = {};
     if (!legsByPinId[route.b.id]) legsByPinId[route.b.id] = {};
-    if (!legsByPinId[route.a.id][approachA]) {
+    if (SIDES.includes(approachA) && !legsByPinId[route.a.id][approachA]) {
       legsByPinId[route.a.id][approachA] = { name: street, bearing: route.leaveBearing, count: 1 };
     }
-    if (!legsByPinId[route.b.id][approachB]) {
+    if (SIDES.includes(approachB) && !legsByPinId[route.b.id][approachB]) {
       legsByPinId[route.b.id][approachB] = { name: street, bearing: route.arriveBearing, count: 1 };
     }
   }
@@ -746,11 +746,14 @@ function bestFacingLeg(sides, score) {
  *
  * The locations list names one street per axis, so a street both locations
  * list says whether the dash sits on the north/south or the east/west legs.
- * A leg with no traffic in the counts is not a real leg. Inside that set the
- * leg that clearly faces the other pin wins. When none does (a curve, or a
- * diagonal), the drive's bearing decides too. The first meters of a drive
- * can sit on the cross street or a frontage road, so the drive alone never
- * overrides a leg that already faces the other pin.
+ * A leg with no traffic in the counts is not a real leg. An empty count set
+ * means every leg was counted and none had traffic, so no side is chosen.
+ * Missing count data (`liveLegs == null`) still uses all four sides. Inside
+ * the live set, the leg that clearly faces the other pin wins. When none does
+ * (a curve, or a diagonal), the drive's bearing decides too, but only among
+ * legs that have counts. The first meters of a drive can sit on the cross
+ * street or a frontage road, so the drive alone never overrides a leg that
+ * already faces the other pin.
  */
 export function corridorLegToward(pin, other, {
   heading = 0,
@@ -761,7 +764,8 @@ export function corridorLegToward(pin, other, {
   const straight = bearingDeg(pin, other);
   const facing = (side) => legFacing(heading, side, straight);
   const combined = (side) => facing(side) + legFacing(heading, side, routeBearing);
-  const live = liveLegs?.size ? SIDES.filter((side) => liveLegs.has(side)) : SIDES;
+  const live = liveLegs == null ? SIDES : SIDES.filter((side) => liveLegs.has(side));
+  if (!live.length) return null;
   const axes = sharedListedAxes(pin, other, locByIndex);
   const sets = [];
   if (axes.length) sets.push(live.filter((side) => axes.includes(SIDE_AXIS[side])));
@@ -772,7 +776,8 @@ export function corridorLegToward(pin, other, {
     const mixed = bestFacingLeg(set, combined);
     if (mixed.side) return mixed.side;
   }
-  return sideForBearing(finiteBearing(routeBearing) ? routeBearing : straight, heading);
+  const fallback = sideForBearing(finiteBearing(routeBearing) ? routeBearing : straight, heading);
+  return live.includes(fallback) ? fallback : null;
 }
 
 /**

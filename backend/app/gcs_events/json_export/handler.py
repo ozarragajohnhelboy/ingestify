@@ -89,6 +89,8 @@ def _validate_chunk_document(document: ExternalExportDocument) -> str | None:
     if not document.trajectories:
         return "Chunk message requires at least one trajectory"
     for trajectory in document.trajectories:
+        if trajectory.chunk_index is None:
+            continue
         if int(trajectory.chunk_index) != chunk_index:
             return (
                 f"Trajectory chunk_index={trajectory.chunk_index} "
@@ -118,6 +120,9 @@ async def ingest_json_export_chunk_document(
             skipped=True,
             skipped_reason=validation_error,
         )
+    for trajectory in document.trajectories:
+        if trajectory.chunk_index is None:
+            trajectory.chunk_index = chunk_index
 
     session_factory = get_session_factory()
     if session_factory is None:
