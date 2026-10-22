@@ -16,6 +16,7 @@ import {
   isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
+  resolveBtPreUploadCsvMode,
   isBtManualCountCsvFileName,
   isBtCountFolderCsvValidationPath,
   btSelectionPathFlags,
@@ -39,6 +40,7 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { isEmptyCsvUploadItem } from "./folderPicker.js";
 import { isStaleFileReadError, readFileSlice } from "./readFileBytes.js";
 import { frameBudget, yieldForInput, yieldIfNeeded } from "./yieldToMain.js";
 import {
@@ -736,6 +738,21 @@ export function allCsvUploadRows(fileItems, options = {}) {
 export function btCsvLocalPreflightFileItems(allItems, items) {
   if (items?.length) return items;
   return allItems?.length ? allItems : items;
+}
+
+/**
+ * Empty CSVs that are in the current pre-upload check scope.
+ * Other empty files stay in the pick and do not block upload.
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
+ */
+export function btPreUploadEmptyCsvItems(fileItems, options = {}) {
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
+  return (fileItems || []).filter((item) => {
+    if (!isEmptyCsvUploadItem(item)) return false;
+    const relativePath = item?.relativePath || item?.file?.name || "";
+    return isBtPreUploadCheckCsvPath(relativePath, item?.generatedPath || "", mode);
+  });
 }
 
 export function looksLikeBinaryCsvBytes(bytes) {

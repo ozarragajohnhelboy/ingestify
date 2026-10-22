@@ -36,6 +36,7 @@ import {
   readFileBase64Limited,
   validateAllPlottableCsvs,
   btCsvLocalPreflightFileItems,
+  btPreUploadEmptyCsvItems,
   btFolderRequiresPlottableCsv,
   btFlowedFolderPickLacksCsvSubfolder,
   btSelectionIncludesFlowedOrCsvFolder,
@@ -1358,6 +1359,28 @@ describe("btCsvLocalPreflightFileItems", () => {
     const allItems = [{ relativePath: "a.csv" }];
     expect(btCsvLocalPreflightFileItems(allItems, [])).toBe(allItems);
     expect(btCsvLocalPreflightFileItems(allItems, null)).toBe(allItems);
+  });
+});
+
+describe("btPreUploadEmptyCsvItems", () => {
+  const empty = (relativePath) => ({ relativePath, file: { name: relativePath.split("/").pop(), size: 0 } });
+  const filled = (relativePath) => ({ relativePath, file: { name: relativePath.split("/").pop(), size: 12 } });
+
+  it("returns only empty CSVs in the pre-upload scope", () => {
+    const items = [
+      empty("Project/Flowed/CSV/26-430064 Cars-001.csv"),
+      filled("Project/Flowed/CSV/26-430064 Cars-002.csv"),
+      empty("Project/notes.txt"),
+      empty("Project/Bikes/26-430064 Bikes-004.csv"),
+    ];
+    expect(btPreUploadEmptyCsvItems(items, { filePickMode: "folder" }).map((item) => item.relativePath)).toEqual([
+      "Project/Flowed/CSV/26-430064 Cars-001.csv",
+    ]);
+  });
+
+  it("returns an empty list when nothing was picked", () => {
+    expect(btPreUploadEmptyCsvItems(null)).toEqual([]);
+    expect(btPreUploadEmptyCsvItems([])).toEqual([]);
   });
 });
 

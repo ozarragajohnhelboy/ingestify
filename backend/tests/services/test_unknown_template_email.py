@@ -1,4 +1,4 @@
-"""Unknown-template Gmail notices: one email per logged row."""
+"""Unknown-template notices: one email per user upload, through Gmail or Outlook."""
 
 from __future__ import annotations
 
@@ -9,13 +9,15 @@ from unittest.mock import MagicMock
 
 from app.services import deliverable_store
 from app.services.unknown_template_email import (
-    FAILED_DELIVERABLE_COUNT_SQL,
+    ALREADY_NOTIFIED_FILENAMES_SQL,
+    MARK_NOTIFIED_SQL,
     EmailConfig,
     EmailDeliveryError,
-    NoticeCounts,
     build_email,
     default_transport,
+    group_upload_notices,
     load_email_config,
+    load_email_config_safe,
     notify_unknown_template_job_rows,
     queue_unknown_template_notices,
     send_with_policy,
@@ -25,6 +27,7 @@ from app.services.unknown_template_email import (
 def _config(**overrides) -> EmailConfig:
     values = dict(
         enabled=True,
+        provider="gmail",
         smtp_user="sender@gmail.com",
         smtp_password="app-password",
         recipient="alerts@gmail.com",
@@ -36,6 +39,37 @@ def _config(**overrides) -> EmailConfig:
     )
     values.update(overrides)
     return EmailConfig(**values)
+
+
+def _flags(*, enabled: bool, provider: str = "gmail") -> str:
+    value = "true" if enabled else "false"
+    return (
+        f"export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = {value};\n"
+        f'export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER = "{provider}";\n'
+    )
+
+
+def _notice(filename: str, created_by: str, job_txn_id: str | None = None) -> dict[str, str]:
+    return {
+        "job_txn_id": job_txn_id or str(uuid.uuid4()),
+        "filename": filename,
+        "created_by": created_by,
+    }
+
+
+def _history_session(already: list[str]):
+    session = MagicMock()
+
+    def execute(statement, params=None):
+        del params
+        sql = " ".join(str(statement).lower().split())
+        result = MagicMock()
+        if sql.startswith("select"):
+            result.scalars.return_value.all.return_value = list(already)
+        return result
+
+    session.execute.side_effect = execute
+    return session
 
 
 class _Script:
@@ -70,14 +104,11 @@ def _send(config: EmailConfig, events: list, *, deadline: float | None = None):
 
 def test_flag_off_ignores_a_configured_gmail_account(monkeypatch, tmp_path) -> None:
     flags = tmp_path / "featureFlags.js"
-    flags.write_text(
-        "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = false;\n",
-        encoding="utf-8",
-    )
+    flags.write_text(_flags(enabled=False), encoding="utf-8")
     monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
     monkeypatch.setattr(
         "app.services.unknown_template_email._account_from_settings",
-        lambda: ("sender@gmail.com", "app-password", "alerts@gmail.com"),
+        lambda _provider: ("sender@gmail.com", "app-password", "alerts@gmail.com"),
     )
     config = load_email_config()
     assert config.enabled is False
@@ -86,20 +117,23 @@ def test_flag_off_ignores_a_configured_gmail_account(monkeypatch, tmp_path) -> N
 
 def test_enabled_flag_uses_gmail_account_and_defaults_the_recipient(monkeypatch, tmp_path) -> None:
     flags = tmp_path / "featureFlags.js"
-    flags.write_text(
-        "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;\n",
-        encoding="utf-8",
-    )
+    flags.write_text(_flags(enabled=True), encoding="utf-8")
     monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
 
     class _Settings:
         gmail_smtp_user = "sender@gmail.com"
         gmail_smtp_app_password = "app-password"
         gmail_notify_to = ""
+        outlook_smtp_user = "sender@company.com"
+        outlook_smtp_password = "outlook-password"
+        outlook_notify_to = "alerts@company.com"
 
     monkeypatch.setattr("app.config.get_settings", lambda: _Settings())
     config = load_email_config()
     assert config.enabled is True
+    assert config.provider == "gmail"
+    assert config.smtp_user == "sender@gmail.com"
+    assert config.smtp_password == "app-password"
     assert config.recipient == "sender@gmail.com"
     assert config.recipients == ["sender@gmail.com"]
     assert config.should_notify is True
@@ -107,10 +141,7 @@ def test_enabled_flag_uses_gmail_account_and_defaults_the_recipient(monkeypatch,
 
 def test_notify_to_sends_one_message_to_each_listed_address(monkeypatch, tmp_path) -> None:
     flags = tmp_path / "featureFlags.js"
-    flags.write_text(
-        "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;\n",
-        encoding="utf-8",
-    )
+    flags.write_text(_flags(enabled=True), encoding="utf-8")
     monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
 
     class _Settings:
@@ -137,8 +168,10 @@ def test_one_smtp_send_addresses_every_recipient(monkeypatch) -> None:
     sent = {}
 
     class _Smtp:
-        def __init__(self, *args, **kwargs) -> None:
-            del args, kwargs
+        def __init__(self, host, port, timeout=None) -> None:
+            sent["host"] = host
+            sent["port"] = port
+            del timeout
 
         def __enter__(self):
             return self
@@ -165,59 +198,51 @@ def test_one_smtp_send_addresses_every_recipient(monkeypatch) -> None:
         "File name: a.csv",
         "<p>File name: a.csv</p>",
     )
+    assert sent["host"] == "smtp.gmail.com"
+    assert sent["port"] == 587
     assert sent["to"] == "a@gmail.com, b@gmail.com"
 
 
 def test_missing_password_or_bad_address_does_not_send(monkeypatch, tmp_path) -> None:
     flags = tmp_path / "featureFlags.js"
-    flags.write_text(
-        "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;\n",
-        encoding="utf-8",
-    )
+    flags.write_text(_flags(enabled=True), encoding="utf-8")
     monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
     monkeypatch.setattr(
         "app.services.unknown_template_email._account_from_settings",
-        lambda: ("sender@gmail.com", "", "alerts@gmail.com"),
+        lambda _provider: ("sender@gmail.com", "", "alerts@gmail.com"),
     )
     assert load_email_config().should_notify is False
     monkeypatch.setattr(
         "app.services.unknown_template_email._account_from_settings",
-        lambda: ("not-an-email", "app-password", "alerts@gmail.com"),
+        lambda _provider: ("not-an-email", "app-password", "alerts@gmail.com"),
     )
     assert load_email_config().should_notify is False
 
 
-def test_email_body_names_the_row_and_omits_the_password() -> None:
+def test_email_body_lists_the_upload_and_omits_the_password() -> None:
     subject, body, html_body = build_email(
-        filename="a.csv",
+        filenames=["a.csv", "b.xlsx"],
         created_by="ada",
-        job_txn_id="11111111-1111-1111-1111-111111111111",
-        counts=NoticeCounts(total_rows=12, distinct_filenames=4, this_filename=3),
     )
-    assert subject == "Unknown file: a.csv"
-    assert "saved" not in subject
-    assert "11111111-1111-1111-1111-111111111111" in body
+    assert subject == "Unknown files: 2"
     assert "a.csv" in body
+    assert "b.xlsx" in body
+    assert "Uploaded by: ada" in body
+    assert "Files in this upload: 2" in body
+    assert "have no parser" in body
     assert "Reason" not in body
     assert "not recognized" not in body
-    assert "Total unknown deliverable file upload attempts: 12" in body
-    assert "Total distinct file names: 4" in body
-    assert "Number of a.csv upload attempts: 3" in body
-    assert "Running totals" not in body
-    assert "Unknown files from this person" not in body
     assert "app-password" not in body
-    assert "Total unknown deliverable file upload attempts:" in html_body
-    assert "Total distinct file names:" in html_body
-    assert "Number of a.csv upload attempts:" in html_body
-    assert "Reason" not in html_body
+    assert body.lower().count("a.csv") == 1
+    assert "a.csv" in html_body
+    assert "b.xlsx" in html_body
     assert "app-password" not in html_body
 
-    _, _, escaped = build_email(
-        filename="<img src=x>",
-        created_by="ada",
-        job_txn_id="11111111-1111-1111-1111-111111111111",
-        counts=NoticeCounts(total_rows=1, distinct_filenames=1, this_filename=1),
-    )
+    one_subject, one_body, _one_html = build_email(filenames=["a.csv"], created_by="ada")
+    assert one_subject == "Unknown file: a.csv"
+    assert "Files in this upload: 1" in one_body
+
+    _, _, escaped = build_email(filenames=["<img src=x>"], created_by="ada")
     assert "&lt;img src=x&gt;" in escaped
     assert "<img" not in escaped
 
@@ -253,15 +278,20 @@ def test_budget_does_not_send() -> None:
     assert calls == []
 
 
-def test_counts_read_failed_deliverable_rows_and_do_not_change_the_schema() -> None:
-    sql = " ".join(FAILED_DELIVERABLE_COUNT_SQL.lower().split())
+def test_notified_lookup_reads_rows_and_the_mark_does_not_change_the_schema() -> None:
+    sql = " ".join(ALREADY_NOTIFIED_FILENAMES_SQL.lower().split())
     assert "from tbl_deliv_job_trans" in sql
     assert "payload::jsonb->>'status' = 'failed'" in sql
     assert "payload::jsonb->>'type' = 'deliverable'" in sql
-    assert "payload::jsonb->>'filename'" in sql
-    assert "lower(:filename)" in sql
+    assert "payload::jsonb->>'notified' = 'true'" in sql
+    assert "created_by" in sql
     for statement in ("create table", "alter table", "insert into", "update ", "delete "):
         assert statement not in sql
+    mark = " ".join(MARK_NOTIFIED_SQL.lower().split())
+    assert mark.startswith("update tbl_deliv_job_trans")
+    assert '"notified": true' in mark
+    for statement in ("create table", "alter table", "insert into", "delete "):
+        assert statement not in mark
 
 
 def test_logged_fact_payload_stays_unchanged_and_only_unknown_rows_are_queued(monkeypatch) -> None:
@@ -320,25 +350,146 @@ def test_queue_stays_out_of_the_log_transaction_while_email_is_off(monkeypatch) 
     session.begin_nested.assert_not_called()
 
 
-def test_notify_reads_failed_rows_without_writing(monkeypatch) -> None:
-    session = MagicMock()
-    session.execute.return_value.one.return_value = (2, 1, 2)
-    session_maker = MagicMock(return_value=session)
-    monkeypatch.setattr("app.db.get_session_factory", lambda: session_maker)
+def _send_upload(monkeypatch, notices, already):
+    session = _history_session(already)
     monkeypatch.setattr("app.services.unknown_template_email.load_email_config_safe", lambda: _config())
-    sent: list[str] = []
+    sent: list[tuple[str, str]] = []
+
+    def transport(config, subject, body, html_body=""):
+        del config, html_body
+        sent.append((subject, body))
+
     notify_unknown_template_job_rows(
-        [{"job_txn_id": str(uuid.uuid4()), "filename": "a.csv", "created_by": "ada"}],
-        transport=lambda config, subject, body, html_body="": sent.append(subject),
+        notices,
+        session_factory=lambda: session,
+        transport=transport,
     )
-    session_maker.assert_called_once()
-    sql = " ".join(str(session.execute.call_args[0][0]).lower().split())
-    assert "from tbl_deliv_job_trans" in sql
-    assert "create table" not in sql
+    return session, sent
+
+
+def test_one_upload_sends_one_email_listing_each_new_file(monkeypatch) -> None:
+    first = str(uuid.uuid4())
+    second = str(uuid.uuid4())
+    session, sent = _send_upload(
+        monkeypatch,
+        [_notice("a.csv", "ada", first), _notice("b.xlsx", "ada", second)],
+        [],
+    )
+    assert len(sent) == 1
+    assert sent[0][0] == "Unknown files: 2"
+    assert "a.csv" in sent[0][1]
+    assert "b.xlsx" in sent[0][1]
+    session.commit.assert_called_once()
+    mark = session.execute.call_args_list[-1]
+    assert "update tbl_deliv_job_trans" in " ".join(str(mark.args[0]).lower().split())
+    assert set(mark.args[1]["job_txn_ids"]) == {first, second}
+
+
+def test_repeat_filename_for_the_same_user_is_not_emailed_again(monkeypatch) -> None:
+    session, sent = _send_upload(monkeypatch, [_notice("a.csv", "ada")], ["a.csv"])
+    assert sent == []
     session.commit.assert_not_called()
-    session.rollback.assert_called()
-    session.close.assert_called_once()
-    assert sent == ["Unknown file: a.csv"]
+
+
+def test_mixed_upload_omits_filenames_already_emailed_for_that_user(monkeypatch) -> None:
+    fresh_id = str(uuid.uuid4())
+    session, sent = _send_upload(
+        monkeypatch,
+        [_notice("A.csv", "ada"), _notice("c.csv", "Ada", fresh_id)],
+        ["a.csv"],
+    )
+    assert len(sent) == 1
+    assert "c.csv" in sent[0][1]
+    assert "a.csv" not in sent[0][1].lower()
+    assert session.execute.call_args_list[-1].args[1]["job_txn_ids"] == [fresh_id]
+
+
+def test_same_filename_from_another_user_is_a_separate_email(monkeypatch) -> None:
+    _session, sent = _send_upload(
+        monkeypatch,
+        [_notice("a.csv", "ada"), _notice("a.csv", "grace")],
+        [],
+    )
+    assert [subject for subject, _body in sent] == ["Unknown file: a.csv", "Unknown file: a.csv"]
+    assert "Uploaded by: ada" in sent[0][1]
+    assert "Uploaded by: grace" in sent[1][1]
+
+
+def test_duplicate_filename_inside_one_upload_is_listed_once() -> None:
+    first = str(uuid.uuid4())
+    second = str(uuid.uuid4())
+    groups = group_upload_notices(
+        [_notice("a.csv", "ada", first), _notice("A.csv", "ada", second), _notice("b.xlsx", "ada")]
+    )
+    assert len(groups) == 1
+    assert [item["filename"] for item in groups[0]["files"]] == ["a.csv", "b.xlsx"]
+    assert groups[0]["files"][0]["job_txn_ids"] == [first, second]
+
+
+def test_outlook_provider_uses_only_the_outlook_account(monkeypatch, tmp_path) -> None:
+    flags = tmp_path / "featureFlags.js"
+    flags.write_text(_flags(enabled=True, provider="outlook"), encoding="utf-8")
+    monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
+
+    class _Settings:
+        gmail_smtp_user = "sender@gmail.com"
+        gmail_smtp_app_password = "gmail-password"
+        gmail_notify_to = "alerts@gmail.com"
+        outlook_smtp_user = "sender@company.com"
+        outlook_smtp_password = "outlook-password"
+        outlook_notify_to = ""
+
+    monkeypatch.setattr("app.config.get_settings", lambda: _Settings())
+    config = load_email_config()
+    assert config.provider == "outlook"
+    assert config.smtp_user == "sender@company.com"
+    assert config.smtp_password == "outlook-password"
+    assert config.recipient == "sender@company.com"
+    assert config.should_notify is True
+
+    sent = {}
+
+    class _Smtp:
+        def __init__(self, host, port, timeout=None) -> None:
+            sent["host"] = host
+            sent["port"] = port
+            del timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            del args
+
+        def ehlo(self) -> None:
+            return None
+
+        def starttls(self) -> None:
+            return None
+
+        def login(self, user: str, password: str) -> None:
+            sent["user"] = user
+            del password
+
+        def send_message(self, message) -> None:
+            del message
+
+    monkeypatch.setattr("app.services.unknown_template_email.smtplib.SMTP", _Smtp)
+    default_transport(config, "Unknown file: a.csv", "File name: a.csv")
+    assert sent["host"] == "smtp.office365.com"
+    assert sent["port"] == 587
+    assert sent["user"] == "sender@company.com"
+
+
+def test_an_unrecognized_provider_does_not_send(monkeypatch, tmp_path) -> None:
+    flags = tmp_path / "featureFlags.js"
+    flags.write_text(
+        "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;\n"
+        'export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER = "both";\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH", str(flags))
+    assert load_email_config_safe().should_notify is False
 
 
 def test_mail_outage_does_not_fail_the_log(monkeypatch) -> None:

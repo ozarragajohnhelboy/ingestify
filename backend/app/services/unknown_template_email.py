@@ -1,14 +1,23 @@
-"""One email per unknown-template row logged on tbl_deliv_job_trans.
+"""One email per user upload of unknown deliverable templates.
 
 The on/off switch is UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED in
-frontend/src/lib/featureFlags.js. The Gmail account is read from the
-environment (GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, GMAIL_NOTIFY_TO).
-GMAIL_NOTIFY_TO may list several addresses, separated by commas. Request
-bodies cannot enable mail or choose the recipients.
+frontend/src/lib/featureFlags.js. The mailbox is
+UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER, either "gmail" or "outlook".
+Only the selected provider is used.
 
-Totals are read from tbl_deliv_job_trans. This module does not create or
-change database tables. Connection failures are retried inside the request.
-A timeout after the message may already have been accepted is not retried.
+Gmail reads GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, and GMAIL_NOTIFY_TO.
+Outlook reads OUTLOOK_SMTP_USER, OUTLOOK_SMTP_PASSWORD, and OUTLOOK_NOTIFY_TO
+and sends through smtp.office365.com. A notify list may contain several
+addresses, separated by commas. Request bodies cannot enable mail, choose
+the provider, or choose the recipients.
+
+A filename is emailed once per user. A later upload from that user omits
+filenames already emailed to the notice list, including when those files
+are mixed with new ones. The same filename from another user is a separate
+notice. This module does not create or change database tables. It records a
+notified flag on the logged row after the message is accepted. Connection
+failures are retried inside the request. A timeout after the message may
+already have been accepted is not retried.
 """
 
 from __future__ import annotations
@@ -31,8 +40,17 @@ logger = logging.getLogger(__name__)
 _FLAG_RE = re.compile(
     r"export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED\s*=\s*(true|false)\s*;"
 )
+_PROVIDER_RE = re.compile(
+    r"""export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER\s*=\s*["'](gmail|outlook)["']\s*;"""
+)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_SMTP_HOST = "smtp.gmail.com"
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_SMTP_HOSTS = {
+    "gmail": "smtp.gmail.com",
+    "outlook": "smtp.office365.com",
+}
 _SMTP_PORT = 587
 _TIMEOUT_SECONDS = 20.0
 _MAX_ATTEMPTS = 3
@@ -40,16 +58,19 @@ _BACKOFF_SECONDS = 1.0
 _MAX_CLAIMS = 4
 _FLUSH_BUDGET_SECONDS = 45.0
 
-FAILED_DELIVERABLE_COUNT_SQL = """
-SELECT
-    count(*)::int,
-    count(DISTINCT lower(djt.payload::jsonb->>'filename'))::int,
-    count(*) FILTER (
-        WHERE lower(djt.payload::jsonb->>'filename') = lower(:filename)
-    )::int
+ALREADY_NOTIFIED_FILENAMES_SQL = """
+SELECT lower(djt.payload::jsonb->>'filename')
 FROM tbl_deliv_job_trans djt
 WHERE djt.payload::jsonb->>'status' = 'failed'
   AND djt.payload::jsonb->>'type' = 'deliverable'
+  AND djt.payload::jsonb->>'notified' = 'true'
+  AND lower(btrim(coalesce(djt.created_by, ''))) = lower(:created_by)
+"""
+
+MARK_NOTIFIED_SQL = """
+UPDATE tbl_deliv_job_trans
+SET payload = (COALESCE(payload, '{}')::jsonb || '{"notified": true}'::jsonb)::text
+WHERE job_txn_id::text = ANY(:job_txn_ids)
 """
 
 _EXCLUDED_ERROR_FRAGMENTS = (
@@ -81,6 +102,7 @@ class EmailDeliveryError(Exception):
 @dataclass(frozen=True)
 class EmailConfig:
     enabled: bool = False
+    provider: str = ""
     smtp_user: str = ""
     smtp_password: str = ""
     recipient: str = ""
@@ -98,6 +120,7 @@ class EmailConfig:
     def should_notify(self) -> bool:
         return bool(
             self.enabled
+            and self.provider in _SMTP_HOSTS
             and _valid_email(self.smtp_user)
             and self.smtp_password
             and self.recipients
@@ -135,10 +158,20 @@ def recipient_list(value: str) -> list[str]:
 
 
 def parse_email_enabled(source: str) -> bool:
+    enabled, _provider = parse_email_flags(source)
+    return enabled
+
+
+def parse_email_flags(source: str) -> tuple[bool, str]:
     match = _FLAG_RE.search(source)
     if not match:
         raise ValueError("UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED is missing from feature flags.")
-    return match.group(1) == "true"
+    provider_match = _PROVIDER_RE.search(source)
+    if not provider_match:
+        raise ValueError(
+            'UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER must be "gmail" or "outlook".'
+        )
+    return match.group(1) == "true", provider_match.group(1)
 
 
 def feature_flags_path() -> Path | None:
@@ -157,29 +190,46 @@ def feature_flags_path() -> Path | None:
     return None
 
 
-def _account_from_settings() -> tuple[str, str, str]:
+def _account_value(settings: Any, attr: str, env_name: str) -> str:
+    import os
+
+    configured = str(getattr(settings, attr, "") or "").strip()
+    if configured:
+        return configured
+    return str(os.environ.get(env_name, "") or "").strip()
+
+
+def _account_from_settings(provider: str) -> tuple[str, str, str]:
     from app.config import get_settings
 
     settings = get_settings()
-    user = str(settings.gmail_smtp_user or "").strip()
-    password = str(settings.gmail_smtp_app_password or "").strip()
-    recipient = str(settings.gmail_notify_to or "").strip()
-    return user, password, recipient
+    if provider == "outlook":
+        return (
+            _account_value(settings, "outlook_smtp_user", "OUTLOOK_SMTP_USER"),
+            _account_value(settings, "outlook_smtp_password", "OUTLOOK_SMTP_PASSWORD"),
+            _account_value(settings, "outlook_notify_to", "OUTLOOK_NOTIFY_TO"),
+        )
+    return (
+        _account_value(settings, "gmail_smtp_user", "GMAIL_SMTP_USER"),
+        _account_value(settings, "gmail_smtp_app_password", "GMAIL_SMTP_APP_PASSWORD"),
+        _account_value(settings, "gmail_notify_to", "GMAIL_NOTIFY_TO"),
+    )
 
 
 def load_email_config() -> EmailConfig:
     path = feature_flags_path()
-    enabled = parse_email_enabled(path.read_text(encoding="utf-8")) if path else False
+    enabled, provider = parse_email_flags(path.read_text(encoding="utf-8")) if path else (False, "")
     try:
-        user, password, recipient = _account_from_settings()
+        user, password, recipient = _account_from_settings(provider)
     except Exception:
-        logger.warning("Gmail notice settings could not be read.", exc_info=True)
+        logger.warning("Unknown-template notice settings could not be read.", exc_info=True)
         user, password, recipient = "", "", ""
     if not _valid_email(user):
         user = ""
     recipients = recipient_list(recipient) or recipient_list(user)
     return EmailConfig(
         enabled=enabled,
+        provider=provider if provider in _SMTP_HOSTS else "",
         smtp_user=user,
         smtp_password=password,
         recipient=", ".join(recipients),
@@ -216,112 +266,70 @@ def plain(value: str | None, limit: int) -> str:
     return clip(value, limit) or "unknown"
 
 
-@dataclass(frozen=True)
-class NoticeCounts:
-    total_rows: int = 0
-    distinct_filenames: int = 0
-    this_filename: int = 0
-
-
 def _row(label: str, value: str) -> str:
     return f"  {label}: {value}"
 
 
-def _count_lines(counts: NoticeCounts | None, file_name: str) -> list[tuple[str, str]]:
-    if counts is None:
-        return []
-    return [
-        ("Total unknown deliverable file upload attempts", str(counts.total_rows)),
-        ("Total distinct file names", str(counts.distinct_filenames)),
-        (f"Number of {file_name} upload attempts", str(counts.this_filename)),
-    ]
-
-
 def build_email(
     *,
-    filename: str,
+    filenames: list[str],
     created_by: str | None,
-    job_txn_id: str,
-    counts: NoticeCounts | None = None,
 ) -> tuple[str, str, str]:
     from datetime import datetime, timezone
 
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    file_name = plain(filename, 180)
+    names = [plain(name, 180) for name in filenames if str(name or "").strip()]
+    if not names:
+        names = ["unknown"]
     person = plain(created_by or "unknown", 80)
-    row_id = plain(job_txn_id, 80)
-    short_name = plain(filename, 60)
-    subject = f"Unknown file: {short_name}"
-    count_lines = _count_lines(counts, file_name)
-    text_counts = (
-        ["The totals could not be read."]
-        if not count_lines
-        else [_row(label, value) for label, value in count_lines]
+    subject = (
+        f"Unknown file: {plain(names[0], 60)}"
+        if len(names) == 1
+        else f"Unknown files: {len(names)}"
     )
     text_body = "\n".join(
         [
-            "Unknown deliverable file upload attempt",
+            "Unknown deliverable template upload",
             "",
-            "This file does not match a known template.",
+            "These deliverable templates are unknown and have no parser.",
             "",
-            "Details:",
-            _row("File name", file_name),
             _row("Uploaded by", person),
             _row("When", when),
-            _row("Saved record", row_id),
+            _row("Files in this upload", str(len(names))),
             "",
-            *text_counts,
+            *[f"  - {name}" for name in names],
         ]
     )
-    html_body = _email_html(
-        file_name=file_name,
-        person=person,
-        when=when,
-        row_id=row_id,
-        count_lines=count_lines,
-    )
+    html_body = _email_html(filenames=names, person=person, when=when)
     return subject, text_body, html_body
 
 
-def _email_html(
-    *,
-    file_name: str,
-    person: str,
-    when: str,
-    row_id: str,
-    count_lines: list[tuple[str, str]],
-) -> str:
-    def cell(text: str, *, label: bool = False, strong: bool = False) -> str:
-        weight = "600" if label or strong else "400"
+def _email_html(*, filenames: list[str], person: str, when: str) -> str:
+    def cell(value: str, *, label: bool = False) -> str:
+        weight = "600" if label else "400"
         color = "#52606d" if label else "#1f2933"
         return (
             f'<td style="padding:7px 16px 7px 0;font-weight:{weight};color:{color};'
-            f'vertical-align:top">{html.escape(text)}</td>'
+            f'vertical-align:top">{html.escape(value)}</td>'
         )
 
-    def pair(label: str, value: str, *, strong: bool = False) -> str:
-        return f"<tr>{cell(label, label=True)}{cell(value, strong=strong)}</tr>"
+    def pair(label: str, value: str) -> str:
+        return f"<tr>{cell(label, label=True)}{cell(value)}</tr>"
 
+    items = "".join(f"<li>{html.escape(name)}</li>" for name in filenames)
     rows = "".join(
         [
-            pair("File name", file_name),
             pair("Uploaded by", person),
             pair("When", when),
-            pair("Saved record", row_id),
+            pair("Files in this upload", str(len(filenames))),
         ]
     )
-    if count_lines:
-        totals = "".join(pair(f"{label}:", value, strong=True) for label, value in count_lines)
-        counts_block = f'<table style="border-collapse:collapse">{totals}</table>'
-    else:
-        counts_block = '<p style="margin:0;color:#52606d">The totals could not be read.</p>'
     return f"""\
 <div style="font-family:Segoe UI,Arial,sans-serif;color:#1f2933;max-width:640px;line-height:1.45">
-  <h2 style="margin:0 0 8px;font-size:18px">Unknown file</h2>
-  <p style="margin:0 0 16px">This file does not match a known template.</p>
-  <h3 style="margin:0 0 8px;font-size:14px">This file</h3>
+  <h2 style="margin:0 0 8px;font-size:18px">Unknown deliverable template upload</h2>
+  <p style="margin:0 0 16px">These deliverable templates are unknown and have no parser.</p>
   <table style="border-collapse:collapse;margin:0 0 18px">{rows}</table>
-  {counts_block}
+  <ul style="margin:0;padding-left:18px">{items}</ul>
 </div>
 """
 
@@ -381,7 +389,10 @@ def default_transport(config: EmailConfig, subject: str, body: str, html_body: s
     if html_body:
         message.add_alternative(html_body, subtype="html")
     try:
-        with smtplib.SMTP(_SMTP_HOST, _SMTP_PORT, timeout=config.timeout_seconds) as smtp:
+        host = _SMTP_HOSTS.get(config.provider)
+        if not host:
+            raise EmailDeliveryError("fatal", "provider")
+        with smtplib.SMTP(host, _SMTP_PORT, timeout=config.timeout_seconds) as smtp:
             smtp.ehlo()
             smtp.starttls()
             smtp.ehlo()
@@ -397,25 +408,64 @@ def default_transport(config: EmailConfig, subject: str, body: str, html_body: s
         raise EmailDeliveryError("fatal", type(exc).__name__) from exc
 
 
-def notice_counts(session: Session, filename: str) -> NoticeCounts | None:
-    """Failed deliverable rows currently stored on tbl_deliv_job_trans."""
+def group_upload_notices(notices: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """One group per user. Each filename is listed once for that upload."""
+    groups: list[dict[str, Any]] = []
+    index_by_user: dict[str, dict[str, Any]] = {}
+    for notice in notices or []:
+        filename = str(notice.get("filename") or "").strip()
+        if not filename:
+            continue
+        created_by = str(notice.get("created_by") or "").strip()
+        group = index_by_user.get(created_by.lower())
+        if group is None:
+            group = {"created_by": created_by, "files": [], "by_name": {}}
+            index_by_user[created_by.lower()] = group
+            groups.append(group)
+        file_key = filename.lower()
+        existing = group["by_name"].get(file_key)
+        if existing is None:
+            existing = {"filename": filename, "key": file_key, "job_txn_ids": []}
+            group["by_name"][file_key] = existing
+            group["files"].append(existing)
+        job_txn_id = str(notice.get("job_txn_id") or "").strip()
+        if job_txn_id and job_txn_id not in existing["job_txn_ids"]:
+            existing["job_txn_ids"].append(job_txn_id)
+    for group in groups:
+        group.pop("by_name", None)
+    return groups
+
+
+def already_notified_filenames(session: Session, created_by: str) -> set[str] | None:
+    """Filenames already emailed for this user. None means the lookup failed."""
     try:
-        row = session.execute(
-            text(FAILED_DELIVERABLE_COUNT_SQL),
-            {"filename": filename or ""},
-        ).one()
+        rows = session.execute(
+            text(ALREADY_NOTIFIED_FILENAMES_SQL),
+            {"created_by": created_by},
+        ).scalars().all()
     except Exception:
-        logger.warning("Unknown-template email counts could not be read.", exc_info=True)
+        logger.warning("Unknown-template email history could not be read.", exc_info=True)
         try:
             session.rollback()
         except Exception:
             logger.warning("Unknown-template email session could not be rolled back.", exc_info=True)
         return None
-    return NoticeCounts(
-        total_rows=int(row[0] or 0),
-        distinct_filenames=int(row[1] or 0),
-        this_filename=int(row[2] or 0),
-    )
+    return {str(row or "").strip().lower() for row in rows if str(row or "").strip()}
+
+
+def mark_notified(session: Session, job_txn_ids: list[str]) -> None:
+    """Remember filenames that were accepted for this user so they are not emailed again."""
+    ids = []
+    seen: set[str] = set()
+    for job_txn_id in job_txn_ids:
+        if not _UUID_RE.match(job_txn_id) or job_txn_id in seen:
+            continue
+        seen.add(job_txn_id)
+        ids.append(job_txn_id)
+    if not ids:
+        return
+    session.execute(text(MARK_NOTIFIED_SQL), {"job_txn_ids": ids})
+    session.commit()
 
 
 def queue_unknown_template_notices(session: Session, notices: list[dict[str, Any]] | None) -> None:
@@ -431,23 +481,25 @@ def _flush_notices(
     transport: Transport,
     sleeper: Sleeper,
 ) -> None:
-    pending = [notice for notice in notices if str(notice.get("filename") or "").strip()]
-    if not pending:
+    groups = group_upload_notices(notices)
+    if not groups:
         return
     session = session_factory()
     try:
         deadline = time.monotonic() + config.flush_budget_seconds
-        for notice in pending:
+        for group in groups:
             if time.monotonic() + config.timeout_seconds > deadline:
                 break
-            filename = str(notice.get("filename") or "")
-            job_txn_id = str(notice.get("job_txn_id") or "")
-            counts = notice_counts(session, filename)
+            created_by = str(group["created_by"])
+            already = already_notified_filenames(session, created_by)
+            if already is None:
+                continue
+            fresh = [item for item in group["files"] if item["key"] not in already]
+            if not fresh:
+                continue
             subject, body, html_body = build_email(
-                filename=filename,
-                created_by=notice.get("created_by"),
-                job_txn_id=job_txn_id,
-                counts=counts,
+                filenames=[item["filename"] for item in fresh],
+                created_by=created_by,
             )
             try:
                 outcome = send_with_policy(
@@ -460,9 +512,20 @@ def _flush_notices(
                     deadline=deadline,
                 )
             except Exception:
-                logger.warning("Unknown-template email failed for %s.", job_txn_id)
+                logger.warning("Unknown-template email failed for %s.", created_by or "unknown")
                 break
-            if outcome.kind == "ambiguous":
+            if outcome.kind in {"delivered", "ambiguous"}:
+                try:
+                    mark_notified(
+                        session,
+                        [job_id for item in fresh for job_id in item["job_txn_ids"]],
+                    )
+                except Exception:
+                    logger.warning(
+                        "Unknown-template email was sent but the filenames could not be remembered.",
+                        exc_info=True,
+                    )
+            if outcome.kind in {"ambiguous", "retryable", "fatal"}:
                 break
     finally:
         try:

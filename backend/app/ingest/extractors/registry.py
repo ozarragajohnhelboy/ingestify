@@ -95,6 +95,8 @@ class ExtractorRegistry:
         When ``strict`` is True and no hint matches, return empty (do not scan
         every extractor). Used for upload-time study-type validation.
         """
+        if _is_unknown_safe_gap_computation(workbook):
+            return []
         hinted: list[tuple[float, int, DeliverableExtractor]] = []
         seen: set[str] = set()
         for extractor_id in hint_ids:
@@ -131,6 +133,8 @@ class ExtractorRegistry:
         Never falls back to legacy_parse_adapter. Legacy is only used when the UI
         study type explicitly hints it as the selected parser.
         """
+        if _is_unknown_safe_gap_computation(workbook):
+            return []
         skipped = set(skip_ids or frozenset())
         # Exclude legacy from automatic ranking — it is not a catch-all fallback.
         skipped.add("legacy_parse_adapter")
@@ -169,6 +173,8 @@ class ExtractorRegistry:
         Excludes legacy_parse_adapter — it must not act as a catch-all fallback.
         Use extractor hints when a study type explicitly maps to legacy.
         """
+        if _is_unknown_safe_gap_computation(workbook):
+            return []
         ranked: list[tuple[float, int, DeliverableExtractor]] = []
         for ext in self._extractors:
             if getattr(ext, "id", None) == "legacy_parse_adapter":
@@ -192,3 +198,12 @@ class ExtractorRegistry:
 
     def list_ids(self) -> list[str]:
         return [getattr(e, "id", type(e).__name__) for e in self._extractors]
+
+
+def _is_unknown_safe_gap_computation(workbook: RawWorkbook) -> bool:
+    from app.ingest.extractors.adapters.cod_gap_study import is_safe_gap_computation_workbook
+
+    try:
+        return is_safe_gap_computation_workbook(workbook)
+    except Exception:
+        return False

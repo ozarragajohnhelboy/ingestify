@@ -88,11 +88,19 @@ export const DELIVERABLE_EMBEDDED_IMAGE_WORKSHEET_BLACKLIST = [
 
 /**
  * Email when an unknown deliverable template is logged on tbl_deliv_job_trans.
- * The Gmail account is GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, and
- * GMAIL_NOTIFY_TO in .env. GMAIL_NOTIFY_TO may list several addresses,
- * separated by commas. The backend reads this switch from this file.
+ * ENABLED turns notices on or off.
+ * PROVIDER chooses the mailbox: "gmail" or "outlook". Only that one is used.
+ *
+ * Gmail (.env): GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, GMAIL_NOTIFY_TO.
+ * Outlook (.env): OUTLOOK_SMTP_USER, OUTLOOK_SMTP_PASSWORD, OUTLOOK_NOTIFY_TO.
+ * Outlook sends through smtp.office365.com on port 587.
+ * A notify list may contain several addresses, separated by commas.
+ * It defaults to the sender when left empty. The backend reads both switches
+ * from this file.
  */
 export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;
+/** @type {"gmail" | "outlook"} */
+export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER = "gmail";
 
 /** Deliverable tab inside Data Analytics Explorer. */
 export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;

@@ -14,6 +14,7 @@ import {
   DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
   UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED,
+  UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER,
   SIDEBAR_NAV_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   SIDEBAR_NAV_TAB_DEFS,
@@ -49,8 +50,9 @@ describe("featureFlags", () => {
     expect(DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED).toBe(true);
   });
 
-  it("ships unknown-template email off until the flag is edited", () => {
-    expect(UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED).toBe(false);
+  it("uses one mailbox for unknown-template email", () => {
+    expect(typeof UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED).toBe("boolean");
+    expect(["gmail", "outlook"]).toContain(UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER);
   });
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {

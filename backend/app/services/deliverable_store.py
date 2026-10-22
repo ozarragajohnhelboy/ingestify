@@ -50,7 +50,10 @@ _DETECT_FILE_TIMEOUT_MAX_SEC = 300
 # Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
 _USABLE_COUNT_CONFIDENCE = 0.5
 
-UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+UNKNOWN_DELIVERABLE_PARSE_ERROR = (
+    "This deliverable template is unknown and has no parser. "
+    "Your upload was recorded, and the template will be added if it is valid."
+)
 
 
 def uploaded_file_name(filename: str | None) -> str:

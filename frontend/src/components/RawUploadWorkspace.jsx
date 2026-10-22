@@ -24,7 +24,10 @@ import {
   sanitizeTrjIdInput,
   getBaseName,
 } from "../lib/uploadClassification.js";
-import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
+import {
+  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+} from "../lib/deliverableUploadHelpers.js";
 import { DELIVERABLE_FILE_ACCEPT } from "../lib/deliverableExtensions.js";
 import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
@@ -928,7 +931,7 @@ export default function RawUploadWorkspace({
                               ) : item.detectStatus === "error" ? (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
-                                    {item.detectError || "This file type is not recognized."}
+                                    {item.detectError || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
                                   </p>
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -2321,14 +2324,18 @@ export default function RawUploadWorkspace({
             {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
-                  {u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved"}
+                  {u.result.parseErrors.every((row) =>
+                    String(row.error || "").toLowerCase().includes("no parser")
+                  )
+                    ? (u.result.parseErrors.length === 1 ? "Unknown template" : "Unknown templates")
+                    : (u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved")}
                 </p>
                 <ul className="space-y-2 text-sm">
                   {u.result.parseErrors.map((row) => (
                     <li key={row.uploaded_filename}>
                       <span className="font-mono">{row.uploaded_filename}</span>
                       {": "}
-                      {row.error || "This file type is not recognized."}
+                      {row.error || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
                     </li>
                   ))}
                 </ul>
