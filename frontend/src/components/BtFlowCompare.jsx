@@ -51,12 +51,11 @@ import {
   toggleConnectionDash,
   unselectConnectionCode,
 } from "../lib/connectionEdit.js";
-import { locationTravelApproaches, connectionVolumeSides } from "../lib/pinDirectionList.js";
+import { connectionVolumeSides } from "../lib/pinDirectionList.js";
 import {
+  ITER_BOUNDS,
   defaultBoundForConnection,
   defaultIterateBoundFromConnection,
-  iterateBoundsForApproaches,
-  iterateDisplayApproaches,
   iterateDisplaySide,
   iterateChosenBoundsConnect,
   iterateDisplayedDif,
@@ -1839,11 +1838,9 @@ export function BtFlowCompareModal({
     const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
     const boundByPinId = {};
     const pinDirs = ordered.map((p, idx) => {
-      const travel = iterateDisplayApproaches(
-        locationTravelApproaches(pinGeometryFileMap[p.id] || pinFileMap[p.id]),
-        northApproachByPinId[p.id],
-      );
-      const bounds = iterateBoundsForApproaches(travel);
+      // A missing leg does not drop a bound. Another leg can still carry that
+      // direction, so a 3-leg loc keeps NB, SB, EB, and WB.
+      const bounds = ITER_BOUNDS;
       const neighbor = ordered[idx + 1] || ordered[idx - 1];
       const connectedPhysical = neighbor
         ? locApproachOnPair(
@@ -1894,7 +1891,7 @@ export function BtFlowCompareModal({
       locationNotices: built.locationNotices,
       boundNotices: built.boundNotices,
     }];
-  }, [iterateMode, mapPins, pinFileMap, pinGeometryFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs, iterateCorridorPairs, northApproachByPinId]);
+  }, [iterateMode, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs, iterateCorridorPairs, northApproachByPinId]);
 
   // Drop saved file-stem pin titles so the map chip shows the location code.
   useEffect(() => {

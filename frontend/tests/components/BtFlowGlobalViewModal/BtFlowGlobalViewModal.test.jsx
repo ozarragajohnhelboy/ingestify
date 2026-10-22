@@ -77,6 +77,13 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByText("Global View")).toBeTruthy();
     expect(screen.queryByText("Good — counts match")).toBeNull();
     expect(screen.queryByText("Needs review")).toBeNull();
+    if (BT_FLOW_STATUS_COLUMN_ENABLED) {
+      expect(screen.getByText(/needing review/)).toBeTruthy();
+      expect(screen.getByRole("tab", { name: /^Data \(\d+\)$/ })).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/needing review/)).toBeNull();
+      expect(screen.getByRole("tab", { name: "Data" })).toBeTruthy();
+    }
     expect(blockInput("001").value).toBe("001");
     expect(blockInput("002").value).toBe("002");
     expect(blockInput("003").value).toBe("003");
@@ -296,9 +303,11 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     const loc001 = screen.getByRole("group", { name: "Direction for Loc 001" });
     const loc002Cards = screen.getAllByRole("group", { name: "Direction for Loc 002" });
-    expect(within(loc001).getByRole("button", { name: "WB" })).toBeTruthy();
+    for (const name of ["NB", "SB", "EB", "WB"]) {
+      expect(within(loc001).getByRole("button", { name })).toBeTruthy();
+      expect(within(loc002Cards[0]).getByRole("button", { name })).toBeTruthy();
+    }
     expect(within(loc001).getByRole("button", { name: "SB" }).getAttribute("aria-pressed")).toBe("true");
-    expect(within(loc002Cards[0]).queryByRole("button", { name: "WB" })).toBeNull();
     expect(within(loc002Cards[0]).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("columnheader", { name: "Loc 001 SB" })).toBeTruthy();
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);

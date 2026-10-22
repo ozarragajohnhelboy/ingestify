@@ -85,7 +85,9 @@ def build_job_and_object_copies(
         parent_payload = {
             "trajectory_id": trajectory.trajectory_id,
             "exit_time": trajectory.exit_time,
-            "chunk_index": trajectory.chunk_index,
+            "chunk_index": (
+                trajectory.chunk_index if trajectory.chunk_index is not None else 0
+            ),
             "external_transaction_id": trajectory.transaction_id,
         }
         parent = TblJobTransCopy.build(

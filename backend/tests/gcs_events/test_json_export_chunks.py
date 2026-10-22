@@ -89,6 +89,42 @@ def test_validate_chunk_document_rejects_mismatched_trajectory_chunk() -> None:
     assert json_handler._validate_chunk_document(document) is not None
 
 
+def test_validate_chunk_document_allows_omitted_trajectory_chunk_index() -> None:
+    document = _chunk_document(chunk_index=1)
+    for trajectory in document.trajectories:
+        trajectory.chunk_index = None
+    assert json_handler._validate_chunk_document(document) is None
+
+
+def test_parse_publisher_chunk_without_trajectory_chunk_index() -> None:
+    from app.gcs_events.json_export.models import parse_export_document_dict
+
+    tx_id = str(uuid.uuid4())
+    document = parse_export_document_dict(
+        {
+            "transaction": {
+                "transaction_id": tx_id,
+                "project_id": "26-530023",
+                "location_id": "001",
+                "chunk_index": 2,
+                "total_chunks": 3,
+            },
+            "trajectories": [
+                {
+                    "transaction_id": tx_id,
+                    "trajectory_id": "traj-1",
+                    "class_code": "FHWA5",
+                    "entry_code": "W",
+                    "exit_code": "E",
+                }
+            ],
+        }
+    )
+    assert document.trajectories[0].chunk_index is None
+    assert resolve_message_chunk_index(document) == 2
+    assert json_handler._validate_chunk_document(document) is None
+
+
 @pytest.mark.parametrize("start,expected", [(1, 1), (101, 101)])
 def test_mapper_trajectory_index_start(start: int, expected: int) -> None:
     from app.gcs_events.json_export.mapper import build_job_and_object_copies
