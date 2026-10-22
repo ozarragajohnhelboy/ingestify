@@ -162,8 +162,8 @@ def test_only_flowed_csv_directories_are_plotted() -> None:
         assert classify_bt_plot_path(path, selection_object_names=full) is None
 
 
-def test_validate_csv_path_includes_flowed_csv_and_direct_children() -> None:
-    """Pre-upload checks Flowed/CSV and a count CSV that sits in the uploaded folder."""
+def test_validate_csv_path_skips_direct_children_when_flowed_csv_exists() -> None:
+    """Direct-child CSVs are checked only when the upload has no Flowed/CSV folder."""
     full = [
         "Flowed/CSV/26-120066 Cars-002.csv",
         "Project/26-120066 Bikes-009.csv",
@@ -172,11 +172,14 @@ def test_validate_csv_path_includes_flowed_csv_and_direct_children() -> None:
         "Project/Bikes/26-120066 Bikes-001.csv",
     ]
     assert is_valid_bt_csv_validation_path(full[0], selection_object_names=full) is True
-    assert is_valid_bt_csv_validation_path(full[1], selection_object_names=full) is True
-    assert is_valid_bt_csv_validation_path(full[2], selection_object_names=full) is True
+    assert is_valid_bt_csv_validation_path(full[1], selection_object_names=full) is False
+    assert is_valid_bt_csv_validation_path(full[2], selection_object_names=full) is False
     for path in full[3:]:
         assert is_valid_bt_csv_validation_path(path, selection_object_names=full) is False
     assert classify_bt_plot_path(full[1], selection_object_names=full) is None
+
+    direct_only = ["Project/26-120066 Bikes-009.csv"]
+    assert is_valid_bt_csv_validation_path(direct_only[0], selection_object_names=direct_only) is True
 
 
 def test_normalize_plot_object_name() -> None:

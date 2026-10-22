@@ -23,6 +23,7 @@ import {
   intervalFilterActive,
   intervalFilterBadge,
   intervalMinutesToPreset,
+  isCustomIntervalBelowNativeMinimum,
   isCustomIntervalValue,
   MAX_CUSTOM_INTERVAL_MINUTES,
   parseIntervalMinutes,
@@ -359,7 +360,8 @@ export function AnalyticsIntervalFilterField({
   const customMaxValue = customUnit === "hr" ? 24 : MAX_CUSTOM_INTERVAL_MINUTES;
   const customValEmpty = customVal === "" || customVal == null;
   const customValNumber = customValEmpty ? NaN : Number(customVal);
-  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber);
+  const customBelowMin = isCustomIntervalBelowNativeMinimum(customVal, customUnit, minMinutes);
+  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber) || customBelowMin;
   const showCustom = customSelected || customOpen;
   const badge = intervalFilterBadge(value, minMinutes);
 
@@ -523,6 +525,7 @@ export function AnalyticsIntervalFilterField({
           <button
             type="button"
             disabled={customApplyDisabled}
+            title={customBelowMin ? `Minimum interval is ${minMinutes} minutes` : undefined}
             onClick={applyCustom}
             className={`shrink-0 text-[11px] px-2 py-1 rounded font-bold transition-colors ${
               customApplyDisabled

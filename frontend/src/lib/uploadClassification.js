@@ -884,7 +884,7 @@ export function isBtDirectChildOfUploadedFolder(relativePath) {
  * Which CSVs a folder selection may pre-check, in order:
  * - "flowed"  → Flowed/CSV exists, so only those files are checked and uploaded as counts
  * - "direct"  → no Flowed/CSV, and every CSV sits directly in the selected folder
- * - "blocked" → no Flowed/CSV, and some CSV is nested in a subfolder (upload stays off)
+ * - "blocked" → no Flowed/CSV, and some CSV is nested; only direct children are checked
  * - "files"   → File(s) pick
  * - "none"    → no CSV files
  *
@@ -946,9 +946,9 @@ export function isBtPreUploadCheckCsvPath(relativePath, generatedPath = "", mode
   const flowed = isBtCanonicalFlowedDirectoryCsvPath(rel) || isBtCanonicalFlowedDirectoryCsvPath(gen);
   const direct = isBtDirectChildOfUploadedFolder(rel);
   if (mode === "flowed") return flowed;
-  if (mode === "direct") return direct;
+  if (mode === "direct" || mode === "blocked") return direct;
   if (mode === "files") return flowed || direct;
-  if (mode === "blocked" || mode === "none") return false;
+  if (mode === "none") return false;
   return flowed || direct;
 }
 

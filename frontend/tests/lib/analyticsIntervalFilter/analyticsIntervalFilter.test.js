@@ -5,6 +5,7 @@ import {
   allowedIntervalPresets,
   bucketBtIntervalMs,
   clampCustomIntervalMinutes,
+  isCustomIntervalBelowNativeMinimum,
   formatBtIntervalLabel,
   intervalFilterActive,
   intervalFilterBadge,
@@ -88,6 +89,16 @@ describe("analyticsIntervalFilter", () => {
     expect(clampCustomIntervalMinutes(0, 1)).toBe(1);
     expect(clampCustomIntervalMinutes(2000, 15)).toBe(1440);
     expect(clampCustomIntervalMinutes("", 15)).toBe(15);
+  });
+
+  it("marks a typed interval below the data interval as too short", () => {
+    expect(isCustomIntervalBelowNativeMinimum(10, "min", 15)).toBe(true);
+    expect(isCustomIntervalBelowNativeMinimum(15, "min", 15)).toBe(false);
+    expect(isCustomIntervalBelowNativeMinimum(30, "min", 15)).toBe(false);
+    expect(isCustomIntervalBelowNativeMinimum(1, "hr", 15)).toBe(false);
+    expect(isCustomIntervalBelowNativeMinimum(0, "hr", 60)).toBe(true);
+    expect(isCustomIntervalBelowNativeMinimum(5, "min", 1)).toBe(false);
+    expect(isCustomIntervalBelowNativeMinimum("", "min", 15)).toBe(false);
   });
 
   it("parses and buckets BT interval labels", () => {

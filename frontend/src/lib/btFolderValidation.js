@@ -403,19 +403,22 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
 }
 
 /**
- * Plottable DB CSVs that pre-upload content validation checks: Flowed/CSV, or a CSV that is a
- * direct child of the uploaded folder. Nested class/day/export files stay unchecked.
+ * Plottable DB CSVs that pre-upload content validation checks.
+ * Flowed/CSV files are checked when that folder is in the upload.
+ * A CSV that is a direct child of the uploaded folder is checked only when the
+ * upload has no Flowed/CSV folder. Nested class/day/export files stay unchecked.
  *
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function preUploadCheckCsvRows(fileItems, options = {}) {
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   const seen = new Set();
   const rows = [];
   const add = (row) => {
     const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
     const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
-    if (!isBtPreUploadCheckCsvPath(relativePath, generatedPath)) return;
+    if (!isBtPreUploadCheckCsvPath(relativePath, generatedPath, mode)) return;
     const fileName = getBaseName(generatedPath || relativePath);
     if (!isBtManualCountCsvFileName(fileName)) return;
     const key = relativePath || generatedPath;
@@ -429,16 +432,18 @@ export function preUploadCheckCsvRows(fileItems, options = {}) {
 }
 
 /**
- * Every CSV pre-upload may review: Flowed/CSV, or a CSV that is a direct child of the
- * uploaded folder. Includes files left out of the plot queue so empty and corrupt files
- * in those database locations are still reported. Nested class, day, and export files stay out.
+ * Every CSV pre-upload may review. Flowed/CSV when that folder is present; a direct
+ * child of the uploaded folder only when Flowed/CSV is absent. Includes files left
+ * out of the plot queue so empty and corrupt files in those locations are still
+ * reported. Nested class, day, and export files stay out.
  *
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function preUploadReviewCsvRows(fileItems, options = {}) {
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   return allCsvUploadRows(fileItems, options).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
 }
 
@@ -807,16 +812,18 @@ export function csvTextHasMeaningfulCellContent(text) {
 
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
- * Only database-upload locations are checked: Flowed/CSV, or a CSV that is a direct
- * child of the uploaded folder. Nested class, day, and export files stay unchecked.
+ * Only database-upload locations are checked: Flowed/CSV when that folder is in the
+ * upload, or a CSV that is a direct child of the uploaded folder when Flowed/CSV is
+ * absent. Nested class, day, and export files stay unchecked.
  * A TIME header is required only for plottable DB CSVs.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   const rowsToScan = (await allCsvUploadRowsAsync(fileItems, options)).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
   await yieldForInput();
   const plottablePathKeys = new Set(
@@ -932,8 +939,9 @@ export function formatLocalCsvValidationAlert(failures) {
  */
 export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
   const { signal } = options;
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   const rows = (await plottableCsvUploadRowsAsync(fileItems, options)).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
   if (rows.length < 2) return [];
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -1090,7 +1098,7 @@ function matchesClassificationScope(scope, filter) {
 /** @param {(meta: { loc: string; fileName: string; type: string; generatedPath: string; sourceFolder: string }) => void} fn */
 function forEachClassificationCsvType(fileItems, options, fn) {
   // An explicit csvRows list keeps day-folder and full manual-count scans.
-  // preUploadScope, when no list is passed, checks Flowed/CSV and direct children only.
+  // preUploadScope, when no list is passed, checks Flowed/CSV, or direct children only when Flowed/CSV is absent.
   // Otherwise every manual-count CSV is scanned, including Day folders.
   const scopeFilter = options.sourceFolder;
   const rows = options.csvRows
@@ -1544,11 +1552,12 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   const { signal, filePickMode, pickRoot, projectCode, typedProjectId } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
+  const mode = resolveBtPreUploadCsvMode(fileItems, { filePickMode, pickRoot });
   const rows = interleaveRowsBySourceFolder(
     (await allCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) => {
       const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
       const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
-      return isBtPreUploadCheckCsvPath(relativePath, generatedPath)
+      return isBtPreUploadCheckCsvPath(relativePath, generatedPath, mode)
         && isBtManualCountCsvFileName(getBaseName(generatedPath || relativePath));
     }),
   );

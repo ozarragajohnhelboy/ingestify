@@ -1054,17 +1054,26 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures[0].error).toMatch(/binary/i);
   });
 
-  it("checks a corrupted csv sitting directly in the uploaded folder and skips nested archive copies", async () => {
+  it("skips a corrupted csv beside the uploaded folder when Flowed/CSV is present", async () => {
     const good = new File(
       ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
-      "26-430064 Cars-001.csv",
+      "26-130218 HT-002.csv",
       { type: "text/csv" },
     );
+    const bad = new File([], "26-130218 HT-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "26-130218/Flowed/CSV/26-130218 HT-002.csv", file: good },
+      { relativePath: "26-130218/26-130218 HT-001.csv", file: bad },
+      { relativePath: "26-130218/Export/26-130218 HT-001.csv", file: bad },
+    ]);
+    expect(failures).toHaveLength(0);
+  });
+
+  it("checks a corrupted csv sitting directly in the uploaded folder when Flowed/CSV is absent", async () => {
     const bad = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new Array(80).fill(1)])], "26-430064-Corrupted.csv", {
       type: "text/csv",
     });
     const failures = await validatePlottableCsvsLocally([
-      { relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv", file: good },
       { relativePath: "26-430064/26-430064-Corrupted.csv", file: bad },
       { relativePath: "26-430064/Export/26-430064-Corrupted.csv", file: bad },
       { relativePath: "26-430064/Processed/CSV/26-430064 Cars-001.csv", file: bad },
@@ -1315,7 +1324,7 @@ describe("preUploadCheckCsvRows", () => {
     file: { name: relativePath.split("/").pop() },
   });
 
-  it("checks Flowed/CSV and a CSV directly in the uploaded folder, and skips nested files", () => {
+  it("checks only Flowed/CSV when that folder is in the upload, and skips direct children", () => {
     const rows = preUploadCheckCsvRows([
       csv("Project/Flowed/CSV/26-430064 Cars-001.csv"),
       csv("Project/26-430064 Bikes-002.csv"),
@@ -1326,7 +1335,6 @@ describe("preUploadCheckCsvRows", () => {
     ]);
     expect(rows.map((row) => row.relativePath)).toEqual([
       "Project/Flowed/CSV/26-430064 Cars-001.csv",
-      "Project/26-430064 Bikes-002.csv",
     ]);
   });
 

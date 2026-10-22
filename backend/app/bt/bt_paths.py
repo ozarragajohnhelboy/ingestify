@@ -442,8 +442,9 @@ def is_valid_bt_csv_validation_path(
 ) -> bool:
     """Paths eligible for pre-upload CSV content validation.
 
-    Flowed/CSV data-count files, plus a count CSV that sits directly in the
-    uploaded folder. Nested class and day folders under that folder stay out.
+    Flowed/CSV data-count files are always in scope. A count CSV that sits
+    directly in the uploaded folder is in scope only when the selection has no
+    Flowed/CSV folder. Nested class and day folders stay out.
     Plot scope is unchanged.
     """
     if (
@@ -454,6 +455,13 @@ def is_valid_bt_csv_validation_path(
         == "csv"
     ):
         return True
+    norms = (
+        [normalize_object_path(p) for p in selection_object_names if p]
+        if selection_object_names
+        else []
+    )
+    if norms and _batch_has_canonical_flowed_csv(norms):
+        return False
     return is_bt_bare_file_pick_manual_count_csv_path(object_name) or _is_direct_child_count_csv(
         object_name
     )
