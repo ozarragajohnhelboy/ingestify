@@ -2046,7 +2046,9 @@ export default function RawUploadWorkspace({
                   </button>
                   {u.uploadWaitingForReconnect && !rawUploadNetworkPanelActive(u) ? (
                     <p className={`text-xs ${u.theme.textMuted}`}>
-                      Upload is disabled until your internet connection is restored.
+                      {u.isTrjUpload
+                        ? "Process is disabled until your internet connection is restored."
+                        : "Upload is disabled until your internet connection is restored."}
                     </p>
                   ) : null}
                   {u.isTrjUpload && u.loading && (
@@ -2072,34 +2074,7 @@ export default function RawUploadWorkspace({
                       )}
                     </button>
                   )}
-                  {u.isTrjUpload && u.trjRetryVisible && !u.loading && (
-                    <button
-                      type="button"
-                      disabled={!u.canRetryTrjUpload}
-                      onClick={u.onRetryTrjUpload}
-                      className={`flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                        u.canRetryTrjUpload ? u.theme.btn : u.theme.btnDisabled
-                      }`}
-                    >
-                      Retry
-                    </button>
-                  )}
                 </div>
-                {u.isTrjUpload && u.trjRetryVisible && !u.trjOnline && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Retry will be available once the network connection is restored.
-                  </p>
-                )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && !u.networkRetryReady && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Connection restored — upload will resume automatically.
-                  </p>
-                )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && u.networkRetryReady && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use Retry to stop the interrupted run and start a new TRJ process from zero.
-                  </p>
-                )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationIds.some((value) => String(value || "").trim())) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     {!u.locationIdsValid && u.locationIds.some((value) => !String(value || "").trim())

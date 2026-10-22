@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   checkTrjExisting,
@@ -9,7 +9,7 @@ import {
   validateTrjJobTransData,
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
-import { startUploadConnectivityWatch, probeUploadConnectivity } from "../lib/connectivityProbe.js";
+import { startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   buildDestinationPrefix,
@@ -26,7 +26,6 @@ import {
   trjSkippedObjectLabels,
   trjValidFilesReady,
 } from "../lib/trjInvalidFiles.js";
-import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
 
 const EMPTY_TRJ_DETECTION = {
@@ -125,31 +124,16 @@ export function useTrjUpload({
   const [canceling, setCanceling] = useState(false);
   const [trjOnline, setTrjOnline] = useState(browserOnline);
   const [trjConnectionOk, setTrjConnectionOk] = useState(true);
-  const [trjRetryContext, setTrjRetryContext] = useState(null);
-  const {
-    active: networkRetryActive,
-    remainingMs: networkRetryRemainingMs,
-    retryReady: networkRetryReady,
-    activate: activateNetworkRetry,
-    clear: clearNetworkRetry,
-  } = useNetworkRetryCountdown();
   const trjRequestIdRef = useRef("");
   const trjProcessingRef = useRef(false);
   const trjWaitGenerationRef = useRef(0);
   const trjProbeRunningRef = useRef(false);
   const trjProbeFailuresRef = useRef(0);
   const trjCancelOnCloseSentRef = useRef(false);
-  const trjAutoResumeRef = useRef(false);
   const trjLastProgressAtRef = useRef(0);
   const trjWatchdogProbeFailuresRef = useRef(0);
   // Aborts the active /trj-ingest/stream fetch when the user cancels or retries.
   const trjWaitAbortRef = useRef(null);
-  // True once a connection drop has been detected, so the probe loop only shows
-  // the "connection restored" message after an actual disconnect (not for the
-  // job-not-found case, where the connection was never lost).
-  const trjWasDisconnectedRef = useRef(false);
-  // True while sync /trj-ingest/stream is in flight — skip side connectivity probes
-  // that false-fail when the backend is busy processing hundreds of TRJ files.
   const trjSyncIngestActiveRef = useRef(false);
   const trjExistingIntentRef = useRef(null); // "folders" | "process" | null
   const trjExistingCacheRef = useRef(null);
@@ -323,20 +307,34 @@ export function useTrjUpload({
     }
   };
 
+  /** Same recovery path as BT raw upload: abort stream, surface network panel, stop loading. */
+  const handleTrjNetworkLost = useCallback(() => {
+    trjWaitGenerationRef.current += 1;
+    abortTrjWait();
+    trjSyncIngestActiveRef.current = false;
+    trjProcessingRef.current = false;
+    markNetworkInterruption();
+    setLoading(false);
+    setCanceling(false);
+    setTrjProgress(0);
+    setTrjStatusLabel("");
+    setResult(null);
+    setPostUploadMinimalUi(false);
+    setBannerAlert(null);
+    setTrjConnectionOk(false);
+  }, [markNetworkInterruption]);
+
   const resetUploadSession = () => {
     trjWaitGenerationRef.current += 1;
     abortTrjWait();
     setBannerAlert(null);
     setResult(null);
     setPostUploadMinimalUi(false);
-    setTrjRetryContext(null);
-    clearNetworkRetry();
     clearNetworkInterruption();
     setTrjConnectionOk(true);
     trjProbeFailuresRef.current = 0;
     trjWatchdogProbeFailuresRef.current = 0;
     trjLastProgressAtRef.current = 0;
-    trjWasDisconnectedRef.current = false;
     trjSyncIngestActiveRef.current = false;
     setTrjProgress(0);
     setTrjStatusLabel("");
@@ -650,42 +648,13 @@ export function useTrjUpload({
     // Poll while an upload is active or while we are waiting for Retry after a
     // disconnect — online/offline events are sometimes late or missed after
     // DevTools/network toggles, and loading is already false in the retry wait.
-    const timer =
-      loading || trjRetryContext ? window.setInterval(syncOnline, 500) : null;
+    const timer = loading ? window.setInterval(syncOnline, 500) : null;
     return () => {
       if (timer) window.clearInterval(timer);
       window.removeEventListener("online", syncOnline);
       window.removeEventListener("offline", syncOnline);
     };
-  }, [isTrjUpload, loading, trjRetryContext]);
-
-  // While waiting for Retry, trust the browser online flag so the button can
-  // re-enable even if the lightweight connectivity probe is still flaky.
-  useEffect(() => {
-    if (!isTrjUpload || !trjRetryContext || loading) return;
-    if (!trjOnline) {
-      setTrjConnectionOk(false);
-      return;
-    }
-    setTrjConnectionOk(true);
-    if (!trjWasDisconnectedRef.current) return;
-    trjWasDisconnectedRef.current = false;
-    setTrjStatusLabel("Connection restored. Press Retry to start a new TRJ process from zero.");
-    setBannerAlert((prev) => {
-      const summary = String(prev?.summary || "");
-      return summary.includes("Connection to the upload service") ||
-        summary.includes("Network connection") ||
-        summary.includes("No internet connection")
-        ? null
-        : prev;
-    });
-  }, [isTrjUpload, trjRetryContext, loading, trjOnline]);
-
-  useEffect(() => {
-    if (isTrjUpload && loading && !trjOnline) {
-      setTrjStatusLabel("Network connection lost. Retry once the connection is restored.");
-    }
-  }, [isTrjUpload, loading, trjOnline]);
+  }, [isTrjUpload, loading]);
 
   useEffect(() => {
     const cancelActiveTrjJob = () => {
@@ -1093,8 +1062,6 @@ export function useTrjUpload({
   };
 
   const handleTrjIngestSuccess = async (data) => {
-    setTrjRetryContext(null);
-    clearNetworkRetry();
     setResult({
       uploaded: [],
       skipped: data.skipped_objects || [],
@@ -1112,60 +1079,21 @@ export function useTrjUpload({
     });
   };
 
-  const handleTrjNetworkFailure = () => {
-    setTrjConnectionOk(false);
-    markNetworkInterruption();
-    clearNetworkRetry();
-    setTrjRetryContext(null);
-    setTrjStatusLabel("");
-    setResult(null);
-    setPostUploadMinimalUi(false);
-    setBannerAlert(null);
-  };
-
   useEffect(() => {
-    if (!isTrjUpload || !loading || trjOnline || trjRetryContext) return;
-    const err = new Error("No internet connection.");
-    err.code = "JOB_CONNECTION_LOST";
-    trjWaitGenerationRef.current += 1;
-    abortTrjWait();
-    handleTrjNetworkFailure(
-      err,
-      trjRequestIdRef.current || newRequestId(),
-    );
-    trjProcessingRef.current = false;
-    setLoading(false);
-    setCanceling(false);
-  }, [isTrjUpload, loading, trjOnline, trjRetryContext, projectId, locationId, trjSourcePrefixes]);
+    if (!isTrjUpload || !loading || trjOnline) return;
+    handleTrjNetworkLost();
+  }, [isTrjUpload, loading, trjOnline, handleTrjNetworkLost]);
 
-  // Fail-fast connectivity watch during TRJ ingest (including long sync streams).
-  // Probe the app backend — TRJ reads GCS server-side, so public-internet checks
-  // falsely fail on intranet/VPN setups where gstatic/cloudflare are blocked.
+  // Same connectivity watch as BT: periodic /api probe while ingest stream is open.
   useEffect(() => {
-    if (!isTrjUpload || !loading || trjRetryContext) return undefined;
-
+    if (!isTrjUpload || !loading) return undefined;
     return startUploadConnectivityWatch({
-      onLost: () => {
-        const err = new Error("No internet connection.");
-        err.code = "JOB_CONNECTION_LOST";
-        trjWaitGenerationRef.current += 1;
-        abortTrjWait();
-        handleTrjNetworkFailure(
-          err,
-          trjRequestIdRef.current || newRequestId(),
-        );
-        trjProcessingRef.current = false;
-        setLoading(false);
-        setCanceling(false);
-      },
-      probe: "app",
-      periodicProbe: false,
+      onLost: handleTrjNetworkLost,
     });
-  }, [isTrjUpload, loading, trjRetryContext]);
+  }, [isTrjUpload, loading, handleTrjNetworkLost]);
 
-  const onUpload = async (options = {}) => {
-    const forceRetry = Boolean(options?.forceRetry);
-    const requestPayload = options?.requestPayload || {
+  const onUpload = async () => {
+    const requestPayload = {
       project_id: projectId.trim(),
       location_id: locationId.trim(),
       location_ids: [...locationIds],
@@ -1174,8 +1102,8 @@ export function useTrjUpload({
       skip_object_names: trjSkipObjectNames(trjInvalidFiles),
       engine: TRJ_INGEST_ENGINE,
     };
-    if (!destinationReady || !trjSourceReady || !trjFilesReady || (!forceRetry && (loading || trjRetryContext))) return;
-    if (!forceRetry && networkInterruptionActive && !uploadOnlineReady) return;
+    if (!destinationReady || !trjSourceReady || !trjFilesReady || loading) return;
+    if (networkInterruptionActive && !uploadOnlineReady) return;
 
     const waitGeneration = ++trjWaitGenerationRef.current;
     const requestId = newRequestId();
@@ -1191,16 +1119,11 @@ export function useTrjUpload({
     setBannerAlert(null);
     setResult(null);
     setPostUploadMinimalUi(false);
-    setTrjRetryContext(null);
-    if (!forceRetry) {
-      clearNetworkRetry();
-      if (networkInterruptionActive) clearNetworkInterruption();
-    }
+    if (networkInterruptionActive) clearNetworkInterruption();
     setTrjConnectionOk(true);
     trjProbeFailuresRef.current = 0;
-    trjWasDisconnectedRef.current = false;
     setTrjProgress(0);
-    setTrjStatusLabel(forceRetry ? "Retrying..." : "Starting...");
+    setTrjStatusLabel("Starting...");
     trjLastProgressAtRef.current = Date.now();
     trjWatchdogProbeFailuresRef.current = 0;
 
@@ -1247,7 +1170,6 @@ export function useTrjUpload({
       // This run was superseded/aborted on purpose — drop it quietly.
       if (err?.code === "JOB_WAIT_ABORTED") {
         if (trjCancelOnCloseSentRef.current) {
-          clearNetworkRetry();
           setBannerAlert({
             summary: "TRJ processing was canceled.",
             technical: `Request id: ${requestId}`,
@@ -1256,13 +1178,9 @@ export function useTrjUpload({
         return;
       }
       if (isTrjRetryableInterruptionError(err)) {
-        handleTrjNetworkFailure(err, requestId);
+        handleTrjNetworkLost();
         return;
       }
-      // Terminal, non-network failure — never leave a stale reconnect
-      // countdown ticking alongside the failed result.
-      clearNetworkRetry();
-      setTrjRetryContext(null);
       setTrjProgress(0);
       setBannerAlert({
         summary: err?.message || "TRJ ingest failed.",
@@ -1278,44 +1196,9 @@ export function useTrjUpload({
     }
   };
 
-  const resumeTrjUpload = async (retryContext, { requireCountdownComplete = false } = {}) => {
-    if (!retryContext || loading) return;
-    if (requireCountdownComplete && !networkRetryReady) return;
-    const online = browserOnline();
-    setTrjOnline(online);
-    if (!online) {
-      trjWasDisconnectedRef.current = true;
-      setTrjConnectionOk(false);
-      setBannerAlert({
-        summary: "No internet connection. Upload will resume automatically when you're back online.",
-        technical: retryContext.requestId ? `Request id: ${retryContext.requestId}` : "",
-      });
-      return;
-    }
-
-    const connectionOk = await probeUploadConnectivity(1500);
-    setTrjConnectionOk(true);
-    setTrjStatusLabel(connectionOk ? "Connection restored. Resuming..." : "Retrying...");
-
-    trjWaitGenerationRef.current += 1;
-    clearNetworkRetry();
-    await onUpload({ forceRetry: true, requestPayload: retryContext.requestPayload });
+  const onRetryAfterNetworkTimeout = () => {
+    if (loading) return;
   };
-
-  // Auto-resume as soon as the browser is back online during the reconnect wait.
-  useEffect(() => {
-    if (!isTrjUpload || !trjRetryContext || loading || !trjOnline || !networkRetryActive) return;
-    if (trjAutoResumeRef.current) return;
-    trjAutoResumeRef.current = true;
-    void resumeTrjUpload(trjRetryContext, { requireCountdownComplete: false });
-  }, [isTrjUpload, trjRetryContext, loading, trjOnline, networkRetryActive]);
-
-  const onRetryTrjUpload = async () => {
-    if (!trjRetryContext || loading || !networkRetryReady) return;
-    await resumeTrjUpload(trjRetryContext, { requireCountdownComplete: true });
-  };
-
-  const onRetryAfterNetworkTimeout = onRetryTrjUpload;
 
   const onCancelUpload = async () => {
     // Cancel even if the UI already flipped loading off but the stream is still open.
@@ -1328,11 +1211,8 @@ export function useTrjUpload({
     abortTrjWait();
     trjSyncIngestActiveRef.current = false;
     trjProcessingRef.current = false;
-    setTrjRetryContext(null);
-    clearNetworkRetry();
     setTrjConnectionOk(true);
     trjProbeFailuresRef.current = 0;
-    trjWasDisconnectedRef.current = false;
     setLoading(false);
     setTrjProgress(0);
     setTrjStatusLabel("");
@@ -1343,9 +1223,7 @@ export function useTrjUpload({
     setCanceling(false);
   };
 
-  const trjRetryVisible = Boolean(trjRetryContext);
-  const canRetryTrjUpload = trjRetryVisible && trjOnline && !loading && networkRetryReady;
-  const canUpload = destinationReady && trjSourceReady && trjFilesReady && !loading && !trjRetryVisible && uploadOnlineReady && !uploadWaitingForReconnect;
+  const canUpload = destinationReady && trjSourceReady && trjFilesReady && !loading && uploadOnlineReady && !uploadWaitingForReconnect;
   const hasActiveSession =
     loading ||
     dbValidationLoading ||
@@ -1354,8 +1232,7 @@ export function useTrjUpload({
       locationIds.some((value) => value.trim()) ||
       trjSourcePrefixes.length ||
       trjLocalItems.length ||
-      result ||
-      trjRetryContext
+      result
     ) ||
     trjDetection.status === "checking";
 
@@ -1376,12 +1253,10 @@ export function useTrjUpload({
     trjStatusLabel,
     trjOnline,
     trjConnectionOk,
-    trjRetryVisible,
-    canRetryTrjUpload,
     networkInterruptionActive,
     networkRetryActive: networkInterruptionActive,
-    networkRetryReady,
-    networkRetryRemainingMs,
+    networkRetryReady: true,
+    networkRetryRemainingMs: 0,
     uploadOnlineReady,
     uploadWaitingForReconnect,
     onRetryAfterNetworkTimeout,
@@ -1505,7 +1380,6 @@ export function useTrjUpload({
     metrocountExistingFiles: [],
     onUpload,
     onCancelUpload,
-    onRetryTrjUpload,
     onCancelConfirm: () => {},
     onConfirmUpload: () => {},
     onCancelMetrocountExistingConfirm: () => {},
