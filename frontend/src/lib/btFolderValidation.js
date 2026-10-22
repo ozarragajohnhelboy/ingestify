@@ -849,7 +849,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       const fail = (error) => ({ label, path, error });
       const file = row.file;
       if (!file || file.size === 0) {
-        return fail("Corrupted or invalid CSV (binary content detected).");
+        return fail("File is empty or corrupted.");
       }
 
       const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
@@ -879,7 +879,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       }
 
       if (!text.trim() || !csvTextHasMeaningfulCellContent(text)) {
-        return fail("Corrupted or invalid CSV (binary content detected).");
+        return fail("File is empty or corrupted.");
       }
 
       if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
