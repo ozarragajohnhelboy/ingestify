@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { mergeFlowFiles, startSlotValues } from "../../../src/lib/flowCompareCore.js";
-import { iterateBoundsForApproaches } from "../../../src/lib/iterateDirectionCompare.js";
 import {
   AUTO_PLOT_ARROW_TEMPLATES,
   approachMovementSummary,
@@ -9,7 +8,6 @@ import {
   isEphemeralBoundRevealLayout,
   liveTravelApproaches,
   locationTravelApproaches,
-  travelApproachesIncludingTurns,
   nextFigureBoundApproach,
   figureRevealApproaches,
   boundRevealShowsApproach,
@@ -269,7 +267,7 @@ describe("bike flow arrows", () => {
     expect(remapped.turns.map((t) => t.code)).toEqual(["NL", "NT", "NR", "NU"]);
   });
 
-  it("keeps EB available when the west leg is missing but a turn still goes east", () => {
+  it("leaves a zero leg off the diagram when only other legs have counts", () => {
     const file = mockFile({
       NL: 0, NT: 8, NR: 4, NU: 0,
       SL: 3, ST: 6, SR: 0, SU: 0,
@@ -278,16 +276,5 @@ describe("bike flow arrows", () => {
     });
     expect(locationTravelApproaches(file)).not.toContain("east");
     expect(physicalSidesFromTravel(locationTravelApproaches(file))).not.toContain("west");
-    expect(travelApproachesIncludingTurns(file)).toEqual(["north", "south", "east", "west"]);
-    expect(iterateBoundsForApproaches(travelApproachesIncludingTurns(file))).toEqual(["NB", "SB", "EB", "WB"]);
-
-    const quiet = mockFile({
-      NL: 0, NT: 8, NR: 0, NU: 0,
-      SL: 0, ST: 6, SR: 0, SU: 0,
-      EL: 0, ET: 0, ER: 0, EU: 0,
-      WL: 5, WT: 5, WR: 0, WU: 0,
-    });
-    expect(travelApproachesIncludingTurns(quiet)).not.toContain("east");
-    expect(iterateBoundsForApproaches(travelApproachesIncludingTurns(quiet))).toEqual(["NB", "SB", "WB"]);
   });
 });

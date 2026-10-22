@@ -7,7 +7,6 @@ import {
   ITER_BOUNDS,
   defaultBoundForConnection,
   defaultIterateBoundFromConnection,
-  iterateBoundsForApproaches,
   iterateChosenBoundsConnect,
   iterateDisplayedDif,
   iteratePanelSections,
@@ -18,7 +17,6 @@ import {
 } from "../lib/iterateDirectionCompare.js";
 import { locApproachOnPair } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
-import { travelApproachesIncludingTurns } from "../lib/pinDirectionList.js";
 import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -318,9 +316,10 @@ function dataTabBoundKey(connectionKey, pinId) {
   return `${connectionKey}|${pinId}`;
 }
 
-function boundsForLocation(volumeFile, geometryFile) {
-  const found = iterateBoundsForApproaches(travelApproachesIncludingTurns(geometryFile || volumeFile));
-  return found.length ? found : ITER_BOUNDS;
+function boundsForLocation() {
+  // A missing leg does not drop a bound. Another leg can still carry that
+  // direction, so a 3-leg loc keeps NB, SB, EB, and WB.
+  return ITER_BOUNDS;
 }
 
 function connectionEndPins(connection, pinById) {
@@ -1579,8 +1578,8 @@ export function BtFlowGlobalViewModal({
               {projectId ? `Project ${projectId} · ` : ""}
               {collectionLabel ? `Date of collection: ${collectionLabel} · ` : ""}
               {`${summary.locations} location${summary.locations === 1 ? "" : "s"} · `}
-              {`${summary.connections} connection${summary.connections === 1 ? "" : "s"} · `}
-              {`${summary.review} needing review`}
+              {`${summary.connections} connection${summary.connections === 1 ? "" : "s"}`}
+              {BT_FLOW_STATUS_COLUMN_ENABLED ? ` · ${summary.review} needing review` : ""}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -2025,7 +2024,7 @@ export function BtFlowGlobalViewModal({
                   className={tabCls(tab === "data")}
                   title="Comparison table per connection, flagged when the counts do not match"
                 >
-                  {summary.review > 0 ? `Data (${summary.review})` : "Data"}
+                  {BT_FLOW_STATUS_COLUMN_ENABLED && summary.review > 0 ? `Data (${summary.review})` : "Data"}
                 </button>
               </div>
             </div>
