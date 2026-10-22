@@ -246,28 +246,9 @@ export function BtPreUploadValidationLoading({ isDark = true, progress = null })
   );
 }
 
-function blockingSectionKeys(report) {
-  const keys = new Set();
-  if (report?.days?.length) {
-    for (const day of report.days) {
-      if (!day.blockingCount) continue;
-      const dayKey = `day::${day.sourceFolder || day.label}`;
-      keys.add(dayKey);
-      for (const row of day.locations) {
-        if (row.blockingCount) keys.add(`${dayKey}::loc::${row.loc}`);
-      }
-    }
-    return keys;
-  }
-  for (const row of report?.locations || []) {
-    if (row.blockingCount) keys.add(`loc::${row.loc}`);
-  }
-  return keys;
-}
-
 export function BtPreUploadValidationPanel({ report, isDark = true }) {
   const tone = panelTone(isDark);
-  const [expanded, setExpanded] = useState(() => blockingSectionKeys(report));
+  const [expanded, setExpanded] = useState(() => new Set());
 
   const hasDayHierarchy = Boolean(report?.days?.length);
   const hasFlatLocations = Boolean(report?.locations?.length);
