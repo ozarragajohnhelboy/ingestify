@@ -11,8 +11,9 @@ export const BT_FLOW_COMPARE_ENABLED = true;
 /**
  * Good / Review on the Iterate panel and the Global View Data tab.
  * When false, those tables drop the Status column, the row tint, the Data
- * tab status badge, and the status filter. Schematic line colors and the
- * percentage colors on the map, Grid View, and Global View stay.
+ * tab status badge, the status filter, the "needing review" count in the
+ * Global View header, and the review count on the Data tab. Schematic line
+ * colors and the percentage colors on the map, Grid View, and Global View stay.
  */
 export const BT_FLOW_STATUS_COLUMN_ENABLED = false;
 

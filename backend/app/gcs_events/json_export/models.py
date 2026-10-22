@@ -56,7 +56,9 @@ class ExternalTrajectory(BaseModel):
     speed: float | None = None
     entry_code: str | None = None
     exit_code: str | None = None
-    chunk_index: int = 0
+    # Optional: BRD indexes the message on transaction.chunk_index. When omitted,
+    # ingest uses the transaction header instead of defaulting to 0.
+    chunk_index: int | None = None
 
 
 class ExternalExportDocument(BaseModel):
@@ -181,7 +183,7 @@ def resolve_message_chunk_index(document: ExternalExportDocument) -> int:
         return int(tx.chunk_index)
     if document.chunks:
         return int(document.chunks[0].chunk_index)
-    if document.trajectories:
+    if document.trajectories and document.trajectories[0].chunk_index is not None:
         return int(document.trajectories[0].chunk_index)
     return 0
 
