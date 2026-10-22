@@ -7,6 +7,7 @@ import {
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   friendlyDeliverableFailure,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
   partitionDeliverableUploadOutcome,
@@ -225,12 +226,15 @@ describe("formatDeliverableDetectSummary", () => {
 describe("friendlyDeliverableFailure", () => {
   it("maps unknown / parser failures to a clear message", () => {
     expect(friendlyDeliverableFailure("This deliverable type is unknown or cannot be parsed.")).toBe(
-      "This file type is not recognized."
+      UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE
     );
     expect(friendlyDeliverableFailure("No parser matched this file.")).toBe(
-      "This file type is not recognized."
+      UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE
     );
-    expect(friendlyDeliverableFailure("")).toBe("This file type is not recognized.");
+    expect(friendlyDeliverableFailure("")).toBe(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE);
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("unknown");
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("no parser");
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("recorded");
   });
 
   it("maps timeout and unsupported messages", () => {

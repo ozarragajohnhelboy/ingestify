@@ -432,13 +432,17 @@ export function formatDeliverableDetectSummary(row) {
   return summaryParts.length ? summaryParts.join(" · ") : "Parsed";
 }
 
+/** Shown when a deliverable upload matches no parser. The attempt is still logged. */
+export const UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE =
+  "This deliverable template is unknown and has no parser. Your upload was recorded, and the template will be added if it is valid.";
+
 /**
  * Short user-facing reason when a deliverable file cannot be identified or uploaded.
  * @param {string | null | undefined} error
  */
 export function friendlyDeliverableFailure(error) {
   const text = String(error || "").trim();
-  if (!text) return "This file type is not recognized.";
+  if (!text) return UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
   const lower = text.toLowerCase();
   if (lower.includes("raw file upload (bt)") || lower.includes("raw file upload (metrocount)")) {
     return text.length > 220 ? `${text.slice(0, 217)}…` : text;
@@ -451,7 +455,7 @@ export function friendlyDeliverableFailure(error) {
     || lower.includes("no matching deliverable")
     || lower.includes("no automated parser")
   ) {
-    return "This file type is not recognized.";
+    return UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
   }
   if (lower.includes("timed out") || lower.includes("timeout")) {
     return "Checking this file took too long. Try again.";

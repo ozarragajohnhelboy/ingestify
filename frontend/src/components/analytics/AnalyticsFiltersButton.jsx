@@ -23,6 +23,7 @@ import {
   intervalFilterActive,
   intervalFilterBadge,
   intervalMinutesToPreset,
+  isCustomIntervalBelowNativeMinimum,
   isCustomIntervalValue,
   MAX_CUSTOM_INTERVAL_MINUTES,
   parseIntervalMinutes,
@@ -137,7 +138,7 @@ export function AnalyticsFiltersMenu({
       />
       <div
         onPointerDownCapture={open ? beginWindowScrollLock : undefined}
-        className={`absolute right-0 top-full mt-1.5 z-30 w-80 rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
+        className={`absolute right-0 top-full mt-1.5 z-30 w-[min(20rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] rounded-lg border shadow-lg p-2.5 space-y-2.5 ${
           open ? "" : "hidden pointer-events-none"
         } ${d ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"}`}
         aria-hidden={!open}
@@ -328,6 +329,8 @@ export function AnalyticsIntervalFilterField({
   const [customOpen, setCustomOpen] = useState(customSelected);
   const [customUnit, setCustomUnit] = useState("min");
   const [customVal, setCustomVal] = useState(minMinutes);
+  const [unitOpen, setUnitOpen] = useState(false);
+  const unitRootRef = useRef(null);
 
   useEffect(() => {
     if (!customSelected) return;
@@ -342,13 +345,23 @@ export function AnalyticsIntervalFilterField({
     setCustomOpen(true);
   }, [customSelected, value, minMinutes]);
 
+  useEffect(() => {
+    if (!unitOpen) return undefined;
+    const onDocClick = (event) => {
+      if (unitRootRef.current && !unitRootRef.current.contains(event.target)) setUnitOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [unitOpen]);
+
   const customMinValue = customUnit === "hr"
     ? Math.max(1, Math.ceil(minMinutes / 60))
     : minMinutes;
   const customMaxValue = customUnit === "hr" ? 24 : MAX_CUSTOM_INTERVAL_MINUTES;
   const customValEmpty = customVal === "" || customVal == null;
   const customValNumber = customValEmpty ? NaN : Number(customVal);
-  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber);
+  const customBelowMin = isCustomIntervalBelowNativeMinimum(customVal, customUnit, minMinutes);
+  const customApplyDisabled = customValEmpty || !Number.isFinite(customValNumber) || customBelowMin;
   const showCustom = customSelected || customOpen;
   const badge = intervalFilterBadge(value, minMinutes);
 
@@ -414,7 +427,7 @@ export function AnalyticsIntervalFilterField({
         </button>
       </div>
       {showCustom ? (
-        <div className={`mt-1.5 flex items-center gap-1.5 px-2 py-1 rounded-md border ${
+        <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md border ${
           d ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
         }`}>
           <input
@@ -425,26 +438,96 @@ export function AnalyticsIntervalFilterField({
             max={customMaxValue}
             value={customValEmpty ? "" : String(customVal)}
             onChange={(e) => handleCustomValChange(e.target.value)}
-            className={`w-12 text-[10px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
+            className={`w-14 min-w-0 max-w-[4.5rem] flex-1 basis-14 text-[11px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
               d ? "text-slate-100" : "text-slate-800"
             }`}
             aria-label="Custom interval"
           />
-          <select
-            value={customUnit}
-            onChange={(e) => handleUnitChange(e.target.value)}
-            className={`text-[10px] bg-transparent border-0 outline-none font-semibold cursor-pointer ${
-              d ? "text-slate-300" : "text-slate-600"
-            }`}
+          <div
+            ref={unitRootRef}
+            className="relative shrink-0"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && unitOpen) {
+                event.stopPropagation();
+                setUnitOpen(false);
+              }
+            }}
           >
-            <option value="min">min</option>
-            <option value="hr">hr</option>
-          </select>
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={unitOpen}
+              aria-label="Interval unit"
+              onClick={() => setUnitOpen((open) => !open)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold ${
+                d
+                  ? "border-slate-600 bg-slate-900/80 text-slate-100 hover:bg-slate-700"
+                  : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+              }`}
+            >
+              <span>{customUnit}</span>
+              <svg
+                className={`h-3 w-3 shrink-0 transition-transform ${unitOpen ? "rotate-180" : ""} ${
+                  d ? "text-slate-400" : "text-slate-500"
+                }`}
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                  clipRule="evenodd"
+                />
+              </svg>
+            </button>
+            {unitOpen ? (
+              <ul
+                role="listbox"
+                aria-label="Interval unit"
+                className={`absolute left-0 top-full z-40 mt-1 min-w-full overflow-hidden rounded-md border py-0.5 ${
+                  d
+                    ? "border-slate-600 bg-slate-900 text-slate-100 shadow-lg shadow-black/40"
+                    : "border-slate-300 bg-white text-slate-800 shadow-lg"
+                }`}
+              >
+                {[
+                  { value: "min", label: "min" },
+                  { value: "hr", label: "hr" },
+                ].map((opt) => {
+                  const active = opt.value === customUnit;
+                  return (
+                    <li key={opt.value}>
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => {
+                          handleUnitChange(opt.value);
+                          setUnitOpen(false);
+                        }}
+                        className={`block w-full whitespace-nowrap px-2.5 py-1.5 text-left text-[11px] font-semibold ${
+                          active
+                            ? "bg-blue-600 text-white"
+                            : d
+                              ? "text-slate-200 hover:bg-slate-800"
+                              : "text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
           <button
             type="button"
             disabled={customApplyDisabled}
+            title={customBelowMin ? `Minimum interval is ${minMinutes} minutes` : undefined}
             onClick={applyCustom}
-            className={`text-[10px] px-2 py-0.5 rounded font-bold transition-colors ${
+            className={`shrink-0 text-[11px] px-2 py-1 rounded font-bold transition-colors ${
               customApplyDisabled
                 ? d
                   ? "bg-slate-700 text-slate-500 cursor-not-allowed"

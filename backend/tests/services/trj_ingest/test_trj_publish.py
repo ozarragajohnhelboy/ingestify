@@ -190,6 +190,7 @@ def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_o
     assert len(children) == 2
     assert [child.types for child in children] == ["FHWA1", "FHWA2"]
     assert [child.confidence_value for child in children] == [0.91, 0.82]
+    assert [child.count_value for child in children] == [1, 1]
     assert [child.vehicle_type_id for child in children] == [None, None]
     assert [child.job_txn_id for child in children] == [parents[0].job_txn_id, parents[0].job_txn_id]
     assert [child.trans_id for child in children] == [parents[0].job_txn_id, parents[0].job_txn_id]

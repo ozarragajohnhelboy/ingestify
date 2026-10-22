@@ -49,6 +49,7 @@ import {
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   friendlyDeliverableFailure,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
   partitionDeliverableUploadOutcome,
   isDeliverablePrnFile,
   isDeliverableQueueItemReady,
@@ -153,7 +154,7 @@ function applyDetectResult(item, row, { autoAssignStudyType = false } = {}) {
     return {
       ...item,
       detectStatus: "error",
-      detectError: friendlyDeliverableFailure(row?.error || "This file type is not recognized."),
+      detectError: friendlyDeliverableFailure(row?.error || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE),
       detectedSummary: null,
       detectedTypeName: row?.deliv_type_name || "",
       detectedExtractorId: row?.extractor_id || "",
@@ -254,6 +255,7 @@ function buildDetectFailureResult(task) {
     ok: false,
     uploaded_filename: task.relativePath || task.file?.name || "",
     error: friendlyDeliverableFailure(task.detectError),
+    rawError: task.detectError || "",
   };
 }
 
@@ -476,7 +478,7 @@ export function useDeliverableUpload({
             ? "Detection cancelled."
             : readFailed
               ? (deliverableFileReadError(task.file) || "Could not read this file.")
-              : friendlyDeliverableFailure(err?.message || "This file type is not recognized.");
+              : friendlyDeliverableFailure(err?.message || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE);
           row = null;
           if (readFailed) {
             setFileItems((prev) =>
@@ -873,7 +875,10 @@ export function useDeliverableUpload({
 
       try {
         await logFailedDeliverableFiles(
-          priorFailures.map((row) => fileBaseName(row.uploaded_filename)),
+          priorFailures.map((row) => ({
+            filename: fileBaseName(row.uploaded_filename),
+            error: row.rawError || row.error || "",
+          })),
           requestId,
         );
         if (!tasks.length) {
@@ -1072,7 +1077,10 @@ export function useDeliverableUpload({
           await logFailedDeliverableFiles(
             validation.tasks
               .filter((item) => item.detectStatus === "error")
-              .map((item) => fileBaseName(item.relativePath || item.file?.name)),
+              .map((item) => ({
+                filename: fileBaseName(item.relativePath || item.file?.name),
+                error: item.detectError || "",
+              })),
             requestId,
           );
           setBannerAlert({

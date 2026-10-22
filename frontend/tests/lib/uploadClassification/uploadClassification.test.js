@@ -46,6 +46,7 @@ import {
   isBtCanonicalFlowedDirectoryCsvPath,
   isBtDirectChildOfUploadedFolder,
   isBtPreUploadCheckCsvPath,
+  resolveBtPreUploadCsvMode,
   isBtCountFolderCsvValidationPath,
   isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
@@ -591,7 +592,7 @@ describe("resolveBtManualCountCsvScope", () => {
     ).toBe("flowed");
     expect(
       resolveBtManualCountCsvScope(["26-120066Synchro_AM.csv", "CSV/26-120066 Bikes-001.csv"]),
-    ).toBe("none");
+    ).toBe("flowed");
     expect(isBtFlowedCsvPath("CSV/26-120066 Bikes-001.csv")).toBe(false);
     expect(isBtFlowedCsvPath("26-120066Synchro_AM.csv")).toBe(false);
     expect(
@@ -1447,7 +1448,7 @@ describe("BT mixed folder vs plottable-only picks", () => {
       { relativePath: "Day 1 CSV/26-020098 Cars-001.csv" },
     ];
     expect(btFolderPickIsPlottableCsvOnly(mixed)).toBe(false);
-    expect(btMixedFolderPickRequiresFlowedCsvLayout(mixed)).toBe(true);
+    expect(btMixedFolderPickRequiresFlowedCsvLayout(mixed)).toBe(false);
     expect(
       btMixedFolderPickRequiresFlowedCsvLayout(
         [
@@ -1629,6 +1630,21 @@ describe("classifyBtUploadFileBucket", () => {
         "Export/26-120066 Cars-001.csv",
       ),
     ).toBe(false);
+    expect(isBtPreUploadCheckCsvPath(
+      "Project/26-430064 Cars-001.csv",
+      "Project/26-430064 Cars-001.csv",
+      "flowed",
+    )).toBe(false);
+    expect(resolveBtPreUploadCsvMode([
+      { relativePath: "Project/Flowed/CSV/26-430064 Cars-001.csv" },
+      { relativePath: "Project/26-430064 Bikes-002.csv" },
+    ])).toBe("flowed");
+    expect(resolveBtPreUploadCsvMode([
+      { relativePath: "Project/26-430064 Cars-001.csv" },
+    ])).toBe("direct");
+    expect(resolveBtPreUploadCsvMode([
+      { relativePath: "Project/Bikes/26-430064 Bikes-001.csv" },
+    ])).toBe("blocked");
   });
 
   it("passes explicit mixedFolderRequiresFlowedCsvLayout into scope resolution", () => {

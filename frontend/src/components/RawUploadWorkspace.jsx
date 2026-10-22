@@ -23,7 +23,10 @@ import {
   sanitizeTrjIdInput,
   getBaseName,
 } from "../lib/uploadClassification.js";
-import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
+import {
+  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+} from "../lib/deliverableUploadHelpers.js";
 import { DELIVERABLE_FILE_ACCEPT } from "../lib/deliverableExtensions.js";
 import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
@@ -968,7 +971,7 @@ export default function RawUploadWorkspace({
                               ) : item.detectStatus === "error" ? (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
-                                    {item.detectError || "This file type is not recognized."}
+                                    {item.detectError || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
                                   </p>
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1886,6 +1889,46 @@ export default function RawUploadWorkspace({
             ) : null}
 
             {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
+              <div className="space-y-3">
+              {u.bannerAlert.blockingNotice ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.errBox}`}>
+                  <div className="flex gap-2 sm:gap-3">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                        u.d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-800"
+                      }`}
+                    >
+                      !
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="leading-relaxed">{u.bannerAlert.blockingNotice.summary}</p>
+                      {u.bannerAlert.blockingNotice.technical ? (
+                        <details className={`text-xs ${u.theme.textMuted}`}>
+                          <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
+                            Details
+                          </summary>
+                          <pre
+                            className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
+                              u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
+                            }`}
+                          >
+                            {u.bannerAlert.blockingNotice.technical}
+                          </pre>
+                        </details>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {u.bannerAlert.blockingNotice && shouldShowBtPreUploadValidationReport(u) ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.warning}`}>
+                  <BtPreUploadValidationPanel
+                    report={u.bannerAlert.locationReport}
+                    isDark={u.d}
+                  />
+                </div>
+              ) : null}
+              {!u.bannerAlert.blockingNotice ? (
               <div
                 className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
                   u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
@@ -1963,6 +2006,8 @@ export default function RawUploadWorkspace({
                     )}
                   </div>
                 </div>
+              </div>
+              ) : null}
               </div>
             )}
 
@@ -2352,14 +2397,18 @@ export default function RawUploadWorkspace({
             {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
-                  {u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved"}
+                  {u.result.parseErrors.every((row) =>
+                    String(row.error || "").toLowerCase().includes("no parser")
+                  )
+                    ? (u.result.parseErrors.length === 1 ? "Unknown template" : "Unknown templates")
+                    : (u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved")}
                 </p>
                 <ul className="space-y-2 text-sm">
                   {u.result.parseErrors.map((row) => (
                     <li key={row.uploaded_filename}>
                       <span className="font-mono">{row.uploaded_filename}</span>
                       {": "}
-                      {row.error || "This file type is not recognized."}
+                      {row.error || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
                     </li>
                   ))}
                 </ul>

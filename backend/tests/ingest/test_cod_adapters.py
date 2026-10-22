@@ -50,6 +50,33 @@ def _direction_gap_sheet(name: str, *, safe_gap: float = 27.0) -> TableSheet:
     return TableSheet(name=name, headers=[], rows=[], preamble_rows=rows, raw_rows=[])
 
 
+def test_safe_gap_computation_is_not_a_gap_study() -> None:
+    from app.ingest.extractors.adapters.cod_gap_study import is_safe_gap_computation_workbook
+
+    adapter = CodGapStudyAdapter()
+    workbook = RawWorkbook(
+        sheets=[
+            TableSheet(
+                name="Worksheet 1",
+                headers=[],
+                rows=[],
+                preamble_rows=[
+                    ["SCHOOL CROSSING GUARD ASSESSMENT WORKSHEET"],
+                    ["GAP STUDY notes in the instructions"],
+                    ["Safe Gap Time:", "27 seconds"],
+                ],
+                raw_rows=[],
+            )
+        ],
+        source_kind="excel",
+        filename="Safe Gap Time Computation - 011.xlsx",
+    )
+    assert is_safe_gap_computation_workbook(workbook) is True
+    assert adapter.matches(workbook) == 0.0
+    detected = get_pipeline().detect(workbook)
+    assert detected["ok"] is False
+
+
 def test_cod_gap_study_synthetic_skips_combined_and_parses_bins() -> None:
     adapter = CodGapStudyAdapter()
     workbook = RawWorkbook(

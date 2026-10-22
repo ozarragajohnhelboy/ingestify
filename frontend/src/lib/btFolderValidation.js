@@ -16,6 +16,8 @@ import {
   isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
+  resolveBtPreUploadCsvMode,
+  isBtManualCountCsvFileName,
   isBtCountFolderCsvValidationPath,
   btSelectionPathFlags,
   btMixedFolderPickRequiresFlowedCsvLayout,
@@ -38,6 +40,7 @@ import {
 } from "./flowCompareCore.js";
 import { validateUploadCsvs } from "../api/upload.js";
 import { sha256HexOfFiles } from "./fileHash.js";
+import { isEmptyCsvUploadItem } from "./folderPicker.js";
 import { isStaleFileReadError, readFileSlice } from "./readFileBytes.js";
 import { frameBudget, yieldForInput, yieldIfNeeded } from "./yieldToMain.js";
 import {
@@ -400,29 +403,47 @@ export function plottableCsvUploadRows(fileItems, options = {}) {
 }
 
 /**
- * Plottable DB CSVs that pre-upload content validation checks: Flowed/CSV, or a CSV that is a
- * direct child of the uploaded folder. Nested class/day/export files stay unchecked.
+ * Plottable DB CSVs that pre-upload content validation checks.
+ * Flowed/CSV files are checked when that folder is in the upload.
+ * A CSV that is a direct child of the uploaded folder is checked only when the
+ * upload has no Flowed/CSV folder. Nested class/day/export files stay unchecked.
  *
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function preUploadCheckCsvRows(fileItems, options = {}) {
-  return plottableCsvUploadRows(fileItems, options).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
-  );
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
+  const seen = new Set();
+  const rows = [];
+  const add = (row) => {
+    const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+    const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
+    if (!isBtPreUploadCheckCsvPath(relativePath, generatedPath, mode)) return;
+    const fileName = getBaseName(generatedPath || relativePath);
+    if (!isBtManualCountCsvFileName(fileName)) return;
+    const key = relativePath || generatedPath;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    rows.push(row);
+  };
+  for (const row of plottableCsvUploadRows(fileItems, options)) add(row);
+  for (const row of allCsvUploadRows(fileItems, options)) add(row);
+  return rows;
 }
 
 /**
- * Every CSV pre-upload may review: Flowed/CSV, or a CSV that is a direct child of the
- * uploaded folder. Includes files left out of the plot queue so empty and corrupt files
- * in those database locations are still reported. Nested class, day, and export files stay out.
+ * Every CSV pre-upload may review. Flowed/CSV when that folder is present; a direct
+ * child of the uploaded folder only when Flowed/CSV is absent. Includes files left
+ * out of the plot queue so empty and corrupt files in those locations are still
+ * reported. Nested class, day, and export files stay out.
  *
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
  */
 export function preUploadReviewCsvRows(fileItems, options = {}) {
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   return allCsvUploadRows(fileItems, options).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
 }
 
@@ -724,6 +745,21 @@ export function btCsvLocalPreflightFileItems(allItems, items) {
   return allItems?.length ? allItems : items;
 }
 
+/**
+ * Empty CSVs that are in the current pre-upload check scope.
+ * Other empty files stay in the pick and do not block upload.
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files"; pickRoot?: string | null }} [options]
+ */
+export function btPreUploadEmptyCsvItems(fileItems, options = {}) {
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
+  return (fileItems || []).filter((item) => {
+    if (!isEmptyCsvUploadItem(item)) return false;
+    const relativePath = item?.relativePath || item?.file?.name || "";
+    return isBtPreUploadCheckCsvPath(relativePath, item?.generatedPath || "", mode);
+  });
+}
+
 export function looksLikeBinaryCsvBytes(bytes) {
   if (!bytes?.length) return false;
   if (bytes.includes(0)) return true;
@@ -776,16 +812,18 @@ export function csvTextHasMeaningfulCellContent(text) {
 
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
- * Only database-upload locations are checked: Flowed/CSV, or a CSV that is a direct
- * child of the uploaded folder. Nested class, day, and export files stay unchecked.
+ * Only database-upload locations are checked: Flowed/CSV when that folder is in the
+ * upload, or a CSV that is a direct child of the uploaded folder when Flowed/CSV is
+ * absent. Nested class, day, and export files stay unchecked.
  * A TIME header is required only for plottable DB CSVs.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   const { signal } = options;
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   const rowsToScan = (await allCsvUploadRowsAsync(fileItems, options)).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
   await yieldForInput();
   const plottablePathKeys = new Set(
@@ -807,9 +845,11 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         : generatedPath;
       const baseName = getBaseName(relativePath) || getBaseName(pathKey) || "CSV file";
       const label = displayBtValidationFileLabel(displayPath || pathKey, baseName);
+      const path = displayPath || pathKey;
+      const fail = (error) => ({ label, path, error });
       const file = row.file;
       if (!file || file.size === 0) {
-        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
+        return fail("Corrupted or invalid CSV (binary content detected).");
       }
 
       const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
@@ -822,28 +862,28 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       } catch (err) {
         if (err?.name === "AbortError") throw err;
         if (isStaleFileReadError(err)) {
-          return { label, error: "The browser could not read this file. Select the folder again." };
+          return fail("The browser could not read this file. Select the folder again.");
         }
         throw err;
       }
 
       if (looksLikeBinaryCsvBytes(bytes)) {
-        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
+        return fail("Corrupted or invalid CSV (binary content detected).");
       }
 
       let text;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       } catch {
-        return { label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." };
+        return fail("Corrupted or unreadable CSV (not valid UTF-8 text).");
       }
 
       if (!text.trim() || !csvTextHasMeaningfulCellContent(text)) {
-        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
+        return fail("Corrupted or invalid CSV (binary content detected).");
       }
 
       if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
-        return { label, error: "Missing required TIME header row." };
+        return fail("Missing required TIME header row.");
       }
       return null;
     },
@@ -863,16 +903,32 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   return rowFailures.filter(Boolean);
 }
 
+function locForValidationNotice(path, label) {
+  const objectName = String(path || label || "");
+  const fileName = getBaseName(objectName) || String(label || "");
+  const loc = extractLocIndexForClassification({
+    object_name: objectName,
+    file_name: fileName,
+  });
+  return loc && loc !== "unknown" ? loc : "unknown";
+}
+
 /**
- * @param {{ label: string; error: string }[]} failures
+ * @param {{ label: string; path?: string; error: string }[]} failures
  */
 export function formatLocalCsvValidationAlert(failures) {
   if (!failures.length) return null;
   const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
   const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
+  const items = failures.map((failure) => formatLocFileItem(
+    locForValidationNotice(failure.path || failure.label, failure.label),
+    failure.label,
+    failure.error,
+  ));
   return {
     summary: `${failures.length} CSV file(s) are empty or corrupted.${more}`,
     technical: lines.join("\n"),
+    categories: [{ name: "Invalid CSV", items }],
   };
 }
 
@@ -883,8 +939,9 @@ export function formatLocalCsvValidationAlert(failures) {
  */
 export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
   const { signal } = options;
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   const rows = (await plottableCsvUploadRowsAsync(fileItems, options)).filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
   if (rows.length < 2) return [];
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -1046,9 +1103,12 @@ function classificationCsvRowsForOptions(fileItems, options = {}) {
       : allCsvUploadRows(fileItems, options);
   // preUploadScope still applies when a full csvRows list is passed (upload
   // validation builds that list asynchronously for every CSV in the pick).
+  // Flowed/CSV limits that list to Flowed/CSV. Direct children are included
+  // only when the upload has no Flowed/CSV folder.
   if (!options.preUploadScope) return rows;
+  const mode = resolveBtPreUploadCsvMode(fileItems, options);
   return rows.filter((row) =>
-    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
+    isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath, mode),
   );
 }
 
@@ -1505,10 +1565,14 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
   const { signal, filePickMode, pickRoot, projectCode, typedProjectId } = options;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
+  const mode = resolveBtPreUploadCsvMode(fileItems, { filePickMode, pickRoot });
   const rows = interleaveRowsBySourceFolder(
-    (await plottableCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) =>
-      isBtPreUploadCheckCsvPath(row.relativePath, row.generatedPath),
-    ),
+    (await allCsvUploadRowsAsync(fileItems, { filePickMode, pickRoot })).filter((row) => {
+      const relativePath = String(row.relativePath || "").replace(/\\/g, "/");
+      const generatedPath = String(row.generatedPath || relativePath).replace(/\\/g, "/");
+      return isBtPreUploadCheckCsvPath(relativePath, generatedPath, mode)
+        && isBtManualCountCsvFileName(getBaseName(generatedPath || relativePath));
+    }),
   );
   await yieldForInput();
   const pathData = validatePlottableCsvPathNames(fileItems, { ...options, rows });
@@ -1816,9 +1880,16 @@ export function formatCsvValidationAlert(data) {
     const err = (r.errors || [])[0] || "Invalid CSV";
     return `${name}: ${err}`;
   });
+  const items = bad.map((r) => {
+    const path = String(r.object_name || r.file_name || "");
+    const name = displayBtValidationFileLabel(path, r.file_name);
+    const err = (r.errors || [])[0] || "Invalid CSV";
+    return formatLocFileItem(locForValidationNotice(path, name), name, err);
+  });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
     summary: `${bad.length} manual-count CSV file(s) are empty, corrupted, or have a path/project ID problem.${more}`,
     technical: lines.join("\n"),
+    categories: [{ name: "Invalid CSV", items }],
   };
 }

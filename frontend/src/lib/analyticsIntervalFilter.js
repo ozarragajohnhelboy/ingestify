@@ -23,6 +23,19 @@ export function clampCustomIntervalMinutes(minutes, minMinutes = 1) {
 }
 
 /**
+ * True when a typed custom interval is shorter than the data's own interval.
+ * Empty and non-numeric values are a separate invalid state.
+ */
+export function isCustomIntervalBelowNativeMinimum(value, unit = "min", minMinutes = 15) {
+  if (value === "" || value == null) return false;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return false;
+  const mins = String(unit || "min").toLowerCase() === "hr" ? n * 60 : n;
+  const min = Math.max(1, Number(minMinutes) || 1);
+  return mins < min;
+}
+
+/**
  * Sanitize the custom interval text field.
  * Empty stays empty so digits can be deleted; non-digits are rejected (null).
  */
