@@ -50,6 +50,11 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const [catalogFiles, setCatalogFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
+  // Cached files paint the map immediately. The misspelling banner waits until
+  // the fresh catalog replaces that cache, so an older typo cannot flash.
+  const [vehicleClassReady, setVehicleClassReady] = useState(
+    () => !loadAllLocations || initialFiles.length === 0,
+  );
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
@@ -102,6 +107,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const refreshFiles = useCallback(async ({ showSpinner = false } = {}) => {
     if (!loadAllLocations) {
       setResolvedFiles(fallbackFiles);
+      setVehicleClassReady(true);
       if (!fallbackFiles.length) {
         setError("This All Flow session has expired or could not be loaded.");
         setLoadStageMonotonic("ready");
@@ -121,21 +127,36 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     setError("");
     try {
       await fetchProjectLocationsCached(projectId).catch(() => {});
+      const cachedHasSeries = allFlowFilesCacheHasSeries(readBtAllFlowFilesCache(projectId));
       const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles, {
         allowCache: true,
       });
       if (catalogGen !== catalogGenRef.current) return;
-      if (allFiles?.length) {
-        const next = keepHydratedSeries(resolvedFilesRef.current, allFiles);
+      const applyFiles = (nextFiles) => {
+        if (!nextFiles?.length) return false;
+        const next = keepHydratedSeries(resolvedFilesRef.current, nextFiles);
         setCatalogFiles((prev) => (sameFileRows(next, prev) ? prev : next));
         if (!sameFileRows(next, resolvedFilesRef.current)) setResolvedFiles(next);
+        return true;
+      };
+      if (applyFiles(allFiles)) {
         setLoadStageMonotonic("layout");
-      } else {
+      } else if (!cachedHasSeries) {
         setError(
           "No BT files found for this project. Search the project in Data Analytics Explorer, then open All Flow again.",
         );
         setLoadStageMonotonic("ready");
       }
+      // A series cache returns before the network. Wait for that refresh so
+      // the banner is not decided from the previous upload.
+      if (cachedHasSeries) {
+        const fresh = await loadBtAllFlowFiles(projectId, fallbackFiles, {
+          allowCache: false,
+        });
+        if (catalogGen !== catalogGenRef.current) return;
+        if (applyFiles(fresh)) setLoadStageMonotonic("layout");
+      }
+      setVehicleClassReady(true);
     } finally {
       refreshInFlightRef.current = false;
     }
@@ -249,6 +270,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
             variant="page"
             onToggleTheme={() => setIsDarkMode((value) => !value)}
             onLayoutReady={handleLayoutReady}
+            vehicleClassReady={vehicleClassReady}
           />
         </Suspense>
       ) : null}

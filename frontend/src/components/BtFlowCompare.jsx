@@ -13,6 +13,7 @@ import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
   findMisspelledClassificationsInAllFlowFiles,
   formatMisspelledClassificationAlert,
+  latestAllFlowClassFiles,
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
@@ -82,6 +83,7 @@ import {
   intervalMinutes,
   iterateLocHeader,
   mergeFlowFiles,
+  additiveClassFiles,
   minutesToHHMM,
   newMapPinId,
   normalizeLocIndex,
@@ -648,11 +650,15 @@ export function BtFlowCompareModal({
   variant = "modal",
   onLayoutReady = null,
   onToggleTheme = null,
+  vehicleClassReady = true,
 }) {
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const canvasTheme = useMemo(() => getUploadTheme(true), []);
-  const files = useMemo(() => result?.files || [], [result]);
+  const files = useMemo(
+    () => latestAllFlowClassFiles(result?.files || []),
+    [result],
+  );
   const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
   const [selectedUploadDays, setSelectedUploadDays] = useState(null);
@@ -1312,9 +1318,10 @@ export function BtFlowCompareModal({
   }, [files]);
 
   const vehicleClassAlert = useMemo(() => {
+    if (!vehicleClassReady) return null;
     const rows = findMisspelledClassificationsInAllFlowFiles(files);
     return formatMisspelledClassificationAlert(rows, { context: "allFlow" });
-  }, [files]);
+  }, [files, vehicleClassReady]);
 
   useEffect(() => {
     setVehicleClassAlertDismissed(false);
@@ -1516,6 +1523,19 @@ export function BtFlowCompareModal({
       const code = String(labels[pin.id] || "").trim();
       if (!code) return;
       const file = mergeFlowFiles(resolveAllFilesForPin(code, scopedFiles));
+      if (file) map[pin.id] = file;
+    });
+    return map;
+  }, [mapPins, labels, scopedFiles]);
+
+  // Leg volumes for matching a connection's two ends: every class that adds up,
+  // whatever Flow Type is checked.
+  const pinBalanceFileMap = useMemo(() => {
+    const map = {};
+    mapPins.forEach((pin) => {
+      const code = String(labels[pin.id] || "").trim();
+      if (!code) return;
+      const file = mergeFlowFiles(additiveClassFiles(resolveAllFilesForPin(code, scopedFiles)));
       if (file) map[pin.id] = file;
     });
     return map;
@@ -2336,6 +2356,7 @@ export function BtFlowCompareModal({
             sidebarFilters={sidebarFilters}
             pinFileMap={pinFileMap}
             pinGeometryFileMap={pinGeometryFileMap}
+            pinBalanceFileMap={pinBalanceFileMap}
             files={files}
             selectedTypes={selectedTypes}
             flowTypes={types}

@@ -1047,6 +1047,19 @@ export function resolveAllFilesForPin(name, files) {
 }
 
 /**
+ * Class files whose counts add up to the traffic on each leg. RTOR is a
+ * subset of the right turns already in the class files, and Totals already
+ * holds every class, so either one would double the volume.
+ */
+export function additiveClassFiles(files) {
+  const list = (Array.isArray(files) ? files : []).filter(Boolean);
+  const typeOf = (file) => String(detectFlowType(file.file_name) || "").toLowerCase();
+  const noRtor = list.filter((file) => typeOf(file) !== "rtor");
+  const classes = noRtor.filter((file) => typeOf(file) !== "totals");
+  return classes.length ? classes : noRtor;
+}
+
+/**
  * Combines several vehicle-type files (e.g. Cars-001.csv + Trucks-001.csv)
  * into one virtual file whose per-interval movement counts are the sum of
  * every input file — so checking multiple Types adds their values together
@@ -1238,6 +1251,39 @@ export function approachInOutValues(file, fromMin, toMin) {
     out[dir] = {
       in: inn === null ? "null" : String(Number.isFinite(inn) ? inn : 0),
       out: outv === null ? "null" : String(Number.isFinite(outv) ? outv : 0),
+    };
+  }
+  return out;
+}
+
+const ARM_FLOW_DIR = { north: "south", south: "north", east: "west", west: "east" };
+
+/**
+ * Whole-file In/Out per physical leg, as numbers. The south leg reads the
+ * north flow (NB enters from the south), matching the schematic chips.
+ * Null intervals are skipped so one gap does not blank a leg.
+ * @returns {Record<"north"|"south"|"east"|"west", { in: number, out: number }> | null}
+ */
+export function legFlowTotals(file) {
+  if (!file) return null;
+  const totals = {};
+  const intervals = file.intervals || [];
+  for (const mv of file.movements || []) {
+    const key = String(mv || "").trim().toUpperCase();
+    if (!key) continue;
+    const values = file.series?.[mv]?.values || [];
+    let sum = 0;
+    for (let i = 0; i < intervals.length; i += 1) {
+      const v = Number(values[i]);
+      if (values[i] != null && Number.isFinite(v)) sum += v;
+    }
+    totals[key] = (totals[key] || 0) + sum;
+  }
+  const out = {};
+  for (const [arm, dir] of Object.entries(ARM_FLOW_DIR)) {
+    out[arm] = {
+      in: sumMovements(totals, IN_FLOW_MOVEMENTS[dir]) || 0,
+      out: sumMovements(totals, OUT_FLOW_MOVEMENTS[dir]) || 0,
     };
   }
   return out;
