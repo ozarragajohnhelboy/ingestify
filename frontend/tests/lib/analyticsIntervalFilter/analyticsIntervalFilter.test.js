@@ -44,6 +44,7 @@ describe("analyticsIntervalFilter", () => {
     expect(nearestAllowedIntervalMinutes("15m", 15)).toBe("15m");
     expect(nearestAllowedIntervalMinutes("15m", 60)).toBe("1h");
     expect(nearestAllowedIntervalMinutes("custom:10", 15)).toBe("15m");
+    expect(nearestAllowedIntervalMinutes("custom:5", 1)).toBe("custom:5");
     expect(nearestAllowedIntervalMinutes("1h", 15)).toBe("1h");
     expect(nearestAllowedIntervalMinutes("30m", 15)).toBe("custom:30");
     expect(nearestAllowedIntervalMinutes("24h", 60)).toBe("24h");
@@ -83,6 +84,8 @@ describe("analyticsIntervalFilter", () => {
     expect(sanitizeCustomIntervalInput("-5")).toBeNull();
     expect(clampCustomIntervalMinutes(90, 15)).toBe(90);
     expect(clampCustomIntervalMinutes(10, 15)).toBe(15);
+    expect(clampCustomIntervalMinutes(5, 1)).toBe(5);
+    expect(clampCustomIntervalMinutes(0, 1)).toBe(1);
     expect(clampCustomIntervalMinutes(2000, 15)).toBe(1440);
     expect(clampCustomIntervalMinutes("", 15)).toBe(15);
   });

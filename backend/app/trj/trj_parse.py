@@ -383,20 +383,8 @@ def _parse_start_datetime_from_object_name(object_name: str | None) -> datetime 
     except ValueError:
         return None
 
-"""
-Description:
-    Rounds a datetime down to the nearest 15-minute interval.
-
-    Example:
-        10:07 becomes 10:00
-        10:22 becomes 10:15
-        10:44 becomes 10:30
-
-Input:dt: The datetime value to round down.
-Output: A datetime value floored to the nearest 15-minute interval.
-"""
-def _floor_to_15_min(dt: datetime) -> datetime:
-    return dt.replace(minute=(dt.minute // 15) * 15, second=0, microsecond=0)
+def _floor_to_1_min(dt: datetime) -> datetime:
+    return dt.replace(second=0, microsecond=0)
 
 """
 Description: Converts entry and exit directions into a standard movement code.
@@ -419,18 +407,20 @@ def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
 
 """
 Description:
-    Calculates the 15-minute interval start time for a trajectory.
+    Calculates the event time for a trajectory, floored to one minute.
 
     It uses the TRJ file start datetime and the trajectory frame number.
     The end_frame is preferred because it represents when the movement finishes.
     If end_frame is missing, start_frame is used instead.
+    Analytics rebuckets this minute to 15 minutes, 1 hour, or a custom interval.
+    The shortest custom interval is one minute.
 
 Input:
     file_start: The start datetime parsed from the TRJ file name.
     start_frame: The trajectory start frame.
     end_frame: The trajectory end frame.
 Output:
-    A datetime value floored to the nearest 15-minute interval.
+    A datetime value floored to the minute.
     Returns None if the required datetime or frame value is missing.
 """
 def _interval_start(file_start: datetime | None, start_frame: int | None, end_frame: int | None) -> datetime | None:
@@ -439,7 +429,8 @@ def _interval_start(file_start: datetime | None, start_frame: int | None, end_fr
     frame = end_frame if end_frame is not None else start_frame
     if frame is None:
         return None
-    return _floor_to_15_min(file_start + timedelta(seconds=float(frame) / _FPS))
+    event_time = file_start + timedelta(seconds=float(frame) / _FPS)
+    return _floor_to_1_min(event_time)
 
 """
 Description: Builds database-ready transaction rows from a TRJ file.

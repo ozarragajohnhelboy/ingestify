@@ -1858,6 +1858,46 @@ export default function RawUploadWorkspace({
             ) : null}
 
             {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
+              <div className="space-y-3">
+              {u.bannerAlert.blockingNotice ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.errBox}`}>
+                  <div className="flex gap-2 sm:gap-3">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                        u.d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-800"
+                      }`}
+                    >
+                      !
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="leading-relaxed">{u.bannerAlert.blockingNotice.summary}</p>
+                      {u.bannerAlert.blockingNotice.technical ? (
+                        <details className={`text-xs ${u.theme.textMuted}`}>
+                          <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
+                            Details
+                          </summary>
+                          <pre
+                            className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
+                              u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
+                            }`}
+                          >
+                            {u.bannerAlert.blockingNotice.technical}
+                          </pre>
+                        </details>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {u.bannerAlert.blockingNotice && shouldShowBtPreUploadValidationReport(u) ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.warning}`}>
+                  <BtPreUploadValidationPanel
+                    report={u.bannerAlert.locationReport}
+                    isDark={u.d}
+                  />
+                </div>
+              ) : null}
+              {!u.bannerAlert.blockingNotice ? (
               <div
                 className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
                   u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
@@ -1935,6 +1975,8 @@ export default function RawUploadWorkspace({
                     )}
                   </div>
                 </div>
+              </div>
+              ) : null}
               </div>
             )}
 

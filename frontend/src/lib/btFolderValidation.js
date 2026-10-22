@@ -12,6 +12,8 @@ import {
   getExtension,
   isBtLocationsListPath,
   isBtCanonicalFlowedDirectoryCsvPath,
+  isBtStandaloneCsvDirectoryPath,
+  isBtDayFolderCsvDirectoryPath,
   isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
   resolveBtPreUploadCsvMode,
@@ -441,8 +443,8 @@ export function preUploadReviewCsvRows(fileItems, options = {}) {
 }
 
 /**
- * CSV rows eligible for empty/corrupt preflight: Flowed/CSV, or a CSV that is a
- * direct child of the uploaded folder. Nested day, class, and archive copies are omitted.
+ * CSV rows in Flowed/CSV or CSV count folders (includes paths omitted from the plot queue).
+ * Used for empty/corrupt preflight, separate from the narrower pre-upload content check.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  */
 export function countFolderCsvPreflightRows(fileItems, options = {}) {
@@ -502,15 +504,17 @@ export function hasCountFolderCsvPreflight(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) !== ".csv") continue;
     const generatedPath = btGeneratedObjectPath(relativePath);
     if (
-      isBtCountFolderCsvValidationPath(generatedPath, {
-        ...options,
-        relativePath,
-      })
+      isBtCanonicalFlowedDirectoryCsvPath(generatedPath)
+      || isBtCanonicalFlowedDirectoryCsvPath(relativePath)
+      || isBtStandaloneCsvDirectoryPath(generatedPath)
+      || isBtStandaloneCsvDirectoryPath(relativePath)
+      || isBtDayFolderCsvDirectoryPath(generatedPath)
+      || isBtDayFolderCsvDirectoryPath(relativePath)
     ) {
       return true;
     }
   }
-  return false;
+  return countFolderCsvPreflightRows(list, options).length > 0;
 }
 
 /** @param {import("./uploadClassification.js").FileItem[]} fileItems */
@@ -834,9 +838,11 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
         : generatedPath;
       const baseName = getBaseName(relativePath) || getBaseName(pathKey) || "CSV file";
       const label = displayBtValidationFileLabel(displayPath || pathKey, baseName);
+      const path = displayPath || pathKey;
+      const fail = (error) => ({ label, path, error });
       const file = row.file;
       if (!file || file.size === 0) {
-        return { label, error: "File is empty." };
+        return fail("File is empty.");
       }
 
       const readLen = Math.min(file.size, LOCAL_PREFLIGHT_READ_MAX_BYTES);
@@ -849,28 +855,28 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       } catch (err) {
         if (err?.name === "AbortError") throw err;
         if (isStaleFileReadError(err)) {
-          return { label, error: "The browser could not read this file. Select the folder again." };
+          return fail("The browser could not read this file. Select the folder again.");
         }
         throw err;
       }
 
       if (looksLikeBinaryCsvBytes(bytes)) {
-        return { label, error: "Corrupted or invalid CSV (binary content detected)." };
+        return fail("Corrupted or invalid CSV (binary content detected).");
       }
 
       let text;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       } catch {
-        return { label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." };
+        return fail("Corrupted or unreadable CSV (not valid UTF-8 text).");
       }
 
       if (!text.trim() || !csvTextHasMeaningfulCellContent(text)) {
-        return { label, error: "File is empty." };
+        return fail("File is empty.");
       }
 
       if (plottablePathKeys.has(pathKey) && !csvTextHasTimeHeader(text)) {
-        return { label, error: "Missing required TIME header row." };
+        return fail("Missing required TIME header row.");
       }
       return null;
     },
@@ -890,16 +896,32 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
   return rowFailures.filter(Boolean);
 }
 
+function locForValidationNotice(path, label) {
+  const objectName = String(path || label || "");
+  const fileName = getBaseName(objectName) || String(label || "");
+  const loc = extractLocIndexForClassification({
+    object_name: objectName,
+    file_name: fileName,
+  });
+  return loc && loc !== "unknown" ? loc : "unknown";
+}
+
 /**
- * @param {{ label: string; error: string }[]} failures
+ * @param {{ label: string; path?: string; error: string }[]} failures
  */
 export function formatLocalCsvValidationAlert(failures) {
   if (!failures.length) return null;
   const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
   const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
+  const items = failures.map((failure) => formatLocFileItem(
+    locForValidationNotice(failure.path || failure.label, failure.label),
+    failure.label,
+    failure.error,
+  ));
   return {
     summary: `${failures.length} CSV file(s) are empty or corrupted.${more}`,
     technical: lines.join("\n"),
+    categories: [{ name: "Invalid CSV", items }],
   };
 }
 
@@ -1836,9 +1858,16 @@ export function formatCsvValidationAlert(data) {
     const err = (r.errors || [])[0] || "Invalid CSV";
     return `${name}: ${err}`;
   });
+  const items = bad.map((r) => {
+    const path = String(r.object_name || r.file_name || "");
+    const name = displayBtValidationFileLabel(path, r.file_name);
+    const err = (r.errors || [])[0] || "Invalid CSV";
+    return formatLocFileItem(locForValidationNotice(path, name), name, err);
+  });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
     summary: `${bad.length} manual-count CSV file(s) are empty, corrupted, or have a path/project ID problem.${more}`,
     technical: lines.join("\n"),
+    categories: [{ name: "Invalid CSV", items }],
   };
 }

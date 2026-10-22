@@ -1736,7 +1736,7 @@ export default function TrjAnalytics({
     Boolean(analyticsRangeStartDate || analyticsRangeEndDate),
   );
   const intervalMinutes = useMemo(
-    () => Math.max(15, parseIntervalMinutes(timeInterval, 15)),
+    () => Math.max(1, parseIntervalMinutes(timeInterval, 15)),
     [timeInterval],
   );
 
@@ -2841,14 +2841,23 @@ export default function TrjAnalytics({
     });
 
     // Peak Hour Factor = peak-hour volume / (4 × peak 15-min within that hour).
+    // Rows may be 1-minute event times, so fold them back to 15-minute slots first.
     const byClockHour = new Map();
-    for (const [ts, count] of entries) {
-      const match = String(ts).match(/^(\d{4}-\d{2}-\d{2}T\d{2})/);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const quarter = bucketTsToInterval(r.interval_start, 15);
+      if (!quarter) continue;
+      const match = String(quarter).match(/^(\d{4}-\d{2}-\d{2}T\d{2})/);
       if (!match) continue;
-      if (!byClockHour.has(match[1])) byClockHour.set(match[1], { sum: 0, peak15: 0 });
+      if (!byClockHour.has(match[1])) {
+        byClockHour.set(match[1], { sum: 0, peak15: 0, quarters: new Map() });
+      }
       const bucket = byClockHour.get(match[1]);
+      const count = r.count_value ?? 0;
       bucket.sum += count;
-      bucket.peak15 = Math.max(bucket.peak15, count);
+      const quarterCount = (bucket.quarters.get(quarter) ?? 0) + count;
+      bucket.quarters.set(quarter, quarterCount);
+      bucket.peak15 = Math.max(bucket.peak15, quarterCount);
     }
     let peakHourBucket = null;
     for (const bucket of byClockHour.values()) {
@@ -2867,9 +2876,8 @@ export default function TrjAnalytics({
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const ms = parseIntervalMs(r.interval_start);
-      if (!Number.isFinite(ms)) continue;
-      const ts = intervalIsoFromMs(ms);
+      const ts = bucketTsToInterval(r.interval_start, 15);
+      if (!ts) continue;
       byTs.set(ts, (byTs.get(ts) ?? 0) + (r.count_value ?? 0));
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -4019,7 +4027,7 @@ export default function TrjAnalytics({
               onDaysChange={setSelectedDays}
               timeInterval={timeInterval}
               onTimeIntervalChange={setTimeInterval}
-              minIntervalMinutes={15}
+              minIntervalMinutes={1}
               dateRangeFromOptions={analyticsFromDateOptions}
               dateRangeToOptions={analyticsToDateOptions}
               dateRangeStartIndex={analyticsRangeIndices.startIndex}

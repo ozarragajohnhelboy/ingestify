@@ -472,19 +472,6 @@ describe("validateBtFolderStructure", () => {
     expect(result.mixedFolderRequiresFlowedCsv).toBe(true);
   });
 
-  it("keeps upload available when empty nested csvs sit outside traffic-data paths", () => {
-    const result = validateBtFolderStructure([
-      { relativePath: "26-130218/26-130218 Cars-001.csv", file: { name: "26-130218 Cars-001.csv" } },
-      { relativePath: "26-130218/Bikes/26-130218 Bikes-009.csv", file: { name: "26-130218 Bikes-009.csv", size: 0 } },
-      { relativePath: "26-130218/Day 1 CSV/26-130218 Cars-009.csv", file: { name: "26-130218 Cars-009.csv", size: 0 } },
-      { relativePath: "26-130218/Export/26-130218 Cars-009.csv", file: { name: "26-130218 Cars-009.csv", size: 0 } },
-      { relativePath: "26-130218/readme.txt", file: { name: "readme.txt" } },
-    ], { filePickMode: "folder", pickRoot: "26-130218" });
-    expect(result.ok).toBe(true);
-    expect(result.mixedFolderRequiresFlowedCsv).toBeUndefined();
-    expect(result.plottableCsv).toBeGreaterThan(0);
-  });
-
   it("accepts Processed/CSV folder pick with only GCS-bound CSVs", () => {
     const files = Array.from({ length: 8 }, (_, i) => ({
       relativePath: `Processed/CSV/26-120066 Cars-00${i + 1}.csv`,
@@ -649,9 +636,17 @@ describe("formatLocalCsvValidationAlert", () => {
   });
 
   it("summarizes failures", () => {
-    const alert = formatLocalCsvValidationAlert([{ label: "a.csv", error: "File is empty." }]);
+    const alert = formatLocalCsvValidationAlert([{
+      label: "Flowed/CSV/26-130218 Cars-002.csv",
+      path: "Flowed/CSV/26-130218 Cars-002.csv",
+      error: "File is empty.",
+    }]);
     expect(alert.summary).toMatch(/1 CSV file\(s\) are empty or corrupted/i);
-    expect(alert.technical).toContain("a.csv");
+    expect(alert.technical).toContain("Flowed/CSV/26-130218 Cars-002.csv");
+    expect(alert.categories).toEqual([{
+      name: "Invalid CSV",
+      items: ["Location 002 · Flowed/CSV/26-130218 Cars-002.csv (File is empty.)"],
+    }]);
   });
 
   it("truncates long failure lists", () => {
@@ -672,6 +667,8 @@ describe("formatCsvValidationAlert", () => {
     });
     expect(alert.summary).toMatch(/1 manual-count CSV/);
     expect(alert.technical).toContain("bad.csv");
+    expect(alert.categories[0].name).toBe("Invalid CSV");
+    expect(alert.categories[0].items[0]).toMatch(/File is empty/);
   });
 
   it("returns null when all results ok or missing", () => {
@@ -1230,19 +1227,13 @@ describe("hasCountFolderCsvPreflight", () => {
     ])).toBe(true);
     expect(hasCountFolderCsvPreflight([
       { relativePath: "Day 1/CSV/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
-    ])).toBe(false);
-    expect(hasCountFolderCsvPreflight([
-      { relativePath: "Day 1 CSV/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
     ])).toBe(true);
     expect(hasCountFolderCsvPreflight([
       { file: { name: "Flowed/CSV/26-430064 Cars-002.csv" } },
     ])).toBe(true);
     expect(hasCountFolderCsvPreflight([
       { relativePath: "Export/misc.csv", file: { name: "misc.csv" } },
-    ], { filePickMode: "folder", pickRoot: "Export" })).toBe(true);
-    expect(hasCountFolderCsvPreflight([
-      { relativePath: "Project/Export/misc.csv", file: { name: "misc.csv" } },
-    ], { filePickMode: "folder", pickRoot: "Project" })).toBe(false);
+    ], { filePickMode: "folder", pickRoot: "Export" })).toBe(false);
   });
 });
 
@@ -1265,7 +1256,7 @@ describe("yielding csv row scans", () => {
 });
 
 describe("countFolderCsvPreflightRows", () => {
-  it("includes Flowed/CSV and direct-child csvs but not nested copies", () => {
+  it("includes Flowed/CSV csvs but not archive siblings in a mixed folder", () => {
     const rows = countFolderCsvPreflightRows(
       [
         {
@@ -1273,16 +1264,11 @@ describe("countFolderCsvPreflightRows", () => {
           file: { name: "26-430064 Cars-001.csv" },
         },
         { relativePath: "26-430064/26-430064-Corrupted.csv", file: { name: "26-430064-Corrupted.csv" } },
-        { relativePath: "26-430064/Export/26-430064-Corrupted.csv", file: { name: "26-430064-Corrupted.csv" } },
-        { relativePath: "26-430064/Day 1 CSV/26-430064 Cars-009.csv", file: { name: "26-430064 Cars-009.csv" } },
-        { relativePath: "26-430064/Bikes/26-430064 Bikes-009.csv", file: { name: "26-430064 Bikes-009.csv" } },
       ],
       { filePickMode: "folder", pickRoot: "26-430064" },
     );
-    expect(rows.map((row) => row.relativePath)).toEqual([
-      "26-430064/Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
-      "26-430064/26-430064-Corrupted.csv",
-    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].relativePath).toMatch(/Flowed\/CSV/i);
   });
 });
 

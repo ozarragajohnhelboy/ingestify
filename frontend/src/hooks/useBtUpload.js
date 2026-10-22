@@ -160,6 +160,18 @@ function withBtLocationReport(alert, reportInput, fileItems = []) {
   return { ...rest, locationReport };
 }
 
+function attachBlockingCsvNotice(alert, sourceAlert) {
+  const invalid = (sourceAlert?.categories || []).some((cat) => cat?.name === "Invalid CSV");
+  if (!alert || !invalid || !sourceAlert?.summary) return alert;
+  return {
+    ...alert,
+    blockingNotice: {
+      summary: sourceAlert.summary,
+      technical: sourceAlert.technical || "",
+    },
+  };
+}
+
 
 async function runBtPlotSettlement({
   plotItems,
@@ -1750,11 +1762,11 @@ export function useBtUpload(shell = {}) {
         formatMisspelledClassificationAlert(misspelledClassifications),
         formatMissingClassificationAlert(classificationGaps),
       ]);
-      return withBtLocationReport(merged, {
+      return attachBlockingCsvNotice(withBtLocationReport(merged, {
         misspellings: misspelledClassifications,
         gaps: classificationGaps,
         ...extra,
-      }, reportItems);
+      }, reportItems), alert);
     };
     const runValidationBody = async () => {
       try {

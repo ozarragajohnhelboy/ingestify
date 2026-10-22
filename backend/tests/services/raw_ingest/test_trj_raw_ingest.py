@@ -50,6 +50,31 @@ def test_trj_rows_store_hot_payload_fields_as_text() -> None:
     assert rows[0]["interval_start"] == datetime(2024, 1, 1, 8, 0)
 
 
+def test_trj_interval_start_uses_frame_time_to_the_minute() -> None:
+    rows = build_trj_rows_from_payload(
+        "20240101_080000.trj",
+        {
+            "zones": [
+                {
+                    "name": "main",
+                    "trajectories": [
+                        {
+                            "start_frame": 0,
+                            "end_frame": 1500,
+                            "entry_name": "N",
+                            "exit_name": "S",
+                            "types": ["FHWA2"],
+                            "speed": 30,
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert rows[0]["interval_start"] == datetime(2024, 1, 1, 8, 1)
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [

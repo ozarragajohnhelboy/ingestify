@@ -618,7 +618,7 @@ describe("resolveBtManualCountCsvScope", () => {
       isBtCountFolderCsvValidationPath("Data Archive BT/Flowed/CSV/26-120066 Cars-002.csv"),
     ).toBe(true);
     expect(isBtCountFolderCsvValidationPath("26-430064/Notes BT/bad.csv")).toBe(false);
-    expect(isBtCountFolderCsvValidationPath("26-120066Synchro_AM.csv")).toBe(true);
+    expect(isBtCountFolderCsvValidationPath("26-120066Synchro_AM.csv")).toBe(false);
     expect(
       isBtCountFolderCsvValidationPath("CSV/26-120066 Bikes-001.csv", {
         filePickMode: "folder",
@@ -643,15 +643,6 @@ describe("resolveBtManualCountCsvScope", () => {
         "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
         { selectionPaths: ["Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv"] },
       ),
-    ).toBe(false);
-    expect(
-      isBtCountFolderCsvValidationPath("Project/Bikes/26-120066 Bikes-001.csv"),
-    ).toBe(false);
-    expect(
-      isBtCountFolderCsvValidationPath("Project/Export/26-120066 Cars-001_Empty_Data.csv"),
-    ).toBe(false);
-    expect(
-      isBtCountFolderCsvValidationPath("Project/26-120066 Cars-001.csv"),
     ).toBe(true);
     expect(
       isBtCountFolderCsvValidationPath("26-120066 Cars-001.csv", { filePickMode: "files" }),
@@ -1653,12 +1644,7 @@ describe("classifyBtUploadFileBucket", () => {
     ])).toBe("direct");
     expect(resolveBtPreUploadCsvMode([
       { relativePath: "Project/Bikes/26-430064 Bikes-001.csv" },
-    ])).toBe("none");
-    expect(resolveBtPreUploadCsvMode([
-      { relativePath: "Project/26-430064 Cars-001.csv" },
-      { relativePath: "Project/Bikes/26-430064 Bikes-009.csv" },
-      { relativePath: "Project/Day 1 CSV/26-430064 Cars-003.csv" },
-    ])).toBe("direct");
+    ])).toBe("blocked");
   });
 
   it("passes explicit mixedFolderRequiresFlowedCsvLayout into scope resolution", () => {

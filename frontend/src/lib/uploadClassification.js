@@ -452,9 +452,7 @@ export function isBtDayFolderCsvDirectoryPath(path) {
 
 /**
  * Whether empty/corrupt CSV preflight should run for this path.
- * Only traffic-data locations: a CSV inside Flowed/CSV, or a CSV that is a
- * direct child of the uploaded folder. Nested day, class, export, and
- * CSV-subfolder copies are skipped and must not disable upload.
+ * Folder picks: Flowed/CSV, CSV/, or day-folder CSV/ trees only — not sibling archive CSVs.
  *
  * @param {string} path Generated or relative upload path
  * @param {{
@@ -470,14 +468,40 @@ export function isBtCountFolderCsvValidationPath(path, options = {}) {
 
   if (options.filePickMode === "files") {
     const segments = norm.split("/").filter(Boolean);
-    if (segments.length !== 1) return false;
-    return isBtManualCountCsvFileName(getBaseName(norm));
+    if (segments.length === 1) {
+      return isBtManualCountCsvFileName(getBaseName(norm));
+    }
   }
 
   const relativePath = options.relativePath
     ? normalizeBtUploadPath(options.relativePath)
     : norm;
-  return isBtPreUploadCheckCsvPath(relativePath, norm);
+  const candidates = [norm, relativePath].filter((p, index, list) => list.indexOf(p) === index);
+  // Do not normalize the whole selection here. This runs once per file, and copying
+  // 20k paths each time froze the tab during "Preparing pre-upload check".
+  const selectionPaths = options.selectionPaths || candidates.map((p) => normalizeBtUploadPath(p));
+
+  for (const candidate of candidates) {
+    if (isBtCanonicalFlowedDirectoryCsvPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtStandaloneCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (isBtDayFolderCsvDirectoryPath(candidate)) return true;
+  }
+  for (const candidate of candidates) {
+    if (
+      isBtStrictCountCsvFolderPathForSelection(candidate, selectionPaths, {
+        pickRoot: options.pickRoot,
+        hasCanonicalFlowedCsv: options.hasCanonicalFlowedCsv,
+        csvDirectoryUpload: options.csvDirectoryUpload,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -858,21 +882,20 @@ export function isBtDirectChildOfUploadedFolder(relativePath) {
 
 /**
  * Which CSVs a folder selection may pre-check, in order:
- * - "flowed"  → Flowed/CSV exists, so those files are the traffic-data counts
- * - "direct"  → no Flowed/CSV, and at least one CSV sits directly in the selected folder
+ * - "flowed"  → Flowed/CSV exists, so only those files are checked and uploaded as counts
+ * - "direct"  → no Flowed/CSV, and every CSV sits directly in the selected folder
+ * - "blocked" → no Flowed/CSV, and some CSV is nested in a subfolder (upload stays off)
  * - "files"   → File(s) pick
- * - "none"    → no CSV in a traffic-data path
- *
- * Nested day, class, export, and other CSVs are ignored. They must not turn
- * upload off or hide a valid direct-child count.
+ * - "none"    → no CSV files
  *
  * @param {Array<{ relativePath?: string; generatedPath?: string; file?: { name?: string } }> | string[]} fileItems
  * @param {{ filePickMode?: "folder" | "files" }} [options]
- * @returns {"flowed" | "direct" | "files" | "none"}
+ * @returns {"flowed" | "direct" | "blocked" | "files" | "none"}
  */
 export function resolveBtPreUploadCsvMode(fileItems, options = {}) {
   if (options.filePickMode === "files") return "files";
   let hasFlowed = false;
+  let hasNestedCsv = false;
   let hasDirectCsv = false;
   for (const item of fileItems || []) {
     const relativePath = String(
@@ -888,9 +911,23 @@ export function resolveBtPreUploadCsvMode(fileItems, options = {}) {
       continue;
     }
     const primary = relativePath || generatedPath;
-    if (isBtDirectChildOfUploadedFolder(primary)) hasDirectCsv = true;
+    if (isBtDirectChildOfUploadedFolder(primary)) {
+      hasDirectCsv = true;
+      continue;
+    }
+    const countName = isBtManualCountCsvFileName(getBaseName(primary));
+    const underArchive = names.some((p) => {
+      const folders = p.split("/").filter(Boolean);
+      folders.pop();
+      return folders.some((seg) =>
+        BT_NON_CANONICAL_FLOWED_PARENTS.has(String(seg || "").trim().toLowerCase()),
+      );
+    });
+    if (underArchive) continue;
+    if (countName) hasNestedCsv = true;
   }
   if (hasFlowed) return "flowed";
+  if (hasNestedCsv) return "blocked";
   if (hasDirectCsv) return "direct";
   return "none";
 }
