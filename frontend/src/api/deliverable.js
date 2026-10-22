@@ -263,12 +263,26 @@ export async function waitForDeliverableUploadJob(jobId, requestId, options = {}
   );
 }
 
+/**
+ * @param {string | { filename?: string, uploaded_filename?: string, error?: string }} entry
+ */
+export function normalizeFailedDeliverableLogEntry(entry) {
+  if (typeof entry === "string") {
+    const filename = entry.trim();
+    return filename ? { filename, error: "" } : null;
+  }
+  const filename = String(entry?.filename || entry?.uploaded_filename || "").trim();
+  if (!filename) return null;
+  return { filename, error: String(entry?.error || "") };
+}
+
 /** One failed tbl_deliv_job_trans row per file that failed or matched no parser. */
-export async function logFailedDeliverableFiles(filenames, requestId) {
-  const names = (filenames || []).map((name) => String(name || "").trim()).filter(Boolean);
-  if (!names.length) return;
+export async function logFailedDeliverableFiles(entries, requestId) {
+  const rows = (entries || []).map(normalizeFailedDeliverableLogEntry).filter(Boolean);
+  if (!rows.length) return;
   const form = new FormData();
-  form.append("filenames", JSON.stringify(names));
+  form.append("filenames", JSON.stringify(rows.map((row) => row.filename)));
+  form.append("errors", JSON.stringify(rows.map((row) => row.error)));
   await api.post("/deliverable/unparsed-attempt", form, {
     headers: {
       ...correlationHeaders(requestId),

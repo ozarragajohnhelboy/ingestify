@@ -18,6 +18,23 @@ from app.services.location_index import sql_location_index_equals, sql_path_cont
 from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 
 _INTERVAL_STEP = timedelta(minutes=15)
+# Frame clock is 25 fps. Analytics buckets from this minute so a custom
+# interval can go down to 1 minute. Stored interval_start may still be a
+# coarser slot from an older ingest; capture time plus the frame rebuilds it.
+_TRJ_FPS = 25.0
+_TRJ_EVENT_MINUTE_SQL = f"""
+CASE
+  WHEN d.capture_date IS NOT NULL
+   AND COALESCE(t.end_frame, t.start_frame) IS NOT NULL
+  THEN date_trunc(
+    'minute',
+    d.capture_date + (
+      COALESCE(t.end_frame, t.start_frame)::double precision / {_TRJ_FPS}
+    ) * INTERVAL '1 second'
+  )
+  ELSE date_trunc('minute', t.interval_start)
+END
+"""
 _TRJ_FILE_STEP = timedelta(minutes=30)
 _MAX_ISSUES_PER_SECTION = 80
 _MAX_RUN_HISTORY = 50
@@ -821,7 +838,7 @@ def _trj_analytics_rows_for_run(
             f"""
             SELECT
               d.trans_id::text,
-              t.interval_start,
+              {_TRJ_EVENT_MINUTE_SQL} AS interval_start,
               o.movement,
               o.entry_name,
               o.exit_name,
@@ -845,8 +862,8 @@ def _trj_analytics_rows_for_run(
                     AND __TRJ_LOC_INDEX_EQ__
                 )
               )
-            GROUP BY d.trans_id, t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
-            ORDER BY d.trans_id, t.interval_start, o.movement
+            GROUP BY d.trans_id, {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
+            ORDER BY d.trans_id, interval_start, o.movement
             """
         ),
         {"run_trans_id": run_trans_id, "location_id": location_id},
@@ -882,7 +899,7 @@ def _trj_analytics_rows_aggregated_for_run(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT
-              t.interval_start,
+              {_TRJ_EVENT_MINUTE_SQL} AS interval_start,
               o.movement,
               o.entry_name,
               o.exit_name,
@@ -906,8 +923,8 @@ def _trj_analytics_rows_aggregated_for_run(
                     AND __TRJ_LOC_INDEX_EQ__
                 )
               )
-            GROUP BY t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
-            ORDER BY t.interval_start, o.movement
+            GROUP BY {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
+            ORDER BY interval_start, o.movement
             """
         ),
         {"run_trans_id": run_trans_id, "location_id": location_id},

@@ -36,6 +36,7 @@ import {
   readFileBase64Limited,
   validateAllPlottableCsvs,
   btCsvLocalPreflightFileItems,
+  btPreUploadEmptyCsvItems,
   btFolderRequiresPlottableCsv,
   btFlowedFolderPickLacksCsvSubfolder,
   btSelectionIncludesFlowedOrCsvFolder,
@@ -635,9 +636,17 @@ describe("formatLocalCsvValidationAlert", () => {
   });
 
   it("summarizes failures", () => {
-    const alert = formatLocalCsvValidationAlert([{ label: "a.csv", error: "File is empty." }]);
+    const alert = formatLocalCsvValidationAlert([{
+      label: "Flowed/CSV/26-130218 Cars-002.csv",
+      path: "Flowed/CSV/26-130218 Cars-002.csv",
+      error: "File is empty.",
+    }]);
     expect(alert.summary).toMatch(/1 CSV file\(s\) are empty or corrupted/i);
-    expect(alert.technical).toContain("a.csv");
+    expect(alert.technical).toContain("Flowed/CSV/26-130218 Cars-002.csv");
+    expect(alert.categories).toEqual([{
+      name: "Invalid CSV",
+      items: ["Location 002 · Flowed/CSV/26-130218 Cars-002.csv (File is empty.)"],
+    }]);
   });
 
   it("truncates long failure lists", () => {
@@ -658,6 +667,8 @@ describe("formatCsvValidationAlert", () => {
     });
     expect(alert.summary).toMatch(/1 manual-count CSV/);
     expect(alert.technical).toContain("bad.csv");
+    expect(alert.categories[0].name).toBe("Invalid CSV");
+    expect(alert.categories[0].items[0]).toMatch(/File is empty/);
   });
 
   it("returns null when all results ok or missing", () => {
@@ -892,7 +903,7 @@ describe("validatePlottableCsvsLocally", () => {
     const file = new File([], "26-430064 Cars-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
   });
 
   it("reports local preflight progress", async () => {
@@ -920,7 +931,7 @@ describe("validatePlottableCsvsLocally", () => {
   it("flags whitespace-only csv", async () => {
     const file = new File(["   \n  "], "26-430064 Cars-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
   });
 
   it("flags comma-only csv with no cell values", async () => {
@@ -929,7 +940,7 @@ describe("validatePlottableCsvsLocally", () => {
     });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
   });
 
   it("checks a comma-only csv that is a direct child and skips nested class and day folders", async () => {
@@ -942,7 +953,7 @@ describe("validatePlottableCsvsLocally", () => {
     ]);
     expect(failures).toHaveLength(1);
     expect(failures[0].label).toBe("Project/25-140415 Bikes-001.csv");
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
   });
 
   it("reports empty or corrupt csvs only for the selected project in a mixed folder", async () => {
@@ -985,7 +996,7 @@ describe("validatePlottableCsvsLocally", () => {
     );
     expect(selectedFailures).toHaveLength(1);
     expect(selectedFailures[0].label).toMatch(/26-120066 Cars-001_Empty_Data\.csv/);
-    expect(selectedFailures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(selectedFailures[0].error).toBe("File is empty or corrupted.");
     expect(formatLocalCsvValidationAlert(selectedFailures).summary).toMatch(
       /1 CSV file\(s\) are empty or corrupted/i,
     );
@@ -1018,7 +1029,7 @@ describe("validatePlottableCsvsLocally", () => {
       { relativePath: "26-430064/Notes BT/25-140415 Bikes-001_Empty_Data.csv", file: empty },
     ]);
     expect(failures).toHaveLength(1);
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
     expect(failures[0].label).toMatch(/Empty_Data/i);
   });
 
@@ -1029,7 +1040,7 @@ describe("validatePlottableCsvsLocally", () => {
         file: null,
       },
     ]);
-    expect(failures[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(failures[0].error).toBe("File is empty or corrupted.");
   });
 
   it("flags a corrupted csv that is a direct child of the uploaded folder", async () => {
@@ -1043,17 +1054,26 @@ describe("validatePlottableCsvsLocally", () => {
     expect(failures[0].error).toMatch(/binary/i);
   });
 
-  it("checks a corrupted csv sitting directly in the uploaded folder and skips nested archive copies", async () => {
+  it("skips a corrupted csv beside the uploaded folder when Flowed/CSV is present", async () => {
     const good = new File(
       ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
-      "26-430064 Cars-001.csv",
+      "26-130218 HT-002.csv",
       { type: "text/csv" },
     );
+    const bad = new File([], "26-130218 HT-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "26-130218/Flowed/CSV/26-130218 HT-002.csv", file: good },
+      { relativePath: "26-130218/26-130218 HT-001.csv", file: bad },
+      { relativePath: "26-130218/Export/26-130218 HT-001.csv", file: bad },
+    ]);
+    expect(failures).toHaveLength(0);
+  });
+
+  it("checks a corrupted csv sitting directly in the uploaded folder when Flowed/CSV is absent", async () => {
     const bad = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new Array(80).fill(1)])], "26-430064-Corrupted.csv", {
       type: "text/csv",
     });
     const failures = await validatePlottableCsvsLocally([
-      { relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv", file: good },
       { relativePath: "26-430064/26-430064-Corrupted.csv", file: bad },
       { relativePath: "26-430064/Export/26-430064-Corrupted.csv", file: bad },
       { relativePath: "26-430064/Processed/CSV/26-430064 Cars-001.csv", file: bad },
@@ -1166,7 +1186,7 @@ describe("validatePlottableCsvsLocally", () => {
     ]);
     expect(emptyHandle).toHaveLength(1);
     expect(emptyHandle[0].label).toBe("Flowed/csv/Cars/26-430064 Cars-001.csv");
-    expect(emptyHandle[0].error).toBe("Corrupted or invalid CSV (binary content detected).");
+    expect(emptyHandle[0].error).toBe("File is empty or corrupted.");
   });
 
   it("detects TIME header with CR LF line endings", async () => {
@@ -1304,7 +1324,7 @@ describe("preUploadCheckCsvRows", () => {
     file: { name: relativePath.split("/").pop() },
   });
 
-  it("checks Flowed/CSV plottable files and skips loose or nested files in the same upload", () => {
+  it("checks only Flowed/CSV when that folder is in the upload, and skips direct children", () => {
     const rows = preUploadCheckCsvRows([
       csv("Project/Flowed/CSV/26-430064 Cars-001.csv"),
       csv("Project/26-430064 Bikes-002.csv"),
@@ -1357,6 +1377,28 @@ describe("btCsvLocalPreflightFileItems", () => {
     const allItems = [{ relativePath: "a.csv" }];
     expect(btCsvLocalPreflightFileItems(allItems, [])).toBe(allItems);
     expect(btCsvLocalPreflightFileItems(allItems, null)).toBe(allItems);
+  });
+});
+
+describe("btPreUploadEmptyCsvItems", () => {
+  const empty = (relativePath) => ({ relativePath, file: { name: relativePath.split("/").pop(), size: 0 } });
+  const filled = (relativePath) => ({ relativePath, file: { name: relativePath.split("/").pop(), size: 12 } });
+
+  it("returns only empty CSVs in the pre-upload scope", () => {
+    const items = [
+      empty("Project/Flowed/CSV/26-430064 Cars-001.csv"),
+      filled("Project/Flowed/CSV/26-430064 Cars-002.csv"),
+      empty("Project/notes.txt"),
+      empty("Project/Bikes/26-430064 Bikes-004.csv"),
+    ];
+    expect(btPreUploadEmptyCsvItems(items, { filePickMode: "folder" }).map((item) => item.relativePath)).toEqual([
+      "Project/Flowed/CSV/26-430064 Cars-001.csv",
+    ]);
+  });
+
+  it("returns an empty list when nothing was picked", () => {
+    expect(btPreUploadEmptyCsvItems(null)).toEqual([]);
+    expect(btPreUploadEmptyCsvItems([])).toEqual([]);
   });
 });
 

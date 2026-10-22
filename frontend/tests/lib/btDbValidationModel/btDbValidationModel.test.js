@@ -296,8 +296,8 @@ describe("buildBtDataQualityModel", () => {
     expect(model.detailRowsByKey.decimal_count_cells[0].badge.label).toBe("Decimal");
     expect(model.detailRowsByKey.negative_count_cells[0].badge.label).toBe("-2");
     expect(model.detailRowsByKey.invalid_numeric_cells[0].badge.label).toBe("Non-numeric");
-    expect(model.detailRowsByKey.invalid_time_rows[0].badge.label).toBe("Invalid TIME");
-    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row not plotted/i);
+    expect(model.detailRowsByKey.invalid_time_rows[0].badge.label).toBe("Invalid time");
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/Invalid time or date/i);
     expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row 4/i);
     expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/col A/i);
     expect(model.detailRowsByKey.invalid_time_rows[0].detail).not.toBe("Not plotted");
@@ -305,10 +305,10 @@ describe("buildBtDataQualityModel", () => {
     expect(model.detailRowsByKey.duplicate_time_rows[0].badge.label).toBe("Duplicate");
     expect(model.detailRowsByKey.nonstandard_time_format[0].badge.label).toBe("Format");
     expect(model.detailRowsByKey.nonstandard_time_format[0].detail).toContain("13/4/2025 7:00");
-    expect(model.detailRowsByKey.duplicate_column_headers[0].badge.label).toBe("Dup column");
+    expect(model.detailRowsByKey.duplicate_column_headers[0].badge.label).toBe("Duplicate header");
     expect(model.detailRowsByKey.blank_column_headers[0].badge.label).toBe("Blank header");
     expect(model.detailRowsByKey.validation_incomplete[0].badge.label).toBe("Incomplete");
-    expect(model.detailRowsByKey.not_plotted_to_db[0].badge.label).toBe("Not in DB");
+    expect(model.detailRowsByKey.not_plotted_to_db[0].badge.label).toBe("Not saved");
     expect(BT_ISSUE_SECTIONS.find((s) => s.key === "invalid_time_rows").detail({ time: "7:00AM" })).toContain("7:00AM");
     expect(BT_ISSUE_SECTIONS.find((s) => s.key === "unknown_columns").detail({})).toContain("Unknown column");
     expect(BT_ISSUE_SECTIONS.find((s) => s.key === "unknown_columns").detail({ column: "A+B" })).toContain("A+B");
@@ -365,7 +365,7 @@ describe("displayBtValidationFileLabel", () => {
       ],
     });
     expect(model.detailRowsByKey.invalid_time_rows[0].fileName).toBe("day2/26-020098 Cars-049.csv");
-    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/Invalid TIME/);
+    expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/Invalid time/i);
     expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/row 12/i);
     expect(model.detailRowsByKey.invalid_time_rows[0].detail).toMatch(/col A/i);
   });

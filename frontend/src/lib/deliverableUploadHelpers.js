@@ -432,13 +432,41 @@ export function formatDeliverableDetectSummary(row) {
   return summaryParts.length ? summaryParts.join(" · ") : "Parsed";
 }
 
+/** Shown when a deliverable upload matches no parser. The attempt is still logged. */
+export const UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE =
+  "This deliverable template is unknown and has no parser. Your upload was recorded, and the template will be processed and added once validated.";
+
+/**
+ * Collapse folder-upload failures that share one user-facing message.
+ * A single file stays as its own row; several files with the same wording
+ * become one message plus the filenames it applies to.
+ * @param {Array<{ uploaded_filename?: string, error?: string }>} parseErrors
+ * @returns {Array<{ message: string, files: string[] }>}
+ */
+export function groupDeliverableParseErrors(parseErrors) {
+  const groups = [];
+  const indexByMessage = new Map();
+  for (const row of parseErrors || []) {
+    const message = String(row?.error || "").trim() || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
+    const file = String(row?.uploaded_filename || "").trim();
+    const existing = indexByMessage.get(message);
+    if (existing == null) {
+      indexByMessage.set(message, groups.length);
+      groups.push({ message, files: file ? [file] : [] });
+    } else if (file) {
+      groups[existing].files.push(file);
+    }
+  }
+  return groups;
+}
+
 /**
  * Short user-facing reason when a deliverable file cannot be identified or uploaded.
  * @param {string | null | undefined} error
  */
 export function friendlyDeliverableFailure(error) {
   const text = String(error || "").trim();
-  if (!text) return "This file type is not recognized.";
+  if (!text) return UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
   const lower = text.toLowerCase();
   if (lower.includes("raw file upload (bt)") || lower.includes("raw file upload (metrocount)")) {
     return text.length > 220 ? `${text.slice(0, 217)}…` : text;
@@ -451,7 +479,7 @@ export function friendlyDeliverableFailure(error) {
     || lower.includes("no matching deliverable")
     || lower.includes("no automated parser")
   ) {
-    return "This file type is not recognized.";
+    return UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE;
   }
   if (lower.includes("timed out") || lower.includes("timeout")) {
     return "Checking this file took too long. Try again.";

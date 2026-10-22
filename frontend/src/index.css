@@ -5,18 +5,6 @@
 @tailwind utilities;
 
 :root,
-html.app-dark {
-  --bg-base: #060b18;
-  --bg-surface: #080e1c;
-  --bg-elevated: #0a1422;
-  --border: #0f1e35;
-  --border-mid: #1a304f;
-  --accent: #3b82f6;
-  --text-primary: #c8dff8;
-  --text-secondary: #6a90b8;
-  --text-muted: #3a5878;
-}
-
 html.app-light {
   --bg-base: #e2e9f2;
   --bg-surface: #eef2f8;
@@ -27,6 +15,18 @@ html.app-light {
   --text-primary: #1e293b;
   --text-secondary: #475569;
   --text-muted: #64748b;
+}
+
+html.app-dark {
+  --bg-base: #060b18;
+  --bg-surface: #080e1c;
+  --bg-elevated: #0a1422;
+  --border: #0f1e35;
+  --border-mid: #1a304f;
+  --accent: #3b82f6;
+  --text-primary: #c8dff8;
+  --text-secondary: #6a90b8;
+  --text-muted: #3a5878;
 }
 
 html {

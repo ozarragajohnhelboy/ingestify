@@ -4,6 +4,8 @@ import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
 import { Spinner } from "./icons.jsx";
 import McAnalytics from "./McAnalytics.jsx";
+import { buildMcFileDataQuality } from "./mcAnalytics/useMcAnalyticsData.js";
+import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./UnifiedAnalyticsDashboard.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
@@ -13,10 +15,7 @@ import {
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
 } from "../lib/featureFlags.js";
-import {
-  isMetrocountLocationOnlyGroup,
-  metrocountProjectDisplayLabel,
-} from "../lib/uploadConstants.js";
+import { isMetrocountLocationOnlyGroup } from "../lib/uploadConstants.js";
 import {
   parseProjectInput,
   isTrjIdInput,
@@ -24,15 +23,18 @@ import {
   sanitizeTrjIdInput,
   getBaseName,
 } from "../lib/uploadClassification.js";
-import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
+import {
+  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
+  groupDeliverableParseErrors,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+} from "../lib/deliverableUploadHelpers.js";
 import { DELIVERABLE_FILE_ACCEPT } from "../lib/deliverableExtensions.js";
 import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { FILE_LIST_REVEAL_CHUNK, formatFilesRenderedLabel } from "../lib/pickProgress.js";
-import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
-import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
+import { normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
 import { buildBtResultTabs } from "../lib/btAnalyticsTabs.js";
 import { uploadAlertFindingLines } from "../lib/btFolderValidation.js";
 import {
@@ -208,6 +210,36 @@ class McFileResultsErrorBoundary extends Component {
   }
 }
 
+function qualityIssueLines(dataQuality, key) {
+  const laneText = (row) => {
+    if (row?.lane != null) return `Lane ${row.lane}`;
+    if (row?.missingTimestamp) return "All lanes";
+    return "";
+  };
+  const line = (row, extra) => [formatMcQualityRowLabel(row), laneText(row), extra].filter(Boolean).join(" · ");
+  if (key === "missing_data") return (dataQuality.missingDataRows || []).map((row) => line(row));
+  if (key === "negative_values") {
+    return (dataQuality.negativeValueRows || []).map((row) => line(row, Number.isFinite(row.value) ? String(row.value) : ""));
+  }
+  if (key === "sudden_rise") return (dataQuality.suddenRiseRows || []).map((row) => line(row));
+  if (key === "sudden_drop") return (dataQuality.suddenDropRows || []).map((row) => line(row));
+  if (key === "flatlines") return (dataQuality.flatlineRows || []).map((row) => line(row));
+  if (key === "duplicate_timestamps") return (dataQuality.duplicateTimestamps || []).map((row) => line(row));
+  return [];
+}
+
+function metrocountQualitySections(dataQuality) {
+  if (!dataQuality?.issueBreakdown) return [];
+  return dataQuality.issueBreakdown
+    .filter((item) => item.count > 0)
+    .map((item) => ({
+      key: item.key,
+      title: item.label,
+      count: item.count,
+      items: qualityIssueLines(dataQuality, item.key),
+    }));
+}
+
 function listRevealKey(items) {
   const total = items?.length || 0;
   if (!total) return "0";
@@ -255,6 +287,18 @@ export default function RawUploadWorkspace({
   showTrjAnalytics,
   uploadProgressPanel,
 }) {
+  const metrocountQualityById = useMemo(() => {
+    const map = new Map();
+    for (const row of metrocountResultRows || []) {
+      if (row.isFailed || !Array.isArray(row.rows) || row.rows.length === 0) continue;
+      try {
+        map.set(row.id, buildMcFileDataQuality(row));
+      } catch {
+        map.set(row.id, null);
+      }
+    }
+    return map;
+  }, [metrocountResultRows]);
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
   const btListedFiles = u.isBtUpload
     ? (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems) || []
@@ -928,7 +972,7 @@ export default function RawUploadWorkspace({
                               ) : item.detectStatus === "error" ? (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
-                                    {item.detectError || "This file type is not recognized."}
+                                    {item.detectError || UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE}
                                   </p>
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1533,7 +1577,6 @@ export default function RawUploadWorkspace({
                         </p>
                       ) : locationOnly ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Location-only group — files map to <span className="font-mono">loc_index</span> under project{" "}
                           <span className="font-mono">NO_PROJ_ID</span>.
                         </p>
                       ) : null}
@@ -1705,15 +1748,7 @@ export default function RawUploadWorkspace({
                         {u.metrocountPrevalidation.failedFiles === 1 ? "" : "s"} pass pre-upload validation.
                       </p>
                     ) : (
-                      <p className={u.theme.textSub}>
-                        All {u.metrocountPrevalidation.okFiles} file
-                        {u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} in this project group passed
-                        pre-upload validation.
-                        {!u.metrocountAllBucketsPrevalidationReady && !u.metrocountSingleGroupMode && u.metrocountAllPlan.tasks.length > u.metrocountPlan.tasks.length ? (
-                          <span className="block mt-1 text-amber-600/90">
-                            Other project groups still need validation before upload.
-                          </span>
-                        ) : null}
+                      <p>
                       </p>
                     )}
                     <ul className="space-y-2 max-h-64 overflow-y-auto">
@@ -1855,6 +1890,46 @@ export default function RawUploadWorkspace({
             ) : null}
 
             {shouldShowRawUploadBannerAlert(u) && !shouldShowBtPreUploadValidationLoading(u) && (
+              <div className="space-y-3">
+              {u.bannerAlert.blockingNotice ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.errBox}`}>
+                  <div className="flex gap-2 sm:gap-3">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                        u.d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-800"
+                      }`}
+                    >
+                      !
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="leading-relaxed">{u.bannerAlert.blockingNotice.summary}</p>
+                      {u.bannerAlert.blockingNotice.technical ? (
+                        <details className={`text-xs ${u.theme.textMuted}`}>
+                          <summary className="cursor-pointer font-semibold text-blue-400 hover:underline">
+                            Details
+                          </summary>
+                          <pre
+                            className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-2 font-mono ${
+                              u.d ? "border-[#1e3052] bg-[#070d1a]" : "border-slate-200 bg-slate-100"
+                            }`}
+                          >
+                            {u.bannerAlert.blockingNotice.technical}
+                          </pre>
+                        </details>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {u.bannerAlert.blockingNotice && shouldShowBtPreUploadValidationReport(u) ? (
+                <div className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${u.theme.warning}`}>
+                  <BtPreUploadValidationPanel
+                    report={u.bannerAlert.locationReport}
+                    isDark={u.d}
+                  />
+                </div>
+              ) : null}
+              {!u.bannerAlert.blockingNotice ? (
               <div
                 className={`rounded-xl border px-3 py-3 text-sm sm:px-4 ${
                   u.bannerAlert.locationReport || u.bannerAlert.severity === "warning"
@@ -1933,6 +2008,8 @@ export default function RawUploadWorkspace({
                   </div>
                 </div>
               </div>
+              ) : null}
+              </div>
             )}
 
             {!u.postUploadMinimalUi && (
@@ -1969,7 +2046,9 @@ export default function RawUploadWorkspace({
                   </button>
                   {u.uploadWaitingForReconnect && !rawUploadNetworkPanelActive(u) ? (
                     <p className={`text-xs ${u.theme.textMuted}`}>
-                      Upload is disabled until your internet connection is restored.
+                      {u.isTrjUpload
+                        ? "Process is disabled until your internet connection is restored."
+                        : "Upload is disabled until your internet connection is restored."}
                     </p>
                   ) : null}
                   {u.isTrjUpload && u.loading && (
@@ -1995,34 +2074,7 @@ export default function RawUploadWorkspace({
                       )}
                     </button>
                   )}
-                  {u.isTrjUpload && u.trjRetryVisible && !u.loading && (
-                    <button
-                      type="button"
-                      disabled={!u.canRetryTrjUpload}
-                      onClick={u.onRetryTrjUpload}
-                      className={`flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                        u.canRetryTrjUpload ? u.theme.btn : u.theme.btnDisabled
-                      }`}
-                    >
-                      Retry
-                    </button>
-                  )}
                 </div>
-                {u.isTrjUpload && u.trjRetryVisible && !u.trjOnline && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Retry will be available once the network connection is restored.
-                  </p>
-                )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && !u.networkRetryReady && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Connection restored — upload will resume automatically.
-                  </p>
-                )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && u.networkRetryReady && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use Retry to stop the interrupted run and start a new TRJ process from zero.
-                  </p>
-                )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationIds.some((value) => String(value || "").trim())) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     {!u.locationIdsValid && u.locationIds.some((value) => !String(value || "").trim())
@@ -2183,20 +2235,20 @@ export default function RawUploadWorkspace({
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && !u.metrocountSingleGroupMode && (
-                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until duplicate files are removed from overlapping groups with the
                     same project scope.
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsMissingProjectId > 0 && (
-                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     {u.metrocountSingleGroupMode
                       ? "Enter a valid Project ID for this upload, or check Project ID not applicable."
                       : "Enter a valid Project ID for each group with files, or check Project ID not applicable."}
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
-                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Fix invalid Project IDs (use <span className="font-mono">YY-XXXXXX</span> format).
                   </p>
                 )}
@@ -2321,14 +2373,37 @@ export default function RawUploadWorkspace({
             {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
-                  {u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved"}
+                  {u.result.parseErrors.every((row) =>
+                    String(row.error || "").toLowerCase().includes("no parser")
+                  )
+                    ? (u.result.parseErrors.length === 1 ? "Unknown template" : "Unknown templates")
+                    : (u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved")}
                 </p>
-                <ul className="space-y-2 text-sm">
-                  {u.result.parseErrors.map((row) => (
-                    <li key={row.uploaded_filename}>
-                      <span className="font-mono">{row.uploaded_filename}</span>
-                      {": "}
-                      {row.error || "This file type is not recognized."}
+                <ul className="space-y-3 text-sm">
+                  {groupDeliverableParseErrors(u.result.parseErrors).map((group) => (
+                    <li key={group.message}>
+                      {group.files.length > 1 ? (
+                        <>
+                          <p className="leading-relaxed">{group.message}</p>
+                          <ul className="mt-2 space-y-1">
+                            {group.files.map((name, index) => (
+                              <li key={`${name}-${index}`} className="font-mono text-xs break-all">
+                                {name}
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      ) : (
+                        <>
+                          {group.files[0] ? (
+                            <>
+                              <span className="font-mono break-all">{group.files[0]}</span>
+                              {": "}
+                            </>
+                          ) : null}
+                          {group.message}
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -2592,11 +2667,18 @@ export default function RawUploadWorkspace({
                                 </button>
                               ) : null}
                               {(() => {
+                                const hasQualityIssues = (resultRow) => (metrocountQualityById.get(resultRow.id)?.totalIssues || 0) > 0;
                                 const failed = metrocountResultRows.filter((r) => r.isFailed).length;
                                 const withWarnings = metrocountResultRows.filter(
-                                  (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
+                                  (r) => !r.isFailed && (
+                                    r.validation?.status === "warning"
+                                    || r.validation?.status === "error"
+                                    || hasQualityIssues(r)
+                                  ),
                                 ).length;
-                                const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
+                                const passed = metrocountResultRows.filter(
+                                  (r) => !r.isFailed && r.validation?.status === "pass" && !hasQualityIssues(r),
+                                ).length;
                                 return (
                                   <>
                                     {passed > 0 && (
@@ -2623,7 +2705,16 @@ export default function RawUploadWorkspace({
                           {/* Per-file cards — scrollable panel */}
                       <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
                         {metrocountResultRows.map((row) => {
-                          const hasValidationIssue = row.validation?.status === "warning" || row.validation?.status === "error";
+                          const qualitySections = metrocountQualitySections(metrocountQualityById.get(row.id));
+                          const qualityIssueCount = metrocountQualityById.get(row.id)?.totalIssues
+                            || qualitySections.reduce((sum, section) => sum + section.count, 0);
+                          const hasQualityIssues = qualityIssueCount > 0;
+                          const hasValidationIssue = row.validation?.status === "warning"
+                            || row.validation?.status === "error"
+                            || hasQualityIssues;
+                          const validationBadge = hasQualityIssues
+                            ? `${qualityIssueCount.toLocaleString()} issue${qualityIssueCount === 1 ? "" : "s"}`
+                            : row.validation?.label;
                           return (
                           <div
                             key={row.id}
@@ -2662,20 +2753,6 @@ export default function RawUploadWorkspace({
                                 <p className={`font-mono text-xs font-semibold break-all ${u.theme.text}`}>
                                   {row.fileName}
                                 </p>
-                                {row.projectId ? (
-                                  <p className={`mt-0.5 text-[10px] ${u.theme.textMuted}`}>
-                                    Project:{" "}
-                                    <span className="font-mono font-semibold text-inherit">
-                                      {metrocountProjectDisplayLabel(row.projectId)}
-                                    </span>
-                                    {row.locIndex ? (
-                                      <>
-                                        {" "}
-                                        · loc_index: <span className="font-mono">{row.locIndex}</span>
-                                      </>
-                                    ) : null}
-                                  </p>
-                                ) : null}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
                                 <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
@@ -2699,15 +2776,17 @@ export default function RawUploadWorkspace({
                                 >
                                   {row.status}
                                 </span>
-                                {!row.isFailed && row.validation ? (
+                                {!row.isFailed && validationBadge ? (
                                   <span
                                     className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                                      hasValidationIssue
-                                        ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
-                                        : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                      hasQualityIssues
+                                        ? u.d ? "border-red-700/40 bg-red-500/15 text-red-300" : "border-red-200 bg-red-50 text-red-700"
+                                        : hasValidationIssue
+                                          ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
+                                          : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                     }`}
                                   >
-                                    {row.validation.label}
+                                    {validationBadge}
                                   </span>
                                 ) : null}
                               </div>
@@ -2751,38 +2830,25 @@ export default function RawUploadWorkspace({
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                                {row.validation.displaySections?.length > 0 ? (
-                                  <>
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                      {(row.validation.checks || []).filter((check) => check.status !== "pass").map((check) => (
-                                        <div
-                                          key={`${row.id}-${check.key}`}
-                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
-                                        >
-                                          <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
-                                          <span className="text-[12px] font-semibold">
-                                            {metrocountCheckCardLabel(check, row.validation.checkIssueCounts)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                    <div className="space-y-3">
-                                      {row.validation.displaySections.map((section) => (
+                                {row.validation.displaySections?.length > 0 || qualitySections.length > 0 ? (
+                                  <div className="space-y-3">
+                                      {row.validation.displaySections?.map((section) => (
                                         <div
                                           key={`${row.id}-${section.key}`}
                                           className={`rounded-lg border px-3 py-2 ${u.d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}
                                         >
-                                          <div className="flex items-center gap-2 mb-1.5">
-                                            <span className={section.severity === "error" ? "text-red-500" : "text-amber-500"}>
-                                              {section.severity === "error" ? "✕" : "⚠"}
-                                            </span>
+                                          <div className="flex items-center justify-between gap-2 mb-1.5">
                                             <span className={`text-xs font-semibold ${u.theme.text}`}>
                                               {section.title}
-                                              {section.count > 1 ? ` (${section.count})` : ""}
                                             </span>
+                                            {section.count > 0 ? (
+                                              <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${u.d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200"}`}>
+                                                {section.count.toLocaleString()} issue{section.count === 1 ? "" : "s"}
+                                              </span>
+                                            ) : null}
                                           </div>
                                           {(section.items || []).length > 0 ? (
-                                            <ul className="space-y-0.5 pl-5">
+                                            <ul className="space-y-0.5">
                                               {(section.items || []).map((item, idx) => (
                                                 <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
                                                   {item}
@@ -2790,14 +2856,37 @@ export default function RawUploadWorkspace({
                                               ))}
                                             </ul>
                                           ) : section.summary ? (
-                                            <p className={`text-xs leading-relaxed pl-5 ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                            <p className={`text-xs leading-relaxed ${u.d ? "text-slate-300" : "text-slate-700"}`}>
                                               {section.summary}
                                             </p>
                                           ) : null}
                                         </div>
                                       ))}
+                                      {qualitySections.map((section) => (
+                                        <div
+                                          key={`${row.id}-quality-${section.key}`}
+                                          className={`rounded-lg border px-3 py-2 ${u.d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                                            <span className={`text-xs font-semibold ${u.theme.text}`}>
+                                              {section.title}
+                                            </span>
+                                            <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${u.d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200"}`}>
+                                              {section.count.toLocaleString()} issue{section.count === 1 ? "" : "s"}
+                                            </span>
+                                          </div>
+                                          {section.items.length > 0 ? (
+                                            <ul className="space-y-0.5">
+                                              {section.items.map((item, idx) => (
+                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                                  {item}
+                                                </li>
+                                              ))}
+                                            </ul>
+                                          ) : null}
+                                        </div>
+                                      ))}
                                     </div>
-                                  </>
                                 ) : (
                                   <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
                                     <span className="text-emerald-500 text-sm">✓</span>

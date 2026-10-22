@@ -71,6 +71,25 @@ _GAP_BIN_RE = re.compile(r"^(?:>\s*)?\d+(?:\s*-\s*\d+)?$", re.I)
 _STOP_DATA_RE = re.compile(r"^(summary of gap|gap in sec|total:|am\s*\(|pm\s*\()", re.I)
 
 
+def is_safe_gap_computation_workbook(workbook: RawWorkbook) -> bool:
+    """School crossing-guard safe-gap worksheets are not Gap Study count files."""
+    filename = Path(str(getattr(workbook, "filename", "") or "")).name.lower()
+    normalized = " ".join(filename.replace("_", " ").replace("-", " ").split())
+    if "safe gap" in normalized and "computation" in normalized:
+        return True
+    if not any(token in normalized for token in ("gap", "computation", "crossing", "guard")):
+        return False
+    for sheet in workbook.sheets or []:
+        matrix = CodGapStudyAdapter._sheet_matrix(sheet)
+        if (
+            matrix_contains_text(matrix, "safe gap computation")
+            or matrix_contains_text(matrix, "safe gap time computation")
+            or matrix_contains_text(matrix, "school crossing guard assessment")
+        ):
+            return True
+    return False
+
+
 class CodGapStudyAdapter:
     id = "cod_gap_study"
     deliverable_type = "Gap Studies"
@@ -78,6 +97,8 @@ class CodGapStudyAdapter:
     min_confidence = 0.5
 
     def matches(self, workbook: RawWorkbook) -> float:
+        if is_safe_gap_computation_workbook(workbook):
+            return 0.0
         if workbook.source_kind not in {"excel", "xls"}:
             return 0.0
         filename = Path(workbook.filename).name.lower()

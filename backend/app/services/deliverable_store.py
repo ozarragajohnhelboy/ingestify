@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,12 @@ from app.ingest.workbook_images import (
 )
 from app.models.db import DelivAsset, DelivJobTrans, DimJobTrans
 from app.services.project_identity import parse_project_code
+from app.services.unknown_template_email import (
+    is_unknown_deliverable_template_error,
+    load_email_config_safe,
+    notify_unknown_template_job_rows,
+    queue_unknown_template_notices,
+)
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
 
@@ -43,7 +50,10 @@ _DETECT_FILE_TIMEOUT_MAX_SEC = 300
 # Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
 _USABLE_COUNT_CONFIDENCE = 0.5
 
-UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+UNKNOWN_DELIVERABLE_PARSE_ERROR = (
+    "This deliverable template is unknown and has no parser. "
+    "Your upload was recorded, and the template will be processed and added once validated."
+)
 
 
 def uploaded_file_name(filename: str | None) -> str:
@@ -51,9 +61,61 @@ def uploaded_file_name(filename: str | None) -> str:
     return parts[-1] if parts else "unknown"
 
 
-def log_failed_deliverable_file(db: Session, *, filename: str, created_by: str | None) -> None:
-    """One failed deliverable fact for a file that failed or matched no parser."""
+def parse_failed_deliverable_log_form(
+    filenames_raw: str,
+    errors_raw: str = "",
+) -> tuple[list[str], list[str]]:
+    """Pair logged filenames with the parser error that produced each row."""
+
+    def _parse_json_list(raw: str) -> list[Any]:
+        text_value = (raw or "").strip()
+        if not text_value:
+            return []
+        try:
+            parsed = json.loads(text_value)
+        except json.JSONDecodeError:
+            return [text_value]
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, str) and parsed.strip():
+            return [parsed]
+        return []
+
+    filenames_parsed = _parse_json_list(filenames_raw)
+    if filenames_parsed and all(isinstance(item, dict) for item in filenames_parsed):
+        names: list[str] = []
+        errors: list[str] = []
+        for item in filenames_parsed:
+            name = str(item.get("filename") or item.get("name") or "").strip()
+            if not name:
+                continue
+            names.append(name)
+            errors.append(str(item.get("error") or ""))
+        return names, errors
+
+    names = [str(item).strip() for item in filenames_parsed if str(item or "").strip()]
+    errors = [str(item or "") for item in _parse_json_list(errors_raw)]
+    if len(errors) < len(names):
+        errors.extend([""] * (len(names) - len(errors)))
+    return names, errors[: len(names)]
+
+
+def log_failed_deliverable_file(
+    db: Session,
+    *,
+    filename: str,
+    created_by: str | None,
+    error: str | None = None,
+    notify_unknown_template: bool = False,
+) -> dict[str, str] | None:
+    """One failed deliverable fact for a file that failed or matched no parser.
+
+    The fact payload stays the original status/type/filename record. Email is sent
+    after that row is committed, and only for an unknown template while the
+    feature flag is on.
+    """
     name = uploaded_file_name(filename)
+    job_txn_id = uuid.uuid4()
     parent = DimJobTrans(
         trans_id=uuid.uuid4(),
         trans_type="source_file",
@@ -66,6 +128,7 @@ def log_failed_deliverable_file(db: Session, *, filename: str, created_by: str |
     db.flush()
     db.add(
         DelivJobTrans(
+            job_txn_id=job_txn_id,
             trans_id=parent.trans_id,
             loc_id=None,
             interval_start=None,
@@ -74,12 +137,45 @@ def log_failed_deliverable_file(db: Session, *, filename: str, created_by: str |
         )
     )
     db.flush()
+    if notify_unknown_template and is_unknown_deliverable_template_error(error):
+        return {
+            "job_txn_id": str(job_txn_id),
+            "filename": name,
+            "created_by": created_by or "",
+            "detail": str(error or "")[:300],
+        }
+    return None
 
 
-def log_failed_deliverable_files(db: Session, *, filenames: list[str], created_by: str | None) -> None:
-    for filename in filenames:
-        if str(filename or "").strip():
-            log_failed_deliverable_file(db, filename=filename, created_by=created_by)
+def log_failed_deliverable_files(
+    db: Session,
+    *,
+    filenames: list[str],
+    created_by: str | None,
+    errors: list[str] | None = None,
+) -> list[dict[str, str]]:
+    try:
+        notify = load_email_config_safe().should_notify
+    except Exception:
+        notify = False
+    error_list = list(errors or [])
+    notices: list[dict[str, str]] = []
+    for index, filename in enumerate(filenames):
+        if not str(filename or "").strip():
+            continue
+        error = error_list[index] if index < len(error_list) else None
+        if error is not None:
+            error = str(error)[:2000]
+        notice = log_failed_deliverable_file(
+            db,
+            filename=filename,
+            created_by=created_by,
+            error=error,
+            notify_unknown_template=notify,
+        )
+        if notice:
+            notices.append(notice)
+    return notices
 
 
 def _resolve_embedded_image_upload_options(
@@ -1364,13 +1460,20 @@ def plot_deliverable_files(
         )
         for i in range(len(files))
     ]
-    failed_names = [
-        str(row.get("uploaded_filename") or "")
+    failed_rows = [
+        row
         for row in results
         if not row.get("ok") and str(row.get("uploaded_filename") or "").strip()
     ]
-    if failed_names:
-        log_failed_deliverable_files(db, filenames=failed_names, created_by=created_by)
+    notices: list[dict[str, str]] = []
+    if failed_rows:
+        notices = log_failed_deliverable_files(
+            db,
+            filenames=[str(row.get("uploaded_filename") or "") for row in failed_rows],
+            created_by=created_by,
+            errors=[str(row.get("error") or "") for row in failed_rows],
+        )
+    queue_unknown_template_notices(db, notices)
     if not any(row.get("ok") for row in results):
         failed = [row for row in results if not row.get("ok")]
         message = failed[0].get("error") if failed else "No deliverable rows were saved."
@@ -1379,9 +1482,11 @@ def plot_deliverable_files(
             if any(is_infrastructure_error_message(row.get("error")) for row in failed)
             else 400
         )
-        if failed_names:
+        if failed_rows:
             db.commit()
+            notify_unknown_template_job_rows(notices)
         raise HTTPException(status_code=status, detail=message)
 
     db.commit()
+    notify_unknown_template_job_rows(notices)
     return results

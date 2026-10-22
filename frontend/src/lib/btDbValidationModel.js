@@ -83,101 +83,98 @@ function prefixDetailWithCellRef(item, detail, extra = {}) {
 function invalidTimeRowDetail(item) {
   const body = item?.detail
     || (!item?.time || item.time === "(blank)"
-      ? "Missing required TIME value (row not plotted)"
-      : `Invalid TIME / date format "${item.time}" (row not plotted)`);
+      ? "Missing time"
+      : `Invalid time or date "${item.time}"`);
   return prefixDetailWithCellRef({ ...item, column: item?.column || "TIME" }, body, { defaultColumn: "TIME" });
 }
 
 export const BT_ISSUE_SECTIONS = [
   {
     key: "empty_cells",
-    label: "Empty or missing count values",
+    label: "Empty or Missing Count Values",
     detail: (item) => `${linePrefix(item)}${item.time || item.interval} · ${item.column}`,
   },
   {
     key: "decimal_count_cells",
-    label: "Decimal count cells",
-    detail: (item) =>
-      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (must be whole number)`,
+    label: "Decimal Count Cells",
+    detail: (item) => `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}"`,
   },
   {
     key: "negative_count_cells",
-    label: "Negative count cells",
-    detail: (item) =>
-      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (saved to database)`,
+    label: "Negative Count Cells",
+    detail: (item) => `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}"`,
   },
   {
     key: "invalid_numeric_cells",
-    label: "Non-numeric count cells",
+    label: "Non-Numeric Count Cells",
     detail: (item) => `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}"`,
   },
   {
     key: "invalid_time_rows",
-    label: "Invalid Time / Date format",
+    label: "Invalid Time or Date",
     detail: invalidTimeRowDetail,
   },
   {
     key: "unknown_columns",
-    label: "Unknown / extra columns",
+    label: "Unknown or Extra Columns",
     detail: (item) =>
       item.column
-        ? `${item.column}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`
-        : item.detail || "Unknown column (not plotted to database)",
+        ? `${item.column}${item.detail ? ` — ${item.detail}` : ""}`
+        : item.detail || "Unknown column",
   },
   {
     key: "duplicate_time_rows",
-    label: "Duplicate Time rows",
+    label: "Duplicate Time Rows",
     detail: (item) =>
-      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`,
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : ""}`,
   },
   {
     key: "out_of_order_time_rows",
-    label: "Out-of-order TIME rows",
+    label: "Out-of-Order Time Rows",
     detail: (item) =>
-      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : ""}`,
   },
   {
     key: "nonstandard_time_format",
-    label: "Non-standard TIME format",
+    label: "Non-Standard Time Format",
     detail: (item) =>
-      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : ""}`,
   },
   {
     key: "duplicate_column_headers",
-    label: "Duplicate column headers",
+    label: "Duplicate Column Headers",
     detail: (item) =>
       item.column
-        ? `${linePrefix(item)}${item.column}${item.detail ? ` — ${item.detail}` : " (values summed when plotting)"}`
-        : item.detail || "Duplicate column header (values summed when plotting)",
+        ? `${linePrefix(item)}${item.column}${item.detail ? ` — ${item.detail}` : ""}`
+        : item.detail || "Duplicate column header",
   },
   {
     key: "blank_column_headers",
-    label: "Blank column headers",
+    label: "Blank Column Headers",
     detail: (item) =>
       item.detail
         ? `${linePrefix(item)}${item.detail}`
-        : `${linePrefix(item)}Blank column header (counts not plotted)`,
+        : `${linePrefix(item)}Blank column header`,
   },
   {
     key: "validation_incomplete",
-    label: "Validation could not run",
-    detail: (item) => item.detail || "Could not read source cell metadata from the database.",
+    label: "Validation Could Not Run",
+    detail: (item) => item.detail || "Could not read cells.",
   },
   {
     key: "not_plotted_to_db",
-    label: "Not saved to database",
-    detail: (item) =>
-      item.detail || "File was uploaded but not plotted to the database.",
+    label: "Not Saved to Database",
+    detail: (item) => item.detail || "Not saved.",
   },
   {
     key: "missing_class_files",
     label: "Missing Class File",
-    detail: (item) => item.detail || "Expected manual-count CSV is not in the upload.",
+    detail: (item) => item.detail || "Class file is missing.",
   },
   {
     key: "misspelled_classifications",
     label: "Misspelled Classification",
-    detail: (item) => item.detail || "Unknown or misspelled vehicle class in filename.",
+    detail: (item) => item.detail || "Unknown vehicle class.",
   },
 ];
 
@@ -322,20 +319,17 @@ function issueToTableRow(fileName, sectionKey, item) {
         { ...item, column },
         item.detail
           || (!item.time || item.time === "(blank)"
-            ? "Missing required TIME value (row not plotted)"
-            : `Invalid TIME / date format "${item.time}" (row not plotted)`),
+            ? "Missing time"
+            : `Invalid time or date "${item.time}"`),
         { defaultColumn: "TIME" },
       );
-      badge = { label: "Invalid TIME", tone: "default" };
+      badge = { label: "Invalid time", tone: "default" };
       break;
     case "unknown_columns":
       column = item.column || "—";
       detail = prefixDetailWithCellRef(
         item,
-        item.detail
-          || (item.column
-            ? `${item.column} (not plotted to database)`
-            : "Unknown column (not plotted to database)"),
+        item.detail || item.column || "Unknown column",
       );
       badge = { label: "Extra column", tone: "default" };
       break;
@@ -344,7 +338,7 @@ function issueToTableRow(fileName, sectionKey, item) {
       column = item.column || "TIME";
       detail = prefixDetailWithCellRef(
         { ...item, column },
-        item.detail || "Duplicate TIME (not plotted to database)",
+        item.detail || "Duplicate time",
         { defaultColumn: "TIME" },
       );
       badge = { label: "Duplicate", tone: "default" };
@@ -354,7 +348,7 @@ function issueToTableRow(fileName, sectionKey, item) {
       column = item.column || "TIME";
       detail = prefixDetailWithCellRef(
         { ...item, column },
-        item.detail || "Plotted to database",
+        item.detail || "Out of order",
         { defaultColumn: "TIME" },
       );
       badge = { label: "Out of order", tone: "warning" };
@@ -363,7 +357,7 @@ function issueToTableRow(fileName, sectionKey, item) {
       time = item.time || "—";
       column = item.column || "TIME";
       {
-        let body = item.detail || "Non-standard format (plotted to database)";
+        let body = item.detail || "Non-standard format";
         if (item.time && !String(body).includes(String(item.time))) {
           body = `${item.time} — ${body}`;
         }
@@ -373,12 +367,12 @@ function issueToTableRow(fileName, sectionKey, item) {
       break;
     case "duplicate_column_headers":
       column = item.column || "—";
-      detail = prefixDetailWithCellRef(item, item.detail || "Values summed when plotting");
-      badge = { label: "Dup column", tone: "default" };
+      detail = prefixDetailWithCellRef(item, item.detail || "Duplicate header");
+      badge = { label: "Duplicate header", tone: "default" };
       break;
     case "blank_column_headers":
       column = item.column || "(blank)";
-      detail = prefixDetailWithCellRef(item, item.detail || "Counts not plotted");
+      detail = prefixDetailWithCellRef(item, item.detail || "Blank header");
       badge = { label: "Blank header", tone: "missing" };
       break;
     case "validation_incomplete":
@@ -386,8 +380,8 @@ function issueToTableRow(fileName, sectionKey, item) {
       badge = { label: "Incomplete", tone: "missing" };
       break;
     case "not_plotted_to_db":
-      detail = item.detail || "File was uploaded but not saved to the database.";
-      badge = { label: "Not in DB", tone: "default" };
+      detail = item.detail || "Not saved.";
+      badge = { label: "Not saved", tone: "default" };
       break;
     default:
       time = item.time || item.interval || "—";

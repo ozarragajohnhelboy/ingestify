@@ -117,7 +117,7 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme, appen
           <h2 className={`text-base font-bold ${theme.text}`}>Review upload</h2>
           <p className={`text-sm mt-1 leading-relaxed ${theme.textSub}`}>
             {appendMode
-              ? "Re-uploads of the same file in the same day folder are saved with a (1), (2), … suffix. Files from different day folders (Day 1 CSV vs Day 2 CSV) are stored separately and are not treated as duplicates."
+              ? "Re-upload of the same file in the same day folder are saved with a (1), (2), … suffix. Files from different day folders (Day 1 CSV vs Day 2 CSV) are stored separately and are not treated as duplicates."
               : "Some files already exist for this project and location. Review what to replace before continuing."}
           </p>
         </div>

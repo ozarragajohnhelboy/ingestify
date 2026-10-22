@@ -385,10 +385,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
   function onProjectIdInput(value) {
     const sanitized = sanitizeTrjIdInput(value);
     setProjectId(sanitized);
-    if (!sanitized.trim()) {
+    const nextPid = sanitized.trim();
+    if (!nextPid || (locationOptionsProjectId && nextPid !== locationOptionsProjectId)) {
       setLocationId("");
-    }
-    if (sanitized.trim() !== locationOptionsProjectId) {
       setLocationOptions([]);
       setLocationOptionsProjectId("");
     }
@@ -396,17 +395,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
 
   function onProjectIdNotApplicableInput(checked) {
     setProjectIdNotApplicable(checked);
+    setLocationId("");
     setLocationOptions([]);
     setLocationOptionsProjectId("");
   }
 
   function onLocationIdInput(value) {
-    const next = sanitizeTrjIdInput(value);
-    setLocationId(next);
-    // Dropdown is only for empty loc ID — clear it as soon as the user types one.
-    if (next.trim()) {
-      setLocationOptions([]);
-    }
+    setLocationId(sanitizeTrjIdInput(value));
   }
 
   function onSourceScopeChange(next) {
@@ -494,8 +489,6 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
 
     setLoading(true);
     setError("");
-    // Never show the location picker while a concrete loc ID is being searched.
-    setLocationOptions([]);
     try {
       // Validate location belongs to this project before the heavy analytics-search.
       // Mismatched IDs used to feel "stuck" on Searching while waiting on that path.
@@ -505,6 +498,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
         const payload = await fetchProjectLocations(pid, controller.signal);
         if (controller.signal.aborted) return;
         options = Array.isArray(payload?.locations) ? payload.locations : [];
+        if (options.length) setLocationOptions(options);
         setLocationOptionsProjectId(pid);
       } finally {
         if (searchAbortRef.current === controller) {

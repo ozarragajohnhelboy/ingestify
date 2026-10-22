@@ -131,6 +131,31 @@ describe("buildBtPreUploadLocationReport", () => {
     });
   });
 
+  it("shows empty or corrupted csvs inside a valid path under their location", () => {
+    const report = buildBtPreUploadLocationReport({
+      blockingCategories: [{
+        name: "Invalid CSV",
+        items: [
+          "Location 002 · Flowed/CSV/26-130218 Cars-002.csv (File is empty.)",
+          "Location 003 · 26-130218 Cars-003.csv (Corrupted or invalid CSV (binary content detected).)",
+        ],
+      }],
+    });
+    expect(report?.locations).toHaveLength(2);
+    expect(report.locations[0]).toMatchObject({
+      loc: "002",
+      blockingCount: 1,
+    });
+    expect(report.locations[0].issues[0]).toMatchObject({
+      kind: "blocking",
+      tag: "INVALID CSV",
+      title: "Invalid CSV",
+      fileName: "Flowed/CSV/26-130218 Cars-002.csv",
+      description: "`Flowed/CSV/26-130218 Cars-002.csv` — File is empty.",
+    });
+    expect(report.locations[1].issues[0].description).toMatch(/binary content detected/);
+  });
+
   it("returns null when there are no issues", () => {
     expect(buildBtPreUploadLocationReport({})).toBeNull();
   });

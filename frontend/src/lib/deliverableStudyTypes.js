@@ -119,7 +119,6 @@ const LEGACY_STUDY_TYPE_IDS = {
   // Parking hourly
   "private-specials-parking-hourly": "special-parking-study",
   // Supporting files (formerly Project Asset)
-  "nyc-cod-safe-gap": "project-asset",
   "nyc-cod-peds-exposure": "project-asset",
   "nys-specials-aerials": "project-asset",
   "private-nrt-ntwd-pdf": "project-asset",

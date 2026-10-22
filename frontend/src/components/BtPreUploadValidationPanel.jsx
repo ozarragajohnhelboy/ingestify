@@ -193,7 +193,7 @@ function formatPrecheckAmount(value, unit) {
   return amount.toLocaleString();
 }
 
-export function BtPreUploadValidationLoading({ isDark = true, progress = null }) {
+export function BtPreUploadValidationLoading({ isDark = false, progress = null }) {
   const tone = panelTone(isDark);
   const total = Number(progress?.total) || 0;
   const done = Math.min(total || Number(progress?.done) || 0, Number(progress?.done) || 0);
@@ -246,7 +246,7 @@ export function BtPreUploadValidationLoading({ isDark = true, progress = null })
   );
 }
 
-export function BtPreUploadValidationPanel({ report, isDark = true }) {
+export function BtPreUploadValidationPanel({ report, isDark = false }) {
   const tone = panelTone(isDark);
   const [expanded, setExpanded] = useState(() => new Set());
 

@@ -185,6 +185,15 @@ def is_bt_bare_file_pick_manual_count_csv_path(path: str) -> bool:
     return manual_count_folder_from_filename(parts[0]) is not None
 
 
+def _is_direct_child_count_csv(path: str) -> bool:
+    """Count CSV stored as Folder/file.csv: it sits directly in the uploaded folder."""
+    norm = normalize_object_path(path)
+    parts = [part for part in norm.split("/") if part]
+    if len(parts) != 2:
+        return False
+    return manual_count_folder_from_filename(parts[-1]) is not None
+
+
 def _selection_has_flowed_folder(object_names: list[str]) -> bool:
     for raw in object_names:
         norm = normalize_object_path(raw)
@@ -431,13 +440,30 @@ def is_valid_bt_csv_validation_path(
     *,
     selection_object_names: list[str] | None = None,
 ) -> bool:
-    """Paths eligible for pre-upload CSV content validation (Flowed-first when batch given)."""
-    return (
+    """Paths eligible for pre-upload CSV content validation.
+
+    Flowed/CSV data-count files are always in scope. A count CSV that sits
+    directly in the uploaded folder is in scope only when the selection has no
+    Flowed/CSV folder. Nested class and day folders stay out.
+    Plot scope is unchanged.
+    """
+    if (
         classify_bt_plot_path(
             object_name,
             selection_object_names=selection_object_names,
         )
         == "csv"
+    ):
+        return True
+    norms = (
+        [normalize_object_path(p) for p in selection_object_names if p]
+        if selection_object_names
+        else []
+    )
+    if norms and _batch_has_canonical_flowed_csv(norms):
+        return False
+    return is_bt_bare_file_pick_manual_count_csv_path(object_name) or _is_direct_child_count_csv(
+        object_name
     )
 
 

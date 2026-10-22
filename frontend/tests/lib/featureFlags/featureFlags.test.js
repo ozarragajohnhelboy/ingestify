@@ -13,6 +13,8 @@ import {
   DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED,
   DELIVERABLE_ASYNC_RUST_UPLOAD_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
+  UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED,
+  UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER,
   SIDEBAR_NAV_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   SIDEBAR_NAV_TAB_DEFS,
@@ -46,6 +48,11 @@ describe("featureFlags", () => {
     expect(DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED).toBe(true);
     expect(DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED).toBe(false);
     expect(DELIVERABLE_SAVE_WORKSHEET_EMBEDDED_IMAGES_ENABLED).toBe(true);
+  });
+
+  it("uses one mailbox for unknown-template email", () => {
+    expect(typeof UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED).toBe("boolean");
+    expect(["gmail", "outlook"]).toContain(UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_PROVIDER);
   });
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {

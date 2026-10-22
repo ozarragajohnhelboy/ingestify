@@ -1107,11 +1107,12 @@ export function BtDataVisualPanel({
     [dataVisualEnabled, dbCheckEnabled, dbValidationIssueCount],
   );
 
-  // Reset all selections when result changes
+  // Reset file/filter selections when the result payload changes (stubs → series).
+  // Do not reset visualType: after upload, chart files publish in batches and
+  // resetting would yank Peak / Line / Data Quality back to Heat Map.
   useEffect(() => {
     setSelectedFile(firstBtFileTreeIndex(allFiles, { projectId: treeProjectId }));
     setSelectedMovement(null);
-    setVisualType(defaultBtAnalyticsVisualTab({ dataVisualEnabled }));
     setFromIdx(null);
     setToIdx(null);
     setDateFilter("all");
@@ -1121,7 +1122,7 @@ export function BtDataVisualPanel({
     setFiltersOpen(false);
     setPeakPeriod("ALL");
     setSidebarOpen(true);
-  }, [result, dataVisualEnabled, allFiles, treeProjectId]);
+  }, [result, allFiles, treeProjectId]);
 
   useEffect(() => {
     if (visualType === BT_ANALYTICS_VISUAL.QUALITY) {

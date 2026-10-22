@@ -7,6 +7,8 @@ import {
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   friendlyDeliverableFailure,
+  groupDeliverableParseErrors,
+  UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
   partitionDeliverableUploadOutcome,
@@ -222,15 +224,95 @@ describe("formatDeliverableDetectSummary", () => {
   });
 });
 
+describe("groupDeliverableParseErrors", () => {
+  it("shows one shared message for a folder of unknown templates", () => {
+    const groups = groupDeliverableParseErrors([
+      {
+        uploaded_filename: "unknown_deliv/Safe Gap Time Computation - 011.xlsx",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+      {
+        uploaded_filename: "unknown_deliv/Safe Gap Time Computation - 012.xlsx",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+      {
+        uploaded_filename: "unknown_deliv/trj map.csv",
+        error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+      },
+    ]);
+    expect(groups).toEqual([
+      {
+        message: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+        files: [
+          "unknown_deliv/Safe Gap Time Computation - 011.xlsx",
+          "unknown_deliv/Safe Gap Time Computation - 012.xlsx",
+          "unknown_deliv/trj map.csv",
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a single file on its own row and splits different messages", () => {
+    const groups = groupDeliverableParseErrors([
+      { uploaded_filename: "a.xlsx", error: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE },
+      { uploaded_filename: "b.csv", error: "Could not read this file." },
+      { uploaded_filename: "c.csv", error: "Could not read this file." },
+    ]);
+    expect(groups).toEqual([
+      { message: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE, files: ["a.xlsx"] },
+      { message: "Could not read this file.", files: ["b.csv", "c.csv"] },
+    ]);
+  });
+
+  it("returns no groups for an empty or missing list", () => {
+    expect(groupDeliverableParseErrors([])).toEqual([]);
+    expect(groupDeliverableParseErrors(null)).toEqual([]);
+    expect(groupDeliverableParseErrors(undefined)).toEqual([]);
+  });
+
+  it("groups blank errors under the unknown-template message", () => {
+    expect(
+      groupDeliverableParseErrors([
+        { uploaded_filename: "a.xlsx", error: "   " },
+        { uploaded_filename: "b.xlsx" },
+      ])
+    ).toEqual([
+      {
+        message: UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE,
+        files: ["a.xlsx", "b.xlsx"],
+      },
+    ]);
+  });
+
+  it("ignores duplicate message rows that omit a filename", () => {
+    expect(
+      groupDeliverableParseErrors([
+        { uploaded_filename: "a.xlsx", error: "Same issue" },
+        { error: "Same issue" },
+        { uploaded_filename: "  ", error: "Same issue" },
+      ])
+    ).toEqual([{ message: "Same issue", files: ["a.xlsx"] }]);
+  });
+
+  it("keeps a message-only row when no filename is present", () => {
+    expect(groupDeliverableParseErrors([{ error: "Upload slot was not processed." }])).toEqual([
+      { message: "Upload slot was not processed.", files: [] },
+    ]);
+  });
+});
+
 describe("friendlyDeliverableFailure", () => {
   it("maps unknown / parser failures to a clear message", () => {
     expect(friendlyDeliverableFailure("This deliverable type is unknown or cannot be parsed.")).toBe(
-      "This file type is not recognized."
+      UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE
     );
     expect(friendlyDeliverableFailure("No parser matched this file.")).toBe(
-      "This file type is not recognized."
+      UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE
     );
-    expect(friendlyDeliverableFailure("")).toBe("This file type is not recognized.");
+    expect(friendlyDeliverableFailure("")).toBe(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE);
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("unknown");
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("no parser");
+    expect(UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE).toContain("recorded");
   });
 
   it("maps timeout and unsupported messages", () => {
@@ -289,6 +371,18 @@ describe("deliverableStudyTypeMatches", () => {
       extractor_id: "class_channel_wide",
     })).toBe(false);
     expect(deliverableStudyTypeMatches("", "ATR Volume")).toBe(false);
+  });
+
+  it("matches traffix parser aliases and label-only rows", () => {
+    expect(deliverableStudyTypeMatches("TMC", "Traffix export", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "traffix_tmc",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Volume", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+    })).toBe(true);
   });
 
   it("auto-picks any parser within the selected study group", () => {
@@ -468,6 +562,45 @@ describe("suggestDeliverableStudyTypeId", () => {
         candidates: [],
       }),
     ).toBe("TMC");
+  });
+
+  it("disambiguates shared legacy adapter labels that are not exact deliverable names", () => {
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Traffix workbook export",
+        extractor_id: "legacy_parse_adapter",
+        confidence: 0.9,
+      }),
+    ).toBe("TMC");
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "County volume export",
+        extractor_id: "legacy_parse_adapter",
+        confidence: 0.9,
+      }),
+    ).toBe("County volume");
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Speed corridor export",
+        extractor_id: "nds_adt_speed",
+        confidence: 0.9,
+      }),
+    ).toBe("Speed");
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Daily corridor counts",
+        extractor_id: "nds_adt_speed",
+        confidence: 0.9,
+      }),
+    ).toBe("Volume");
   });
 
   it("suggests Speed vs Volume for shared nds_adt_speed parser", () => {

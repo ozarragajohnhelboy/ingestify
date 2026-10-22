@@ -518,7 +518,7 @@ async def _ingest_trj_work_items_async(
     elif skipped_messages:
         message = (
             f"TRJ ingest completed with {len(skipped_messages)} skipped file"
-            f"{'s' if len(skipped_messages) != 1 else ''}. Good files were saved to the database."
+            f"{'s' if len(skipped_messages) != 1 else ''}."
         )
     else:
         message = "TRJ files uploaded to database successfully."

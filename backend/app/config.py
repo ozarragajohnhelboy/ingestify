@@ -100,6 +100,19 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 256
     upload_max_total_mb: int = 4096
+    # Unknown-template notice. The on/off switch and the mailbox choice
+    # (gmail or outlook, only one) live in frontend/src/lib/featureFlags.js.
+    # GMAIL_SMTP_APP_PASSWORD is a Google App Password, not the account password.
+    # OUTLOOK_SMTP_PASSWORD is the Microsoft 365 mailbox password or an app password.
+    # Outlook mail is sent through smtp.office365.com port 587.
+    # Each *_NOTIFY_TO may list several addresses, separated by commas.
+    # It defaults to that provider's sender when left empty.
+    gmail_smtp_user: str = ""
+    gmail_smtp_app_password: str = ""
+    gmail_notify_to: str = ""
+    outlook_smtp_user: str = ""
+    outlook_smtp_password: str = ""
+    outlook_notify_to: str = ""
     # When false, unmatched deliverables are rejected instead of stored as supporting files.
     deliverable_fallback_as_supporting_file: bool = False
     deliverable_save_worksheet_embedded_images: bool = True

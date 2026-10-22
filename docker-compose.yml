@@ -38,8 +38,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       # Set WINDOWS_USER in .env when using WSL (bash has no USERNAME; use Windows sAMAccountName).
       WINDOWS_USER: ${WINDOWS_USER:-${USERNAME:-}}
+      UNKNOWN_TEMPLATE_CHAT_FLAGS_PATH: /app/featureFlags.js
     volumes:
       - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+      - ./frontend/src/lib/featureFlags.js:/app/featureFlags.js:ro
+      - ./backend/app/services/unknown_template_email.py:/app/app/services/unknown_template_email.py:ro
     healthcheck:
       test:
         [

@@ -36,8 +36,12 @@ export default function McUploadProgressPanel({
             <p>Network issue encountered.</p>
             <p className={`mt-1 tabular-nums ${u.d ? "text-amber-200/90" : "text-amber-700"}`}>
               {u.uploadWaitingForReconnect
-                ? "Upload is disabled until your internet connection is restored. Reconnect, then upload again."
-                : "Connection restored. You can upload again."}
+                ? u.isTrjUpload
+                  ? "Process is disabled until your internet connection is restored. Reconnect, then process again."
+                  : "Upload is disabled until your internet connection is restored. Reconnect, then upload again."
+                : u.isTrjUpload
+                  ? "Connection restored. You can process again."
+                  : "Connection restored. You can upload again."}
             </p>
           </div>
         </div>

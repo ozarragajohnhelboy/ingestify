@@ -195,7 +195,6 @@ export default function AnalyticsSearchForm({
               placeholder={locationPlaceholder}
             />
             {locationOptions.length > 0 &&
-            !String(locationId || "").trim() &&
             (projectIdNotApplicable || Boolean(String(projectId || "").trim())) ? (
               <LocationOptionsDropdown
                 d={d}
