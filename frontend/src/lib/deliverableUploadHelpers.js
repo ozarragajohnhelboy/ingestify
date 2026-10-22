@@ -434,7 +434,7 @@ export function formatDeliverableDetectSummary(row) {
 
 /** Shown when a deliverable upload matches no parser. The attempt is still logged. */
 export const UNKNOWN_DELIVERABLE_TEMPLATE_MESSAGE =
-  "This deliverable template is unknown and has no parser. Your upload was recorded, and the template will be added if it is valid.";
+  "This deliverable template is unknown and has no parser. Your upload was recorded, and the template will be processed and added once validated.";
 
 /**
  * Collapse folder-upload failures that share one user-facing message.

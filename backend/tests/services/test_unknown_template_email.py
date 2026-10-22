@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from app.services import deliverable_store
@@ -13,6 +14,7 @@ from app.services.unknown_template_email import (
     MARK_NOTIFIED_SQL,
     EmailConfig,
     EmailDeliveryError,
+    _notice_when,
     build_email,
     default_transport,
     group_upload_notices,
@@ -219,28 +221,46 @@ def test_missing_password_or_bad_address_does_not_send(monkeypatch, tmp_path) ->
     assert load_email_config().should_notify is False
 
 
+def test_when_includes_gmt8_and_utc() -> None:
+    when, uploaded_on = _notice_when(datetime(2026, 10, 22, 18, 54, tzinfo=timezone.utc))
+    assert when == "2026-10-23 02:54 GMT+8 (2026-10-22 18:54 UTC)"
+    assert uploaded_on == "2026-10-23"
+
+
+def _expected_subject(created_by: str, file_count: int) -> str:
+    uploaded_on = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    label = "1 File" if file_count == 1 else f"{file_count} Files"
+    return f"Ingestify: Unaccounted Template was Uploaded | {label} | {created_by} | {uploaded_on}"
+
+
 def test_email_body_lists_the_upload_and_omits_the_password() -> None:
     subject, body, html_body = build_email(
         filenames=["a.csv", "b.xlsx"],
         created_by="ada",
     )
-    assert subject == "Unknown files: 2"
+    assert subject == _expected_subject("ada", 2)
     assert "a.csv" in body
     assert "b.xlsx" in body
     assert "Uploaded by: ada" in body
     assert "Files in this upload: 2" in body
+    assert "GMT+8" in body
+    assert "UTC" in body
     assert "have no parser" in body
+    assert "Unknown deliverable template upload" not in body
+    assert "Unknown deliverable template upload" not in html_body
     assert "Reason" not in body
     assert "not recognized" not in body
     assert "app-password" not in body
     assert body.lower().count("a.csv") == 1
     assert "a.csv" in html_body
     assert "b.xlsx" in html_body
+    assert "GMT+8" in html_body
     assert "app-password" not in html_body
 
     one_subject, one_body, _one_html = build_email(filenames=["a.csv"], created_by="ada")
-    assert one_subject == "Unknown file: a.csv"
+    assert one_subject == _expected_subject("ada", 1)
     assert "Files in this upload: 1" in one_body
+    assert "GMT+8" in one_body
 
     _, _, escaped = build_email(filenames=["<img src=x>"], created_by="ada")
     assert "&lt;img src=x&gt;" in escaped
@@ -376,7 +396,7 @@ def test_one_upload_sends_one_email_listing_each_new_file(monkeypatch) -> None:
         [],
     )
     assert len(sent) == 1
-    assert sent[0][0] == "Unknown files: 2"
+    assert sent[0][0] == _expected_subject("ada", 2)
     assert "a.csv" in sent[0][1]
     assert "b.xlsx" in sent[0][1]
     session.commit.assert_called_once()
@@ -410,7 +430,10 @@ def test_same_filename_from_another_user_is_a_separate_email(monkeypatch) -> Non
         [_notice("a.csv", "ada"), _notice("a.csv", "grace")],
         [],
     )
-    assert [subject for subject, _body in sent] == ["Unknown file: a.csv", "Unknown file: a.csv"]
+    assert [subject for subject, _body in sent] == [
+        _expected_subject("ada", 1),
+        _expected_subject("grace", 1),
+    ]
     assert "Uploaded by: ada" in sent[0][1]
     assert "Uploaded by: grace" in sent[1][1]
 

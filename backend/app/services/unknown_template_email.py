@@ -28,6 +28,7 @@ import re
 import smtplib
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Callable
@@ -53,6 +54,7 @@ _SMTP_HOSTS = {
 }
 _SMTP_PORT = 587
 _TIMEOUT_SECONDS = 20.0
+_GMT8 = timezone(timedelta(hours=8))
 _MAX_ATTEMPTS = 3
 _BACKOFF_SECONDS = 1.0
 _MAX_CLAIMS = 4
@@ -270,27 +272,37 @@ def _row(label: str, value: str) -> str:
     return f"  {label}: {value}"
 
 
+def _notice_when(moment: datetime | None = None) -> tuple[str, str]:
+    """Body timestamp with GMT+8 and UTC, plus the GMT+8 calendar date for the subject."""
+    current = moment or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    utc = current.astimezone(timezone.utc)
+    local = current.astimezone(_GMT8)
+    when = f"{local.strftime('%Y-%m-%d %H:%M')} GMT+8 ({utc.strftime('%Y-%m-%d %H:%M')} UTC)"
+    return when, local.strftime("%Y-%m-%d")
+
+
+def _file_count_label(count: int) -> str:
+    return "1 File" if count == 1 else f"{count} Files"
+
+
 def build_email(
     *,
     filenames: list[str],
     created_by: str | None,
 ) -> tuple[str, str, str]:
-    from datetime import datetime, timezone
-
-    when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    when, uploaded_on = _notice_when()
     names = [plain(name, 180) for name in filenames if str(name or "").strip()]
     if not names:
         names = ["unknown"]
     person = plain(created_by or "unknown", 80)
     subject = (
-        f"Unknown file: {plain(names[0], 60)}"
-        if len(names) == 1
-        else f"Unknown files: {len(names)}"
+        "Ingestify: Unaccounted Template was Uploaded | "
+        f"{_file_count_label(len(names))} | {person} | {uploaded_on}"
     )
     text_body = "\n".join(
         [
-            "Unknown deliverable template upload",
-            "",
             "These deliverable templates are unknown and have no parser.",
             "",
             _row("Uploaded by", person),
@@ -326,7 +338,6 @@ def _email_html(*, filenames: list[str], person: str, when: str) -> str:
     )
     return f"""\
 <div style="font-family:Segoe UI,Arial,sans-serif;color:#1f2933;max-width:640px;line-height:1.45">
-  <h2 style="margin:0 0 8px;font-size:18px">Unknown deliverable template upload</h2>
   <p style="margin:0 0 16px">These deliverable templates are unknown and have no parser.</p>
   <table style="border-collapse:collapse;margin:0 0 18px">{rows}</table>
   <ul style="margin:0;padding-left:18px">{items}</ul>

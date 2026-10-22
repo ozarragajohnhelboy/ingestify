@@ -52,7 +52,7 @@ _USABLE_COUNT_CONFIDENCE = 0.5
 
 UNKNOWN_DELIVERABLE_PARSE_ERROR = (
     "This deliverable template is unknown and has no parser. "
-    "Your upload was recorded, and the template will be added if it is valid."
+    "Your upload was recorded, and the template will be processed and added once validated."
 )
 
 
