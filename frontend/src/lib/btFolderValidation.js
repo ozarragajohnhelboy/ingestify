@@ -1280,8 +1280,11 @@ export function latestAllFlowClassFiles(files) {
   /** @type {Map<string, { file: object, epoch: number, misspelled: boolean }[]>} */
   const groups = new Map();
   const loose = new Set();
+  // Peds files are grouped too. Whether a file counts as Peds can change once
+  // its movements load, and a corrected Peds re-upload must still hide the
+  // older misspelling while one of them is a stub.
   for (const file of list) {
-    if (!file || !isFlowCompareFile(file)) {
+    if (!file) {
       loose.add(file);
       continue;
     }

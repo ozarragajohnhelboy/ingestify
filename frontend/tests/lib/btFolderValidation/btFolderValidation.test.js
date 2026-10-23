@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import * as uploadClassification from "@/lib/uploadClassification.js";
-import { collectFlowCompareTypes } from "@/lib/flowCompareCore.js";
+import { collectFlowCompareTypes, isFlowCompareFile } from "@/lib/flowCompareCore.js";
 import {
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
@@ -2304,6 +2304,31 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
     const kept = latestAllFlowClassFiles(files);
     expect(collectFlowCompareTypes(kept)).toEqual(["Bikes", "Cars"]);
     expect(findMisspelledClassificationsInAllFlowFiles(files)).toEqual([]);
+  });
+
+  it("does not warn about an older Peds misspelling while the corrected Peds counts load", () => {
+    // 26-450017: Pids_Peds-002(7) at 06:20:26, Peds_Peds-002(11) at 06:20:47.
+    // The corrected file's movements load first, so it reads as Peds while the
+    // older misspelling is still a stub.
+    const pidsStub = {
+      object_name: "Data Archive BT/Flowed/CSV/26-450017 Pids_Peds-002(7).csv",
+      file_name: "26-450017 Pids_Peds-002(7).csv",
+      created_at: "2026-10-23T06:20:26.877793+08:00",
+      movements: [],
+      _stub: true,
+    };
+    const pedsLoaded = {
+      object_name: "Data Archive BT/Flowed/CSV/26-450017 Peds_Peds-002(11).csv",
+      file_name: "26-450017 Peds_Peds-002(11).csv",
+      created_at: "2026-10-23T06:20:47.998768+08:00",
+      movements: ["ENB", "ESB", "NEB", "NWB"],
+    };
+    expect(findMisspelledClassificationsInAllFlowFiles([pedsLoaded, pidsStub])).toEqual([]);
+    expect(findMisspelledClassificationsInAllFlowFiles([
+      { ...pedsLoaded, movements: [], _stub: true },
+      { ...pidsStub, movements: ["ENB", "ESB"], _stub: false },
+    ])).toEqual([]);
+    expect(isFlowCompareFile(pidsStub)).toBe(false);
   });
 
   it("drops an older misspelling when a later append corrected that class", () => {

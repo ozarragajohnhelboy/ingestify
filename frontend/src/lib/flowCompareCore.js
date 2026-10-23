@@ -933,7 +933,8 @@ function isPedsMovementFile(file) {
 
 function isPedsFileName(fileName) {
   const name = String(fileName || "").toLowerCase();
-  return /\bpeds?\b/.test(name) || name.includes("pedestrian");
+  // `_` is a word character, so `\b` misses the Peds in "Pids_Peds-002".
+  return /(?:^|[^a-z])peds?(?:[^a-z]|$)/.test(name) || name.includes("pedestrian");
 }
 
 export function isFlowCompareFile(file) {

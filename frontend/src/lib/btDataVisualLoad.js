@@ -105,6 +105,9 @@ export function mergeDataVisualFileRows(existing, incoming) {
     const prev = byObject.get(key);
     if (!prev || dataVisualFileRank(file) >= dataVisualFileRank(prev)) {
       const merged = { ...prev, ...file, object_name: file.object_name || prev?.object_name };
+      // Series rows often arrive with created_at null. Dropping the catalog
+      // time makes an older misspelling look newer than its corrected re-upload.
+      if (!merged.created_at && prev?.created_at) merged.created_at = prev.created_at;
       delete merged._stub;
       merged._stub = !dataVisualFileHasSeries(merged);
       byObject.set(key, merged);

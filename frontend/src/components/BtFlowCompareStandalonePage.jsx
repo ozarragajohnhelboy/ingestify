@@ -22,6 +22,19 @@ const BtFlowCompareModal = lazy(() =>
   import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })),
 );
 
+function allFlowCatalogKey(files) {
+  if (!Array.isArray(files) || !files.length) return "";
+  return files
+    .map((file) => {
+      const name = String(file?.object_name || "").trim();
+      if (!name) return "";
+      return `${name}#${file?.trans_id || ""}`;
+    })
+    .filter(Boolean)
+    .sort()
+    .join("|");
+}
+
 function readInitialFiles(projectId, fallbackFiles, loadAllLocations) {
   if (!loadAllLocations) return fallbackFiles;
   const cached = readBtAllFlowFilesCache(projectId);
@@ -50,11 +63,10 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const [catalogFiles, setCatalogFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
-  // Cached files paint the map immediately. The misspelling banner waits until
-  // the fresh catalog replaces that cache, so an older typo cannot flash.
-  const [vehicleClassReady, setVehicleClassReady] = useState(
-    () => !loadAllLocations || initialFiles.length === 0,
-  );
+  // The map may paint from the previous tab's cache. The misspelling banner
+  // stays hidden until this tab has loaded the latest upload and its counts.
+  const [vehicleClassReady, setVehicleClassReady] = useState(() => !loadAllLocations);
+  const networkCatalogKeyRef = useRef("");
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
@@ -128,18 +140,21 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     try {
       await fetchProjectLocationsCached(projectId).catch(() => {});
       const cachedHasSeries = allFlowFilesCacheHasSeries(readBtAllFlowFilesCache(projectId));
-      const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles, {
-        allowCache: true,
-      });
-      if (catalogGen !== catalogGenRef.current) return;
-      const applyFiles = (nextFiles) => {
+      const applyFiles = (nextFiles, { authoritative = false } = {}) => {
         if (!nextFiles?.length) return false;
         const next = keepHydratedSeries(resolvedFilesRef.current, nextFiles);
+        if (authoritative) networkCatalogKeyRef.current = allFlowCatalogKey(next);
         setCatalogFiles((prev) => (sameFileRows(next, prev) ? prev : next));
         if (!sameFileRows(next, resolvedFilesRef.current)) setResolvedFiles(next);
         return true;
       };
-      if (applyFiles(allFiles)) {
+      // A series cache is the previous tab's upload. Leave it on screen for the
+      // map, but do not treat it as the file list the banner may read.
+      const allFiles = cachedHasSeries
+        ? await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: false })
+        : await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: true });
+      if (catalogGen !== catalogGenRef.current) return;
+      if (applyFiles(allFiles, { authoritative: true })) {
         setLoadStageMonotonic("layout");
       } else if (!cachedHasSeries) {
         setError(
@@ -147,16 +162,6 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
         );
         setLoadStageMonotonic("ready");
       }
-      // A series cache returns before the network. Wait for that refresh so
-      // the banner is not decided from the previous upload.
-      if (cachedHasSeries) {
-        const fresh = await loadBtAllFlowFiles(projectId, fallbackFiles, {
-          allowCache: false,
-        });
-        if (catalogGen !== catalogGenRef.current) return;
-        if (applyFiles(fresh)) setLoadStageMonotonic("layout");
-      }
-      setVehicleClassReady(true);
     } finally {
       refreshInFlightRef.current = false;
     }
@@ -197,25 +202,17 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     };
   }, [loadAllLocations, refreshFiles]);
 
-  const catalogHydrateKey = useMemo(() => {
-    if (!catalogFiles.length) return "";
-    return catalogFiles
-      .map((file) => {
-        const name = String(file?.object_name || "").trim();
-        if (!name) return "";
-        return `${name}#${file?.trans_id || ""}`;
-      })
-      .filter(Boolean)
-      .sort()
-      .join("|");
-  }, [catalogFiles]);
+  const catalogHydrateKey = useMemo(() => allFlowCatalogKey(catalogFiles), [catalogFiles]);
 
   useEffect(() => {
     const files = catalogFilesRef.current;
-    if (!loadAllLocations || !files.length || !destinationPrefix || !catalogHydrateKey) {
+    if (!loadAllLocations || !files.length || !catalogHydrateKey) return undefined;
+    if (!destinationPrefix) {
+      if (catalogHydrateKey === networkCatalogKeyRef.current) setVehicleClassReady(true);
       return undefined;
     }
-    const { promise } = startBtCatalogSeriesHydration({
+    const key = catalogHydrateKey;
+    const { promise, gen } = startBtCatalogSeriesHydration({
       catalogFiles: files,
       projectCode: projectId,
       destinationPrefix,
@@ -229,8 +226,16 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       batchSize: 8,
       concurrency: 1,
     });
-    void promise.catch(() => {});
+    let cancelled = false;
+    // The banner waits until this tab's own count load finishes. A batch in
+    // the middle used to surface the previous upload's misspelling, then drop it.
+    void promise.catch(() => {}).finally(() => {
+      if (cancelled || hydrateGenRef.current !== gen) return;
+      if (!key || key !== networkCatalogKeyRef.current) return;
+      setVehicleClassReady(true);
+    });
     return () => {
+      cancelled = true;
       hydrateGenRef.current += 1;
     };
   }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey]);
