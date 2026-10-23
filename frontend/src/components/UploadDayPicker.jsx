@@ -15,6 +15,7 @@ export function UploadDayPicker({
   theme,
   d,
   labelCls,
+  label = "Days",
   compact = false,
   hint = "Includes each day's subfolders.",
 }) {
@@ -71,7 +72,7 @@ export function UploadDayPicker({
     <div ref={rootRef} className={`relative ${compact ? "w-36" : "flex flex-col gap-1.5"}`}>
       {compact ? null : (
         <span className={labelCls}>
-          Days{selected.length > 1 ? " (added together)" : ""}
+          {label === "Days" && selected.length > 1 ? "Days (added together)" : label}
         </span>
       )}
       {compact || !hint ? null : (

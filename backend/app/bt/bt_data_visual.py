@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import logging
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +102,61 @@ def catalog_interval_labels(conn: Any, trans_id: str) -> list[str]:
             continue
         seen.add(label)
         labels.append(label)
+    return labels
+
+
+def catalog_project_count_dates(conn: Any, trans_ids: list[str]) -> list[str]:
+    """Distinct count dates, one new day at a time.
+
+    Each step reads the first timestamp of each file at or after the previous
+    day, then jumps to the next calendar day. It does not scan every interval.
+    """
+    tids = [str(tid).strip() for tid in (trans_ids or []) if str(tid or "").strip()]
+    if not tids:
+        return []
+    tid_list = ",".join(tids)
+    labels: list[str] = []
+    seen: set[str] = set()
+    after = None
+    try:
+        with conn.begin():
+            conn.execute(_sql_text("SET LOCAL statement_timeout = '8s'"))
+            for _ in range(62):
+                row = conn.execute(
+                    _sql_text(
+                        """
+                        SELECT MIN(s.ts) AS interval_start
+                        FROM (
+                          SELECT DISTINCT ON (t.trans_id) t.interval_start AS ts
+                          FROM tbl_job_trans t
+                          WHERE t.trans_id IN (
+                            SELECT CAST(x AS uuid)
+                            FROM unnest(string_to_array(:tids, ',')) AS u(x)
+                          )
+                            AND t.interval_start IS NOT NULL
+                            AND (
+                              CAST(:after AS timestamptz) IS NULL
+                              OR t.interval_start >= CAST(:after AS timestamptz)
+                            )
+                          ORDER BY t.trans_id, t.interval_start
+                        ) s
+                        """
+                    ),
+                    {"tids": tid_list, "after": after},
+                ).fetchone()
+                ts = row[0] if row else None
+                if not isinstance(ts, datetime):
+                    break
+                ts_utc = ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts
+                label = f"{int(ts_utc.month)}/{int(ts_utc.day)}/{int(ts_utc.year)} 12:00"
+                if label not in seen:
+                    seen.add(label)
+                    labels.append(label)
+                after = datetime(
+                    ts_utc.year, ts_utc.month, ts_utc.day, tzinfo=timezone.utc,
+                ) + timedelta(days=1)
+    except Exception:
+        return labels
     return labels
 
 

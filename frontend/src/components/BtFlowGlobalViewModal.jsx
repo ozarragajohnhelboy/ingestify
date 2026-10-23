@@ -17,7 +17,7 @@ import {
 } from "../lib/iterateDirectionCompare.js";
 import { locApproachOnPair } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
-import { inspectUploadDayScope } from "../lib/uploadDayScope.js";
+import { inspectCountDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
   GLOBAL_VIEW_GOOD,
@@ -1059,7 +1059,7 @@ export function BtFlowGlobalViewModal({
     }
     return base;
   }, [editedLayout, overrides]);
-  const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
+  const dayScope = useMemo(() => inspectCountDayScope(files), [files]);
   useEffect(() => {
     if (!open || !dayScope.showPicker) return;
     setSelectedDays((prev) => (prev == null ? prev : prev.filter((day) => dayScope.days.includes(day))));
@@ -1071,8 +1071,9 @@ export function BtFlowGlobalViewModal({
       selectedTypes,
       selectedDays: dayPick,
       showPicker: true,
+      countDayScope: dayScope,
     });
-  }, [dayScope.showPicker, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
+  }, [dayScope, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
   const hasFiles = Object.keys(viewPinFileMap || {}).length > 0;
   const periodWindow = useMemo(
     () => (hasFiles ? globalViewPeriodWindow(viewPinFileMap, period) : { from: 0, to: 24 * 60 }),
@@ -1089,10 +1090,12 @@ export function BtFlowGlobalViewModal({
     }
     return map;
   }, [pins]);
-  const collectionLabel = useMemo(
-    () => formatCollectionDateLabel(globalViewCollectionDates(viewPinFileMap)),
-    [viewPinFileMap],
-  );
+  const collectionLabel = useMemo(() => {
+    const picked = !dayScope.showPicker ? dayScope.days : dayPick;
+    const dates = picked.map((day) => dayScope.dateByDay?.[day]).filter(Boolean);
+    if (dates.length) return formatCollectionDateLabel(dates);
+    return formatCollectionDateLabel(globalViewCollectionDates(viewPinFileMap));
+  }, [dayScope, dayPick, viewPinFileMap]);
   const links = useMemo(
     () => buildGlobalViewLinks({ layout: editedLayout, assignments, cells: viewCells, nodeSlots }),
     [editedLayout, assignments, viewCells, nodeSlots],
@@ -1592,6 +1595,7 @@ export function BtFlowGlobalViewModal({
                 theme={theme}
                 d={d}
                 compact
+                hint=""
               />
             ) : null}
             <GlobalViewFlowTypeFilter

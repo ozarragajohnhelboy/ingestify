@@ -194,23 +194,36 @@ async function reverseViaNominatim(lat, lng) {
   return next;
 }
 
-function reverseViaGoogle(lat, lng) {
-  const Geocoder = typeof window !== "undefined" ? window.google?.maps?.Geocoder : null;
-  if (!Geocoder) return Promise.resolve(null);
+const GEOCODE_RETRY_DELAYS_MS = [600, 1200, 2400, 4800];
+
+function geocodeOnce(Geocoder, lat, lng) {
   return new Promise((resolve) => {
     try {
       const geocoder = new Geocoder();
       geocoder.geocode({ location: { lat, lng } }, (results, status) => {
-        if (status !== "OK" && status !== "ZERO_RESULTS") {
-          resolve(null);
+        if (status === "OK" || status === "ZERO_RESULTS") {
+          resolve({ name: streetNameFromGoogleResults(results) || "" });
           return;
         }
-        resolve(streetNameFromGoogleResults(results) || "");
+        resolve({ status });
       });
     } catch {
-      resolve(null);
+      resolve({ status: "ERROR" });
     }
   });
+}
+
+async function reverseViaGoogle(lat, lng) {
+  const Geocoder = typeof window !== "undefined" ? window.google?.maps?.Geocoder : null;
+  if (!Geocoder) return null;
+  // Grid, map, and leg labels geocode at the same time on open. A throttled
+  // reply used to leave that leg unnamed, so its facing connection was missed.
+  for (let attempt = 0; ; attempt += 1) {
+    const reply = await geocodeOnce(Geocoder, lat, lng);
+    if (reply.name != null) return reply.name;
+    if (reply.status !== "OVER_QUERY_LIMIT" || attempt >= GEOCODE_RETRY_DELAYS_MS.length) return null;
+    await delay(GEOCODE_RETRY_DELAYS_MS[attempt]);
+  }
 }
 
 /**

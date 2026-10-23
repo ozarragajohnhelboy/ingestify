@@ -25,13 +25,15 @@ import {
   minutesToHHMM,
   normalizeLocIndex,
   resolveFilesForPin,
+  indexFlowCompareFiles,
+  flowFilesForPin,
   slotValuesByMinute,
   slotVisible,
   snapPeriodToAvailableTimes,
   startSlotValues,
 } from "./flowCompareCore.js";
 import { pinLocCode } from "./corridorOverrides.js";
-import { filterFilesByUploadDays } from "./uploadDayScope.js";
+import { filterFilesByCountDays, filterFilesByUploadDays } from "./uploadDayScope.js";
 import {
   directedConnectionStreams,
   isTurnConnectionSides,
@@ -2416,15 +2418,20 @@ export function buildGlobalViewPinFileMap(pins = [], labels = {}, files = [], {
   selectedTypes = [],
   selectedDays = [],
   showPicker = false,
+  countDayScope = null,
 } = {}) {
-  const scoped = filterFilesByUploadDays(files, selectedDays, { showPicker: Boolean(showPicker) });
+  const scoped = countDayScope
+    ? filterFilesByCountDays(files, selectedDays, countDayScope)
+    : filterFilesByUploadDays(files, selectedDays, { showPicker: Boolean(showPicker) });
+  const filesByLoc = indexFlowCompareFiles(scoped);
   const map = {};
   for (const pin of pins || []) {
     if (pin?.id == null) continue;
     const code = pinLocCode(pin, labels);
     if (!code) continue;
+    const pool = flowFilesForPin(filesByLoc, code, scoped);
     const matches = selectedTypes?.length
-      ? resolveFilesForPin(code, selectedTypes, scoped)
+      ? resolveFilesForPin(code, selectedTypes, pool)
       : [];
     const file = mergeFlowFiles(matches);
     if (file) map[pin.id] = file;

@@ -1061,15 +1061,193 @@ export function additiveClassFiles(files) {
 }
 
 /**
+ * Whole-file movement sums for connection matching.
+ * A null at one timestamp blanks that timestamp across classes, matching
+ * mergeFlowFiles, but the result is one row instead of a copy of every interval.
+ */
+export function balanceFlowFile(files) {
+  const list = additiveClassFiles(files);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+
+  const indexByLabel = new Map();
+  for (const file of list) {
+    for (const label of file.intervals || []) {
+      if (!indexByLabel.has(label)) indexByLabel.set(label, indexByLabel.size);
+    }
+  }
+  const width = indexByLabel.size;
+  /** @type {Record<string, { sum: number[], seen: boolean[], nulled: boolean[] }>} */
+  const slots = {};
+  const order = [];
+  const slotFor = (key) => {
+    if (!slots[key]) {
+      slots[key] = {
+        sum: new Array(width).fill(0),
+        seen: new Array(width).fill(false),
+        nulled: new Array(width).fill(false),
+      };
+      order.push(key);
+    }
+    return slots[key];
+  };
+  for (const file of list) {
+    const intervals = file.intervals || [];
+    for (const mv of file.movements || []) {
+      const key = String(mv || "").trim().toUpperCase();
+      if (!key) continue;
+      const slot = slotFor(key);
+      const values = file.series?.[mv]?.values || [];
+      for (let i = 0; i < intervals.length; i += 1) {
+        const idx = indexByLabel.get(intervals[i]);
+        if (idx == null) continue;
+        const raw = values[i];
+        slot.seen[idx] = true;
+        if (raw === null) {
+          slot.nulled[idx] = true;
+          continue;
+        }
+        if (raw === undefined) continue;
+        const value = Number(raw);
+        if (Number.isFinite(value)) slot.sum[idx] += value;
+      }
+    }
+  }
+  if (!order.length) return null;
+  const series = {};
+  for (const key of order) {
+    const slot = slots[key];
+    let total = 0;
+    for (let i = 0; i < width; i += 1) {
+      if (!slot.seen[i] || slot.nulled[i]) continue;
+      total += slot.sum[i];
+    }
+    series[key] = { values: [total] };
+  }
+  return {
+    file_name: list.map((file) => file.file_name).join(" + "),
+    intervals: ["0:00"],
+    movements: order,
+    series,
+  };
+}
+
+/** Loc codes named in a flow filename (`Cars-001`, `Bikes-002(3)`). */
+export function flowFileLocIndexes(fileName) {
+  const base = locationLabel(fileName);
+  const locs = [];
+  for (const match of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+    const n = parseInt(match[1], 10);
+    if (Number.isFinite(n) && n > 0) locs.push(String(n).padStart(3, "0"));
+  }
+  return [...new Set(locs)];
+}
+
+/** One pass over the catalog so each pin does not scan every file. */
+export function indexFlowCompareFiles(files) {
+  const byLoc = new Map();
+  const loose = [];
+  for (const file of files || []) {
+    if (!file || !isFlowCompareFile(file)) continue;
+    const locs = flowFileLocIndexes(file.file_name);
+    if (!locs.length) {
+      loose.push(file);
+      continue;
+    }
+    for (const loc of locs) {
+      const bucket = byLoc.get(loc);
+      if (bucket) bucket.push(file);
+      else byLoc.set(loc, [file]);
+    }
+  }
+  return { byLoc, loose };
+}
+
+/** Files for one pin. Falls back to a full scan when the name is not a loc code. */
+export function flowFilesForPin(index, name, files) {
+  const loc = normalizeLocIndex(String(name || "").trim());
+  const bucket = loc ? index?.byLoc?.get(loc) : null;
+  if (!bucket) return resolveAllFilesForPin(name, files);
+  const loose = index?.loose || [];
+  if (!loose.length) return bucket;
+  const extra = loose.filter((file) => fileMatchesPinName(file.file_name, name));
+  return extra.length ? [...bucket, ...extra] : bucket;
+}
+
+/**
  * Combines several vehicle-type files (e.g. Cars-001.csv + Trucks-001.csv)
  * into one virtual file whose per-interval movement counts are the sum of
  * every input file — so checking multiple Types adds their values together
  * everywhere downstream (pin grid, iterate table, comparison badges).
  */
+function movementKeysOf(list) {
+  const keys = [];
+  const seen = new Set();
+  for (const file of list) {
+    for (const mv of file.movements || []) {
+      const key = String(mv).trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function intervalsAlign(list) {
+  const first = list[0]?.intervals || [];
+  for (let i = 1; i < list.length; i += 1) {
+    const intervals = list[i]?.intervals || [];
+    if (intervals.length !== first.length) return false;
+    for (let n = 0; n < first.length; n += 1) {
+      if (intervals[n] !== first[n]) return false;
+    }
+  }
+  return true;
+}
+
+/** Same sums as the label-map merge when every file already shares one interval list. */
+function mergeAlignedFlowFiles(list) {
+  const source = list[0].intervals || [];
+  const order = source.map((_, index) => index);
+  order.sort((a, b) => (intervalMinutes(source[a]) ?? 0) - (intervalMinutes(source[b]) ?? 0));
+  const alreadySorted = order.every((index, position) => index === position);
+  const intervals = alreadySorted ? source.slice() : order.map((index) => source[index]);
+  const series = {};
+  for (const mvKey of movementKeysOf(list)) {
+    const sums = new Array(intervals.length).fill(0);
+    const seen = new Array(intervals.length).fill(false);
+    const nulled = new Array(intervals.length).fill(false);
+    for (const file of list) {
+      const fileMvName = (file.movements || []).find((m) => String(m).trim().toUpperCase() === mvKey);
+      if (fileMvName == null) continue;
+      const values = file.series?.[fileMvName]?.values || [];
+      for (let position = 0; position < order.length; position += 1) {
+        const raw = values[order[position]];
+        seen[position] = true;
+        if (raw === null) {
+          nulled[position] = true;
+          continue;
+        }
+        if (raw === undefined) continue;
+        sums[position] += Number(raw);
+      }
+    }
+    series[mvKey] = { values: sums.map((value, index) => (nulled[index] ? null : seen[index] ? value : null)) };
+  }
+  return {
+    file_name: list.map((file) => file.file_name).join(" + "),
+    intervals,
+    movements: Object.keys(series),
+    series,
+  };
+}
+
 export function mergeFlowFiles(files) {
   const list = (Array.isArray(files) ? files : []).filter(Boolean);
   if (!list.length) return null;
   if (list.length === 1) return list[0];
+  if (intervalsAlign(list)) return mergeAlignedFlowFiles(list);
 
   const indexByLabel = new Map();
   const intervals = [];

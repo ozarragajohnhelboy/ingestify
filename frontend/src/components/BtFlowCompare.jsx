@@ -83,14 +83,15 @@ import {
   intervalMinutes,
   iterateLocHeader,
   mergeFlowFiles,
-  additiveClassFiles,
+  balanceFlowFile,
+  indexFlowCompareFiles,
+  flowFilesForPin,
   minutesToHHMM,
   newMapPinId,
   normalizeLocIndex,
   PERIOD_DEFAULTS,
   recyclePinCode,
   remapSelectedFlowTypes,
-  resolveAllFilesForPin,
   resolveFilesForPin,
   snapPeriodToAvailableTimes,
   coerceFlowTimeWindow,
@@ -105,8 +106,9 @@ import {
   globalViewStatusForCmp,
 } from "../lib/globalView.js";
 import {
-  filterFilesByUploadDays,
-  inspectUploadDayScope,
+  COUNT_DAY_STORAGE_PREFIX,
+  filterFilesByCountDays,
+  inspectCountDayScope,
   syncSelectedUploadDays,
   writeStoredUploadDays,
 } from "../lib/uploadDayScope.js";
@@ -659,7 +661,7 @@ export function BtFlowCompareModal({
     () => latestAllFlowClassFiles(result?.files || []),
     [result],
   );
-  const dayScope = useMemo(() => inspectUploadDayScope(files), [files]);
+  const dayScope = useMemo(() => inspectCountDayScope(files), [files]);
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
   const [selectedUploadDays, setSelectedUploadDays] = useState(null);
 
@@ -668,19 +670,28 @@ export function BtFlowCompareModal({
       setSelectedUploadDays(null);
       return;
     }
-    setSelectedUploadDays((prev) => syncSelectedUploadDays(dayScope.days, prev, projectId));
+    setSelectedUploadDays((prev) => syncSelectedUploadDays(
+      dayScope.days,
+      prev,
+      projectId,
+      undefined,
+      COUNT_DAY_STORAGE_PREFIX,
+    ));
   }, [open, dayScope.showPicker, dayScope.days.join("|"), projectId]);
 
   useEffect(() => {
     if (!open || !dayScope.showPicker || !projectId || selectedUploadDays == null) return;
-    writeStoredUploadDays(projectId, selectedUploadDays);
+    writeStoredUploadDays(projectId, selectedUploadDays, undefined, COUNT_DAY_STORAGE_PREFIX);
   }, [open, dayScope.showPicker, projectId, selectedUploadDays]);
 
   const scopedFiles = useMemo(() => {
     if (!dayScope.showPicker) return files;
     const days = selectedUploadDays == null ? dayScope.days : selectedUploadDays;
-    return filterFilesByUploadDays(files, days, { showPicker: true });
+    return filterFilesByCountDays(files, days, dayScope);
   }, [files, dayScope, selectedUploadDays]);
+  const filesByLoc = useMemo(() => indexFlowCompareFiles(scopedFiles), [scopedFiles]);
+  const filesByLocRef = useRef(filesByLoc);
+  filesByLocRef.current = filesByLoc;
 
   const availableTimes = useMemo(() => {
     const set = new Set();
@@ -697,8 +708,13 @@ export function BtFlowCompareModal({
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
 
-  /** Collection day(s) from the interval timestamps on the files currently in scope. */
+  /** One selected day shows that count date. Several days show their span. */
   const collectionLabel = useMemo(() => {
+    const picked = !dayScope.showPicker
+      ? dayScope.days
+      : (selectedUploadDays == null ? dayScope.days : selectedUploadDays);
+    const dates = picked.map((day) => dayScope.dateByDay?.[day]).filter(Boolean);
+    if (dates.length) return formatCollectionDateLabel(dates);
     const source = scopedFiles.filter((file) => {
       if (!isFlowCompareFile(file)) return false;
       const type = detectFlowType(file.file_name);
@@ -707,7 +723,7 @@ export function BtFlowCompareModal({
       return true;
     });
     return formatCollectionDateLabel(globalViewCollectionDates(source));
-  }, [scopedFiles, selectedTypes]);
+  }, [dayScope, selectedUploadDays, scopedFiles, selectedTypes]);
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
@@ -767,6 +783,8 @@ export function BtFlowCompareModal({
   const [layoutReady, setLayoutReady] = useState(false);
   const skipNextSaveRef = useRef(true);
   const skipApplyPinDataRef = useRef(false);
+  /** Pin ids whose slot layout was restored from the saved All Flow state. */
+  const savedSlotPinIdsRef = useRef(null);
   /** Allow persisting an empty pin list (explicit Clear) without the open-race wipe. */
   const allowEmptySaveRef = useRef(false);
   const saveTimerRef = useRef(null);
@@ -803,7 +821,8 @@ export function BtFlowCompareModal({
   const populated = nodeKeys.length > 0;
 
   const fileForPinName = useCallback((name) => {
-    const matches = resolveFilesForPin(name, selectedTypes, scopedFiles);
+    const pool = flowFilesForPin(filesByLocRef.current, name, scopedFiles);
+    const matches = resolveFilesForPin(name, selectedTypes, pool);
     return mergeFlowFiles(matches);
   }, [scopedFiles, selectedTypes]);
 
@@ -1101,6 +1120,7 @@ export function BtFlowCompareModal({
     setSaveStatus("");
     skipNextSaveRef.current = true;
     skipApplyPinDataRef.current = false;
+    savedSlotPinIdsRef.current = null;
     allowEmptySaveRef.current = false;
     syncReleasedPinCodes([]);
     clearUndoStack();
@@ -1138,7 +1158,14 @@ export function BtFlowCompareModal({
           return;
         }
         skipNextSaveRef.current = true;
-        // Keep CSV reload from overwriting saved slot / arrow badge edits.
+        // Keep a later count load from overwriting saved slot edits. Pins that
+        // had no saved slots still get their counts when the CSVs arrive.
+        const savedSlotIds = new Set(
+          Object.entries(hydrated.nodeSlots || {})
+            .filter(([, slots]) => Array.isArray(slots) && slots.length)
+            .map(([id]) => id),
+        );
+        savedSlotPinIdsRef.current = savedSlotIds;
         skipApplyPinDataRef.current = true;
         setMapPins(
           (hydrated.mapPins || []).map((p) => ({
@@ -1335,13 +1362,14 @@ export function BtFlowCompareModal({
     return String(labels[pinId] || "").trim();
   }, [pinNameEdits, labels]);
 
+  const pinFileMapRef = useRef({});
   const reloadCellValues = useCallback((from, to) => {
     if (from == null || to == null) return;
+    const map = pinFileMapRef.current;
     setCells((prev) => {
       const nc = { ...prev };
       nodeKeys.forEach((key) => {
-        const code = String(labels[key] || "").trim();
-        const file = fileForPinName(code || pinMatchName(key));
+        const file = map[key];
         const slots = nodeSlots[key] || [];
         if (!file) return;
         const computed = startSlotValues(file, from, to);
@@ -1354,7 +1382,7 @@ export function BtFlowCompareModal({
       });
       return nc;
     });
-  }, [nodeKeys, nodeSlots, labels, pinMatchName, fileForPinName]);
+  }, [nodeKeys, nodeSlots]);
 
   const handleTypeToggle = useCallback((type, on) => {
     skipApplyPinDataRef.current = false;
@@ -1385,17 +1413,6 @@ export function BtFlowCompareModal({
     setNodeKeys([]);
   }, []);
 
-  // Load pin values once time window is ready or when pins / codes change
-  useEffect(() => {
-    if (fromMin == null || toMin == null || !mapPins.length) return;
-    if (skipApplyPinDataRef.current) return;
-    mapPins.forEach((pin) => {
-      if (pin.inScope === false) return;
-      const name = (labels[pin.id] || "").trim();
-      if (name) applyPinData(pin.id, name);
-    });
-  }, [fromMin, toMin, mapPins, labels, applyPinData]);
-
   useEffect(() => {
     if (!mapPins.length) return;
     if (skipApplyPinDataRef.current) return;
@@ -1404,14 +1421,8 @@ export function BtFlowCompareModal({
       setCells({});
       setNodeSlots({});
       setNodeKeys([]);
-      return;
     }
-    mapPins.forEach((pin) => {
-      if (pin.inScope === false) return;
-      const name = (labels[pin.id] || "").trim();
-      if (name) applyPinData(pin.id, name);
-    });
-    // Re-apply slot data when checked Types change; pin lat/lng stay fixed.
+    // Slot values are filled from pinFileMap once the checked Types change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTypes.join("|")]);
 
@@ -1514,6 +1525,67 @@ export function BtFlowCompareModal({
     });
     return map;
   }, [mapPins, labels, fileForPinName]);
+  pinFileMapRef.current = pinFileMap;
+
+  // Saved layouts set skipApplyPinDataRef so a later file refresh does not
+  // wipe edited counts. Pins with no slots yet still need a fill, or a large
+  // project stays yellow after Cars is already checked: the saved state
+  // arrives before the counts, and the skip used to block every pin.
+  const pinsMissingSlots = mapPins
+    .filter((pin) => pin.inScope !== false && !(nodeSlots[pin.id]?.length))
+    .map((pin) => pin.id)
+    .join("|");
+
+  useEffect(() => {
+    if (fromMin == null || toMin == null || !mapPins.length) return;
+    const preserveSaved = skipApplyPinDataRef.current;
+    const savedIds = savedSlotPinIdsRef.current;
+    const slotsById = {};
+    const cellsById = {};
+    const drop = [];
+    for (const pin of mapPins) {
+      if (pin.inScope === false) continue;
+      const name = (labels[pin.id] || "").trim();
+      if (!name) continue;
+      if (preserveSaved && savedIds?.has(pin.id) && nodeSlots[pin.id]?.length) continue;
+      const file = pinFileMap[pin.id];
+      if (flowFileAwaitingSeries(file)) continue;
+      if (!file) {
+        drop.push(pin.id);
+        continue;
+      }
+      const slots = visibleSlotsForFile(file);
+      const computed = startSlotValues(file, fromMin, toMin);
+      const cellData = emptyCells(slots);
+      slots.forEach((slotKey) => {
+        const v = computed[slotKey];
+        cellData[slotKey] = v === "null" ? "null" : String(v ?? "0");
+      });
+      slotsById[pin.id] = slots;
+      cellsById[pin.id] = cellData;
+    }
+    if (!drop.length && !Object.keys(cellsById).length) return;
+    const dropSet = new Set(drop);
+    setNodeSlots((prev) => {
+      const next = { ...prev };
+      for (const id of drop) delete next[id];
+      Object.assign(next, slotsById);
+      return next;
+    });
+    setCells((prev) => {
+      const next = { ...prev };
+      for (const id of drop) delete next[id];
+      Object.assign(next, cellsById);
+      return next;
+    });
+    setNodeKeys((prev) => {
+      const next = prev.filter((id) => !dropSet.has(id));
+      for (const id of Object.keys(cellsById)) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  }, [fromMin, toMin, mapPins, labels, pinFileMap, pinsMissingSlots]);
 
   // Geometry ignores the Flow Type checkboxes — union of every vehicle CSV for
   // the loc code — so a quiet bike approach cannot collapse a real T-junction.
@@ -1522,11 +1594,11 @@ export function BtFlowCompareModal({
     mapPins.forEach((pin) => {
       const code = String(labels[pin.id] || "").trim();
       if (!code) return;
-      const file = mergeFlowFiles(resolveAllFilesForPin(code, scopedFiles));
+      const file = mergeFlowFiles(flowFilesForPin(filesByLoc, code, scopedFiles));
       if (file) map[pin.id] = file;
     });
     return map;
-  }, [mapPins, labels, scopedFiles]);
+  }, [mapPins, labels, scopedFiles, filesByLoc]);
 
   // Leg volumes for matching a connection's two ends: every class that adds up,
   // whatever Flow Type is checked.
@@ -1535,11 +1607,11 @@ export function BtFlowCompareModal({
     mapPins.forEach((pin) => {
       const code = String(labels[pin.id] || "").trim();
       if (!code) return;
-      const file = mergeFlowFiles(additiveClassFiles(resolveAllFilesForPin(code, scopedFiles)));
+      const file = balanceFlowFile(flowFilesForPin(filesByLoc, code, scopedFiles));
       if (file) map[pin.id] = file;
     });
     return map;
-  }, [mapPins, labels, scopedFiles]);
+  }, [mapPins, labels, scopedFiles, filesByLoc]);
 
   const activeSidesByLocCode = useMemo(() => {
     const out = {};
@@ -2140,7 +2212,9 @@ export function BtFlowCompareModal({
           onChange={handleUploadDaysChange}
           theme={theme}
           d={d}
+          label="Choose a date of collection"
           labelCls={labelCls}
+          hint=""
         />
       ) : null}
 

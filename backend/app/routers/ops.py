@@ -13,7 +13,7 @@ from sqlalchemy.engine import make_url
 from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
-from app.bt.bt_data_visual import catalog_interval_labels
+from app.bt.bt_data_visual import catalog_interval_labels, catalog_project_count_dates
 from app.bt.bt_paths import normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index
 from app.services.location_index import (
@@ -729,6 +729,10 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
             if source_file_versions
             else []
         )
+        count_dates = catalog_project_count_dates(
+            conn,
+            [str(version["trans_id"] or "") for version in source_file_versions],
+        )
     if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     files_out: list[dict[str, Any]] = []
@@ -747,7 +751,12 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
                 "_stub": True,
             }
         )
-    return {"ok": True, "project_code": project_code, "files": files_out}
+    return {
+        "ok": True,
+        "project_code": project_code,
+        "files": files_out,
+        "count_dates": count_dates,
+    }
 
 
 @router.get("/auth-status")

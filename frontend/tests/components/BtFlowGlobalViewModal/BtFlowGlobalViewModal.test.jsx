@@ -591,29 +591,29 @@ describe("BtFlowGlobalViewModal", () => {
   });
 
   it("filters schematic and data counts from the Days dropdown", () => {
-    const dayFile = (day, loc, et) => ({
+    const dayFile = (day, loc, et, date) => ({
       file_name: `26-020098 Cars-${loc}.csv`,
       object_name: `${day}/26-020098 Cars-${loc}.csv`,
-      intervals: ["9/12/2024 7:00"],
+      intervals: [`${date} 7:00`],
       movements: ["ET", "WT"],
       series: { ET: { values: [et] }, WT: { values: [et] } },
     });
     renderModal({
       files: [
-        dayFile("Day 1 CSV", "001", 100),
-        dayFile("Day 2 CSV", "001", 20),
-        dayFile("Day 1 CSV", "002", 100),
-        dayFile("Day 2 CSV", "002", 20),
-        dayFile("Day 1 CSV", "003", 100),
-        dayFile("Day 2 CSV", "003", 20),
+        dayFile("Day 1 CSV", "001", 100, "9/12/2024"),
+        dayFile("Day 2 CSV", "001", 20, "9/13/2024"),
+        dayFile("Day 1 CSV", "002", 100, "9/12/2024"),
+        dayFile("Day 2 CSV", "002", 20, "9/13/2024"),
+        dayFile("Day 1 CSV", "003", 100, "9/12/2024"),
+        dayFile("Day 2 CSV", "003", 20, "9/13/2024"),
       ],
       selectedTypes: ["Cars"],
     });
     const days = screen.getByRole("button", { name: "Days" });
     expect(days.textContent).toMatch(/All/i);
     fireEvent.click(days);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Day 2" }));
-    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/Day 1/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "9/13/2024" }));
+    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/9\/12\/2024/);
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     expect(screen.getByRole("button", { name: "Days" })).toBeTruthy();
 

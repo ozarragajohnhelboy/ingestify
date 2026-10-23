@@ -8,8 +8,11 @@
 
 import { isDayFolderSegment } from "./uploadClassification.js";
 import { logicalUploadFileName } from "./uploadHistory.js";
+import { parseBtIntervalMs } from "./analyticsIntervalFilter.js";
 
 const STORAGE_PREFIX = "ingestify.uploadDayScope:";
+/** All Flow days are count dates, so they do not reuse a saved folder selection. */
+export const COUNT_DAY_STORAGE_PREFIX = "ingestify.countDayScope:";
 
 function pathParts(file) {
   const raw = String(file?.object_name || file?.file_name || "")
@@ -57,8 +60,17 @@ function dayNumber(folder) {
   return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
 }
 
+function displayDateUtc(value) {
+  const match = String(value || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return null;
+  return Date.UTC(Number(match[3]), Number(match[1]) - 1, Number(match[2]));
+}
+
 export function sortUploadDayFolders(days) {
   return [...new Set((days || []).filter(Boolean))].sort((a, b) => {
+    const da = displayDateUtc(a);
+    const db = displayDateUtc(b);
+    if (da != null && db != null && da !== db) return da - db;
     const na = dayNumber(a);
     const nb = dayNumber(b);
     if (na !== nb) return na - nb;
@@ -118,12 +130,12 @@ function getStorage(storage) {
   return null;
 }
 
-export function readStoredUploadDays(projectId, storage) {
+export function readStoredUploadDays(projectId, storage, prefix = STORAGE_PREFIX) {
   const pid = String(projectId || "").trim();
   const store = getStorage(storage);
   if (!pid || !store) return null;
   try {
-    const raw = store.getItem(`${STORAGE_PREFIX}${pid}`);
+    const raw = store.getItem(`${prefix}${pid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.map(String) : null;
@@ -132,12 +144,12 @@ export function readStoredUploadDays(projectId, storage) {
   }
 }
 
-export function writeStoredUploadDays(projectId, days, storage) {
+export function writeStoredUploadDays(projectId, days, storage, prefix = STORAGE_PREFIX) {
   const pid = String(projectId || "").trim();
   const store = getStorage(storage);
   if (!pid || !store) return;
   try {
-    store.setItem(`${STORAGE_PREFIX}${pid}`, JSON.stringify(days || []));
+    store.setItem(`${prefix}${pid}`, JSON.stringify(days || []));
   } catch {
     /* quota / private mode */
   }
@@ -147,12 +159,12 @@ export function writeStoredUploadDays(projectId, days, storage) {
  * Align a selection with the available day folders.
  * `selected == null` means uninitialized → restore storage or select all.
  */
-export function syncSelectedUploadDays(available, selected, projectId, storage) {
+export function syncSelectedUploadDays(available, selected, projectId, storage, prefix = STORAGE_PREFIX) {
   const days = sortUploadDayFolders(available);
   if (!days.length) return [];
   const allow = new Set(days);
   if (selected == null) {
-    const stored = readStoredUploadDays(projectId, storage);
+    const stored = readStoredUploadDays(projectId, storage, prefix);
     if (Array.isArray(stored)) {
       const kept = sortUploadDayFolders(stored.filter((day) => allow.has(day)));
       if (kept.length || stored.length === 0) return kept;
@@ -167,4 +179,97 @@ export function toggleUploadDay(selected, day) {
   const key = String(day || "");
   if (!key) return list;
   return list.includes(key) ? list.filter((item) => item !== key) : sortUploadDayFolders([...list, key]);
+}
+
+/** "YYYY-MM-DD" for the calendar day of a count interval, or "". */
+export function intervalCountDayKey(label) {
+  const ms = parseBtIntervalMs(label);
+  if (!Number.isFinite(ms)) return "";
+  const dt = new Date(ms);
+  const month = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(dt.getUTCDate()).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${month}-${day}`;
+}
+
+function countDayDisplayDate(key) {
+  const [year, month, day] = String(key || "").split("-");
+  if (!year || !month || !day) return "";
+  return `${Number(month)}/${Number(day)}/${year}`;
+}
+
+/**
+ * All Flow day choices are the count dates themselves, earliest first.
+ * Two folders both named Day 3 stay apart when their counts fall on
+ * different dates, and those dates are what the picker shows.
+ * @returns {{ days: string[], showPicker: boolean, dateByDay: Record<string, string>, keyByDay: Record<string, string> }}
+ */
+export function inspectCountDayScope(files) {
+  const keys = new Set();
+  for (const file of files || []) {
+    for (const label of file?.intervals || []) {
+      const key = intervalCountDayKey(label);
+      if (key) keys.add(key);
+    }
+  }
+  const sorted = [...keys].sort();
+  const days = sorted.map((key) => countDayDisplayDate(key));
+  const dateByDay = {};
+  const keyByDay = {};
+  sorted.forEach((key, index) => {
+    dateByDay[days[index]] = days[index];
+    keyByDay[days[index]] = key;
+  });
+  return { days, showPicker: days.length >= 2, dateByDay, keyByDay };
+}
+
+function sliceFileToCountDays(file, allowKeys) {
+  const intervals = Array.isArray(file?.intervals) ? file.intervals : [];
+  const keep = [];
+  let dated = false;
+  intervals.forEach((label, index) => {
+    const key = intervalCountDayKey(label);
+    if (!key) {
+      keep.push(index);
+      return;
+    }
+    dated = true;
+    if (allowKeys.has(key)) keep.push(index);
+  });
+  if (!dated) return file;
+  if (!keep.length) return null;
+  if (keep.length === intervals.length) return file;
+  const next = { ...file, intervals: keep.map((index) => intervals[index]) };
+  if (file.series && typeof file.series === "object") {
+    const series = {};
+    for (const [movement, spec] of Object.entries(file.series)) {
+      const values = Array.isArray(spec?.values) ? spec.values : [];
+      series[movement] = { ...spec, values: keep.map((index) => values[index]) };
+    }
+    next.series = series;
+  }
+  if (Array.isArray(file.nonstandard_time)) {
+    next.nonstandard_time = keep.map((index) => file.nonstandard_time[index]);
+  }
+  return next;
+}
+
+/**
+ * Keep count rows whose calendar date is one of the selected All Flow days.
+ * A file with no dated intervals stays, so the map is not blank before counts load.
+ */
+export function filterFilesByCountDays(files, selectedDays, scope) {
+  const list = Array.isArray(files) ? files : [];
+  if (!scope?.showPicker) return list;
+  const picked = selectedDays == null ? scope.days : selectedDays;
+  const pickedAll = picked.length === scope.days.length
+    && scope.days.every((day) => picked.includes(day));
+  if (pickedAll) return list;
+  const allowKeys = new Set(picked.map((day) => scope.keyByDay?.[day]).filter(Boolean));
+  if (!allowKeys.size) return [];
+  const out = [];
+  for (const file of list) {
+    const sliced = sliceFileToCountDays(file, allowKeys);
+    if (sliced) out.push(sliced);
+  }
+  return out;
 }

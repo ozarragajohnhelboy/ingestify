@@ -1,4 +1,4 @@
-import { estimateCorridorHeadingDeg } from "./flowCompareCore.js";
+import { bearingDeg, estimateCorridorHeadingDeg } from "./flowCompareCore.js";
 import { cardinalDeviationDeg, normalizeHeadingDeg } from "./pinDirectionList.js";
 
 /** On-canvas schematic draw size (px) — must match BtFlowLegsView. */
@@ -606,7 +606,8 @@ function matchLegsByFlow(pair, legFlowByPinId, usedOf) {
   for (const sideA of sidesA) {
     for (const sideB of sidesB) {
       const score = legFlowMismatch(flowsA[sideA], flowsB[sideB]);
-      if (score != null) ranked.push({ approachA: sideA, approachB: sideB, score });
+      if (score == null || leavesStraightRoad(pair, sideA, sideB)) continue;
+      ranked.push({ approachA: sideA, approachB: sideB, score });
     }
   }
   ranked.sort((x, y) => x.score - y.score);
@@ -619,6 +620,65 @@ function matchLegsByFlow(pair, legFlowByPinId, usedOf) {
   const runnerUp = ranked[1];
   if (runnerUp && runnerUp.score - best.score < FLOW_MATCH_MARGIN) return null;
   return { approachA: best.approachA, approachB: best.approachB };
+}
+
+/** "ew" or "ns" when one axis is at least three times the other, else null. */
+function clearWorldAxis(a, b) {
+  if (![a?.lat, a?.lng, b?.lat, b?.lng].every((value) => Number.isFinite(value))) return null;
+  const mid = ((Number(a.lat) + Number(b.lat)) / 2) * (Math.PI / 180);
+  const dx = (Number(b.lng) - Number(a.lng)) * Math.cos(mid);
+  const dy = Number(b.lat) - Number(a.lat);
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (adx >= ady * 3 && adx > 0) return "ew";
+  if (ady >= adx * 3 && ady > 0) return "ns";
+  return null;
+}
+
+function sideOnAxis(side, axis) {
+  if (axis === "ew") return side === "east" || side === "west";
+  if (axis === "ns") return side === "north" || side === "south";
+  return false;
+}
+
+/** Counts may not pull a straight road's dash onto the cross street. */
+function leavesStraightRoad(pair, sideA, sideB) {
+  const axis = clearWorldAxis(pair?.a, pair?.b);
+  if (!axis) return false;
+  const leaves = (fromSide, toSide) => sideOnAxis(fromSide, axis) && !sideOnAxis(toSide, axis);
+  return leaves(pair.approachA, sideA) || leaves(pair.approachB, sideB);
+}
+
+function worldCardinal(from, to) {
+  const bearing = ((bearingDeg(from, to) % 360) + 360) % 360;
+  if (bearing >= 315 || bearing < 45) return "north";
+  if (bearing < 135) return "east";
+  if (bearing < 225) return "south";
+  return "west";
+}
+
+function chainHoldsOpposite(pinId, cardinal, self, resolved) {
+  const opposite = OPPOSITE_SIDE[cardinal];
+  const axis = sideOnAxis(cardinal, "ew") ? "ew" : sideOnAxis(cardinal, "ns") ? "ns" : null;
+  if (!opposite || !axis) return false;
+  for (const value of resolved.values()) {
+    if (!value || value === self || value.manual) continue;
+    const onPin = value.a?.id === pinId
+      ? value.approachA
+      : value.b?.id === pinId
+        ? value.approachB
+        : null;
+    if (onPin !== opposite) continue;
+    if (clearWorldAxis(value.a, value.b) === axis) return true;
+  }
+  return false;
+}
+
+function legCarriesVolume(pinId, side, legFlowByPinId, legsWithVolumeByPinId) {
+  const live = legsWithVolumeByPinId?.get?.(pinId);
+  if (live) return live.has(side);
+  const leg = legFlowFor(legFlowByPinId, pinId)?.[side];
+  return Boolean(leg && leg.in + leg.out > 0);
 }
 
 /**
@@ -782,6 +842,45 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
     claim(next.a.id, [matched.approachA]);
     claim(next.b.id, [matched.approachB]);
     resolved.set(pair, { ...next, ...matched, flowMatched: true });
+  }
+  // A straight run of pins is one east/west or north/south road. A dash that
+  // turns onto the cross street (the L at the end of the row) goes back to
+  // the two facing legs. A curve the counts already matched, a T whose stem
+  // is the only leg with traffic, and a leg the user drew stay where they are.
+  for (const pair of claimOrder) {
+    const next = resolved.get(pair);
+    if (!next?.a?.id || next.manual) continue;
+    const axis = clearWorldAxis(next.a, next.b);
+    if (!axis) continue;
+    const sideA = worldCardinal(next.a, next.b);
+    const sideB = worldCardinal(next.b, next.a);
+    if (!sideOnAxis(sideA, axis) || !sideOnAxis(sideB, axis)) continue;
+    if (next.approachA === sideA && next.approachB === sideB) continue;
+    // The previous location on this same straight road already holds the
+    // opposite leg, so the end dash is the other way down that road.
+    const chained = chainHoldsOpposite(next.a.id, sideA, next, resolved)
+      || chainHoldsOpposite(next.b.id, sideB, next, resolved);
+    if (!chained && next.flowMatched) continue;
+    const crossedRoad = (pin, chosen, cardinal) => (
+      chosen
+      && !sideOnAxis(chosen, axis)
+      && legCarriesVolume(pin.id, chosen, legFlowByPinId, legsWithVolumeByPinId)
+      && !legCarriesVolume(pin.id, cardinal, legFlowByPinId, legsWithVolumeByPinId)
+    );
+    if (crossedRoad(next.a, next.approachA, sideA) || crossedRoad(next.b, next.approachB, sideB)) {
+      if (!chained) continue;
+    }
+    if (
+      (usedOf(next.a.id).has(sideA) && next.approachA !== sideA)
+      || (usedOf(next.b.id).has(sideB) && next.approachB !== sideB)
+    ) continue;
+    release(next.a.id, next.approachA);
+    release(next.b.id, next.approachB);
+    claim(next.a.id, [sideA]);
+    claim(next.b.id, [sideB]);
+    const snapped = { ...next, approachA: sideA, approachB: sideB };
+    delete snapped.flowMatched;
+    resolved.set(pair, snapped);
   }
   return list.flatMap((pair) => {
     const next = resolved.get(pair);

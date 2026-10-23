@@ -169,3 +169,55 @@ def test_catalog_interval_labels_reads_one_file() -> None:
     assert catalog_interval_labels(conn, "tid-1") == ["01/21/2026 06:00", "01/21/2026 06:15"]
     assert any("DISTINCT t.interval_start" in sql for sql in conn.statements)
     assert catalog_interval_labels(conn, "") == []
+
+
+def test_catalog_project_count_dates_reads_distinct_days() -> None:
+    from datetime import datetime, timezone
+
+    from app.bt.bt_data_visual import catalog_project_count_dates
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql.startswith("SET"):
+                return _Result([])
+            self.calls.append((sql, params))
+            after = (params or {}).get("after")
+            if after is None:
+                return _Result([(datetime(2026, 3, 17, 7, 0, tzinfo=timezone.utc),)])
+            if getattr(after, "month", None) == 3:
+                return _Result([(datetime(2026, 4, 9, 8, 0, tzinfo=timezone.utc),)])
+            return _Result([])
+
+    conn = _Conn()
+    assert catalog_project_count_dates(conn, ["tid-1", "tid-2"]) == [
+        "3/17/2026 12:00",
+        "4/9/2026 12:00",
+    ]
+    assert conn.calls[0][1]["tids"] == "tid-1,tid-2"
+    assert "LIMIT" not in conn.calls[0][0]
+    assert "DISTINCT ON (t.trans_id)" in conn.calls[0][0]
+    assert "::text" not in conn.calls[0][0]
+    assert catalog_project_count_dates(conn, []) == []

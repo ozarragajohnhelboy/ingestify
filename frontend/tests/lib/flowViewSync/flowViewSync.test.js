@@ -667,6 +667,97 @@ describe("resolveCorridorPairSides", () => {
     expect(thinKept.approachB).toBe("west");
   });
 
+  it("puts a straight east-west road back on the east and west legs", () => {
+    const west = { id: "w", lat: 33.75, lng: -117.87 };
+    const east = { id: "e", lat: 33.75005, lng: -117.868 };
+    const pair = {
+      a: west,
+      b: east,
+      key: "w|e",
+      approachA: "north",
+      approachB: "south",
+      dist: 180,
+    };
+    const legFlowByPinId = new Map([
+      ["w", {
+        north: { in: 80, out: 80 },
+        east: { in: 40, out: 50 },
+        south: { in: 10, out: 10 },
+        west: { in: 5, out: 5 },
+      }],
+      ["e", {
+        north: { in: 10, out: 10 },
+        east: { in: 5, out: 5 },
+        south: { in: 78, out: 82 },
+        west: { in: 48, out: 42 },
+      }],
+    ]);
+    const [fixed] = resolveCorridorPairSides([pair], [west, east], {}, { legFlowByPinId });
+    expect(fixed.approachA).toBe("east");
+    expect(fixed.approachB).toBe("west");
+  });
+
+  it("straightens an L at the end of an east-west road back to east and west", () => {
+    const prev = { id: "p29", lat: 33.75, lng: -117.87 };
+    const end = { id: "p30", lat: 33.75004, lng: -117.868 };
+    const pair = {
+      a: prev,
+      b: end,
+      key: "p29|p30",
+      approachA: "east",
+      approachB: "north",
+      dist: 180,
+    };
+    const legFlowByPinId = new Map([
+      ["p29", {
+        north: { in: 40, out: 40 },
+        east: { in: 80, out: 70 },
+        south: { in: 10, out: 10 },
+        west: { in: 30, out: 30 },
+      }],
+      ["p30", {
+        north: { in: 70, out: 80 },
+        east: { in: 5, out: 5 },
+        south: { in: 4, out: 4 },
+        west: { in: 15, out: 10 },
+      }],
+    ]);
+    const [fixed] = resolveCorridorPairSides([pair], [prev, end], {}, { legFlowByPinId });
+    expect(fixed.approachA).toBe("east");
+    expect(fixed.approachB).toBe("west");
+    expect(fixed.flowMatched).toBeUndefined();
+  });
+
+  it("keeps the end of a straight chain east-west when that leg has no traffic", () => {
+    const p28 = { id: "p28", lat: 33.75, lng: -117.872 };
+    const p29 = { id: "p29", lat: 33.75, lng: -117.87 };
+    const p30 = { id: "p30", lat: 33.75004, lng: -117.868 };
+    const leg = {
+      north: { in: 10, out: 10 },
+      east: { in: 40, out: 40 },
+      south: { in: 10, out: 10 },
+      west: { in: 40, out: 40 },
+    };
+    const pairs = [
+      { a: p28, b: p29, key: "p28|p29", approachA: "east", approachB: "west", dist: 180 },
+      { a: p29, b: p30, key: "p29|p30", approachA: "east", approachB: "north", dist: 180 },
+    ];
+    const legFlowByPinId = new Map([
+      ["p28", leg],
+      ["p29", leg],
+      ["p30", {
+        north: { in: 80, out: 70 },
+        east: { in: 0, out: 0 },
+        south: { in: 0, out: 0 },
+        west: { in: 0, out: 0 },
+      }],
+    ]);
+    const resolved = resolveCorridorPairSides(pairs, [p28, p29, p30], {}, { legFlowByPinId });
+    const end = resolved.find((pair) => pair.key === "p29|p30");
+    expect(end.approachA).toBe("east");
+    expect(end.approachB).toBe("west");
+  });
+
   it("keeps an empty leg when the live leg is already another location's connection", () => {
     const p029 = { id: "p29", lat: 34.002, lng: -117.0006 };
     const p030 = { id: "p30", lat: 34.0, lng: -117.0 };

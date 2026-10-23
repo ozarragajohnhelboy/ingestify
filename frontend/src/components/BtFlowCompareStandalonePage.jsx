@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
@@ -212,6 +212,16 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       return undefined;
     }
     const key = catalogHydrateKey;
+    let latest = null;
+    let flushTimer = 0;
+    let cancelled = false;
+    const publishHydrated = (pending, transition) => {
+      if (!pending || cancelled) return;
+      const next = keepHydratedSeries(resolvedFilesRef.current, pending);
+      if (sameFileRows(next, resolvedFilesRef.current)) return;
+      if (transition) startTransition(() => setResolvedFiles(next));
+      else setResolvedFiles(next);
+    };
     const { promise, gen } = startBtCatalogSeriesHydration({
       catalogFiles: files,
       projectCode: projectId,
@@ -219,24 +229,36 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       genRef: hydrateGenRef,
       requestIdPrefix: "all-flow",
       onBatch: (merged) => {
-        setResolvedFiles(keepHydratedSeries(resolvedFilesRef.current, merged));
+        // Painting every 8-file batch rebuilt every pin's counts and stalled
+        // the map on a large project. Keep the small DB reads; redraw on a timer.
+        latest = merged;
+        if (flushTimer) return;
+        flushTimer = window.setTimeout(() => {
+          flushTimer = 0;
+          publishHydrated(latest, true);
+        }, 400);
       },
       // One small batch at a time. A 60-file burst was still heavy enough to
       // stall the database, flash pin counts, and come back with no From/To.
       batchSize: 8,
       concurrency: 1,
     });
-    let cancelled = false;
-    // The banner waits until this tab's own count load finishes. A batch in
-    // the middle used to surface the previous upload's misspelling, then drop it.
+    // The banner waits until this tab's own count load finishes. The last
+    // publish is synchronous so the banner and the newest files land together.
     void promise.catch(() => {}).finally(() => {
       if (cancelled || hydrateGenRef.current !== gen) return;
+      if (flushTimer) {
+        window.clearTimeout(flushTimer);
+        flushTimer = 0;
+      }
+      publishHydrated(latest, false);
       if (!key || key !== networkCatalogKeyRef.current) return;
       setVehicleClassReady(true);
     });
     return () => {
       cancelled = true;
       hydrateGenRef.current += 1;
+      if (flushTimer) window.clearTimeout(flushTimer);
     };
   }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey]);
 

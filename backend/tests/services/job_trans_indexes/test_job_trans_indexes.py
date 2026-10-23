@@ -25,7 +25,7 @@ class _Conn:
 def test_skips_a_valid_index_and_builds_a_missing_one_concurrently():
     conn = _Conn({"idx_dim_job_trans_mc_idem_created_at": True})
     created = ensure_job_trans_indexes(conn, concurrent=True, schema="public")
-    assert created == 2
+    assert created == 3
     joined = "\n".join(conn.sql)
     assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_dim_job_trans_mc_status_created_at" in joined
     assert "idx_dim_job_trans_mc_idem_created_at" not in joined

@@ -34,6 +34,13 @@ JOB_TRANS_INDEXES: tuple[tuple[str, str], ...] = (
         WHERE source = 'mc'
         """,
     ),
+    (
+        "idx_tbl_job_trans_trans_interval",
+        """
+        CREATE INDEX IF NOT EXISTS idx_tbl_job_trans_trans_interval
+        ON tbl_job_trans (trans_id, interval_start)
+        """,
+    ),
 )
 
 
