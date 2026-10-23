@@ -2352,6 +2352,46 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
     ]);
   });
 
+  it("keeps loose files and prefers a corrected spelling when neither file has a time", () => {
+    expect(latestAllFlowClassFiles(null)).toEqual([]);
+    const loose = { file_name: "readme.txt", object_name: "notes/readme.txt" };
+    const noLoc = {
+      file_name: "26-450017 Cars.csv",
+      object_name: "notes/26-450017 Cars.csv",
+      movements: ["NL"],
+    };
+    const noTimeMiss = flowFile("004", "Crs");
+    const noTimeFixed = flowFile("004", "Cars");
+    const windows = {
+      file_name: "26-450017 Cars-006.csv",
+      object_name: "Flowed\\csv\\26-450017\\006\\26-450017 Cars-006.csv",
+      movements: ["NL"],
+    };
+    const nameOnly = {
+      file_name: "26-450017 Bikes-007.csv",
+      movements: ["NL"],
+    };
+    const kept = latestAllFlowClassFiles([
+      null,
+      loose,
+      noLoc,
+      noTimeMiss,
+      noTimeFixed,
+      windows,
+      nameOnly,
+    ]);
+    expect(kept).toContain(loose);
+    expect(kept).toContain(noLoc);
+    expect(kept).toContain(noTimeFixed);
+    expect(kept).toContain(windows);
+    expect(kept).toContain(nameOnly);
+    expect(kept).not.toContain(noTimeMiss);
+    expect(findMisspelledClassificationsInAllFlowFiles([
+      { movements: ["NL"] },
+      loose,
+    ])).toEqual([]);
+  });
+
   it("keeps a misspelling that is newer than the corrected file", () => {
     const files = [
       {
