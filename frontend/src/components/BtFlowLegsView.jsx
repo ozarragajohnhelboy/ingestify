@@ -82,6 +82,7 @@ import {
   NODE_FRAME_PX,
   NODE_PX,
   projectPinsToMeterXY,
+  connectionHeadingTurns,
   screenToWorld,
   wheelDeltaPixels,
   worldOverlayBox,
@@ -2402,21 +2403,39 @@ export function BtFlowLegsView({
    * Manual override when stored; otherwise the real road axis at the pin
    * (road network), else lean toward the nearest neighbor.
    */
-  const effectiveHeadingByPinId = useMemo(() => {
+  const { effectiveHeadingByPinId, turnedPinIds } = useMemo(() => {
     const out = {};
+    const manual = new Set();
     for (const pin of geoPins) {
       const stored = gridHeadingOffsetByPinId?.[pin.id];
       if (stored != null && Number.isFinite(Number(stored))) {
         // Free schematic tilt from Ctrl+drag / ±5° (not folded to ±45).
         out[pin.id] = normalizeHeadingDeg(stored);
+        manual.add(pin.id);
       } else if (roadReady && roadCorridors.snappedPinIds?.has(pin.id)) {
         out[pin.id] = Number(roadCorridors.headingByPinId?.[pin.id]) || 0;
       } else {
         out[pin.id] = cardinalDeviationDeg(estimateCorridorHeadingDeg(pin, geoPins));
       }
     }
-    return out;
-  }, [geoPins, gridHeadingOffsetByPinId, roadReady, roadCorridors]);
+    // The road fixes the tilt only up to a quarter turn. The connection legs
+    // pick which quarter, so each connected leg points at its neighbor.
+    const turned = connectionHeadingTurns(corridorPairs, geoPins, out, { skipPinIds: manual });
+    return {
+      effectiveHeadingByPinId: { ...out, ...turned },
+      turnedPinIds: new Set(Object.keys(turned)),
+    };
+  }, [geoPins, gridHeadingOffsetByPinId, roadReady, roadCorridors, corridorPairs]);
+
+  // Road legs are keyed by the tilt they were read at, so a turned pin drops
+  // them and its free legs geocode their street again.
+  const roadLegsForGrid = useMemo(() => {
+    if (!roadReady) return null;
+    if (!turnedPinIds.size) return roadCorridors.legsByPinId;
+    const legs = { ...roadCorridors.legsByPinId };
+    for (const id of turnedPinIds) delete legs[id];
+    return legs;
+  }, [roadReady, roadCorridors, turnedPinIds]);
 
   headingSnapRef.current = effectiveHeadingByPinId;
   confirmedSnapRef.current = confirmedLegsByPinId || {};
@@ -2782,7 +2801,7 @@ export function BtFlowLegsView({
               pinLocById={pinLocById}
               legsWithVolumeByPinId={legsWithVolumeByPinId}
               confirmedLegsByPinId={confirmedLegsByPinId}
-              roadLegsByPinId={roadReady ? roadCorridors.legsByPinId : null}
+              roadLegsByPinId={roadLegsForGrid}
               roadSnappedPinIds={roadReady ? roadCorridors.snappedPinIds : null}
               width={canvasSize.w}
               height={canvasSize.h}

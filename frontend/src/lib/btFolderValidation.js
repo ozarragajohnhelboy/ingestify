@@ -32,6 +32,7 @@ import {
   extractLocIndexForTree,
 } from "./btFileTree.js";
 import { buildUploadTokenGuardKey, resolveBtClassificationToken } from "./btClassificationKeywords.js";
+import { uploadedAtEpoch } from "./uploadHistory.js";
 import {
   isFlowCompareFile,
   normalizeClassificationTypeKey,
@@ -1268,15 +1269,70 @@ export function findMisspelledClassificationsInUpload(fileItems, options = {}) {
 }
 
 /**
+ * Files All Flow should read for one location and vehicle class.
+ * A later append wins. When the times tie, or neither file has a time, the
+ * corrected spelling wins over the misspelling (`Cars` over an older `cas`).
+ * Day folders stay separate.
+ * @param {object[]} files
+ */
+export function latestAllFlowClassFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  /** @type {Map<string, { file: object, epoch: number, misspelled: boolean }[]>} */
+  const groups = new Map();
+  const loose = new Set();
+  // Peds files are grouped too. Whether a file counts as Peds can change once
+  // its movements load, and a corrected Peds re-upload must still hide the
+  // older misspelling while one of them is a stub.
+  for (const file of list) {
+    if (!file) {
+      loose.add(file);
+      continue;
+    }
+    const objectName = String(file.object_name || file.file_name || "").replace(/\\/g, "/");
+    const fileName = String(file.file_name || getBaseName(objectName) || "");
+    const loc = extractLocIndexForClassification({ object_name: objectName, file_name: fileName });
+    const type = parseVehicleTypeTokenFromFileName(fileName)
+      || parsePlainClassificationTypeFromFileName(fileName);
+    const resolution = type ? resolveBtClassificationToken(type) : null;
+    const classKey = resolution?.canonicalKey;
+    if (!loc || loc === "unknown" || !classKey || resolution.status === "invalid") {
+      loose.add(file);
+      continue;
+    }
+    const scope = classificationScopeFromPath(objectName || fileName);
+    const slot = `${scope}|${loc}|${classKey}`;
+    if (!groups.has(slot)) groups.set(slot, []);
+    groups.get(slot).push({
+      file,
+      epoch: uploadedAtEpoch(file.created_at),
+      misspelled: resolution.status === "misspelled",
+    });
+  }
+  const chosen = new Set(loose);
+  for (const rows of groups.values()) {
+    const maxEpoch = rows.reduce((max, row) => Math.max(max, row.epoch), 0);
+    let winners = maxEpoch > 0 ? rows.filter((row) => row.epoch === maxEpoch) : rows;
+    if (winners.some((row) => !row.misspelled)) {
+      winners = winners.filter((row) => !row.misspelled);
+    }
+    for (const row of winners) chosen.add(row.file);
+  }
+  return list.filter((file) => chosen.has(file));
+}
+
+/**
  * Misspelled vehicle-class tokens among project BT files loaded into All Flow.
- * @param {object[]} btFiles API file records ({ file_name, object_name, movements? })
+ * A later append that corrects the class replaces the older misspelling.
+ * @param {object[]} btFiles API file records ({ file_name, object_name, movements?, created_at? })
  */
 export function findMisspelledClassificationsInAllFlowFiles(btFiles) {
-  const items = (Array.isArray(btFiles) ? btFiles : [])
+  const items = latestAllFlowClassFiles(btFiles)
     .filter(isFlowCompareFile)
     .map((file) => ({
       relativePath: String(file.object_name || file.file_name || "").replace(/\\/g, "/"),
-    }));
+      createdAt: file.created_at,
+    }))
+    .filter((item) => item.relativePath);
   return findMisspelledClassificationsInUpload(items);
 }
 

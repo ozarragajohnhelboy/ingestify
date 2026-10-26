@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { additiveClassFiles, legFlowTotals, mergeFlowFiles } from "@/lib/flowCompareCore.js";
 import {
   alignViewToScreen,
   cameraTransformCss,
@@ -21,6 +22,7 @@ import {
   pinsWithCenterInWorldBounds,
   projectPinsToMeterXY,
   corridorPairsForIterate,
+  connectionHeadingTurns,
   resolveCorridorPairSides,
   resolveSchematicHeadings,
   schematicSideToward,
@@ -537,6 +539,223 @@ describe("resolveCorridorPairSides", () => {
 
     const [noCounts] = resolveCorridorPairSides([pair], [p001, p003], {});
     expect(noCounts.approachB).toBe("north");
+  });
+
+  it("moves a curved-road dash onto the leg whose counts balance", () => {
+    // 26-130218: geometry joined 001 S to 003 E, but 001 S out 53 / in 20
+    // matches 003 W in 52 / out 19, not 003 E in 26 / out 20.
+    const p001 = { id: "p1", lat: 28.8398, lng: -82.0176 };
+    const p003 = { id: "p3", lat: 28.8385, lng: -82.0173 };
+    const pair = { a: p001, b: p003, key: "p1|p3", approachA: "south", approachB: "east", dist: 260 };
+    const legFlowByPinId = new Map([
+      ["p1", {
+        north: { in: 61, out: 40 },
+        east: { in: 158, out: 116 },
+        south: { in: 20, out: 53 },
+        west: { in: 105, out: 135 },
+      }],
+      ["p3", {
+        north: { in: 0, out: 0 },
+        east: { in: 26, out: 20 },
+        south: { in: 4, out: 43 },
+        west: { in: 52, out: 19 },
+      }],
+    ]);
+    const [moved] = resolveCorridorPairSides([pair], [p001, p003], {}, { legFlowByPinId });
+    expect(moved.approachA).toBe("south");
+    expect(moved.approachB).toBe("west");
+
+    const [manual] = resolveCorridorPairSides([{ ...pair, manual: true }], [p001, p003], {}, {
+      legFlowByPinId,
+    });
+    expect(manual.approachB).toBe("east");
+  });
+
+  it("joins 26-130218 001 S to 003 W from the real counts and turns 003 to face 001", () => {
+    const csv = (name, totals) => ({
+      file_name: `26-130218 ${name}.csv`,
+      movements: Object.keys(totals),
+      intervals: ["07:00"],
+      series: Object.fromEntries(Object.entries(totals).map(([mv, v]) => [mv, { values: [v] }])),
+    });
+    const loc001 = mergeFlowFiles(additiveClassFiles([
+      csv("Cars-001", { EL: 96, ER: 19, ET: 871, EU: 18, NL: 18, NR: 39, NT: 110, SL: 183, SR: 95, ST: 147, SU: 2, WL: 45, WR: 139, WT: 970 }),
+      csv("HT-001", { EL: 2, ET: 29, NR: 1, NT: 2, SR: 1, ST: 2, WT: 32 }),
+      csv("Bikes-001", { ET: 2, NT: 2, WT: 1 }),
+      csv("RTOR-001", { ER: 4, NR: 32, SR: 74, WR: 57 }),
+    ]));
+    const loc003 = mergeFlowFiles(additiveClassFiles([
+      csv("Cars-003", { ER: 87, ET: 123, EU: 1, NL: 7, NR: 75, WL: 22, WT: 158 }),
+      csv("HT-003", { ER: 2, NR: 3, WT: 3 }),
+      csv("Bikes-003", { NL: 2, NT: 1 }),
+    ]));
+    const p001 = { id: "p1", lat: 28.83979436665389, lng: -82.01755091708446 };
+    const p003 = { id: "p3", lat: 28.83846192601943, lng: -82.01726422587247 };
+    const legFlowByPinId = new Map([["p1", legFlowTotals(loc001)], ["p3", legFlowTotals(loc003)]]);
+    const pair = { a: p001, b: p003, key: "p1|p3", approachA: "south", approachB: "east", dist: 150 };
+    const [joined] = resolveCorridorPairSides([pair], [p001, p003], {}, { legFlowByPinId });
+    expect(joined.approachA).toBe("south");
+    expect(joined.approachB).toBe("west");
+    expect(joined.flowMatched).toBe(true);
+
+    // The diagonal road fit 003 at -45°, which points its empty north leg at 001.
+    const turned = connectionHeadingTurns([joined], [p001, p003], { p1: 0, p3: -45 });
+    expect(turned.p3).toBe(45);
+    expect(turned.p1).toBeUndefined();
+    expect(connectionHeadingTurns([joined], [p001, p003], { p3: -45 }, { skipPinIds: new Set(["p3"]) }))
+      .toEqual({});
+  });
+
+  it("turns a T-junction a quarter turn when its street-picked leg faces away (26-480110)", () => {
+    // 001 has CR 427 on E/W and CR 334 on S. The road fit -20°, which put the
+    // empty N leg on CR 427 north and the E leg pointing at no road.
+    const p001 = { id: "p1", lat: 29.30991731173324, lng: -97.96506204139916 };
+    const p002 = { id: "p2", lat: 29.30782857354342, lng: -97.96360496893766 };
+    const pair = { a: p001, b: p002, key: "p1|p2", approachA: "east", approachB: "west", dist: 270 };
+    const turned = connectionHeadingTurns([pair], [p001, p002], { p1: -20, p2: 0 });
+    expect(turned.p1).toBe(70);
+    expect(turned.p2).toBeUndefined();
+  });
+
+  it("does not turn a leg that cannot face its neighbor after a quarter turn", () => {
+    const pA = { id: "pa", lat: 34.0, lng: -117.002 };
+    const pB = { id: "pb", lat: 34.0, lng: -117.0 };
+    const backwards = { a: pA, b: pB, key: "pa|pb", approachA: "west", approachB: "east", dist: 180 };
+    expect(connectionHeadingTurns([backwards], [pA, pB], {})).toEqual({});
+  });
+
+  it("leaves RTOR and Totals out of the leg balance", () => {
+    const named = (name) => ({ file_name: `26-130218 ${name}-001.csv` });
+    expect(additiveClassFiles([named("Cars"), named("RTOR"), named("Totals")]).map((f) => f.file_name))
+      .toEqual(["26-130218 Cars-001.csv"]);
+    expect(additiveClassFiles([named("Totals"), named("RTOR")]).map((f) => f.file_name))
+      .toEqual(["26-130218 Totals-001.csv"]);
+  });
+
+  it("totals each physical leg the way the schematic chips read it", () => {
+    const file = {
+      movements: ["NT", "WL"],
+      intervals: ["07:00", "07:15"],
+      series: { NT: { values: [4, 6] }, WL: { values: [2, null] } },
+    };
+    const flows = legFlowTotals(file);
+    // NB through enters on the south leg and leaves on the north leg.
+    expect(flows.south.in).toBe(10);
+    expect(flows.north.out).toBe(10);
+    // WB left enters on the east leg and leaves on the south leg.
+    expect(flows.east.in).toBe(2);
+    expect(flows.south.out).toBe(2);
+    expect(legFlowTotals(null)).toBeNull();
+  });
+
+  it("keeps the geometry legs when counts already balance or do not pick one leg", () => {
+    const pA = { id: "pa", lat: 34.0, lng: -117.002 };
+    const pB = { id: "pb", lat: 34.0, lng: -117.0 };
+    const pair = { a: pA, b: pB, key: "pa|pb", approachA: "east", approachB: "west", dist: 180 };
+    const balanced = new Map([
+      ["pa", { north: { in: 30, out: 30 }, east: { in: 40, out: 50 }, south: { in: 0, out: 0 }, west: { in: 45, out: 41 } }],
+      ["pb", { north: { in: 50, out: 40 }, east: { in: 44, out: 38 }, south: { in: 0, out: 0 }, west: { in: 48, out: 42 } }],
+    ]);
+    const [kept] = resolveCorridorPairSides([pair], [pA, pB], {}, { legFlowByPinId: balanced });
+    expect(kept.approachB).toBe("west");
+
+    const thin = new Map([
+      ["pa", { north: { in: 0, out: 0 }, east: { in: 1, out: 5 }, south: { in: 0, out: 0 }, west: { in: 0, out: 0 } }],
+      ["pb", { north: { in: 5, out: 1 }, east: { in: 0, out: 0 }, south: { in: 0, out: 0 }, west: { in: 0, out: 3 } }],
+    ]);
+    const [thinKept] = resolveCorridorPairSides([pair], [pA, pB], {}, { legFlowByPinId: thin });
+    expect(thinKept.approachB).toBe("west");
+  });
+
+  it("puts a straight east-west road back on the east and west legs", () => {
+    const west = { id: "w", lat: 33.75, lng: -117.87 };
+    const east = { id: "e", lat: 33.75005, lng: -117.868 };
+    const pair = {
+      a: west,
+      b: east,
+      key: "w|e",
+      approachA: "north",
+      approachB: "south",
+      dist: 180,
+    };
+    const legFlowByPinId = new Map([
+      ["w", {
+        north: { in: 80, out: 80 },
+        east: { in: 40, out: 50 },
+        south: { in: 10, out: 10 },
+        west: { in: 5, out: 5 },
+      }],
+      ["e", {
+        north: { in: 10, out: 10 },
+        east: { in: 5, out: 5 },
+        south: { in: 78, out: 82 },
+        west: { in: 48, out: 42 },
+      }],
+    ]);
+    const [fixed] = resolveCorridorPairSides([pair], [west, east], {}, { legFlowByPinId });
+    expect(fixed.approachA).toBe("east");
+    expect(fixed.approachB).toBe("west");
+  });
+
+  it("straightens an L at the end of an east-west road back to east and west", () => {
+    const prev = { id: "p29", lat: 33.75, lng: -117.87 };
+    const end = { id: "p30", lat: 33.75004, lng: -117.868 };
+    const pair = {
+      a: prev,
+      b: end,
+      key: "p29|p30",
+      approachA: "east",
+      approachB: "north",
+      dist: 180,
+    };
+    const legFlowByPinId = new Map([
+      ["p29", {
+        north: { in: 40, out: 40 },
+        east: { in: 80, out: 70 },
+        south: { in: 10, out: 10 },
+        west: { in: 30, out: 30 },
+      }],
+      ["p30", {
+        north: { in: 70, out: 80 },
+        east: { in: 5, out: 5 },
+        south: { in: 4, out: 4 },
+        west: { in: 15, out: 10 },
+      }],
+    ]);
+    const [fixed] = resolveCorridorPairSides([pair], [prev, end], {}, { legFlowByPinId });
+    expect(fixed.approachA).toBe("east");
+    expect(fixed.approachB).toBe("west");
+    expect(fixed.flowMatched).toBeUndefined();
+  });
+
+  it("keeps the end of a straight chain east-west when that leg has no traffic", () => {
+    const p28 = { id: "p28", lat: 33.75, lng: -117.872 };
+    const p29 = { id: "p29", lat: 33.75, lng: -117.87 };
+    const p30 = { id: "p30", lat: 33.75004, lng: -117.868 };
+    const leg = {
+      north: { in: 10, out: 10 },
+      east: { in: 40, out: 40 },
+      south: { in: 10, out: 10 },
+      west: { in: 40, out: 40 },
+    };
+    const pairs = [
+      { a: p28, b: p29, key: "p28|p29", approachA: "east", approachB: "west", dist: 180 },
+      { a: p29, b: p30, key: "p29|p30", approachA: "east", approachB: "north", dist: 180 },
+    ];
+    const legFlowByPinId = new Map([
+      ["p28", leg],
+      ["p29", leg],
+      ["p30", {
+        north: { in: 80, out: 70 },
+        east: { in: 0, out: 0 },
+        south: { in: 0, out: 0 },
+        west: { in: 0, out: 0 },
+      }],
+    ]);
+    const resolved = resolveCorridorPairSides(pairs, [p28, p29, p30], {}, { legFlowByPinId });
+    const end = resolved.find((pair) => pair.key === "p29|p30");
+    expect(end.approachA).toBe("east");
+    expect(end.approachB).toBe("west");
   });
 
   it("keeps an empty leg when the live leg is already another location's connection", () => {

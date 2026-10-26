@@ -2,6 +2,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { BtFlowCompareStandalonePage } from "@/components/BtFlowCompareStandalonePage.jsx";
+import { writeBtAllFlowFilesCache } from "@/lib/btDataVisualLoad.js";
 
 const loadBtAllFlowFiles = vi.fn();
 
@@ -10,13 +11,15 @@ vi.mock("@/lib/btFlowCompareLaunch.js", () => ({
 }));
 
 vi.mock("@/components/BtFlowCompare.jsx", () => ({
-  BtFlowCompareModal: ({ onLayoutReady, result }) => {
+  BtFlowCompareModal: ({ onLayoutReady, result, vehicleClassReady }) => {
     queueMicrotask(() => onLayoutReady?.());
     const count = result?.files?.[0]?.series?.NB?.values?.[0];
     return (
       <div data-testid="all-flow-modal">
         All Flow ready
         <span data-testid="first-count">{count ?? "none"}</span>
+        <span data-testid="class-ready">{vehicleClassReady ? "yes" : "no"}</span>
+        <span data-testid="file-name">{result?.files?.[0]?.file_name || ""}</span>
       </div>
     );
   },
@@ -26,6 +29,7 @@ describe("BtFlowCompareStandalonePage", () => {
   afterEach(() => {
     cleanup();
     loadBtAllFlowFiles.mockReset();
+    localStorage.clear();
   });
 
   it("keeps loaded counts when a focus refresh returns a stub list", async () => {
@@ -112,6 +116,38 @@ describe("BtFlowCompareStandalonePage", () => {
     });
     expect(screen.queryByRole("progressbar")).toBeNull();
     expect(screen.getByTestId("all-flow-modal")).toBeTruthy();
+  });
+
+  it("holds the vehicle-class check until the cached list is replaced", async () => {
+    writeBtAllFlowFilesCache("26-450017", [{
+      object_name: "Flowed/CSV/26-450017/001/26-450017 cas-001(4).csv",
+      file_name: "26-450017 cas-001(4).csv",
+      created_at: "2026-07-13T00:00:00.000Z",
+      movements: [],
+      intervals: [],
+      series: {},
+    }]);
+    let resolveLoad = () => {};
+    loadBtAllFlowFiles.mockReturnValue(new Promise((resolve) => {
+      resolveLoad = resolve;
+    }));
+    render(
+      <BtFlowCompareStandalonePage projectId="26-450017" files={[]} loadAllLocations />,
+    );
+
+    expect(screen.getByTestId("class-ready").textContent).toBe("no");
+    expect(screen.getByTestId("file-name").textContent).toMatch(/cas-001/);
+
+    resolveLoad([{
+      object_name: "Flowed/CSV/26-450017/001/26-450017 Cars-001.csv",
+      file_name: "26-450017 Cars-001.csv",
+      created_at: "2026-07-14T00:00:00.000Z",
+    }]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("class-ready").textContent).toBe("yes");
+    });
+    expect(screen.getByTestId("file-name").textContent).toMatch(/Cars-001/);
   });
 
   it("shows an error when the project has no BT files", async () => {

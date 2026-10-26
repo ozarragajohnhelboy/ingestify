@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   fileUploadDayFolder,
+  filterFilesByCountDays,
   filterFilesByUploadDays,
   formatUploadDayLabel,
+  inspectCountDayScope,
   inspectUploadDayScope,
   logicalCsvBaseName,
   readStoredUploadDays,
@@ -118,5 +120,45 @@ describe("uploadDayScope", () => {
     expect(readStoredUploadDays("26-020098", mem)).toEqual(["Day 2"]);
     expect(toggleUploadDay(["Day 1"], "Day 2")).toEqual(["Day 1", "Day 2"]);
     expect(toggleUploadDay(["Day 1", "Day 2"], "Day 1")).toEqual(["Day 2"]);
+  });
+
+  it("numbers All Flow days from the count dates, ignoring duplicate day folders", () => {
+    const counted = (folder, loc, dates) => ({
+      file_name: `26-020098 Cars-${loc}.csv`,
+      object_name: `26-020098/${folder}/26-020098 Cars-${loc}.csv`,
+      intervals: dates.map((date) => `${date} 7:00`),
+      movements: ["ET"],
+      series: { ET: { values: dates.map((_, index) => (index + 1) * 10) } },
+    });
+    const files = [
+      counted("Day 1", "001", ["3/17/2026"]),
+      counted("Day 2", "001", ["3/18/2026"]),
+      counted("Day 3", "001", ["3/19/2026"]),
+      counted("Day 3", "001", ["4/9/2026"]),
+    ];
+    const scope = inspectCountDayScope(files);
+    expect(scope.showPicker).toBe(true);
+    expect(scope.days).toEqual(["3/17/2026", "3/18/2026", "3/19/2026", "4/9/2026"]);
+    expect(scope.dateByDay).toEqual({
+      "3/17/2026": "3/17/2026",
+      "3/18/2026": "3/18/2026",
+      "3/19/2026": "3/19/2026",
+      "4/9/2026": "4/9/2026",
+    });
+
+    const last = filterFilesByCountDays(files, ["4/9/2026"], scope);
+    expect(last).toHaveLength(1);
+    expect(last[0].intervals).toEqual(["4/9/2026 7:00"]);
+    expect(last[0].object_name).toContain("/Day 3/");
+
+    const two = filterFilesByCountDays(files, ["3/17/2026", "4/9/2026"], scope);
+    expect(two.map((file) => file.intervals[0])).toEqual(["3/17/2026 7:00", "4/9/2026 7:00"]);
+    expect(sortUploadDayFolders(["4/9/2026", "3/9/2026", "3/17/2026"])).toEqual([
+      "3/9/2026",
+      "3/17/2026",
+      "4/9/2026",
+    ]);
+    expect(inspectCountDayScope([counted("Day 1", "001", ["3/17/2026"])]).showPicker).toBe(false);
+    expect(filterFilesByCountDays(files, [], scope)).toEqual([]);
   });
 });

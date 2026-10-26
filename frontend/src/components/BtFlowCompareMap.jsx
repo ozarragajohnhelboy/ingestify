@@ -32,6 +32,7 @@ import {
   OUT_OF_SCOPE_PIN_MESSAGE,
   locationDropdownLabel,
   hasKmzPinCoords,
+  legFlowTotals,
 } from "../lib/flowCompareCore.js";
 import {
   GLOBAL_VIEW_GOOD,
@@ -3143,6 +3144,7 @@ export default function BtFlowCompareMap({
   sidebarFilters = null,
   pinFileMap = {},
   pinGeometryFileMap = {},
+  pinBalanceFileMap = {},
   files = [],
   selectedTypes = [],
   flowTypes = [],
@@ -3513,6 +3515,18 @@ export default function BtFlowCompareMap({
     return map;
   }, [pins, pinFileMap, pinGeometryFileMap]);
 
+  // Every class that adds up, over the whole file, so the leg a dash uses does
+  // not move when the Flow Type or From/To changes.
+  const legFlowByPinId = useMemo(() => {
+    const map = new Map();
+    for (const pin of pins) {
+      if (pin?.id == null) continue;
+      const flows = legFlowTotals(pinBalanceFileMap?.[pin.id] || pinFileMap?.[pin.id]);
+      if (flows) map.set(pin.id, flows);
+    }
+    return map;
+  }, [pins, pinFileMap, pinBalanceFileMap]);
+
   const roadCorridors = useMemo(() => {
     const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
     const facingKey = `${roadPinKey}::${facingHeadingKey}`;
@@ -3572,7 +3586,7 @@ export default function BtFlowCompareMap({
       }),
       enriched,
       iterateHeadingByPinId,
-      { legsWithVolumeByPinId },
+      { legsWithVolumeByPinId, legFlowByPinId },
     );
   }, [
     pins,
@@ -3582,6 +3596,7 @@ export default function BtFlowCompareMap({
     roadCorridors,
     iterateHeadingByPinId,
     legsWithVolumeByPinId,
+    legFlowByPinId,
   ]);
 
   // Edit Connections runs in the parent, so it needs the same pairs drawn here

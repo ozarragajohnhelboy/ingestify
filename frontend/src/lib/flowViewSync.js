@@ -1,4 +1,4 @@
-import { estimateCorridorHeadingDeg } from "./flowCompareCore.js";
+import { bearingDeg, estimateCorridorHeadingDeg } from "./flowCompareCore.js";
 import { cardinalDeviationDeg, normalizeHeadingDeg } from "./pinDirectionList.js";
 
 /** On-canvas schematic draw size (px) — must match BtFlowLegsView. */
@@ -555,6 +555,132 @@ export function resolveSchematicHeadings(pins, options = {}) {
   return out;
 }
 
+const FLOW_MATCH_SIDES = ["north", "east", "south", "west"];
+/** Below this many vehicles on the two legs combined, counts are too thin to trust. */
+const FLOW_MATCH_MIN_VOLUME = 20;
+/** The chosen legs must balance within this share of their combined volume. */
+const FLOW_MATCH_MAX_MISMATCH = 0.15;
+/** The geometry legs must be at least this much worse before counts move them. */
+const FLOW_MATCH_GAIN = 0.05;
+/** Every other pair of legs must trail the winner by this much. */
+const FLOW_MATCH_MARGIN = 0.03;
+
+function legFlowFor(legFlowByPinId, pinId) {
+  if (!legFlowByPinId || pinId == null) return null;
+  return typeof legFlowByPinId.get === "function"
+    ? legFlowByPinId.get(pinId)
+    : legFlowByPinId[pinId];
+}
+
+/**
+ * Share of volume that does not balance between leg `a` and leg `b`: traffic
+ * leaving A toward B should arrive on B, and the reverse. Null when too thin.
+ */
+export function legFlowMismatch(flowA, flowB) {
+  if (!flowA || !flowB) return null;
+  const total = flowA.in + flowA.out + flowB.in + flowB.out;
+  if (!(total >= FLOW_MATCH_MIN_VOLUME)) return null;
+  return (Math.abs(flowA.out - flowB.in) + Math.abs(flowA.in - flowB.out)) / total;
+}
+
+/**
+ * Legs on both pins whose counts balance clearly better than the legs the
+ * road geometry chose. A curved or diagonal road can face the wrong leg on the
+ * schematic, but the vehicles leaving one location still arrive at the next.
+ * Only free legs (or the pair's own) with counts are tried. Returns null when
+ * the geometry legs already balance, or no leg wins by a clear margin.
+ */
+function matchLegsByFlow(pair, legFlowByPinId, usedOf) {
+  const flowsA = legFlowFor(legFlowByPinId, pair.a.id);
+  const flowsB = legFlowFor(legFlowByPinId, pair.b.id);
+  if (!flowsA || !flowsB || !pair.approachA || !pair.approachB) return null;
+  const options = (flows, pinId, own) => FLOW_MATCH_SIDES.filter((side) => {
+    const leg = flows[side];
+    if (!leg || leg.in + leg.out <= 0) return false;
+    return side === own || !usedOf(pinId).has(side);
+  });
+  const sidesA = options(flowsA, pair.a.id, pair.approachA);
+  const sidesB = options(flowsB, pair.b.id, pair.approachB);
+  const current = legFlowMismatch(flowsA[pair.approachA], flowsB[pair.approachB]) ?? 1;
+  const ranked = [];
+  for (const sideA of sidesA) {
+    for (const sideB of sidesB) {
+      const score = legFlowMismatch(flowsA[sideA], flowsB[sideB]);
+      if (score == null || leavesStraightRoad(pair, sideA, sideB)) continue;
+      ranked.push({ approachA: sideA, approachB: sideB, score });
+    }
+  }
+  ranked.sort((x, y) => x.score - y.score);
+  const best = ranked[0];
+  if (!best) return null;
+  if (best.approachA === pair.approachA && best.approachB === pair.approachB) return null;
+  if (best.score > FLOW_MATCH_MAX_MISMATCH) return null;
+  // Halving the mismatch is the bar, so two legs that both balance stay put.
+  if (current - best.score < FLOW_MATCH_GAIN || best.score > current / 2) return null;
+  const runnerUp = ranked[1];
+  if (runnerUp && runnerUp.score - best.score < FLOW_MATCH_MARGIN) return null;
+  return { approachA: best.approachA, approachB: best.approachB };
+}
+
+/** "ew" or "ns" when one axis is at least three times the other, else null. */
+function clearWorldAxis(a, b) {
+  if (![a?.lat, a?.lng, b?.lat, b?.lng].every((value) => Number.isFinite(value))) return null;
+  const mid = ((Number(a.lat) + Number(b.lat)) / 2) * (Math.PI / 180);
+  const dx = (Number(b.lng) - Number(a.lng)) * Math.cos(mid);
+  const dy = Number(b.lat) - Number(a.lat);
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (adx >= ady * 3 && adx > 0) return "ew";
+  if (ady >= adx * 3 && ady > 0) return "ns";
+  return null;
+}
+
+function sideOnAxis(side, axis) {
+  if (axis === "ew") return side === "east" || side === "west";
+  if (axis === "ns") return side === "north" || side === "south";
+  return false;
+}
+
+/** Counts may not pull a straight road's dash onto the cross street. */
+function leavesStraightRoad(pair, sideA, sideB) {
+  const axis = clearWorldAxis(pair?.a, pair?.b);
+  if (!axis) return false;
+  const leaves = (fromSide, toSide) => sideOnAxis(fromSide, axis) && !sideOnAxis(toSide, axis);
+  return leaves(pair.approachA, sideA) || leaves(pair.approachB, sideB);
+}
+
+function worldCardinal(from, to) {
+  const bearing = ((bearingDeg(from, to) % 360) + 360) % 360;
+  if (bearing >= 315 || bearing < 45) return "north";
+  if (bearing < 135) return "east";
+  if (bearing < 225) return "south";
+  return "west";
+}
+
+function chainHoldsOpposite(pinId, cardinal, self, resolved) {
+  const opposite = OPPOSITE_SIDE[cardinal];
+  const axis = sideOnAxis(cardinal, "ew") ? "ew" : sideOnAxis(cardinal, "ns") ? "ns" : null;
+  if (!opposite || !axis) return false;
+  for (const value of resolved.values()) {
+    if (!value || value === self || value.manual) continue;
+    const onPin = value.a?.id === pinId
+      ? value.approachA
+      : value.b?.id === pinId
+        ? value.approachB
+        : null;
+    if (onPin !== opposite) continue;
+    if (clearWorldAxis(value.a, value.b) === axis) return true;
+  }
+  return false;
+}
+
+function legCarriesVolume(pinId, side, legFlowByPinId, legsWithVolumeByPinId) {
+  const live = legsWithVolumeByPinId?.get?.(pinId);
+  if (live) return live.has(side);
+  const leg = legFlowFor(legFlowByPinId, pinId)?.[side];
+  return Boolean(leg && leg.in + leg.out > 0);
+}
+
 /**
  * Fills each corridor pair's `approachA`/`approachB` from schematic space
  * (meter XY plus the pin's tilt), which is what the dash-line connectors draw.
@@ -567,6 +693,7 @@ export function resolveSchematicHeadings(pins, options = {}) {
  */
 export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
   legsWithVolumeByPinId = null,
+  legFlowByPinId = null,
 } = {}) {
   const list = pairs || [];
   if (!list.length) return list;
@@ -705,6 +832,56 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
     if (approachA === next.approachA && approachB === next.approachB) continue;
     resolved.set(pair, { ...next, approachA, approachB });
   }
+  for (const pair of claimOrder) {
+    const next = resolved.get(pair);
+    if (!next?.a?.id || next.manual) continue;
+    const matched = matchLegsByFlow(next, legFlowByPinId, usedOf);
+    if (!matched) continue;
+    release(next.a.id, next.approachA);
+    release(next.b.id, next.approachB);
+    claim(next.a.id, [matched.approachA]);
+    claim(next.b.id, [matched.approachB]);
+    resolved.set(pair, { ...next, ...matched, flowMatched: true });
+  }
+  // A straight run of pins is one east/west or north/south road. A dash that
+  // turns onto the cross street (the L at the end of the row) goes back to
+  // the two facing legs. A curve the counts already matched, a T whose stem
+  // is the only leg with traffic, and a leg the user drew stay where they are.
+  for (const pair of claimOrder) {
+    const next = resolved.get(pair);
+    if (!next?.a?.id || next.manual) continue;
+    const axis = clearWorldAxis(next.a, next.b);
+    if (!axis) continue;
+    const sideA = worldCardinal(next.a, next.b);
+    const sideB = worldCardinal(next.b, next.a);
+    if (!sideOnAxis(sideA, axis) || !sideOnAxis(sideB, axis)) continue;
+    if (next.approachA === sideA && next.approachB === sideB) continue;
+    // The previous location on this same straight road already holds the
+    // opposite leg, so the end dash is the other way down that road.
+    const chained = chainHoldsOpposite(next.a.id, sideA, next, resolved)
+      || chainHoldsOpposite(next.b.id, sideB, next, resolved);
+    if (!chained && next.flowMatched) continue;
+    const crossedRoad = (pin, chosen, cardinal) => (
+      chosen
+      && !sideOnAxis(chosen, axis)
+      && legCarriesVolume(pin.id, chosen, legFlowByPinId, legsWithVolumeByPinId)
+      && !legCarriesVolume(pin.id, cardinal, legFlowByPinId, legsWithVolumeByPinId)
+    );
+    if (crossedRoad(next.a, next.approachA, sideA) || crossedRoad(next.b, next.approachB, sideB)) {
+      if (!chained) continue;
+    }
+    if (
+      (usedOf(next.a.id).has(sideA) && next.approachA !== sideA)
+      || (usedOf(next.b.id).has(sideB) && next.approachB !== sideB)
+    ) continue;
+    release(next.a.id, next.approachA);
+    release(next.b.id, next.approachB);
+    claim(next.a.id, [sideA]);
+    claim(next.b.id, [sideB]);
+    const snapped = { ...next, approachA: sideA, approachB: sideB };
+    delete snapped.flowMatched;
+    resolved.set(pair, snapped);
+  }
   return list.flatMap((pair) => {
     const next = resolved.get(pair);
     return next ? [next] : [];
@@ -725,6 +902,70 @@ export function corridorPairsForIterate(pairs, pins, headingByPinId = {}) {
     return next;
   });
   return resolveCorridorPairSides(stripped, pins, headingByPinId);
+}
+
+/** How squarely `side` points along (dx, dy) on a schematic tilted by `headingDeg`: 1 is dead on. */
+function sideFacing(dx, dy, headingDeg, side) {
+  const rad = ((Number(headingDeg) || 0) * Math.PI) / 180;
+  const lx = dx * Math.cos(rad) + dy * Math.sin(rad);
+  const ly = -dx * Math.sin(rad) + dy * Math.cos(rad);
+  const len = Math.hypot(lx, ly) || 1;
+  const score = { east: lx / len, west: -lx / len, south: ly / len, north: -ly / len };
+  return score[side] ?? -1;
+}
+
+/** Below this summed facing gain a quarter turn is not worth redrawing the location. */
+const CONNECTION_TURN_MIN_GAIN = 0.5;
+/** After a turn every connected leg must point within 60° of its neighbor. */
+const CONNECTION_TURN_MIN_FACING = 0.5;
+
+/**
+ * Schematic tilts turned a quarter turn where a connection leaves through a
+ * leg the drawing points away from its neighbor. The road axis fixes the tilt
+ * only up to a quarter turn: a diagonal road fits +45° and -45° equally, and a
+ * T-junction's stem fits either side. The connection legs (picked from the
+ * counts, the street names, or the user) say which one is right. A pin turns
+ * only when every connected leg then faces its neighbor.
+ * @param {{ skipPinIds?: Set<string> }} [options] pins the user rotated by hand
+ * @returns {Record<string, number>} pin id → new tilt, for turned pins only
+ */
+export function connectionHeadingTurns(pairs, pins, headingByPinId = {}, { skipPinIds = null } = {}) {
+  const xy = projectPinsToMeterXY(pins);
+  /** @type {Map<string, { side: string, toId: string }[]>} */
+  const linksByPin = new Map();
+  const link = (pinId, side, toId) => {
+    if (pinId == null || !side || skipPinIds?.has?.(pinId)) return;
+    if (!linksByPin.has(pinId)) linksByPin.set(pinId, []);
+    linksByPin.get(pinId).push({ side, toId });
+  };
+  for (const pair of pairs || []) {
+    if (pair?.a?.id == null || pair?.b?.id == null) continue;
+    link(pair.a.id, pair.approachA, pair.b.id);
+    link(pair.b.id, pair.approachB, pair.a.id);
+  }
+  const out = {};
+  for (const [pinId, links] of linksByPin) {
+    const from = xy[pinId];
+    if (!from) continue;
+    const facings = (heading) => links.flatMap((row) => {
+      const to = xy[row.toId];
+      return to ? [sideFacing(to.x - from.x, to.y - from.y, heading, row.side)] : [];
+    });
+    const sum = (list) => list.reduce((total, value) => total + value, 0);
+    const base = Number(headingByPinId?.[pinId]) || 0;
+    const kept = sum(facings(base));
+    let best = null;
+    for (const turn of [90, -90]) {
+      const heading = base + turn;
+      const list = facings(heading);
+      if (!list.length || list.some((value) => value < CONNECTION_TURN_MIN_FACING)) continue;
+      const score = sum(list);
+      if (!best || score > best.score) best = { heading, score };
+    }
+    if (!best || best.score - kept < CONNECTION_TURN_MIN_GAIN) continue;
+    out[pinId] = normalizeHeadingDeg(best.heading);
+  }
+  return out;
 }
 
 /**

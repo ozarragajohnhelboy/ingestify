@@ -90,6 +90,25 @@ describe("btDataVisualLoad", () => {
     expect(dataVisualFileHasSeries(merged[0])).toBe(true);
   });
 
+  it("keeps the catalog upload time when a series row has no created_at", () => {
+    const merged = mergeDataVisualFileRows(
+      [{
+        object_name: "Flowed/CSV/26-450017 Cars-001.csv",
+        created_at: "2026-07-14T00:00:00.000Z",
+        _stub: true,
+        series: {},
+      }],
+      [{
+        object_name: "Flowed/CSV/26-450017 Cars-001.csv",
+        created_at: null,
+        series: { NB: { values: [4] } },
+      }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].created_at).toBe("2026-07-14T00:00:00.000Z");
+    expect(merged[0].series.NB.values).toEqual([4]);
+  });
+
   it("does not duplicate stub and trans_id rows for the same path", () => {
     const merged = mergeDataVisualFileRows(
       [{ object_name: "proj/Day 1 CSV/Cars-001.csv", _stub: true }],

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import * as uploadClassification from "@/lib/uploadClassification.js";
+import { collectFlowCompareTypes, isFlowCompareFile } from "@/lib/flowCompareCore.js";
 import {
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
@@ -13,6 +14,7 @@ import {
   buildLocationClassificationMatrix,
   findMisspelledClassificationsInUpload,
   findMisspelledClassificationsInAllFlowFiles,
+  latestAllFlowClassFiles,
   preUploadHasDataQualityIssues,
   preUploadDataQualityResultFromCsvValidation,
   csvValidationFileResultsForObjectNames,
@@ -2276,17 +2278,135 @@ describe("findMisspelledClassificationsInAllFlowFiles", () => {
     expect(alert?.technical).toMatch(/Expected Bikes/);
   });
 
-  it("still warns when a corrected sibling exists at the same loc", () => {
+  it("hides a misspelling from All Flow when the corrected class is the one to read", () => {
     const files = [
       flowFile("002", "Crs"),
       flowFile("002", "Cars"),
       flowFile("003", "Biks"),
     ];
     const rows = findMisspelledClassificationsInAllFlowFiles(files);
-    expect(rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ loc: "002", token: "Crs", expected: "Cars" }),
+    expect(rows).toEqual([
       expect.objectContaining({ loc: "003", token: "Biks", expected: "Bikes" }),
-    ]));
+    ]);
+  });
+
+  it("leaves misspelled names out of the Flow Type list after a corrected re-upload", () => {
+    const files = [
+      { ...flowFile("001", "cas"), file_name: "26-450017 cas-001(4).csv", created_at: "2026-07-13T02:00:00+08:00" },
+      { ...flowFile("001", "Biks"), file_name: "26-450017 Biks-001(4).csv", created_at: "2026-07-13T02:00:01+08:00" },
+      { ...flowFile("001", "Cars"), created_at: "2026-07-14T03:28:00+08:00" },
+      { ...flowFile("001", "Bikes"), created_at: "2026-07-14T03:28:01+08:00" },
+      { ...flowFile("002", "Crs"), file_name: "26-450017 Crs-002(4).csv", created_at: "2026-07-13T02:00:02+08:00" },
+      { ...flowFile("002", "Cars"), created_at: "2026-07-14T03:28:02+08:00" },
+      { ...flowFile("003", "Bies"), file_name: "26-450017 Bies-003(4).csv", created_at: "2026-07-13T02:00:03+08:00" },
+      { ...flowFile("003", "Bikes"), created_at: "2026-07-14T03:28:03+08:00" },
+    ];
+    const kept = latestAllFlowClassFiles(files);
+    expect(collectFlowCompareTypes(kept)).toEqual(["Bikes", "Cars"]);
+    expect(findMisspelledClassificationsInAllFlowFiles(files)).toEqual([]);
+  });
+
+  it("does not warn about an older Peds misspelling while the corrected Peds counts load", () => {
+    // 26-450017: Pids_Peds-002(7) at 06:20:26, Peds_Peds-002(11) at 06:20:47.
+    // The corrected file's movements load first, so it reads as Peds while the
+    // older misspelling is still a stub.
+    const pidsStub = {
+      object_name: "Data Archive BT/Flowed/CSV/26-450017 Pids_Peds-002(7).csv",
+      file_name: "26-450017 Pids_Peds-002(7).csv",
+      created_at: "2026-10-23T06:20:26.877793+08:00",
+      movements: [],
+      _stub: true,
+    };
+    const pedsLoaded = {
+      object_name: "Data Archive BT/Flowed/CSV/26-450017 Peds_Peds-002(11).csv",
+      file_name: "26-450017 Peds_Peds-002(11).csv",
+      created_at: "2026-10-23T06:20:47.998768+08:00",
+      movements: ["ENB", "ESB", "NEB", "NWB"],
+    };
+    expect(findMisspelledClassificationsInAllFlowFiles([pedsLoaded, pidsStub])).toEqual([]);
+    expect(findMisspelledClassificationsInAllFlowFiles([
+      { ...pedsLoaded, movements: [], _stub: true },
+      { ...pidsStub, movements: ["ENB", "ESB"], _stub: false },
+    ])).toEqual([]);
+    expect(isFlowCompareFile(pidsStub)).toBe(false);
+  });
+
+  it("drops an older misspelling when a later append corrected that class", () => {
+    const files = [
+      {
+        ...flowFile("002", "Crs"),
+        created_at: "2026-07-13T02:00:00+08:00",
+      },
+      {
+        ...flowFile("002", "Cars"),
+        created_at: "2026-07-14T03:28:00+08:00",
+      },
+      {
+        ...flowFile("003", "Biks"),
+        created_at: "2026-07-14T03:28:05+08:00",
+      },
+    ];
+    const rows = findMisspelledClassificationsInAllFlowFiles(files);
+    expect(rows).toEqual([
+      expect.objectContaining({ loc: "003", token: "Biks", expected: "Bikes" }),
+    ]);
+  });
+
+  it("keeps loose files and prefers a corrected spelling when neither file has a time", () => {
+    expect(latestAllFlowClassFiles(null)).toEqual([]);
+    const loose = { file_name: "readme.txt", object_name: "notes/readme.txt" };
+    const noLoc = {
+      file_name: "26-450017 Cars.csv",
+      object_name: "notes/26-450017 Cars.csv",
+      movements: ["NL"],
+    };
+    const noTimeMiss = flowFile("004", "Crs");
+    const noTimeFixed = flowFile("004", "Cars");
+    const windows = {
+      file_name: "26-450017 Cars-006.csv",
+      object_name: "Flowed\\csv\\26-450017\\006\\26-450017 Cars-006.csv",
+      movements: ["NL"],
+    };
+    const nameOnly = {
+      file_name: "26-450017 Bikes-007.csv",
+      movements: ["NL"],
+    };
+    const kept = latestAllFlowClassFiles([
+      null,
+      loose,
+      noLoc,
+      noTimeMiss,
+      noTimeFixed,
+      windows,
+      nameOnly,
+    ]);
+    expect(kept).toContain(loose);
+    expect(kept).toContain(noLoc);
+    expect(kept).toContain(noTimeFixed);
+    expect(kept).toContain(windows);
+    expect(kept).toContain(nameOnly);
+    expect(kept).not.toContain(noTimeMiss);
+    expect(findMisspelledClassificationsInAllFlowFiles([
+      { movements: ["NL"] },
+      loose,
+    ])).toEqual([]);
+  });
+
+  it("keeps a misspelling that is newer than the corrected file", () => {
+    const files = [
+      {
+        ...flowFile("002", "Cars"),
+        created_at: "2026-07-13T02:00:00+08:00",
+      },
+      {
+        ...flowFile("002", "Crs"),
+        created_at: "2026-07-14T03:28:00+08:00",
+      },
+    ];
+    const rows = findMisspelledClassificationsInAllFlowFiles(files);
+    expect(rows).toEqual([
+      expect.objectContaining({ loc: "002", token: "Crs", expected: "Cars" }),
+    ]);
   });
 });
 

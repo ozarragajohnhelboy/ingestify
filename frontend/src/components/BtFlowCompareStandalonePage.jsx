@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { loadBtAllFlowFiles } from "../lib/btFlowCompareLaunch.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
@@ -21,6 +21,19 @@ import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 const BtFlowCompareModal = lazy(() =>
   import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })),
 );
+
+function allFlowCatalogKey(files) {
+  if (!Array.isArray(files) || !files.length) return "";
+  return files
+    .map((file) => {
+      const name = String(file?.object_name || "").trim();
+      if (!name) return "";
+      return `${name}#${file?.trans_id || ""}`;
+    })
+    .filter(Boolean)
+    .sort()
+    .join("|");
+}
 
 function readInitialFiles(projectId, fallbackFiles, loadAllLocations) {
   if (!loadAllLocations) return fallbackFiles;
@@ -50,6 +63,10 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const [catalogFiles, setCatalogFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
+  // The map may paint from the previous tab's cache. The misspelling banner
+  // stays hidden until this tab has loaded the latest upload and its counts.
+  const [vehicleClassReady, setVehicleClassReady] = useState(() => !loadAllLocations);
+  const networkCatalogKeyRef = useRef("");
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
   );
@@ -102,6 +119,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const refreshFiles = useCallback(async ({ showSpinner = false } = {}) => {
     if (!loadAllLocations) {
       setResolvedFiles(fallbackFiles);
+      setVehicleClassReady(true);
       if (!fallbackFiles.length) {
         setError("This All Flow session has expired or could not be loaded.");
         setLoadStageMonotonic("ready");
@@ -121,16 +139,24 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     setError("");
     try {
       await fetchProjectLocationsCached(projectId).catch(() => {});
-      const allFiles = await loadBtAllFlowFiles(projectId, fallbackFiles, {
-        allowCache: true,
-      });
-      if (catalogGen !== catalogGenRef.current) return;
-      if (allFiles?.length) {
-        const next = keepHydratedSeries(resolvedFilesRef.current, allFiles);
+      const cachedHasSeries = allFlowFilesCacheHasSeries(readBtAllFlowFilesCache(projectId));
+      const applyFiles = (nextFiles, { authoritative = false } = {}) => {
+        if (!nextFiles?.length) return false;
+        const next = keepHydratedSeries(resolvedFilesRef.current, nextFiles);
+        if (authoritative) networkCatalogKeyRef.current = allFlowCatalogKey(next);
         setCatalogFiles((prev) => (sameFileRows(next, prev) ? prev : next));
         if (!sameFileRows(next, resolvedFilesRef.current)) setResolvedFiles(next);
+        return true;
+      };
+      // A series cache is the previous tab's upload. Leave it on screen for the
+      // map, but do not treat it as the file list the banner may read.
+      const allFiles = cachedHasSeries
+        ? await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: false })
+        : await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: true });
+      if (catalogGen !== catalogGenRef.current) return;
+      if (applyFiles(allFiles, { authoritative: true })) {
         setLoadStageMonotonic("layout");
-      } else {
+      } else if (!cachedHasSeries) {
         setError(
           "No BT files found for this project. Search the project in Data Analytics Explorer, then open All Flow again.",
         );
@@ -176,41 +202,63 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     };
   }, [loadAllLocations, refreshFiles]);
 
-  const catalogHydrateKey = useMemo(() => {
-    if (!catalogFiles.length) return "";
-    return catalogFiles
-      .map((file) => {
-        const name = String(file?.object_name || "").trim();
-        if (!name) return "";
-        return `${name}#${file?.trans_id || ""}`;
-      })
-      .filter(Boolean)
-      .sort()
-      .join("|");
-  }, [catalogFiles]);
+  const catalogHydrateKey = useMemo(() => allFlowCatalogKey(catalogFiles), [catalogFiles]);
 
   useEffect(() => {
     const files = catalogFilesRef.current;
-    if (!loadAllLocations || !files.length || !destinationPrefix || !catalogHydrateKey) {
+    if (!loadAllLocations || !files.length || !catalogHydrateKey) return undefined;
+    if (!destinationPrefix) {
+      if (catalogHydrateKey === networkCatalogKeyRef.current) setVehicleClassReady(true);
       return undefined;
     }
-    const { promise } = startBtCatalogSeriesHydration({
+    const key = catalogHydrateKey;
+    let latest = null;
+    let flushTimer = 0;
+    let cancelled = false;
+    const publishHydrated = (pending, transition) => {
+      if (!pending || cancelled) return;
+      const next = keepHydratedSeries(resolvedFilesRef.current, pending);
+      if (sameFileRows(next, resolvedFilesRef.current)) return;
+      if (transition) startTransition(() => setResolvedFiles(next));
+      else setResolvedFiles(next);
+    };
+    const { promise, gen } = startBtCatalogSeriesHydration({
       catalogFiles: files,
       projectCode: projectId,
       destinationPrefix,
       genRef: hydrateGenRef,
       requestIdPrefix: "all-flow",
       onBatch: (merged) => {
-        setResolvedFiles(keepHydratedSeries(resolvedFilesRef.current, merged));
+        // Painting every 8-file batch rebuilt every pin's counts and stalled
+        // the map on a large project. Keep the small DB reads; redraw on a timer.
+        latest = merged;
+        if (flushTimer) return;
+        flushTimer = window.setTimeout(() => {
+          flushTimer = 0;
+          publishHydrated(latest, true);
+        }, 400);
       },
       // One small batch at a time. A 60-file burst was still heavy enough to
       // stall the database, flash pin counts, and come back with no From/To.
       batchSize: 8,
       concurrency: 1,
     });
-    void promise.catch(() => {});
+    // The banner waits until this tab's own count load finishes. The last
+    // publish is synchronous so the banner and the newest files land together.
+    void promise.catch(() => {}).finally(() => {
+      if (cancelled || hydrateGenRef.current !== gen) return;
+      if (flushTimer) {
+        window.clearTimeout(flushTimer);
+        flushTimer = 0;
+      }
+      publishHydrated(latest, false);
+      if (!key || key !== networkCatalogKeyRef.current) return;
+      setVehicleClassReady(true);
+    });
     return () => {
+      cancelled = true;
       hydrateGenRef.current += 1;
+      if (flushTimer) window.clearTimeout(flushTimer);
     };
   }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey]);
 
@@ -249,6 +297,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
             variant="page"
             onToggleTheme={() => setIsDarkMode((value) => !value)}
             onLayoutReady={handleLayoutReady}
+            vehicleClassReady={vehicleClassReady}
           />
         </Suspense>
       ) : null}

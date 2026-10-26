@@ -21,6 +21,7 @@ class JobTrans(Base):
         Index("idx_tbl_job_trans_trans_id", "trans_id"),
         Index("idx_tbl_job_trans_loc_id", "loc_id"),
         Index("idx_tbl_job_trans_interval", "interval_start"),
+        Index("idx_tbl_job_trans_trans_interval", "trans_id", "interval_start"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column("job_txn_id", UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
