@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BtFlowGlobalViewModal } from "@/components/BtFlowGlobalViewModal.jsx";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "@/lib/featureFlags.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
@@ -421,22 +421,224 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByTestId("global-view-sheet").style.width).not.toBe("");
   });
 
-  it("shows Connect only while Edit is on", () => {
+  it("shows vacant-side dots only while Edit is on", () => {
     renderModal({
       corridorPairs: [
         { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
       ],
     });
-    expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
+    expect(screen.queryAllByTestId("global-view-vacant-leg")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    const connects = screen.getAllByRole("button", { name: /^Connect / });
-    expect(connects.length).toBeGreaterThan(0);
-    fireEvent.mouseEnter(connects[0]);
-    expect(document.querySelectorAll('[data-connect-hover="true"]')).toHaveLength(2);
-    fireEvent.mouseLeave(connects[0]);
+    const dots = screen.getAllByTestId("global-view-vacant-leg");
+    expect(dots.length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
+    fireEvent.mouseEnter(dots[0]);
+    expect(document.querySelectorAll('[data-connect-hover="true"]').length).toBeGreaterThan(0);
+    fireEvent.mouseLeave(dots[0]);
     expect(document.querySelectorAll('[data-connect-hover="true"]')).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
+    expect(screen.queryAllByTestId("global-view-vacant-leg")).toHaveLength(0);
+  });
+
+  it("saves a dragged vacant-dot connection so Grid and Iterate receive the same pair", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      ],
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
+    const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
+    from.setPointerCapture = () => {};
+    from.releasePointerCapture = () => {};
+    fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(to, { pointerId: 1, clientX: 40, clientY: 50, button: 0 });
+    expect(onCorridorOverridesChange).toHaveBeenCalledTimes(1);
+    const added = onCorridorOverridesChange.mock.calls[0][0].added;
+    expect(added).toHaveLength(1);
+    expect(new Set([added[0].a, added[0].b])).toEqual(new Set(["001", "003"]));
+    expect(added[0].fromSide).toBe("south");
+    expect(added[0].toSide).toBe("north");
+  });
+
+  it("saves an unconnect so Grid and Iterate drop the pair", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    expect(onCorridorOverridesChange).toHaveBeenCalledTimes(1);
+    const next = onCorridorOverridesChange.mock.calls[0][0];
+    expect(next.removed).toContain("001|002");
+  });
+
+  it("shows an autosave chip in the modal", () => {
+    renderModal({ saveStatus: "saving" });
+    expect(screen.getByTestId("global-view-save-status").textContent).toBe("Saving…");
+  });
+
+  it("opens locations on their saved schematic slots", () => {
+    renderModal({ savedSchematicLayout: { "001": { row: 3, col: 0 } } });
+    const block = screen.getByRole("textbox", { name: "Location on this block, Loc 001" })
+      .closest("[data-schematic-block]");
+    expect(block.getAttribute("data-row")).toBe("3");
+    expect(block.getAttribute("data-col")).toBe("0");
+  });
+
+  it("keeps a connected location on its slot after close and reopen", () => {
+    let savedLayout = {};
+    const onSchematicLayoutChange = vi.fn((next) => { savedLayout = next; });
+    const onCorridorOverridesChange = vi.fn();
+    const props = {
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      ],
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+      onSchematicLayoutChange,
+    };
+    const { rerender } = renderModal(props);
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
+    const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
+    fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(to, { pointerId: 1, clientX: 40, clientY: 50, button: 0 });
+    expect(onSchematicLayoutChange).toHaveBeenCalled();
+    const block = (code) => screen.getByRole("textbox", { name: `Location on this block, Loc ${code}` })
+      .closest("[data-schematic-block]");
+    const before = {
+      a: { row: block("001").getAttribute("data-row"), col: block("001").getAttribute("data-col") },
+      c: { row: block("003").getAttribute("data-row"), col: block("003").getAttribute("data-col") },
+    };
+    const added = onCorridorOverridesChange.mock.calls[0][0].added[0];
+    const nextPairs = [
+      { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      { a: pinA, b: pinC, key: "pin-a|pin-c", approachA: added.fromSide, approachB: added.toSide, manual: true },
+    ];
+    rerender(
+      <BtFlowGlobalViewModal
+        open={false}
+        onClose={() => {}}
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={nextPairs}
+        projectId="P-1"
+        theme={theme}
+        d={false}
+        savedSchematicLayout={savedLayout}
+      />,
+    );
+    rerender(
+      <BtFlowGlobalViewModal
+        open
+        onClose={() => {}}
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={nextPairs}
+        projectId="P-1"
+        theme={theme}
+        d={false}
+        savedSchematicLayout={savedLayout}
+      />,
+    );
+    expect(block("001").getAttribute("data-row")).toBe(before.a.row);
+    expect(block("001").getAttribute("data-col")).toBe(before.a.col);
+    expect(block("003").getAttribute("data-row")).toBe(before.c.row);
+    expect(block("003").getAttribute("data-col")).toBe(before.c.col);
+  });
+
+  it("reopens a saved L even when auto neighbor dashes come back", async () => {
+    let savedLayout = {};
+    const onSchematicLayoutChange = vi.fn((next) => { savedLayout = next; });
+    const onCorridorOverridesChange = vi.fn();
+    const { rerender } = renderModal({
+      onCorridorOverridesChange,
+      onSchematicLayoutChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
+    const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
+    from.setPointerCapture = () => {};
+    from.releasePointerCapture = () => {};
+    fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(to, { pointerId: 1, clientX: 40, clientY: 50, button: 0 });
+    expect(savedLayout.links?.some((row) => (
+      new Set([row.a, row.b]).has("001") && new Set([row.a, row.b]).has("003")
+    ))).toBe(true);
+    expect(savedLayout.links?.some((row) => (
+      new Set([row.a, row.b]).has("001") && new Set([row.a, row.b]).has("002")
+    ))).toBe(false);
+    rerender(
+      <BtFlowGlobalViewModal
+        open={false}
+        onClose={() => {}}
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={corridorPairs}
+        projectId="P-1"
+        theme={theme}
+        d={false}
+        savedSchematicLayout={savedLayout}
+      />,
+    );
+    rerender(
+      <BtFlowGlobalViewModal
+        open
+        onClose={() => {}}
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={corridorPairs}
+        projectId="P-1"
+        theme={theme}
+        d={false}
+        savedSchematicLayout={savedLayout}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Loc 001 ↔ Loc 003")).toBeTruthy();
+    });
+    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+  });
+
+  it("undoes and redoes an unconnect", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    expect(onCorridorOverridesChange.mock.calls[0][0].removed).toContain("001|002");
+    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(onCorridorOverridesChange.mock.calls.at(-1)[0].removed).not.toContain("001|002");
+    expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    expect(onCorridorOverridesChange.mock.calls.at(-1)[0].removed).toContain("001|002");
   });
 
   it("zooms with the scroll wheel and pans by dragging the canvas", () => {

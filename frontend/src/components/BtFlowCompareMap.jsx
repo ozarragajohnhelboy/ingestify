@@ -3164,6 +3164,10 @@ export default function BtFlowCompareMap({
   viewMode = "legs",
   globalViewOpen = false,
   onCloseGlobalView = null,
+  onGlobalViewCorridorOverridesChange = null,
+  globalViewCellPositions = null,
+  onGlobalViewLayoutChange = null,
+  saveStatus = "",
   skipAutoPinAll = false,
   theme,
   d,
@@ -5068,6 +5072,11 @@ export default function BtFlowCompareMap({
           flowTypes={flowTypes}
           onFlowTypeSelection={onFlowTypeSelection}
           corridorPairs={corridorPairs}
+          corridorOverrides={corridorOverrides}
+          onCorridorOverridesChange={onGlobalViewCorridorOverridesChange}
+          savedSchematicLayout={globalViewCellPositions}
+          onSchematicLayoutChange={onGlobalViewLayoutChange}
+          saveStatus={saveStatus}
           projectId={projectId}
           theme={pageTheme}
           d={pageD}

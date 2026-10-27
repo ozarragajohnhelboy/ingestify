@@ -240,7 +240,8 @@ function resolvedSides(pairA, pairB, fromSide, toSide) {
 /**
  * Overlay removals / additions on auto-generated corridor pairs.
  * An added loc-pair replaces the auto dash (so reconnect can change N/S/E/W).
- * Occupied N/S/E/W stay with their existing dash — a conflicting add is skipped.
+ * A Global View connect that reuses a taken N/S/E/W drops the auto dash on
+ * that leg so the user-chosen L or angle survives close/reopen.
  */
 export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels = {}) {
   const { removed, added, streets } = sanitizeCorridorOverrides(overrides);
@@ -290,7 +291,11 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     const occupied = occupy(out);
     const hitA = occupied.get(`${pinLocCode(pinA, labels)}:${sides.fromSide}`);
     const hitB = occupied.get(`${pinLocCode(pinB, labels)}:${sides.toSide}`);
-    if (hitA || hitB) continue;
+    if (hitA || hitB) {
+      const evict = new Set([hitA, hitB].filter(Boolean));
+      out = out.filter((pair) => !evict.has(locKeyOfPair(pair, labels)));
+      for (const key of evict) seenLoc.delete(key);
+    }
     const street = sanitizeStreetName(row.street) || sanitizeStreetName(streets[locKey]);
     seenLoc.add(locKey);
     out.push({

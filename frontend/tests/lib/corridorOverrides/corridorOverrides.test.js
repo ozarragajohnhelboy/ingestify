@@ -224,7 +224,7 @@ describe("applyCorridorOverrides", () => {
     expect(result[0].b.id).toBe("c");
   });
 
-  it("does not steal an occupied approach from an existing dash", () => {
+  it("lets a saved Global View connect replace the auto dash on a taken side", () => {
     const result = applyCorridorOverrides(
       auto,
       {
@@ -235,7 +235,37 @@ describe("applyCorridorOverrides", () => {
       {},
     );
     expect(result).toHaveLength(1);
-    expect(result[0].b.id).toBe("b");
+    expect(result[0].a.id).toBe("a");
+    expect(result[0].b.id).toBe("c");
+    expect(result[0].approachA).toBe("east");
+    expect(result[0].approachB).toBe("west");
+    expect(result[0].manual).toBe(true);
+  });
+
+  it("keeps a turn connect that would have lost to an auto neighbor", () => {
+    const loc005 = pin("e", "005", 34.072, -118.02);
+    const loc006 = pin("f", "006", 34.07, -118.02);
+    const loc001 = pin("g", "001", 34.07, -118.018);
+    const result = applyCorridorOverrides(
+      [{
+        a: loc006,
+        b: loc001,
+        key: "f|g",
+        approachA: "east",
+        approachB: "west",
+      }],
+      {
+        removed: [],
+        added: [{ a: "005", b: "001", fromSide: "north", toSide: "west" }],
+      },
+      [loc005, loc006, loc001],
+      {},
+    );
+    expect(result).toHaveLength(1);
+    expect(new Set([result[0].a.locIndex, result[0].b.locIndex])).toEqual(new Set(["005", "001"]));
+    expect(result[0].approachA).toBe("north");
+    expect(result[0].approachB).toBe("west");
+    expect(result[0].manual).toBe(true);
   });
 
   it("skips added pins that are not on the map", () => {
