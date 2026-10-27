@@ -661,7 +661,10 @@ export function BtFlowCompareModal({
     () => latestAllFlowClassFiles(result?.files || []),
     [result],
   );
-  const dayScope = useMemo(() => inspectCountDayScope(files), [files]);
+  const dayScope = useMemo(
+    () => inspectCountDayScope(files, result?.files?.countDates),
+    [files, result?.files?.countDates],
+  );
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
   const [selectedUploadDays, setSelectedUploadDays] = useState(null);
 
@@ -1309,6 +1312,31 @@ export function BtFlowCompareModal({
     if (next.from !== fromMin) setFromMin(next.from);
     if (next.to !== toMin) setToMin(next.to);
   }, [availableTimes, fromMin, toMin, activePeriods]);
+
+  const selectedDaysKey = Array.isArray(selectedUploadDays) ? selectedUploadDays.join("|") : "";
+  const availableTimesRef = useRef(availableTimes);
+  availableTimesRef.current = availableTimes;
+  const activePeriodsRef = useRef(activePeriods);
+  activePeriodsRef.current = activePeriods;
+  // Picking a count date must re-open that day's period window. Otherwise a
+  // leftover 6:00–6:00 from the catalog stub stays selected and the totals look
+  // like one interval instead of the AM/Noon/PM range.
+  useEffect(() => {
+    const times = availableTimesRef.current;
+    if (!dayScope.showPicker || !times.length) return;
+    const periodId = activePeriodsRef.current.includes("WHOLE_DAY")
+      ? "WHOLE_DAY"
+      : (activePeriodsRef.current[0] || "AM");
+    if (periodId === "WHOLE_DAY") {
+      setFromMin(times[0]);
+      setToMin(times[times.length - 1]);
+      return;
+    }
+    const want = PERIOD_DEFAULTS[periodId] || PERIOD_DEFAULTS.AM;
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, times);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
+  }, [selectedDaysKey, dayScope.showPicker]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
