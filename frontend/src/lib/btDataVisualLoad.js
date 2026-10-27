@@ -47,6 +47,7 @@ function readAllFlowLocalCache(key, { stateKey = false } = {}) {
       return parsed.state;
     }
     if (!parsed || !Array.isArray(parsed.files)) return null;
+    if (Array.isArray(parsed.countDates)) parsed.files.countDates = parsed.countDates;
     return parsed.files;
   } catch {
     return null;
@@ -282,7 +283,7 @@ export function keepHydratedSeries(current, catalog) {
     const key = normalizeDataVisualObjectName(file.object_name);
     if (key) hydrated.set(key, file);
   }
-  return (catalog || []).map((file) => {
+  const next = (catalog || []).map((file) => {
     if (dataVisualFileHasSeries(file)) return file;
     const prev = hydrated.get(normalizeDataVisualObjectName(file?.object_name));
     if (!prev) return file;
@@ -291,6 +292,9 @@ export function keepHydratedSeries(current, catalog) {
     }
     return prev;
   });
+  if (Array.isArray(catalog?.countDates)) next.countDates = catalog.countDates;
+  else if (Array.isArray(current?.countDates)) next.countDates = current.countDates;
+  return next;
 }
 
 export function sameFileRows(a, b) {
@@ -383,7 +387,9 @@ export function writeBtAllFlowFilesCache(projectId, files) {
   if (!pid || !Array.isArray(files) || !files.length) return;
   const stripped = stripAllFlowFilesForCache(files);
   if (!stripped.length) return;
-  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), files: stripped });
+  const body = { storedAt: Date.now(), files: stripped };
+  if (Array.isArray(files.countDates)) body.countDates = files.countDates;
+  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, body);
 }
 
 export function readBtAllFlowStateCache(projectId) {

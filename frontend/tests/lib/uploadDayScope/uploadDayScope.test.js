@@ -161,4 +161,14 @@ describe("uploadDayScope", () => {
     expect(inspectCountDayScope([counted("Day 1", "001", ["3/17/2026"])]).showPicker).toBe(false);
     expect(filterFilesByCountDays(files, [], scope)).toEqual([]);
   });
+
+  it("shows catalog count dates before each file's intervals arrive", () => {
+    const files = [
+      { object_name: "Flowed/CSV/26-010051 Cars-001.csv", intervals: ["5/13/2026 7:00"] },
+    ];
+    files.countDates = ["5/13/2026 12:00", "5/14/2026 12:00"];
+    const scope = inspectCountDayScope(files);
+    expect(scope.days).toEqual(["5/13/2026", "5/14/2026"]);
+    expect(scope.showPicker).toBe(true);
+  });
 });

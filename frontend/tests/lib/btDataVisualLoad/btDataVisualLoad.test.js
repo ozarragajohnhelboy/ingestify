@@ -144,6 +144,14 @@ describe("btDataVisualLoad", () => {
     expect(sameFileRows(keepHydratedSeries([loaded], [catalog[0]]), [loaded])).toBe(true);
   });
 
+  it("keepHydratedSeries keeps catalog count dates across a series batch", () => {
+    const current = [{ object_name: "a.csv", trans_id: "t1", series: {}, _stub: true }];
+    current.countDates = ["5/13/2026 12:00", "5/14/2026 12:00"];
+    const batch = [{ object_name: "a.csv", trans_id: "t1", series: { NB: { values: [5] } } }];
+    const next = keepHydratedSeries(current, batch);
+    expect(next.countDates).toEqual(["5/13/2026 12:00", "5/14/2026 12:00"]);
+  });
+
   it("keepHydratedSeries drops old series when the file was re-uploaded", () => {
     const current = [{ object_name: "a.csv", trans_id: "t1", series: { NB: { values: [5] } } }];
     const catalog = [{ object_name: "a.csv", trans_id: "t2", series: {}, _stub: true }];
@@ -165,6 +173,21 @@ describe("btDataVisualLoad", () => {
     expect(cached[0].object_name).toBe("proj/x.csv");
     expect(cached[0].trans_id).toBe("t1");
     expect(allFlowFilesCacheHasSeries(cached)).toBe(false);
+  });
+
+  it("keeps count dates in the All Flow file cache", () => {
+    const files = [{
+      object_name: "proj/x.csv",
+      file_name: "x.csv",
+      intervals: ["5/13/2026 7:00"],
+      series: { NB: { values: [1] } },
+    }];
+    files.countDates = ["5/13/2026 12:00", "5/14/2026 12:00"];
+    writeBtAllFlowFilesCache("26-010051", files);
+    expect(readBtAllFlowFilesCache("26-010051").countDates).toEqual([
+      "5/13/2026 12:00",
+      "5/14/2026 12:00",
+    ]);
   });
 
   it("round-trips project locations cache in localStorage", () => {

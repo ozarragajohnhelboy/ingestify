@@ -205,11 +205,15 @@ function countDayDisplayDate(key) {
  */
 export function inspectCountDayScope(files) {
   const keys = new Set();
+  const addLabel = (label) => {
+    const key = intervalCountDayKey(label);
+    if (key) keys.add(key);
+  };
+  // Catalog dates arrive with the file list. Interval labels fill in later,
+  // and a date the sample missed still shows up once that file's counts load.
+  for (const label of files?.countDates || []) addLabel(label);
   for (const file of files || []) {
-    for (const label of file?.intervals || []) {
-      const key = intervalCountDayKey(label);
-      if (key) keys.add(key);
-    }
+    for (const label of file?.intervals || []) addLabel(label);
   }
   const sorted = [...keys].sort();
   const days = sorted.map((key) => countDayDisplayDate(key));
