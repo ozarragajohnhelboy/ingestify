@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BtFlowGlobalViewModal } from "@/components/BtFlowGlobalViewModal.jsx";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "@/lib/featureFlags.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
@@ -639,6 +639,23 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Redo" }));
     expect(onCorridorOverridesChange.mock.calls.at(-1)[0].removed).toContain("001|002");
+  });
+
+  it("keeps each undo when two undos happen before the next render", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    fireEvent.click(screen.getByText("Loc 002 ↔ Loc 003"));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    expect(onCorridorOverridesChange.mock.calls.at(-1)[0].removed).toEqual(["001|002"]);
   });
 
   it("zooms with the scroll wheel and pans by dragging the canvas", () => {

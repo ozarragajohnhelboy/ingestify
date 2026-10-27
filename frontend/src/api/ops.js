@@ -75,14 +75,15 @@ export async function saveAllFlowState(projectId, state, { modifiedBy, keepalive
     const headers = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     try {
-      await fetch("/api/ops/all-flow-state", {
+      const response = await fetch("/api/ops/all-flow-state", {
         method: "PUT",
         headers,
         body: JSON.stringify(body),
         keepalive: true,
       });
+      if (!response.ok) return { ok: false };
     } catch {
-      /* The tab may already be closing. */
+      return { ok: false };
     }
     return { ok: true };
   }

@@ -1190,6 +1190,8 @@ export function BtFlowGlobalViewModal({
   removedLinkKeysRef.current = removedLinkKeys;
   const editedLayoutRef = useRef(editedLayout);
   editedLayoutRef.current = editedLayout;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const restoredLinksRef = useRef(false);
   useEffect(() => {
     if (!open) {
@@ -1636,11 +1638,18 @@ export function BtFlowGlobalViewModal({
   };
 
   const persistSchematicGraph = (cells, added, removed) => {
-    const next = applyGlobalViewEdits(layout, {
-      cells: cells || editedLayout.cells,
-      removedKeys: removed ?? removedLinkKeys,
-      added: added ?? addedPairs,
+    // Write the graph into refs before the parent snapshot. A second
+    // connect, unconnect, or undo in the same turn must not persist the
+    // render that started the turn.
+    if (cells) schematicCellsRef.current = cells;
+    if (added) addedPairsRef.current = added;
+    if (removed) removedLinkKeysRef.current = removed;
+    const next = applyGlobalViewEdits(layoutRef.current, {
+      cells: schematicCellsRef.current || editedLayoutRef.current?.cells,
+      removedKeys: removedLinkKeysRef.current || [],
+      added: addedPairsRef.current || [],
     });
+    editedLayoutRef.current = next;
     onSchematicLayoutChangeRef.current?.(snapshotGlobalViewLayout(next));
   };
 
@@ -1707,48 +1716,59 @@ export function BtFlowGlobalViewModal({
     setBlockDrag(null);
     setDragZoom(null);
     if (!drag.live) return;
+    const baseCells = schematicCellsRef.current || editedLayoutRef.current?.cells || [];
     const next = dropGlobalViewCell(
-      editedLayout.cells,
+      baseCells,
       drag.key,
       drag.row,
       drag.col,
     );
-    const same = next.length === editedLayout.cells.length
+    const same = next.length === baseCells.length
       && next.every((cell) => {
-        const from = editedLayout.cells.find((item) => item.key === cell.key);
+        const from = baseCells.find((item) => item.key === cell.key);
         return from && from.row === cell.row && from.col === cell.col;
       });
     if (same) return;
     pushUndo();
     setSchematicCells(next);
-    persistSchematicGraph(next, addedPairs, removedLinkKeys);
+    persistSchematicGraph(next, addedPairsRef.current, removedLinkKeysRef.current);
   };
 
   const freezeSchematicCells = () => {
-    setSchematicCells((prev) => prev || editedLayout.cells);
+    const cells = schematicCellsRef.current || editedLayoutRef.current?.cells;
+    if (!schematicCellsRef.current && cells) schematicCellsRef.current = cells;
+    setSchematicCells((prev) => prev || cells);
   };
 
   const unconnectLink = (link) => {
     pushUndo();
     freezeSchematicCells();
-    const nextRemoved = removedLinkKeys.includes(link.key)
-      ? removedLinkKeys
-      : [...removedLinkKeys, link.key];
-    const nextAdded = addedPairs.filter((pair) => !(
+    const layoutNow = editedLayoutRef.current;
+    const removedNow = removedLinkKeysRef.current || [];
+    const addedNow = addedPairsRef.current || [];
+    const cellsNow = schematicCellsRef.current || layoutNow?.cells;
+    const nextRemoved = removedNow.includes(link.key)
+      ? removedNow
+      : [...removedNow, link.key];
+    const nextAdded = addedNow.filter((pair) => !(
       (pair.aCellKey === link.aCellKey && pair.bCellKey === link.bCellKey)
       || (pair.aCellKey === link.bCellKey && pair.bCellKey === link.aCellKey)
     ));
     setRemovedLinkKeys(nextRemoved);
     setAddedPairs(nextAdded);
-    persistSchematicGraph(editedLayout.cells, nextAdded, nextRemoved);
-    const spec = corridorOverrideSpecFromGlobalViewLink(editedLayout, link);
+    persistSchematicGraph(cellsNow, nextAdded, nextRemoved);
+    const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
     if (spec) persistCorridorChange(withRemovedPair(corridorOverridesRef.current, spec.a, spec.b, link.street));
   };
 
   const connectPair = (link) => {
     pushUndo();
     freezeSchematicCells();
-    const occupying = (editedLayout.links || []).filter((row) => {
+    const layoutNow = editedLayoutRef.current;
+    const addedNow = addedPairsRef.current || [];
+    const removedNow = removedLinkKeysRef.current || [];
+    const cellsNow = schematicCellsRef.current || layoutNow?.cells;
+    const occupying = (layoutNow?.links || []).filter((row) => {
       if (!row?.aCellKey || !row?.bCellKey) return false;
       const sameEnds = (row.aCellKey === link.aCellKey && row.bCellKey === link.bCellKey)
         || (row.aCellKey === link.bCellKey && row.bCellKey === link.aCellKey);
@@ -1762,25 +1782,25 @@ export function BtFlowGlobalViewModal({
         || (key === link.bCellKey && side === link.sideB)
       ));
     });
-    const nextAdded = [...addedPairs, {
+    const nextAdded = [...addedNow, {
       aCellKey: link.aCellKey,
       bCellKey: link.bCellKey,
       sideA: link.sideA,
       sideB: link.sideB,
     }];
     const nextRemoved = [...new Set([
-      ...removedLinkKeys.filter((key) => key !== link.key),
+      ...removedNow.filter((key) => key !== link.key),
       ...occupying.map((row) => row.key).filter(Boolean),
     ])];
     setAddedPairs(nextAdded);
     setRemovedLinkKeys(nextRemoved);
-    persistSchematicGraph(editedLayout.cells, nextAdded, nextRemoved);
+    persistSchematicGraph(cellsNow, nextAdded, nextRemoved);
     let next = corridorOverridesRef.current;
     for (const row of occupying) {
-      const occ = corridorOverrideSpecFromGlobalViewLink(editedLayout, row);
+      const occ = corridorOverrideSpecFromGlobalViewLink(layoutNow, row);
       if (occ) next = withRemovedPair(next, occ.a, occ.b, row.street);
     }
-    const spec = corridorOverrideSpecFromGlobalViewLink(editedLayout, link);
+    const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
     if (spec) next = withAddedPair(next, spec);
     persistCorridorChange(next);
   };

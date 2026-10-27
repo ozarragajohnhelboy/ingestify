@@ -2080,9 +2080,9 @@ export function BtFlowCompareModal({
   const persistAllFlowNow = useCallback(async ({ keepalive = false } = {}) => {
     const snap = saveSnapshotRef.current;
     const pid = String(snap?.projectId || "").trim();
-    if (!pid) return false;
-    if (skipNextSaveRef.current) return false;
-    if (!snap.mapPins?.length && !allowEmptySaveRef.current) return false;
+    if (!pid) return true;
+    if (skipNextSaveRef.current) return true;
+    if (!snap.mapPins?.length && !allowEmptySaveRef.current) return true;
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -2099,7 +2099,11 @@ export function BtFlowCompareModal({
     });
     writeBtAllFlowStateCache(pid, payload);
     if (keepalive) {
-      await saveAllFlowState(pid, payload, { keepalive: true });
+      const saved = await saveAllFlowState(pid, payload, { keepalive: true });
+      if (saved?.ok === false) {
+        setSaveStatus("error");
+        return false;
+      }
       allowEmptySaveRef.current = false;
       return true;
     }
@@ -2120,9 +2124,11 @@ export function BtFlowCompareModal({
     if (closingAllFlowRef.current) return;
     closingAllFlowRef.current = true;
     try {
-      await persistAllFlowNow();
-    } finally {
+      let saved = await persistAllFlowNow();
+      if (saved === false) saved = await persistAllFlowNow();
+      if (saved === false) return;
       onClose?.();
+    } finally {
       closingAllFlowRef.current = false;
     }
   }, [onClose, persistAllFlowNow]);
