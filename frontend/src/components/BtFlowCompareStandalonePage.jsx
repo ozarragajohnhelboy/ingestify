@@ -289,7 +289,6 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
         <Suspense fallback={null}>
           <BtFlowCompareModal
             open
-            onClose={() => window.close()}
             result={btResult}
             projectId={projectId}
             theme={theme}

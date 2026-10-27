@@ -6,6 +6,7 @@ import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
+import { BtCsvExportControl } from "./BtCsvExportControl.jsx";
 import { saveAllFlowState } from "../api/ops.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
@@ -16,6 +17,7 @@ import {
   latestAllFlowClassFiles,
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
+import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   cloneCorridorOverrides,
   corridorOverridesEqual,
@@ -724,6 +726,11 @@ export function BtFlowCompareModal({
     });
     return formatCollectionDateLabel(globalViewCollectionDates(source));
   }, [dayScope, selectedUploadDays, scopedFiles, selectedTypes]);
+  const destinationPrefix = useMemo(() => {
+    const pid = String(projectId || "").trim();
+    if (!pid) return "";
+    return buildBtDestinationPrefix(parseProjectInput(pid));
+  }, [projectId]);
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
@@ -2284,10 +2291,36 @@ export function BtFlowCompareModal({
             <p className={`mt-0.5 text-xs ${theme.textSub}`}>
               Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
             </p>
-            {collectionLabel ? (
-              <p className={`mt-0.5 text-xs ${theme.textSub}`}>
-                Date of collection:{" "}
-                <span className={`font-semibold ${theme.text}`}>{collectionLabel}</span>
+            {collectionLabel || (projectId && saveStatus) ? (
+              <p className={`mt-0.5 flex flex-wrap items-baseline gap-x-2 text-xs ${theme.textSub}`}>
+                {collectionLabel ? (
+                  <span>
+                    Date of collection:{" "}
+                    <span className={`font-semibold ${theme.text}`}>{collectionLabel}</span>
+                  </span>
+                ) : null}
+                {projectId && saveStatus ? (
+                  <span
+                    className={`shrink-0 text-[11px] font-medium ${
+                      saveStatus === "error"
+                        ? "text-red-500"
+                        : saveStatus === "saving"
+                          ? (d ? "text-slate-400" : "text-slate-500")
+                          : saveStatus === "saved"
+                            ? (d ? "text-emerald-400" : "text-emerald-600")
+                            : (d ? "text-slate-500" : "text-slate-400")
+                    }`}
+                    title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, and slot values"}
+                  >
+                    {saveStatus === "saving"
+                      ? "Saving…"
+                      : saveStatus === "saved"
+                        ? "Saved"
+                        : saveStatus === "error"
+                          ? "Save failed"
+                          : ""}
+                  </span>
+                ) : null}
               </p>
             ) : null}
           </div>
@@ -2320,33 +2353,20 @@ export function BtFlowCompareModal({
           </div>
         </div>
         <div className="relative z-30 flex shrink-0 items-center gap-2">
-          {projectId ? (
-            <span
-              className={`text-[11px] font-medium ${
-                saveStatus === "error"
-                  ? "text-red-500"
-                  : saveStatus === "saving"
-                    ? (d ? "text-slate-400" : "text-slate-500")
-                    : saveStatus === "saved"
-                      ? (d ? "text-emerald-400" : "text-emerald-600")
-                      : (d ? "text-slate-500" : "text-slate-400")
-              }`}
-              title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, and slot values"}
-            >
-              {saveStatus === "saving"
-                ? "Saving…"
-                : saveStatus === "saved"
-                  ? "Saved"
-                  : saveStatus === "error"
-                    ? "Save failed"
-                    : ""}
-            </span>
-          ) : null}
+          <BtCsvExportControl
+            files={files}
+            destinationPrefix={destinationPrefix}
+            projectCode={projectId}
+            theme={theme}
+            d={d}
+          />
           <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
-          <button type="button" onClick={onClose}
-            className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
-            {isPage ? "Close tab" : "Close"}
-          </button>
+          {isPage ? null : (
+            <button type="button" onClick={onClose}
+              className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
+              Close
+            </button>
+          )}
         </div>
       </div>
 
