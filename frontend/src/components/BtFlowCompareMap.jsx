@@ -619,12 +619,12 @@ function PinFlowArrows({
                       ? "drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 3.5px #fff)"
                       : undefined,
                   }}
-                  dangerouslySetInnerHTML={{ __html: mark.body }}
+                  dangerouslySetInnerHTML={{ __html: mark.body }} // nosemgrep: typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml -- SVG body is built from local arrow templates, not user HTML.
                 />
                 {!decorativeThrough && (selected || bouncing) ? (
                   <g
                     style={{ pointerEvents: "none" }}
-                    dangerouslySetInnerHTML={{
+                    dangerouslySetInnerHTML={{ // nosemgrep: typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml -- chevrons are local SVG markup, not user HTML.
                       __html: arrowFlowChevronsMarkup(a.template, { size: GRID_ARROW_SIZE }),
                     }}
                   />
