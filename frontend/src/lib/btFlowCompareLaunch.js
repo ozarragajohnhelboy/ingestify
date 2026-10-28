@@ -13,6 +13,7 @@ import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { hasKmzPinCoords } from "./flowCompareCore.js";
+import { attachCountDates } from "./uploadDayScope.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
   allFlowFilesCacheHasSeries,
@@ -269,12 +270,12 @@ export function latestBtAllFlowFiles(files) {
   if (!list.length) return [];
   const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
   if (!snapshots.length) return list;
-  return filterFilesAsOfSnapshot(list, {
+  return attachCountDates(filterFilesAsOfSnapshot(list, {
     nameOf: (f) => f.object_name || f.file_name,
     createdAtOf: (f) => f.created_at,
     snapshotEpoch: snapshots[0].epoch,
     collapseGcsAppend: true,
-  });
+  }), list.countDates);
 }
 
 /**

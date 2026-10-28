@@ -4,6 +4,7 @@ import {
   filterBtPlottableCsvUploads,
   isBtManualCountPlottableCsvPath,
 } from "./uploadClassification.js";
+import { attachCountDates } from "./uploadDayScope.js";
 
 /** Backend accepts up to 60 object_names per /upload/data-visual request. */
 export const DATA_VISUAL_BATCH_SIZE = 60;
@@ -47,8 +48,11 @@ function readAllFlowLocalCache(key, { stateKey = false } = {}) {
       return parsed.state;
     }
     if (!parsed || !Array.isArray(parsed.files)) return null;
-    if (Array.isArray(parsed.countDates)) parsed.files.countDates = parsed.countDates;
-    return parsed.files;
+    if (Array.isArray(parsed.countDates) && !parsed.countDates.length) {
+      parsed.files.countDates = parsed.countDates;
+      return parsed.files;
+    }
+    return attachCountDates(parsed.files, parsed.countDates);
   } catch {
     return null;
   }
@@ -116,7 +120,10 @@ export function mergeDataVisualFileRows(existing, incoming) {
   };
   for (const file of existing || []) upsert(file);
   for (const file of incoming || []) upsert(file);
-  return [...byObject.values()];
+  return attachCountDates(
+    [...byObject.values()],
+    incoming?.countDates || existing?.countDates,
+  );
 }
 
 export function filterDataVisualFilesToAllowlist(files, allowlist) {
@@ -294,7 +301,7 @@ export function keepHydratedSeries(current, catalog) {
   });
   if (Array.isArray(catalog?.countDates)) next.countDates = catalog.countDates;
   else if (Array.isArray(current?.countDates)) next.countDates = current.countDates;
-  return next;
+  return attachCountDates(next, next.countDates);
 }
 
 export function sameFileRows(a, b) {

@@ -13,7 +13,7 @@ from sqlalchemy.engine import make_url
 from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
-from app.bt.bt_data_visual import catalog_interval_labels, catalog_project_count_dates
+from app.bt.bt_data_visual import catalog_project_count_dates
 from app.bt.bt_paths import normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index
 from app.services.location_index import (
@@ -724,11 +724,6 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
             },
         ).fetchall()
         source_file_versions = _bt_plottable_source_file_versions(rows)
-        interval_labels = (
-            catalog_interval_labels(conn, source_file_versions[0]["trans_id"])
-            if source_file_versions
-            else []
-        )
         count_dates = catalog_project_count_dates(conn, source_file_versions)
     if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
@@ -743,7 +738,10 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
                 "trans_id": str(version["trans_id"] or ""),
                 "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                 "movements": [],
-                "intervals": interval_labels,
+                # Each file keeps its own timestamps. Copying the first file's
+                # labels onto every stub made every loc look like the same date,
+                # so All Flow summed duplicate-date files together.
+                "intervals": [],
                 "series": {},
                 "_stub": True,
             }

@@ -231,7 +231,7 @@ def test_catalog_project_count_dates_reads_one_row_per_file() -> None:
 
 
 def test_catalog_project_count_dates_reads_middle_days_only_for_a_spanning_file() -> None:
-    from datetime import date, datetime, timezone
+    from datetime import datetime, timezone
 
     from app.bt.bt_data_visual import catalog_project_count_dates
 
@@ -260,13 +260,13 @@ def test_catalog_project_count_dates_reads_middle_days_only_for_a_spanning_file(
             if sql.startswith("SET"):
                 return _Result([])
             self.calls.append((sql, params))
-            if "AT TIME ZONE" in sql:
-                return _Result([
-                    (date(2026, 5, 13),),
-                    (date(2026, 5, 14),),
-                    (date(2026, 5, 15),),
-                ])
             utc = timezone.utc
+            if "DISTINCT ON" not in sql:
+                return _Result([
+                    (datetime(2026, 5, 13, 7, 0, tzinfo=utc),),
+                    (datetime(2026, 5, 14, 12, 0, tzinfo=utc),),
+                    (datetime(2026, 5, 15, 18, 0, tzinfo=utc),),
+                ])
             if "DESC" in sql:
                 return _Result([("span", datetime(2026, 5, 15, 18, 0, tzinfo=utc))])
             return _Result([("span", datetime(2026, 5, 13, 7, 0, tzinfo=utc))])
@@ -279,6 +279,7 @@ def test_catalog_project_count_dates_reads_middle_days_only_for_a_spanning_file(
     ]
     assert len(conn.calls) == 3
     assert conn.calls[2][1]["tids"] == "span"
+    assert "AT TIME ZONE" not in conn.calls[2][0]
 
 
 def test_catalog_project_count_dates_samples_one_file_per_location_and_day_folder() -> None:
@@ -325,3 +326,36 @@ def test_catalog_project_count_dates_samples_one_file_per_location_and_day_folde
         {"trans_id": "day3b", "object_name": "batchB/Day 3/26-010051 Cars-001.csv"},
     ])
     assert conn.calls[0][1]["tids"] == "cars-001,cars-002,day3a,day3b"
+
+
+def test_catalog_project_count_dates_keeps_wall_clock_date() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.bt.bt_data_visual import catalog_project_count_dates
+
+    pht = timezone(timedelta(hours=8))
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql.startswith("SET"):
+                return _Result([])
+            return _Result([("tid-1", datetime(2026, 3, 17, 6, 0, tzinfo=pht))])
+
+    assert catalog_project_count_dates(_Conn(), ["tid-1"]) == ["3/17/2026 12:00"]

@@ -159,9 +159,13 @@ def _representative_count_date_ids(rows: list[dict[str, str]]) -> list[str]:
     return reps
 
 
-def _utc_calendar_day(value: Any) -> tuple[int, int, int] | None:
+def _count_calendar_day(value: Any) -> tuple[int, int, int] | None:
+    """Day of a count timestamp as stored, not shifted into UTC.
+
+    06:00 at +08 stays on that date. Converting to UTC would put it on the day before.
+    """
     if isinstance(value, datetime):
-        ts = value.astimezone(timezone.utc) if value.tzinfo is not None else value
+        ts = _norm(value)
         return (ts.year, ts.month, ts.day)
     if isinstance(value, date):
         return (value.year, value.month, value.day)
@@ -198,15 +202,15 @@ ORDER BY t.trans_id, t.interval_start DESC
 """
 
 _COUNT_DATE_SPAN_SQL = """
-SELECT (t.interval_start AT TIME ZONE 'UTC')::date AS day
+SELECT t.interval_start
 FROM tbl_job_trans t
 WHERE t.trans_id IN (
   SELECT CAST(x AS uuid)
   FROM unnest(string_to_array(:tids, ',')) AS u(x)
 )
   AND t.interval_start IS NOT NULL
-GROUP BY day
-ORDER BY day
+GROUP BY t.interval_start
+ORDER BY t.interval_start
 """
 
 
@@ -241,8 +245,8 @@ def catalog_project_count_dates(conn: Any, sources: list) -> list[str]:
             last = _fetch_count_date_edges(conn, reps, last=True)
             spanning: list[str] = []
             for tid in reps:
-                start_day = _utc_calendar_day(first.get(tid))
-                end_day = _utc_calendar_day(last.get(tid))
+                start_day = _count_calendar_day(first.get(tid))
+                end_day = _count_calendar_day(last.get(tid))
                 if start_day is None and end_day is None:
                     continue
                 if start_day is not None:
@@ -257,7 +261,7 @@ def catalog_project_count_dates(conn: Any, sources: list) -> list[str]:
                     {"tids": ",".join(spanning)},
                 ).fetchall()
                 for row in span_rows:
-                    day = _utc_calendar_day(row[0] if row else None)
+                    day = _count_calendar_day(row[0] if row else None)
                     if day is not None:
                         days.add(day)
     except Exception:
