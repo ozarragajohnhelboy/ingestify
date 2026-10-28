@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import smtplib
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+import pytest
+
+from app.services import unknown_template_email
 from app.services import deliverable_store
 from app.services.unknown_template_email import (
     ALREADY_NOTIFIED_FILENAMES_SQL,
@@ -16,14 +20,25 @@ from app.services.unknown_template_email import (
     EmailDeliveryError,
     _notice_when,
     build_email,
+    classify_exception,
+    database_environment,
     default_transport,
     group_upload_notices,
     load_email_config,
     load_email_config_safe,
     notify_unknown_template_job_rows,
+    is_unknown_deliverable_template_error,
+    parse_email_enabled,
+    parse_email_flags,
     queue_unknown_template_notices,
     send_with_policy,
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_database_environment(monkeypatch) -> None:
+    """Keep tests independent from a developer's local deployment label."""
+    monkeypatch.setattr(unknown_template_email.settings, "database_environment", "")
 
 
 def _config(**overrides) -> EmailConfig:
@@ -233,7 +248,95 @@ def _expected_subject(created_by: str, file_count: int) -> str:
     return f"Ingestify: Unaccounted Template was Uploaded | {label} | {created_by} | {uploaded_on}"
 
 
-def test_email_body_lists_the_upload_and_omits_the_password() -> None:
+def test_parse_email_flags_validates_required_flags() -> None:
+    with pytest.raises(ValueError, match="ENABLED is missing"):
+        parse_email_flags("")
+
+    enabled_flag_only = "export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED = true;"
+    with pytest.raises(ValueError, match="PROVIDER must be"):
+        parse_email_flags(enabled_flag_only)
+
+    assert parse_email_enabled(_flags(enabled=False)) is False
+
+
+@pytest.mark.parametrize(
+    ("configured_environment", "expected_environment"),
+    [
+        ("DEV", "DEV"),
+        (" uat ", "UAT"),
+        ("test", "TEST"),
+        ("Prod", "PROD"),
+        ("staging", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_database_environment_accepts_only_known_labels(
+    configured_environment: str | None,
+    expected_environment: str | None,
+) -> None:
+    assert database_environment(configured_environment) == expected_environment
+
+
+def test_email_subject_uses_configured_database_environment(monkeypatch) -> None:
+    monkeypatch.setattr(unknown_template_email.settings, "database_environment", "PROD")
+
+    subject, _, _ = build_email(filenames=["a.csv"], created_by="ada")
+
+    assert subject.startswith("Ingestify(PROD):")
+
+
+@pytest.mark.parametrize(
+    ("exception", "expected_kind"),
+    [
+        (TimeoutError("timeout"), "ambiguous"),
+        (smtplib.SMTPServerDisconnected("disconnected"), "ambiguous"),
+        (smtplib.SMTPAuthenticationError(535, b"bad credentials"), "fatal"),
+        (smtplib.SMTPRecipientsRefused({}), "fatal"),
+        (smtplib.SMTPSenderRefused(550, b"sender refused", "sender@example.com"), "fatal"),
+        (ConnectionError("offline"), "retryable"),
+        (smtplib.SMTPConnectError(421, b"connect failed"), "retryable"),
+        (OSError("network error"), "retryable"),
+        (ValueError("unexpected"), "ambiguous"),
+    ],
+)
+def test_classify_exception_maps_smtp_and_network_errors(exception, expected_kind) -> None:
+    assert classify_exception(exception) == expected_kind
+
+
+def test_empty_notice_inputs_and_naive_timestamp_are_handled(monkeypatch) -> None:
+    when, uploaded_on = _notice_when(datetime(2026, 10, 22, 18, 54))
+    assert when == "2026-10-23 02:54 GMT+8 (2026-10-22 18:54 UTC)"
+    assert uploaded_on == "2026-10-23"
+
+    subject, body, html_body = build_email(filenames=[], created_by=None)
+    assert "unknown" in subject
+    assert "- unknown" in body
+    assert "unknown" in html_body
+    assert is_unknown_deliverable_template_error(None) is False
+
+
+def test_upload_notice_grouping_skips_blank_filenames() -> None:
+    assert group_upload_notices([_notice("  ", "ada")]) == []
+
+
+def test_default_transport_rejects_missing_recipient() -> None:
+    with pytest.raises(EmailDeliveryError) as exc_info:
+        default_transport(_config(recipient=""), "subject", "body")
+
+    assert exc_info.value.detail == "no_recipient"
+
+
+def test_default_transport_rejects_unknown_provider() -> None:
+    with pytest.raises(EmailDeliveryError) as exc_info:
+        default_transport(_config(provider="unknown"), "subject", "body")
+
+    assert exc_info.value.detail == "provider"
+
+
+def test_email_body_lists_the_upload_and_omits_the_password(monkeypatch) -> None:
+    # Keep this test independent of a developer's local .env setting.
+    monkeypatch.setattr(unknown_template_email.settings, "database_environment", "")
     subject, body, html_body = build_email(
         filenames=["a.csv", "b.xlsx"],
         created_by="ada",
