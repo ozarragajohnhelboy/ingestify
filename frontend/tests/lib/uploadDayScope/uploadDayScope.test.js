@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachCountDates,
   fileUploadDayFolder,
   filterFilesByCountDays,
   filterFilesByUploadDays,
   formatUploadDayLabel,
   inspectCountDayScope,
   inspectUploadDayScope,
+  intervalCountDayKey,
   logicalCsvBaseName,
+  preferLatestFilePerLocClassCountDay,
   readStoredUploadDays,
   sortUploadDayFolders,
   syncSelectedUploadDays,
@@ -18,6 +21,14 @@ const dayFile = (day, name, extra = {}) => ({
   file_name: name,
   object_name: `${day}/${name}`,
   ...extra,
+});
+
+const counted = (folder, loc, dates) => ({
+  file_name: `26-020098 Cars-${loc}.csv`,
+  object_name: `26-020098/${folder}/26-020098 Cars-${loc}.csv`,
+  intervals: dates.map((date) => `${date} 7:00`),
+  movements: ["ET"],
+  series: { ET: { values: dates.map((_, index) => (index + 1) * 10) } },
 });
 
 describe("uploadDayScope", () => {
@@ -123,13 +134,6 @@ describe("uploadDayScope", () => {
   });
 
   it("numbers All Flow days from the count dates, ignoring duplicate day folders", () => {
-    const counted = (folder, loc, dates) => ({
-      file_name: `26-020098 Cars-${loc}.csv`,
-      object_name: `26-020098/${folder}/26-020098 Cars-${loc}.csv`,
-      intervals: dates.map((date) => `${date} 7:00`),
-      movements: ["ET"],
-      series: { ET: { values: dates.map((_, index) => (index + 1) * 10) } },
-    });
     const files = [
       counted("Day 1", "001", ["3/17/2026"]),
       counted("Day 2", "001", ["3/18/2026"]),
@@ -160,5 +164,64 @@ describe("uploadDayScope", () => {
     ]);
     expect(inspectCountDayScope([counted("Day 1", "001", ["3/17/2026"])]).showPicker).toBe(false);
     expect(filterFilesByCountDays(files, [], scope)).toEqual([]);
+  });
+
+  it("reads catalog count dates even when file intervals are still empty", () => {
+    const stubs = attachCountDates(
+      [counted("Day 1", "001", [])],
+      ["3/17/2026 12:00", "3/18/2026 12:00"],
+    );
+    stubs[0].intervals = [];
+    const scope = inspectCountDayScope(stubs);
+    expect(scope.days).toEqual(["3/17/2026", "3/18/2026"]);
+    expect(scope.showPicker).toBe(true);
+    expect(intervalCountDayKey("3/17/2026")).toBe("2026-03-17");
+  });
+
+  it("keeps the latest file when two uploads share a loc, class, and count date", () => {
+    const older = {
+      ...counted("Day 1", "002", ["3/17/2026"]),
+      created_at: "2026-03-01T00:00:00Z",
+      series: { ET: { values: [10] } },
+    };
+    const newer = {
+      ...counted("Day 2", "002", ["3/17/2026"]),
+      created_at: "2026-03-10T00:00:00Z",
+      series: { ET: { values: [99] } },
+    };
+    const kept = filterFilesByCountDays([older, newer], ["3/17/2026"], inspectCountDayScope([older, newer]));
+    expect(kept).toHaveLength(1);
+    expect(kept[0].series.ET.values).toEqual([99]);
+    expect(preferLatestFilePerLocClassCountDay([older, newer])[0]).toBe(newer);
+  });
+
+  it("still adds different count dates for the same loc and class", () => {
+    const dayOne = {
+      ...counted("Day 1", "002", ["3/17/2026"]),
+      created_at: "2026-03-01T00:00:00Z",
+    };
+    const dayTwo = {
+      ...counted("Day 2", "002", ["3/18/2026"]),
+      created_at: "2026-03-10T00:00:00Z",
+    };
+    const scope = inspectCountDayScope([dayOne, dayTwo]);
+    const both = filterFilesByCountDays([dayOne, dayTwo], ["3/17/2026", "3/18/2026"], scope);
+    expect(both).toHaveLength(2);
+  });
+
+  it("drops unparseable intervals when a file already has dated rows", () => {
+    const mixed = {
+      file_name: "26-020098 Cars-001.csv",
+      object_name: "Day 1/26-020098 Cars-001.csv",
+      intervals: ["3/17/2026 7:00", "7:15"],
+      movements: ["ET"],
+      series: { ET: { values: [10, 99] } },
+    };
+    const other = counted("Day 2", "001", ["3/18/2026"]);
+    const scope = inspectCountDayScope([mixed, other]);
+    const one = filterFilesByCountDays([mixed, other], ["3/17/2026"], scope);
+    expect(one).toHaveLength(1);
+    expect(one[0].intervals).toEqual(["3/17/2026 7:00"]);
+    expect(one[0].series.ET.values).toEqual([10]);
   });
 });

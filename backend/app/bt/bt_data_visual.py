@@ -147,13 +147,16 @@ def catalog_project_count_dates(conn: Any, trans_ids: list[str]) -> list[str]:
                 ts = row[0] if row else None
                 if not isinstance(ts, datetime):
                     break
-                ts_utc = ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts
-                label = f"{int(ts_utc.month)}/{int(ts_utc.day)}/{int(ts_utc.year)} 12:00"
+                # Same calendar day as interval labels (`_fmt` / `_norm`), not a
+                # UTC conversion that can shift 06:00 +08 onto the previous date.
+                ts_naive = _norm(ts)
+                label = f"{int(ts_naive.month)}/{int(ts_naive.day)}/{int(ts_naive.year)} 12:00"
                 if label not in seen:
                     seen.add(label)
                     labels.append(label)
+                cursor = ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts_naive
                 after = datetime(
-                    ts_utc.year, ts_utc.month, ts_utc.day, tzinfo=timezone.utc,
+                    cursor.year, cursor.month, cursor.day, tzinfo=timezone.utc,
                 ) + timedelta(days=1)
     except Exception:
         return labels
