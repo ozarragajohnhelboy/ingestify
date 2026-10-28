@@ -134,6 +134,7 @@ class Settings(BaseSettings):
     # Set DATABASE_URL directly OR set DB_SECRET_NAME to a Google Secret Manager resource name.
     db_secret_name: str = ""
     database_url: str = ""
+    database_environment: str = ""
     db_schema: str = "public"
     deliverables_schema: str = ""  # unused; deliverables live in db_schema
     database_pool_size: int = 100

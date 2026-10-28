@@ -7,8 +7,13 @@
  */
 
 import { isDayFolderSegment } from "./uploadClassification.js";
-import { logicalUploadFileName } from "./uploadHistory.js";
+import { logicalUploadFileName, uploadedAtEpoch } from "./uploadHistory.js";
 import { parseBtIntervalMs } from "./analyticsIntervalFilter.js";
+import {
+  detectFlowType,
+  flowFileLocIndexes,
+  normalizeClassificationTypeKey,
+} from "./flowCompareCore.js";
 
 const STORAGE_PREFIX = "ingestify.uploadDayScope:";
 /** All Flow days are count dates, so they do not reuse a saved folder selection. */
@@ -183,6 +188,12 @@ export function toggleUploadDay(selected, day) {
 
 /** "YYYY-MM-DD" for the calendar day of a count interval, or "". */
 export function intervalCountDayKey(label) {
+  const text = String(label || "").trim();
+  const dateOnly = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dateOnly) {
+    const [, month, day, year] = dateOnly;
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
   const ms = parseBtIntervalMs(label);
   if (!Number.isFinite(ms)) return "";
   const dt = new Date(ms);
@@ -197,20 +208,38 @@ function countDayDisplayDate(key) {
   return `${Number(month)}/${Number(day)}/${year}`;
 }
 
+/** Keep project count dates on a rebuilt file list (filter/map drops extra array props). */
+export function attachCountDates(files, dates) {
+  if (!Array.isArray(files)) return files;
+  const list = Array.isArray(dates) && dates.length ? dates : files.countDates;
+  if (Array.isArray(list) && list.length) files.countDates = list;
+  return files;
+}
+
+function fileLocClassKey(file) {
+  const loc = flowFileLocIndexes(file?.file_name)?.[0] || "";
+  const classKey = normalizeClassificationTypeKey(detectFlowType(file?.file_name));
+  if (!loc || !classKey) return "";
+  return `${loc}|${classKey}`;
+}
+
 /**
  * All Flow day choices are the count dates themselves, earliest first.
  * Two folders both named Day 3 stay apart when their counts fall on
  * different dates, and those dates are what the picker shows.
  * @returns {{ days: string[], showPicker: boolean, dateByDay: Record<string, string>, keyByDay: Record<string, string> }}
  */
-export function inspectCountDayScope(files) {
+export function inspectCountDayScope(files, extraLabels) {
   const keys = new Set();
+  const addLabel = (label) => {
+    const key = intervalCountDayKey(label);
+    if (key) keys.add(key);
+  };
   for (const file of files || []) {
-    for (const label of file?.intervals || []) {
-      const key = intervalCountDayKey(label);
-      if (key) keys.add(key);
-    }
+    for (const label of file?.intervals || []) addLabel(label);
   }
+  const extras = extraLabels ?? files?.countDates;
+  for (const label of extras || []) addLabel(label);
   const sorted = [...keys].sort();
   const days = sorted.map((key) => countDayDisplayDate(key));
   const dateByDay = {};
@@ -224,18 +253,13 @@ export function inspectCountDayScope(files) {
 
 function sliceFileToCountDays(file, allowKeys) {
   const intervals = Array.isArray(file?.intervals) ? file.intervals : [];
-  const keep = [];
-  let dated = false;
-  intervals.forEach((label, index) => {
-    const key = intervalCountDayKey(label);
-    if (!key) {
-      keep.push(index);
-      return;
-    }
-    dated = true;
-    if (allowKeys.has(key)) keep.push(index);
-  });
+  const keys = intervals.map((label) => intervalCountDayKey(label));
+  const dated = keys.some(Boolean);
   if (!dated) return file;
+  const keep = [];
+  keys.forEach((key, index) => {
+    if (key && allowKeys.has(key)) keep.push(index);
+  });
   if (!keep.length) return null;
   if (keep.length === intervals.length) return file;
   const next = { ...file, intervals: keep.map((index) => intervals[index]) };
@@ -254,22 +278,80 @@ function sliceFileToCountDays(file, allowKeys) {
 }
 
 /**
+ * One file per location + vehicle class + count date.
+ * A later upload wins, so two Day folders of Cars-002 on 3/17/2026 do not add.
+ */
+export function preferLatestFilePerLocClassCountDay(files) {
+  const list = Array.isArray(files) ? files.filter(Boolean) : [];
+  if (list.length < 2) return list;
+
+  /** @type {Map<string, { index: number, epoch: number }>} */
+  const best = new Map();
+  const meta = list.map((file) => {
+    const locClass = fileLocClassKey(file);
+    const days = new Set();
+    for (const label of file?.intervals || []) {
+      const day = intervalCountDayKey(label);
+      if (day) days.add(day);
+    }
+    return { locClass, days };
+  });
+
+  meta.forEach((row, index) => {
+    if (!row.locClass || !row.days.size) return;
+    const epoch = uploadedAtEpoch(list[index].created_at);
+    for (const day of row.days) {
+      const slot = `${row.locClass}|${day}`;
+      const prev = best.get(slot);
+      if (!prev || epoch > prev.epoch || (epoch === prev.epoch && index > prev.index)) {
+        best.set(slot, { index, epoch });
+      }
+    }
+  });
+
+  /** @type {Map<number, Set<string>>} */
+  const wonDays = new Map();
+  for (const [slot, winner] of best) {
+    const day = slot.slice(slot.lastIndexOf("|") + 1);
+    if (!wonDays.has(winner.index)) wonDays.set(winner.index, new Set());
+    wonDays.get(winner.index).add(day);
+  }
+
+  const out = [];
+  list.forEach((file, index) => {
+    const row = meta[index];
+    if (!row.locClass || !row.days.size) {
+      out.push(file);
+      return;
+    }
+    const keepKeys = wonDays.get(index);
+    if (!keepKeys?.size) return;
+    const sliced = sliceFileToCountDays(file, keepKeys);
+    if (sliced) out.push(sliced);
+  });
+  return attachCountDates(out, files?.countDates);
+}
+
+/**
  * Keep count rows whose calendar date is one of the selected All Flow days.
  * A file with no dated intervals stays, so the map is not blank before counts load.
+ * Same loc + class + date keeps the latest file only — duplicates are not summed.
  */
 export function filterFilesByCountDays(files, selectedDays, scope) {
   const list = Array.isArray(files) ? files : [];
-  if (!scope?.showPicker) return list;
+  if (!scope?.showPicker) return preferLatestFilePerLocClassCountDay(list);
   const picked = selectedDays == null ? scope.days : selectedDays;
   const pickedAll = picked.length === scope.days.length
     && scope.days.every((day) => picked.includes(day));
-  if (pickedAll) return list;
-  const allowKeys = new Set(picked.map((day) => scope.keyByDay?.[day]).filter(Boolean));
-  if (!allowKeys.size) return [];
-  const out = [];
-  for (const file of list) {
-    const sliced = sliceFileToCountDays(file, allowKeys);
-    if (sliced) out.push(sliced);
+  let scoped = list;
+  if (!pickedAll) {
+    const allowKeys = new Set(picked.map((day) => scope.keyByDay?.[day]).filter(Boolean));
+    if (!allowKeys.size) return [];
+    scoped = [];
+    for (const file of list) {
+      const sliced = sliceFileToCountDays(file, allowKeys);
+      if (sliced) scoped.push(sliced);
+    }
   }
-  return out;
+  return preferLatestFilePerLocClassCountDay(scoped);
 }

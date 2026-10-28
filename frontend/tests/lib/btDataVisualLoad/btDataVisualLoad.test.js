@@ -167,6 +167,14 @@ describe("btDataVisualLoad", () => {
     expect(allFlowFilesCacheHasSeries(cached)).toBe(false);
   });
 
+  it("round-trips All Flow count dates on the cached file list", () => {
+    const files = [{ object_name: "proj/x.csv", file_name: "x.csv", intervals: [], series: {} }];
+    files.countDates = ["3/17/2026 12:00", "3/18/2026 12:00"];
+    writeBtAllFlowFilesCache("26-020098", files);
+    const cached = readBtAllFlowFilesCache("26-020098");
+    expect(cached.countDates).toEqual(["3/17/2026 12:00", "3/18/2026 12:00"]);
+  });
+
   it("round-trips project locations cache in localStorage", () => {
     writeBtProjectLocationsCache("26-020098", {
       project_id: "26-020098",

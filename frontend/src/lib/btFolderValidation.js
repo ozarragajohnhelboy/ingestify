@@ -51,7 +51,7 @@ import {
   normalizeValidationObjectName,
   sourceFolderFromUploadPath,
 } from "./btDbValidationModel.js";
-import { fileUploadDayFolder, sortUploadDayFolders } from "./uploadDayScope.js";
+import { attachCountDates, fileUploadDayFolder, sortUploadDayFolders } from "./uploadDayScope.js";
 import {
   findDisallowedBtUploadFiles,
   formatDisallowedBtUploadFilesAlert,
@@ -1317,7 +1317,7 @@ export function latestAllFlowClassFiles(files) {
     }
     for (const row of winners) chosen.add(row.file);
   }
-  return list.filter((file) => chosen.has(file));
+  return attachCountDates(list.filter((file) => chosen.has(file)), files?.countDates);
 }
 
 /**
