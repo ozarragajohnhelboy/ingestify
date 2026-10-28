@@ -1097,7 +1097,7 @@ function classificationScopeFromPath(path, options = {}) {
     file_name: fileName,
   });
   // …/CSV/001/file — the folder is a location index, not a day/site branch.
-  if (/^\d{1,3}$/.test(String(branch || "").trim())) return "";
+  if (/^\d+$/.test(String(branch || "").trim())) return "";
   return branch || "";
 }
 

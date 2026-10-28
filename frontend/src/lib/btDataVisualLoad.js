@@ -48,6 +48,10 @@ function readAllFlowLocalCache(key, { stateKey = false } = {}) {
       return parsed.state;
     }
     if (!parsed || !Array.isArray(parsed.files)) return null;
+    if (Array.isArray(parsed.countDates) && !parsed.countDates.length) {
+      parsed.files.countDates = parsed.countDates;
+      return parsed.files;
+    }
     return attachCountDates(parsed.files, parsed.countDates);
   } catch {
     return null;
@@ -295,7 +299,9 @@ export function keepHydratedSeries(current, catalog) {
     }
     return prev;
   });
-  return attachCountDates(next, catalog?.countDates || current?.countDates);
+  if (Array.isArray(catalog?.countDates)) next.countDates = catalog.countDates;
+  else if (Array.isArray(current?.countDates)) next.countDates = current.countDates;
+  return attachCountDates(next, next.countDates);
 }
 
 export function sameFileRows(a, b) {
@@ -389,9 +395,7 @@ export function writeBtAllFlowFilesCache(projectId, files) {
   const stripped = stripAllFlowFilesForCache(files);
   if (!stripped.length) return;
   const body = { storedAt: Date.now(), files: stripped };
-  if (Array.isArray(files.countDates) && files.countDates.length) {
-    body.countDates = files.countDates;
-  }
+  if (Array.isArray(files.countDates)) body.countDates = files.countDates;
   writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, body);
 }
 

@@ -724,10 +724,7 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
             },
         ).fetchall()
         source_file_versions = _bt_plottable_source_file_versions(rows)
-        count_dates = catalog_project_count_dates(
-            conn,
-            [str(version["trans_id"] or "") for version in source_file_versions],
-        )
+        count_dates = catalog_project_count_dates(conn, source_file_versions)
     if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     files_out: list[dict[str, Any]] = []

@@ -171,7 +171,7 @@ def test_catalog_interval_labels_reads_one_file() -> None:
     assert catalog_interval_labels(conn, "") == []
 
 
-def test_catalog_project_count_dates_reads_distinct_days() -> None:
+def test_catalog_project_count_dates_reads_one_row_per_file() -> None:
     from datetime import datetime, timezone
 
     from app.bt.bt_data_visual import catalog_project_count_dates
@@ -180,8 +180,64 @@ def test_catalog_project_count_dates_reads_distinct_days() -> None:
         def __init__(self, rows):
             self._rows = rows
 
-        def fetchone(self):
-            return self._rows[0] if self._rows else None
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def __init__(self, edges):
+            self.calls = []
+            self.edges = edges
+
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql.startswith("SET"):
+                return _Result([])
+            self.calls.append((sql, params))
+            if "DESC" in sql:
+                return _Result(self.edges["last"])
+            return _Result(self.edges["first"])
+
+    utc = timezone.utc
+    conn = _Conn({
+        "first": [
+            ("tid-1", datetime(2026, 3, 17, 7, 0, tzinfo=utc)),
+            ("tid-2", datetime(2026, 4, 9, 8, 0, tzinfo=utc)),
+        ],
+        "last": [
+            ("tid-1", datetime(2026, 3, 17, 18, 0, tzinfo=utc)),
+            ("tid-2", datetime(2026, 4, 9, 19, 0, tzinfo=utc)),
+        ],
+    })
+    assert catalog_project_count_dates(conn, ["tid-1", "tid-2"]) == [
+        "3/17/2026 12:00",
+        "4/9/2026 12:00",
+    ]
+    assert len(conn.calls) == 2
+    assert conn.calls[0][1]["tids"] == "tid-1,tid-2"
+    assert "LIMIT" not in conn.calls[0][0]
+    assert "DISTINCT ON (t.trans_id)" in conn.calls[0][0]
+    assert "::text" not in conn.calls[0][0]
+    assert "date_trunc" not in conn.calls[0][0].lower() and "AT TIME ZONE" not in conn.calls[0][0]
+    assert catalog_project_count_dates(_Conn({"first": [], "last": []}), []) == []
+
+
+def test_catalog_project_count_dates_reads_middle_days_only_for_a_spanning_file() -> None:
+    from datetime import datetime, timezone
+
+    from app.bt.bt_data_visual import catalog_project_count_dates
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
 
         def fetchall(self):
             return self._rows
@@ -204,23 +260,72 @@ def test_catalog_project_count_dates_reads_distinct_days() -> None:
             if sql.startswith("SET"):
                 return _Result([])
             self.calls.append((sql, params))
-            after = (params or {}).get("after")
-            if after is None:
-                return _Result([(datetime(2026, 3, 17, 7, 0, tzinfo=timezone.utc),)])
-            if getattr(after, "month", None) == 3:
-                return _Result([(datetime(2026, 4, 9, 8, 0, tzinfo=timezone.utc),)])
-            return _Result([])
+            utc = timezone.utc
+            if "DISTINCT ON" not in sql:
+                return _Result([
+                    (datetime(2026, 5, 13, 7, 0, tzinfo=utc),),
+                    (datetime(2026, 5, 14, 12, 0, tzinfo=utc),),
+                    (datetime(2026, 5, 15, 18, 0, tzinfo=utc),),
+                ])
+            if "DESC" in sql:
+                return _Result([("span", datetime(2026, 5, 15, 18, 0, tzinfo=utc))])
+            return _Result([("span", datetime(2026, 5, 13, 7, 0, tzinfo=utc))])
 
     conn = _Conn()
-    assert catalog_project_count_dates(conn, ["tid-1", "tid-2"]) == [
-        "3/17/2026 12:00",
-        "4/9/2026 12:00",
+    assert catalog_project_count_dates(conn, ["span"]) == [
+        "5/13/2026 12:00",
+        "5/14/2026 12:00",
+        "5/15/2026 12:00",
     ]
-    assert conn.calls[0][1]["tids"] == "tid-1,tid-2"
-    assert "LIMIT" not in conn.calls[0][0]
-    assert "DISTINCT ON (t.trans_id)" in conn.calls[0][0]
-    assert "::text" not in conn.calls[0][0]
-    assert catalog_project_count_dates(conn, []) == []
+    assert len(conn.calls) == 3
+    assert conn.calls[2][1]["tids"] == "span"
+    assert "AT TIME ZONE" not in conn.calls[2][0]
+
+
+def test_catalog_project_count_dates_samples_one_file_per_location_and_day_folder() -> None:
+    from datetime import datetime, timezone
+
+    from app.bt.bt_data_visual import catalog_project_count_dates
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql.startswith("SET"):
+                return _Result([])
+            self.calls.append((sql, params))
+            utc = timezone.utc
+            stamp = datetime(2026, 5, 13, 7, 0, tzinfo=utc)
+            tids = (params or {}).get("tids", "").split(",")
+            return _Result([(tid, stamp) for tid in tids if tid])
+
+    conn = _Conn()
+    catalog_project_count_dates(conn, [
+        {"trans_id": "cars-001", "object_name": "Flowed/CSV/26-010051 Cars-001.csv"},
+        {"trans_id": "bikes-001", "object_name": "Flowed/CSV/26-010051 Bikes-001.csv"},
+        {"trans_id": "cars-002", "object_name": "Flowed/CSV/26-010051 Cars-002.csv"},
+        {"trans_id": "day3a", "object_name": "batchA/Day 3/26-010051 Cars-001.csv"},
+        {"trans_id": "day3b", "object_name": "batchB/Day 3/26-010051 Cars-001.csv"},
+    ])
+    assert conn.calls[0][1]["tids"] == "cars-001,cars-002,day3a,day3b"
 
 
 def test_catalog_project_count_dates_keeps_wall_clock_date() -> None:
@@ -233,9 +338,6 @@ def test_catalog_project_count_dates_keeps_wall_clock_date() -> None:
     class _Result:
         def __init__(self, rows):
             self._rows = rows
-
-        def fetchone(self):
-            return self._rows[0] if self._rows else None
 
         def fetchall(self):
             return self._rows
@@ -254,9 +356,6 @@ def test_catalog_project_count_dates_keeps_wall_clock_date() -> None:
             sql = str(statement)
             if sql.startswith("SET"):
                 return _Result([])
-            after = (params or {}).get("after")
-            if after is None:
-                return _Result([(datetime(2026, 3, 17, 6, 0, tzinfo=pht),)])
-            return _Result([])
+            return _Result([("tid-1", datetime(2026, 3, 17, 6, 0, tzinfo=pht))])
 
     assert catalog_project_count_dates(_Conn(), ["tid-1"]) == ["3/17/2026 12:00"]

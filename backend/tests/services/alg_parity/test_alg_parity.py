@@ -232,6 +232,12 @@ def test_parse_manual_count_location_index_from_cars_filename():
     assert parse_manual_count_location_index("26-430064 Cars-001.csv") == "001"
 
 
+def test_parse_manual_count_filename_with_unbounded_numeric_location_id():
+    filename = "26-360037 Auto-123456789012.csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Auto"
+    assert parse_manual_count_location_index(filename) == "123456789012"
+
+
 def test_parse_manual_count_location_index_from_peds_filename():
     assert parse_manual_count_location_index("26-430064 Peds_Peds-001.csv") == "001"
 
@@ -410,8 +416,7 @@ def test_csv_path_with_no_filename_token_does_not_capture_filename_as_folder():
     assert manual_count_folder_from_object_name(path) is None
 
 
-def test_filename_token_with_trailing_extra_number():
-    # GCS append-safe re-upload naming: "Bikes-001-6" → vehicle token is still "Bikes".
-    filename = "26-450017 Bikes-001-6.csv"
+def test_filename_with_unbounded_numeric_location_id_maps_vehicle_type():
+    filename = "26-450017 Bikes-123456789012.csv"
     assert parse_vehicle_type_token_from_filename(filename) == "Bikes"
     assert infer_vehicle_types(filename, {}) == ["BT-BIKES"]

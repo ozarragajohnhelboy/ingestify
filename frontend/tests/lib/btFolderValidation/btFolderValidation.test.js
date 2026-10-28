@@ -20,6 +20,7 @@ import {
   preUploadDataQualityResultFromCsvValidation,
   csvValidationFileResultsForObjectNames,
   findMissingClassificationsAcrossLocations,
+  btClassificationScopeFromUploadPath,
   normalizeClassificationTypeKey,
   mergeUploadAlerts,
   uploadAlertFindingLines,
@@ -520,6 +521,16 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(true);
     expect(result.plottableCsv).toBe(1);
     expect(result.summary).toBeNull();
+  });
+});
+
+describe("btClassificationScopeFromUploadPath", () => {
+  it("does not treat a multi-digit location folder as a classification scope", () => {
+    expect(
+      btClassificationScopeFromUploadPath(
+        "Flowed/CSV/163075/26-360037 Auto-163075.csv",
+      ),
+    ).toBe("");
   });
 });
 
