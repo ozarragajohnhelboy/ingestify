@@ -80,6 +80,7 @@ describe("BT upload extension allowlist", () => {
   it("allows csv, excel, pdf, images, kmz, txt, and doc", () => {
     expect(isAllowedBtUploadExtension("26-430064 Cars-001.csv")).toBe(true);
     expect(isAllowedBtUploadExtension("notes.txt")).toBe(true);
+    expect(isAllowedBtUploadExtension("readme.md")).toBe(true);
     expect(isAllowedBtUploadExtension("map.kmz")).toBe(true);
     expect(isAllowedBtUploadExtension("report.pdf")).toBe(true);
     expect(isAllowedBtUploadExtension("photo.jpeg")).toBe(true);
