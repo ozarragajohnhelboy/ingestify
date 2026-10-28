@@ -21,6 +21,15 @@ describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
     expect(extractVehicleTypeForTree(file)).toBe("Cars");
   });
 
+  it("reads a multi-digit location id and type from a BT CSV basename", () => {
+    const file = {
+      file_name: "26-360037 Auto-163075.csv",
+      object_name: "Data Archive BT/Flowed/CSV/26-360037 Auto-163075.csv",
+    };
+    expect(extractLocIndexForTree(file)).toBe("163075");
+    expect(extractVehicleTypeForTree(file)).toBe("Auto");
+  });
+
   it("returns unknown when the basename has no loc index token", () => {
     expect(extractLocIndexForTree({ file_name: "summary.csv" })).toBe("unknown");
     expect(extractVehicleTypeForTree({ file_name: "summary.csv" })).toBe("Other");

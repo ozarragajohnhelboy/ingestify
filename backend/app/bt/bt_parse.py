@@ -663,10 +663,10 @@ def csv_count_type(movement: str, vehicle_types: list[str]) -> list[str] | None:
 
 
 _GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
-# <project> <VehicleName>-<location>[-<extra>]: capture only the vehicle name segment.
-# e.g. "26-450017 Cars-001" → Cars, "26-450017 Class 1-001" → Class 1, "26-450017 Bikes-001-6" → Bikes
-_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+?)-(\d{1,3})(?:-\d+)*$")
-_MANUAL_COUNT_PROJECT_LOC_ONLY_RE = re.compile(r"^(\d{2}-\d{6})-(\d{3})$")
+# <project> <VehicleName>-<location>: capture only the vehicle name segment.
+# e.g. "26-450017 Cars-001" → Cars, "26-450017 Class 1-001" → Class 1
+_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+?)-(\d+)$")
+_MANUAL_COUNT_PROJECT_LOC_ONLY_RE = re.compile(r"^(\d{2}-\d{6})-(\d+)$")
 _BT_TYPE_CODE_MAX_LEN = 32
 
 
@@ -1386,10 +1386,10 @@ def parse_manual_count_location_index(
         location: 1 in CSV header → 001
     """
     stem = _strip_manual_count_stem_suffix(Path(filename).stem)
-    full = re.search(r"\b(\d{2}-\d{6})-(\d{3})\b", stem)
+    full = re.search(r"\b(\d{2}-\d{6})-(\d+)\b", stem)
     if full:
         return full.group(2)
-    trailing = re.search(r"-(\d{3})$", stem)
+    trailing = re.search(r"-(\d+)$", stem)
     if trailing:
         return trailing.group(1)
     if header_meta:

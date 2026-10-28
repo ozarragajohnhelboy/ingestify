@@ -317,8 +317,8 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
     .pop();
   if (!base) return null;
   const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
-  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
-  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
+  if (/^\d{2}-\d{6}-\d+$/i.test(stem)) return null;
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+?)-(\d+)$/i);
   if (!match) return null;
   const token = String(match[2] || "").trim();
   return token || null;
@@ -331,7 +331,7 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
 export function isAutoFlowPinLabel(name) {
   const stem = String(name || "").trim();
   if (!stem) return false;
-  return /^\d{2}-\d{6}\s+.+\-\d{1,3}$/i.test(stem);
+  return /^\d{2}-\d{6}\s+.+\-\d+$/i.test(stem);
 }
 
 /** True when a detected Flow Type should stay out of the All Flow type picker. */
@@ -445,9 +445,9 @@ export function normalizeLocIndex(raw) {
  */
 export function resolvePinLocDisplay(name, fallbackCode = "") {
   const raw = String(name || "").trim();
-  if (/^\d{1,3}$/.test(raw)) return normalizeLocIndex(raw);
+  if (/^\d+$/.test(raw)) return normalizeLocIndex(raw);
   if (raw) {
-    const matches = [...raw.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+    const matches = [...raw.matchAll(/-(\d+)(?=\(|$|-|\.)/g)];
     if (matches.length) {
       return normalizeLocIndex(matches[matches.length - 1][1]);
     }
@@ -496,7 +496,7 @@ export function extractLocIndexesFromFiles(files) {
   for (const file of files || []) {
     if (!isFlowCompareFile(file)) continue;
     const base = locationLabel(file.file_name);
-    for (const m of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+    for (const m of base.matchAll(/-(\d+)(?=\(|$|-)/g)) {
       const n = parseInt(m[1], 10);
       if (Number.isFinite(n) && n > 0) indexes.add(String(n).padStart(3, "0"));
     }
@@ -1136,7 +1136,7 @@ export function balanceFlowFile(files) {
 export function flowFileLocIndexes(fileName) {
   const base = locationLabel(fileName);
   const locs = [];
-  for (const match of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+  for (const match of base.matchAll(/-(\d+)(?=\(|$|-)/g)) {
     const n = parseInt(match[1], 10);
     if (Number.isFinite(n) && n > 0) locs.push(String(n).padStart(3, "0"));
   }
@@ -1742,13 +1742,13 @@ function pinLocNum(pin) {
     return Number.isFinite(n) && n > 0 ? n : null;
   }
   // Grid labels like "U021" / "A009"
-  const prefixed = token.match(/^[A-Za-z]+0*(\d{1,3})$/);
+  const prefixed = token.match(/^[A-Za-z]+0*(\d+)$/);
   if (prefixed) {
     const n = parseInt(prefixed[1], 10);
     return Number.isFinite(n) && n > 0 ? n : null;
   }
   // locationKey / display stems like "26-450017-002" or "HT-002"
-  const matches = [...token.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+  const matches = [...token.matchAll(/-(\d+)(?=\(|$|-|\.)/g)];
   if (matches.length) {
     const n = parseInt(matches[matches.length - 1][1], 10);
     return Number.isFinite(n) && n > 0 ? n : null;
@@ -2473,9 +2473,9 @@ export function iterateLocHeader(code, fallbackLabel = "") {
   const c = normalizeLocIndex(code);
   if (c) return `Loc ${c}`;
   const raw = String(fallbackLabel || "").trim();
-  const m = raw.match(/-(\d{1,3})(?=\(|$|-)/);
+  const m = raw.match(/-(\d+)(?=\(|$|-)/);
   if (m) return `Loc ${normalizeLocIndex(m[1])}`;
-  if (/^\d{1,3}$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
+  if (/^\d+$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
   return raw || "Loc";
 }
 

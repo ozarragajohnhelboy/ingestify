@@ -1014,6 +1014,16 @@ describe("isBtManualCountCsvFileName flexible types", () => {
     expect(isBtManualCountCsvFileName("25-480042 Cars-001.csv")).toBe(true);
   });
 
+  it("accepts numeric location ids with more than three digits", () => {
+    expect(isBtManualCountCsvFileName("26-360037 Auto-163075.csv")).toBe(true);
+    expect(isBtManualCountCsvFileName("26-360037 Auto-123456789012.csv")).toBe(true);
+  });
+
+  it("requires a type token and a numeric location id", () => {
+    expect(isBtManualCountCsvFileName("26-360037-163075.csv")).toBe(false);
+    expect(isBtManualCountCsvFileName("26-360037 Auto-location.csv")).toBe(false);
+  });
+
   it("rejects project-loc-only names with no type token", () => {
     expect(isBtManualCountCsvFileName("26-040072-003.csv")).toBe(false);
   });

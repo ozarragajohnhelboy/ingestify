@@ -66,7 +66,7 @@ function displayFileBaseName(file, fallbackIndex = 0) {
 /** Location index from the CSV basename (Cars-001.csv → 001). */
 export function extractLocIndexForTree(file, fallbackIndex = 0) {
   const name = fileBaseName(file, fallbackIndex);
-  const matches = [...String(name).matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+  const matches = [...String(name).matchAll(/-(\d+)(?=\(|$|-|\.)/g)];
   if (matches.length) return normalizeLocIndex(matches[matches.length - 1][1]);
   return "unknown";
 }
@@ -82,7 +82,7 @@ export function extractLocIndexForClassification(file, fallbackIndex = 0) {
   if (parts.length < 2) return fromName;
   for (let i = parts.length - 2; i >= 0; i -= 1) {
     const seg = String(parts[i] || "").trim();
-    if (/^\d{1,3}$/.test(seg)) return normalizeLocIndex(seg);
+    if (/^\d+$/.test(seg)) return normalizeLocIndex(seg);
     if (SKIP_FOLDER_NAMES.has(seg.toLowerCase())) continue;
     if (/^\d{2}-\d{6}/i.test(seg)) break;
   }
@@ -194,7 +194,7 @@ function sortNodes(nodes) {
     .map((node) => (node.type === "folder" ? { ...node, children: sortNodes(node.children) } : node))
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
-      if (/^\d{3}$/.test(a.name) && /^\d{3}$/.test(b.name)) {
+      if (/^\d+$/.test(a.name) && /^\d+$/.test(b.name)) {
         return parseInt(a.name, 10) - parseInt(b.name, 10);
       }
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
@@ -299,7 +299,7 @@ export function firstBtFileTreeIndex(files, options = {}) {
 
 function isLocFolderNode(node) {
   const name = String(node?.name || "");
-  return node?.type === "folder" && (/^\d{1,3}$/.test(name) || name === "unknown");
+  return node?.type === "folder" && (/^\d+$/.test(name) || name === "unknown");
 }
 
 function locHasOnlyFileLeaves(locNode) {
