@@ -2,6 +2,7 @@
 export const BT_UPLOAD_ALLOWED_EXTENSIONS = [
   ".csv",
   ".txt",
+  ".md",
   ".xls",
   ".xlsx",
   ".xlsm",
@@ -27,7 +28,7 @@ export const BT_UPLOAD_FILE_ACCEPT = BT_UPLOAD_ALLOWED_EXTENSIONS.join(",");
 
 /** Short label for validation errors. */
 export const BT_UPLOAD_ALLOWED_TYPES_LABEL =
-  "csv, txt, xls, xlsx, xlsm, kmz, kml, pdf, doc, docx, jpeg, jpg, png, zraw, zip";
+  "csv, txt, md, xls, xlsx, xlsm, kmz, kml, pdf, doc, docx, jpeg, jpg, png, zraw, zip";
 
 /**
  * @param {string} filename
