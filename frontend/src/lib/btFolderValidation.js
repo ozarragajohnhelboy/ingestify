@@ -735,6 +735,16 @@ export function allCsvUploadRows(fileItems, options = {}) {
   return [...byPath.values()];
 }
 
+export function btFlowedCsvDatabaseRows(fileItems, options = {}) {
+  return allCsvUploadRows(fileItems, options).filter((row) =>
+    isBtFlowedCsvDatabasePath(
+      row.generatedPath || "",
+      row.relativePath || "",
+      { pickRoot: options.pickRoot },
+    ),
+  );
+}
+
 /**
  * Files in scope for local CSV byte preflight.
  * When a project is selected, `items` is that project's files and the banner must

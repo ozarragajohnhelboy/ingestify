@@ -56,6 +56,7 @@ import {
   getExtension,
   getBaseName,
   isBtLocationsListPath,
+  isBtFlowedCsvDatabasePath,
   isBtPreUploadCheckCsvPath,
   resolveBtPreUploadCsvMode,
   inferDominantManualCountProject,
@@ -117,6 +118,7 @@ import {
   mergeUploadAlerts,
   formatMalformedProjectIdAlert,
   findDuplicateContentGroupsAmongPlottableCsvs,
+  allCsvUploadRows,
   findMissingClassificationsAcrossLocations,
   findMisspelledClassificationsInUpload,
   formatLocalCsvValidationAlert,
@@ -864,15 +866,25 @@ export function useBtUpload(shell = {}) {
             return { relativePath: path, generatedPath: path };
           });
     if (!items.length) return { misspellings: [], gaps: [] };
+
+    const csvRows = allCsvUploadRows(items, {
+      filePickMode,
+      pickRoot: folderLabel,
+    }).filter((row) =>
+      isBtFlowedCsvDatabasePath(
+        row.generatedPath || "",
+        row.relativePath || "",
+        { pickRoot: folderLabel },
+      ),
+    );
+    const classificationOptions = {
+      filePickMode,
+      pickRoot: folderLabel,
+      csvRows,
+    };
     return {
-      misspellings: findMisspelledClassificationsInUpload(items, {
-        filePickMode,
-        pickRoot: folderLabel,
-      }),
-      gaps: findMissingClassificationsAcrossLocations(items, {
-        filePickMode,
-        pickRoot: folderLabel,
-      }),
+      misspellings: findMisspelledClassificationsInUpload(items, classificationOptions),
+      gaps: findMissingClassificationsAcrossLocations(items, classificationOptions),
     };
   };
 
