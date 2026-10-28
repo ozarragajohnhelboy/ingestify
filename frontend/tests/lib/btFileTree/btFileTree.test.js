@@ -43,6 +43,14 @@ describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
     expect(extractLocIndexForClassification(file)).toBe("002");
     expect(extractLocIndexForTree(file)).toBe("unknown");
   });
+
+  it("supports a multi-digit location id in a numeric parent folder", () => {
+    const file = {
+      file_name: "26-360037 Auto.csv",
+      object_name: "Data Archive BT/Flowed/CSV/163075/26-360037 Auto.csv",
+    };
+    expect(extractLocIndexForClassification(file)).toBe("163075");
+  });
 });
 
 describe("extractCollisionBranchFolder", () => {
