@@ -370,7 +370,7 @@ export async function loadBtAllFlowFiles(
       return backgroundRefresh ? null : fallback;
     }
     const files = latestBtAllFlowFiles(payload?.files);
-    if (Array.isArray(payload?.count_dates) && payload.count_dates.length) {
+    if (Array.isArray(payload?.count_dates)) {
       files.countDates = payload.count_dates;
     }
     if (files.length) writeBtAllFlowFilesCache(pid, files);

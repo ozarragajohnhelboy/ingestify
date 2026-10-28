@@ -5,7 +5,9 @@ import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: () => <div data-testid="flow-compare-map" />,
+  default: ({ sidebarFilters }) => (
+    <div data-testid="flow-compare-map">{sidebarFilters}</div>
+  ),
   FlowCompareHelp: () => null,
 }));
 
@@ -87,5 +89,55 @@ describe("BtFlowCompareModal vehicle class alert", () => {
       expect(screen.getByTestId("flow-compare-map")).toBeTruthy();
     });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("BtFlowCompareModal collection dates", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const countedFile = {
+    file_name: "26-010051 Cars-001.csv",
+    object_name: "Flowed/CSV/26-010051 Cars-001.csv",
+    movements: ["NL"],
+    intervals: ["5/13/2026 7:00", "5/14/2026 7:00"],
+    series: { NL: { values: [1, 2] } },
+  };
+
+  it("shows a loading row until the date list arrives", async () => {
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [countedFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+        countDatesReady={false}
+      />,
+    );
+
+    expect(await screen.findByText("Loading dates…")).toBeTruthy();
+    expect(screen.getByText("Choose a date of collection")).toBeTruthy();
+  });
+
+  it("hides the loading row once the date list is ready", async () => {
+    const files = [countedFile];
+    files.countDates = ["5/13/2026 12:00", "5/14/2026 12:00"];
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+        countDatesReady
+      />,
+    );
+
+    expect(await screen.findByText("Choose a date of collection")).toBeTruthy();
+    expect(screen.queryByText("Loading dates…")).toBeNull();
   });
 });

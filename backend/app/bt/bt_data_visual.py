@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import logging
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from app.bt.bt_parse import (
     DEFAULT_INTERVAL_MINUTES,
     is_nonstandard_time_format,
     normalize_interval_datetime,
+    parse_manual_count_location_index,
     get_manual_count_project_base,
     resolve_manual_count_project_code,
     get_project_base,
@@ -32,7 +33,7 @@ from app.bt.bt_trans_object import (
     sql_coalesce_count_value,
     sql_coalesce_movement,
 )
-from app.bt.bt_paths import normalize_plot_object_name
+from app.bt.bt_paths import _is_day_count_folder, normalize_object_path, normalize_plot_object_name
 from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
 
 _SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % drop)
@@ -105,62 +106,167 @@ def catalog_interval_labels(conn: Any, trans_id: str) -> list[str]:
     return labels
 
 
-def catalog_project_count_dates(conn: Any, trans_ids: list[str]) -> list[str]:
-    """Distinct count dates, one new day at a time.
+def _count_date_source_rows(sources: list) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in sources or []:
+        if isinstance(item, str):
+            tid = item.strip()
+            object_name = ""
+        elif isinstance(item, dict):
+            tid = str(item.get("trans_id") or "").strip()
+            object_name = str(item.get("object_name") or "")
+        else:
+            continue
+        if tid:
+            rows.append({"trans_id": tid, "object_name": object_name})
+    return rows
 
-    Each step reads the first timestamp of each file at or after the previous
-    day, then jumps to the next calendar day. It does not scan every interval.
+
+def _count_date_sample_key(object_name: str, trans_id: str) -> str:
+    """One sample per location. A day folder keeps a second collection apart.
+
+    Cars and Bikes for location 001 share a date, so only one of those files
+    is read. Two folders that are both named Day 3 stay apart because the
+    path above that folder is part of the key. A file with no location code
+    is not grouped with anything else.
     """
-    tids = [str(tid).strip() for tid in (trans_ids or []) if str(tid or "").strip()]
-    if not tids:
-        return []
-    tid_list = ",".join(tids)
-    labels: list[str] = []
+    parts = [part for part in normalize_object_path(object_name).split("/") if part]
+    if not parts:
+        return f"file:{trans_id}"
+    loc = parse_manual_count_location_index(parts[-1]) or ""
+    if not loc:
+        return normalize_object_path(object_name).lower()
+    folders = parts[:-1]
+    last_day = None
+    for index, part in enumerate(folders):
+        if _is_day_count_folder(part):
+            last_day = index
+    if last_day is None:
+        return f"loc:{loc}"
+    prefix = "/".join(folders[:last_day]).lower()
+    return f"day:{prefix}|{folders[last_day].lower()}|{loc}"
+
+
+def _representative_count_date_ids(rows: list[dict[str, str]]) -> list[str]:
     seen: set[str] = set()
-    after = None
+    reps: list[str] = []
+    for row in rows:
+        key = _count_date_sample_key(row["object_name"], row["trans_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        reps.append(row["trans_id"])
+    return reps
+
+
+def _count_calendar_day(value: Any) -> tuple[int, int, int] | None:
+    """Day of a count timestamp as stored, not shifted into UTC.
+
+    06:00 at +08 stays on that date. Converting to UTC would put it on the day before.
+    """
+    if isinstance(value, datetime):
+        ts = _norm(value)
+        return (ts.year, ts.month, ts.day)
+    if isinstance(value, date):
+        return (value.year, value.month, value.day)
+    return None
+
+
+def _format_count_days(days: set[tuple[int, int, int]]) -> list[str]:
+    return [
+        f"{month}/{day}/{year} 12:00"
+        for year, month, day in sorted(days)
+    ]
+
+
+_COUNT_DATE_EDGE_SQL = """
+SELECT DISTINCT ON (t.trans_id) t.trans_id, t.interval_start
+FROM tbl_job_trans t
+WHERE t.trans_id IN (
+  SELECT CAST(x AS uuid)
+  FROM unnest(string_to_array(:tids, ',')) AS u(x)
+)
+  AND t.interval_start IS NOT NULL
+ORDER BY t.trans_id, t.interval_start
+"""
+
+_COUNT_DATE_EDGE_LAST_SQL = """
+SELECT DISTINCT ON (t.trans_id) t.trans_id, t.interval_start
+FROM tbl_job_trans t
+WHERE t.trans_id IN (
+  SELECT CAST(x AS uuid)
+  FROM unnest(string_to_array(:tids, ',')) AS u(x)
+)
+  AND t.interval_start IS NOT NULL
+ORDER BY t.trans_id, t.interval_start DESC
+"""
+
+_COUNT_DATE_SPAN_SQL = """
+SELECT t.interval_start
+FROM tbl_job_trans t
+WHERE t.trans_id IN (
+  SELECT CAST(x AS uuid)
+  FROM unnest(string_to_array(:tids, ',')) AS u(x)
+)
+  AND t.interval_start IS NOT NULL
+GROUP BY t.interval_start
+ORDER BY t.interval_start
+"""
+
+
+def _fetch_count_date_edges(conn: Any, tids: list[str], *, last: bool) -> dict[str, datetime]:
+    rows = conn.execute(
+        _sql_text(_COUNT_DATE_EDGE_LAST_SQL if last else _COUNT_DATE_EDGE_SQL),
+        {"tids": ",".join(tids)},
+    ).fetchall()
+    edges: dict[str, datetime] = {}
+    for row in rows:
+        ts = row[1] if row and len(row) > 1 else None
+        if isinstance(ts, datetime):
+            edges[str(row[0])] = ts
+    return edges
+
+
+def catalog_project_count_dates(conn: Any, sources: list) -> list[str]:
+    """Distinct count dates from one file per location and day folder.
+
+    The first and last interval of each representative are enough when that
+    file stays on one calendar day. A file whose ends fall on different days
+    is the only one whose intervals are read for the days in between.
+    """
+    reps = _representative_count_date_ids(_count_date_source_rows(sources))
+    if not reps:
+        return []
+    days: set[tuple[int, int, int]] = set()
     try:
         with conn.begin():
             conn.execute(_sql_text("SET LOCAL statement_timeout = '8s'"))
-            for _ in range(62):
-                row = conn.execute(
-                    _sql_text(
-                        """
-                        SELECT MIN(s.ts) AS interval_start
-                        FROM (
-                          SELECT DISTINCT ON (t.trans_id) t.interval_start AS ts
-                          FROM tbl_job_trans t
-                          WHERE t.trans_id IN (
-                            SELECT CAST(x AS uuid)
-                            FROM unnest(string_to_array(:tids, ',')) AS u(x)
-                          )
-                            AND t.interval_start IS NOT NULL
-                            AND (
-                              CAST(:after AS timestamptz) IS NULL
-                              OR t.interval_start >= CAST(:after AS timestamptz)
-                            )
-                          ORDER BY t.trans_id, t.interval_start
-                        ) s
-                        """
-                    ),
-                    {"tids": tid_list, "after": after},
-                ).fetchone()
-                ts = row[0] if row else None
-                if not isinstance(ts, datetime):
-                    break
-                # Same calendar day as interval labels (`_fmt` / `_norm`), not a
-                # UTC conversion that can shift 06:00 +08 onto the previous date.
-                ts_naive = _norm(ts)
-                label = f"{int(ts_naive.month)}/{int(ts_naive.day)}/{int(ts_naive.year)} 12:00"
-                if label not in seen:
-                    seen.add(label)
-                    labels.append(label)
-                cursor = ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts_naive
-                after = datetime(
-                    cursor.year, cursor.month, cursor.day, tzinfo=timezone.utc,
-                ) + timedelta(days=1)
+            first = _fetch_count_date_edges(conn, reps, last=False)
+            last = _fetch_count_date_edges(conn, reps, last=True)
+            spanning: list[str] = []
+            for tid in reps:
+                start_day = _count_calendar_day(first.get(tid))
+                end_day = _count_calendar_day(last.get(tid))
+                if start_day is None and end_day is None:
+                    continue
+                if start_day is not None:
+                    days.add(start_day)
+                if end_day is not None:
+                    days.add(end_day)
+                if start_day is not None and end_day is not None and start_day != end_day:
+                    spanning.append(tid)
+            if spanning:
+                span_rows = conn.execute(
+                    _sql_text(_COUNT_DATE_SPAN_SQL),
+                    {"tids": ",".join(spanning)},
+                ).fetchall()
+                for row in span_rows:
+                    day = _count_calendar_day(row[0] if row else None)
+                    if day is not None:
+                        days.add(day)
     except Exception:
-        return labels
-    return labels
+        return _format_count_days(days)
+    return _format_count_days(days)
 
 
 def _order_intervals_for_display(intervals: list[datetime]) -> list[datetime]:
