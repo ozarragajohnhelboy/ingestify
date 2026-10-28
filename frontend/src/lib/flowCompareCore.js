@@ -317,8 +317,8 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
     .pop();
   if (!base) return null;
   const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
-  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
-  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
+  if (/^\d{2}-\d{6}-\d+$/i.test(stem)) return null;
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+?)-(\d+)$/i);
   if (!match) return null;
   const token = String(match[2] || "").trim();
   return token || null;
@@ -331,7 +331,7 @@ export function parseVehicleTypeTokenFromFileName(fileName) {
 export function isAutoFlowPinLabel(name) {
   const stem = String(name || "").trim();
   if (!stem) return false;
-  return /^\d{2}-\d{6}\s+.+\-\d{1,3}$/i.test(stem);
+  return /^\d{2}-\d{6}\s+.+\-\d+$/i.test(stem);
 }
 
 /** True when a detected Flow Type should stay out of the All Flow type picker. */
@@ -434,7 +434,7 @@ export function movementInFlowAllowlist(movement, allowlist) {
 export function normalizeLocIndex(raw) {
   const token = String(raw || "").trim();
   if (!token) return "";
-  if (/^\d+$/.test(token)) return String(parseInt(token, 10)).padStart(3, "0");
+  if (/^\d+$/.test(token)) return token.replace(/^0+(?=\d)/, "").padStart(3, "0");
   return token;
 }
 
@@ -445,12 +445,10 @@ export function normalizeLocIndex(raw) {
  */
 export function resolvePinLocDisplay(name, fallbackCode = "") {
   const raw = String(name || "").trim();
-  if (/^\d{1,3}$/.test(raw)) return normalizeLocIndex(raw);
+  if (/^\d+$/.test(raw)) return normalizeLocIndex(raw);
   if (raw) {
-    const matches = [...raw.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
-    if (matches.length) {
-      return normalizeLocIndex(matches[matches.length - 1][1]);
-    }
+    const indexes = locationIndexesFromFilename(raw);
+    if (indexes.length) return normalizeLocIndex(indexes[indexes.length - 1]);
   }
   return normalizeLocIndex(fallbackCode) || String(fallbackCode || "").trim();
 }
@@ -495,13 +493,12 @@ export function extractLocIndexesFromFiles(files) {
   const indexes = new Set();
   for (const file of files || []) {
     if (!isFlowCompareFile(file)) continue;
-    const base = locationLabel(file.file_name);
-    for (const m of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
-      const n = parseInt(m[1], 10);
-      if (Number.isFinite(n) && n > 0) indexes.add(String(n).padStart(3, "0"));
+    for (const raw of locationIndexesFromFilename(file.file_name)) {
+      const normalized = normalizeLocIndex(raw);
+      if (/[1-9]/.test(normalized)) indexes.add(normalized);
     }
   }
-  return [...indexes].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  return [...indexes].sort(compareNumericLocationIds);
 }
 
 /** Keep every API row; add file-only indexes missing from dim_loc. */
@@ -951,6 +948,31 @@ export function locationLabel(fileName) {
   return withoutAppend.replace(/\.[^.]+$/, "").trim() || "—";
 }
 
+/** Location digits from BT filename formats without mistaking the project suffix for a loc ID. */
+function locationIndexesFromFilename(fileName) {
+  const base = locationLabel(fileName);
+  const typed = base.match(/^\d{2}-\d{6}\s+.+-(\d+)$/i);
+  if (typed) return [typed[1]];
+
+  // Older exports put the loc ID between the project ID and class token.
+  const legacy = base.match(/^\d{2}-\d{6}-(\d+)-.+$/i);
+  if (legacy) return [legacy[1]];
+
+  const projectLocOnly = base.match(/^\d{2}-\d{6}-(\d+)$/i);
+  if (projectLocOnly) return [projectLocOnly[1]];
+
+  const startsWithProjectId = /^\d{2}-\d{6}(?:-|\s|$)/i.test(base);
+  return [...base.matchAll(/-(\d+)(?=\(|$|-|\.)/g)]
+    .filter((match) => !(startsWithProjectId && match.index === 2))
+    .map((match) => match[1]);
+}
+
+function compareNumericLocationIds(left, right) {
+  const a = String(left).replace(/^0+/, "") || "0";
+  const b = String(right).replace(/^0+/, "") || "0";
+  return a.length - b.length || a.localeCompare(b);
+}
+
 function isAsciiDigit(ch) {
   return ch >= "0" && ch <= "9";
 }
@@ -1134,11 +1156,10 @@ export function balanceFlowFile(files) {
 
 /** Loc codes named in a flow filename (`Cars-001`, `Bikes-002(3)`). */
 export function flowFileLocIndexes(fileName) {
-  const base = locationLabel(fileName);
   const locs = [];
-  for (const match of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
-    const n = parseInt(match[1], 10);
-    if (Number.isFinite(n) && n > 0) locs.push(String(n).padStart(3, "0"));
+  for (const raw of locationIndexesFromFilename(fileName)) {
+    const normalized = normalizeLocIndex(raw);
+    if (/[1-9]/.test(normalized)) locs.push(normalized);
   }
   return [...new Set(locs)];
 }
@@ -1742,15 +1763,15 @@ function pinLocNum(pin) {
     return Number.isFinite(n) && n > 0 ? n : null;
   }
   // Grid labels like "U021" / "A009"
-  const prefixed = token.match(/^[A-Za-z]+0*(\d{1,3})$/);
+  const prefixed = token.match(/^[A-Za-z]+0*(\d+)$/);
   if (prefixed) {
     const n = parseInt(prefixed[1], 10);
     return Number.isFinite(n) && n > 0 ? n : null;
   }
   // locationKey / display stems like "26-450017-002" or "HT-002"
-  const matches = [...token.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
-  if (matches.length) {
-    const n = parseInt(matches[matches.length - 1][1], 10);
+  const indexes = locationIndexesFromFilename(token);
+  if (indexes.length) {
+    const n = parseInt(indexes[indexes.length - 1], 10);
     return Number.isFinite(n) && n > 0 ? n : null;
   }
   return null;
@@ -2473,9 +2494,9 @@ export function iterateLocHeader(code, fallbackLabel = "") {
   const c = normalizeLocIndex(code);
   if (c) return `Loc ${c}`;
   const raw = String(fallbackLabel || "").trim();
-  const m = raw.match(/-(\d{1,3})(?=\(|$|-)/);
-  if (m) return `Loc ${normalizeLocIndex(m[1])}`;
-  if (/^\d{1,3}$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
+  const indexes = locationIndexesFromFilename(raw);
+  if (indexes.length) return `Loc ${normalizeLocIndex(indexes[0])}`;
+  if (/^\d+$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
   return raw || "Loc";
 }
 

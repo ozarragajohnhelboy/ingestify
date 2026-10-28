@@ -64,7 +64,7 @@ function folderMatchesFileTypeToken(segment, fileName) {
     return true;
   }
   const stem = name.replace(/\.[^.]+$/i, "").replace(/\(\d+\)$/i, "").trim();
-  const typeMatch = stem.match(/^\d{2}-\d{6}\s+(.+)-\d{1,3}(?:-\d+)*$/i);
+  const typeMatch = stem.match(/^\d{2}-\d{6}\s+(.+)-\d+$/i);
   if (!typeMatch) return false;
   return typeMatch[1].trim().toLowerCase() === folder.toLowerCase();
 }
@@ -348,8 +348,8 @@ export function isBtManualCountCsvFileName(fileName) {
     .replace(/\(\d+\)$/i, "")
     .trim();
   // Project-loc only (26-040072-003) — no type token.
-  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return false;
-  return /^\d{2}-\d{6}\s+.+\-\d{1,3}(?:-\d+)*$/i.test(stem);
+  if (/^\d{2}-\d{6}-\d+$/i.test(stem)) return false;
+  return /^\d{2}-\d{6}\s+.+\-\d+$/i.test(stem);
 }
 
 /** @param {string} generatedPath */
