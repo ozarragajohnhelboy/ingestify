@@ -4,6 +4,7 @@ import {
   filterBtPlottableCsvUploads,
   isBtManualCountPlottableCsvPath,
 } from "./uploadClassification.js";
+import { attachCountDates } from "./uploadDayScope.js";
 
 /** Backend accepts up to 60 object_names per /upload/data-visual request. */
 export const DATA_VISUAL_BATCH_SIZE = 60;
@@ -47,7 +48,7 @@ function readAllFlowLocalCache(key, { stateKey = false } = {}) {
       return parsed.state;
     }
     if (!parsed || !Array.isArray(parsed.files)) return null;
-    return parsed.files;
+    return attachCountDates(parsed.files, parsed.countDates);
   } catch {
     return null;
   }
@@ -115,7 +116,10 @@ export function mergeDataVisualFileRows(existing, incoming) {
   };
   for (const file of existing || []) upsert(file);
   for (const file of incoming || []) upsert(file);
-  return [...byObject.values()];
+  return attachCountDates(
+    [...byObject.values()],
+    incoming?.countDates || existing?.countDates,
+  );
 }
 
 export function filterDataVisualFilesToAllowlist(files, allowlist) {
@@ -282,7 +286,7 @@ export function keepHydratedSeries(current, catalog) {
     const key = normalizeDataVisualObjectName(file.object_name);
     if (key) hydrated.set(key, file);
   }
-  return (catalog || []).map((file) => {
+  const next = (catalog || []).map((file) => {
     if (dataVisualFileHasSeries(file)) return file;
     const prev = hydrated.get(normalizeDataVisualObjectName(file?.object_name));
     if (!prev) return file;
@@ -291,6 +295,7 @@ export function keepHydratedSeries(current, catalog) {
     }
     return prev;
   });
+  return attachCountDates(next, catalog?.countDates || current?.countDates);
 }
 
 export function sameFileRows(a, b) {
@@ -383,7 +388,11 @@ export function writeBtAllFlowFilesCache(projectId, files) {
   if (!pid || !Array.isArray(files) || !files.length) return;
   const stripped = stripAllFlowFilesForCache(files);
   if (!stripped.length) return;
-  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, { storedAt: Date.now(), files: stripped });
+  const body = { storedAt: Date.now(), files: stripped };
+  if (Array.isArray(files.countDates) && files.countDates.length) {
+    body.countDates = files.countDates;
+  }
+  writeAllFlowLocalCache(`${ALL_FLOW_CACHE_PREFIX}${pid}`, body);
 }
 
 export function readBtAllFlowStateCache(projectId) {

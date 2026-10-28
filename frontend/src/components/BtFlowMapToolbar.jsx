@@ -181,7 +181,7 @@ function MovementGlyph({ template, color, active }) {
       className={active ? "opacity-100" : "opacity-95"}
       aria-hidden
     >
-      <g dangerouslySetInnerHTML={{ __html: mark.body }} />
+      <g dangerouslySetInnerHTML={{ __html: mark.body }} /> {/* nosemgrep: typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml -- SVG body is built from local arrow templates, not user HTML. */}
     </svg>
   );
 }

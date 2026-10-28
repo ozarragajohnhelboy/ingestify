@@ -221,3 +221,42 @@ def test_catalog_project_count_dates_reads_distinct_days() -> None:
     assert "DISTINCT ON (t.trans_id)" in conn.calls[0][0]
     assert "::text" not in conn.calls[0][0]
     assert catalog_project_count_dates(conn, []) == []
+
+
+def test_catalog_project_count_dates_keeps_wall_clock_date() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.bt.bt_data_visual import catalog_project_count_dates
+
+    pht = timezone(timedelta(hours=8))
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return self._rows
+
+    class _Conn:
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql.startswith("SET"):
+                return _Result([])
+            after = (params or {}).get("after")
+            if after is None:
+                return _Result([(datetime(2026, 3, 17, 6, 0, tzinfo=pht),)])
+            return _Result([])
+
+    assert catalog_project_count_dates(_Conn(), ["tid-1"]) == ["3/17/2026 12:00"]

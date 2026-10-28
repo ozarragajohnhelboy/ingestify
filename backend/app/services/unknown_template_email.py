@@ -35,8 +35,10 @@ from typing import Any, Callable
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+settings = get_settings()
 
 _FLAG_RE = re.compile(
     r"export const UNKNOWN_DELIVERABLE_TEMPLATE_EMAIL_ENABLED\s*=\s*(true|false)\s*;"
@@ -286,6 +288,9 @@ def _notice_when(moment: datetime | None = None) -> tuple[str, str]:
 def _file_count_label(count: int) -> str:
     return "1 File" if count == 1 else f"{count} Files"
 
+def database_environment(environment: str | None) -> str | None:
+    normalized = str(environment or "").strip().upper()
+    return normalized if normalized in {"DEV", "UAT", "TEST", "PROD"} else None
 
 def build_email(
     *,
@@ -297,8 +302,11 @@ def build_email(
     if not names:
         names = ["unknown"]
     person = plain(created_by or "unknown", 80)
+
+    environment = database_environment(settings.database_environment)
+    env_label = f"({environment})" if environment else ""
     subject = (
-        "Ingestify: Unaccounted Template was Uploaded | "
+        f"Ingestify{env_label}: Unaccounted Template was Uploaded | "
         f"{_file_count_label(len(names))} | {person} | {uploaded_on}"
     )
     text_body = "\n".join(
