@@ -8,7 +8,9 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { saveAllFlowState } from "../api/ops.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
+import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
+import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
   findMisspelledClassificationsInAllFlowFiles,
@@ -771,6 +773,7 @@ export function BtFlowCompareModal({
   const [draftCorridorOverrides, setDraftCorridorOverrides] = useState(
     () => cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES),
   );
+  const [globalViewCellPositions, setGlobalViewCellPositions] = useState({});
   const [connectionEditMode, setConnectionEditMode] = useState(false);
   const [connectionSel, setConnectionSel] = useState(emptyConnectionEdit);
   const selectedCorridorKey = connectionSel.selectedCorridorKey;
@@ -794,6 +797,9 @@ export function BtFlowCompareModal({
   /** Allow persisting an empty pin list (explicit Clear) without the open-race wipe. */
   const allowEmptySaveRef = useRef(false);
   const saveTimerRef = useRef(null);
+  const saveSnapshotRef = useRef(null);
+  const persistAllFlowNowRef = useRef(async () => false);
+  const closingAllFlowRef = useRef(false);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
 
@@ -920,6 +926,16 @@ export function BtFlowCompareModal({
     setSavedCorridorOverrides(cloneCorridorOverrides(draftCorridorOverrides));
     exitConnectionEdit(false);
   }, [draftCorridorOverrides, exitConnectionEdit]);
+
+  const handleGlobalViewCorridorOverrides = useCallback((next) => {
+    const snapshot = sanitizeCorridorOverrides(next);
+    setSavedCorridorOverrides(snapshot);
+    setDraftCorridorOverrides(snapshot);
+  }, []);
+
+  const handleGlobalViewLayoutChange = useCallback((next) => {
+    setGlobalViewCellPositions(sanitizeGlobalViewLayout(next));
+  }, []);
 
   const handleCancelConnections = useCallback(() => {
     exitConnectionEdit(true);
@@ -1117,6 +1133,7 @@ export function BtFlowCompareModal({
     setIterateBoundByPinId({});
     setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setGlobalViewCellPositions({});
     setConnectionEditMode(false);
     setConnectionSel(emptyConnectionEdit());
     setIterateMode(false);
@@ -1264,6 +1281,7 @@ export function BtFlowCompareModal({
         const loadedOverrides = sanitizeCorridorOverrides(hydrated.ui?.corridor_overrides);
         setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
         setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+        setGlobalViewCellPositions(sanitizeGlobalViewLayout(hydrated.ui?.global_view_layout));
         setConnectionEditMode(false);
         setConnectionSel(emptyConnectionEdit());
         setHydratedFromDb(true);
@@ -1493,6 +1511,7 @@ export function BtFlowCompareModal({
     setIterateBoundByPinId({});
     setSavedCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
     setDraftCorridorOverrides(cloneCorridorOverrides(EMPTY_CORRIDOR_OVERRIDES));
+    setGlobalViewCellPositions({});
     setConnectionEditMode(false);
     setConnectionSel(emptyConnectionEdit());
     setSelectedKeys([]);
@@ -2040,6 +2059,111 @@ export function BtFlowCompareModal({
     });
   }, [mapPins, labels]);
 
+  saveSnapshotRef.current = {
+    projectId,
+    mapPins,
+    labels,
+    pinDisplayNames,
+    cells,
+    nodeSlots,
+    pinGridArrowsById,
+    iterateAdjByPairKey,
+    ui: {
+      selected_types: selectedTypes,
+      from_min: fromMin,
+      to_min: toMin,
+      active_periods: activePeriods,
+      view_mode: viewMode === "map" ? "map" : "legs",
+      selected_pin_keys: selectedKeys
+        .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
+        .filter(Boolean),
+      grid_heading_offset_by_pin_key: Object.fromEntries(
+        Object.entries(gridHeadingOffsetByPinId)
+          .map(([id, off]) => {
+            const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+            return code && Number.isFinite(Number(off)) ? [code, Number(off)] : null;
+          })
+          .filter(Boolean),
+      ),
+      confirmed_legs_by_pin_key: Object.fromEntries(
+        Object.entries(confirmedLegsByPinId)
+          .map(([id, sides]) => {
+            const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+            const list = Array.isArray(sides) ? sides.filter(Boolean) : [];
+            return code && list.length ? [code, list] : null;
+          })
+          .filter(Boolean),
+      ),
+      north_approach_by_pin_key: Object.fromEntries(
+        Object.entries(northApproachByPinId)
+          .map(([id, side]) => {
+            const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
+            const n = sanitizeNorthApproach(side);
+            return code && n && n !== "north" ? [code, n] : null;
+          })
+          .filter(Boolean),
+      ),
+      corridor_overrides: sanitizeCorridorOverrides(savedCorridorOverrides),
+      global_view_layout: sanitizeGlobalViewLayout(globalViewCellPositions),
+    },
+  };
+
+  const persistAllFlowNow = useCallback(async ({ keepalive = false } = {}) => {
+    const snap = saveSnapshotRef.current;
+    const pid = String(snap?.projectId || "").trim();
+    if (!pid) return true;
+    if (skipNextSaveRef.current) return true;
+    if (!snap.mapPins?.length && !allowEmptySaveRef.current) return true;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const payload = buildAllFlowStatePayload({
+      pins: snap.mapPins,
+      labels: snap.labels,
+      pinDisplayNames: snap.pinDisplayNames,
+      cells: snap.cells,
+      nodeSlots: snap.nodeSlots,
+      pinGridArrowsById: snap.pinGridArrowsById,
+      iterateAdjByPairKey: snap.iterateAdjByPairKey,
+      ui: snap.ui,
+    });
+    writeBtAllFlowStateCache(pid, payload);
+    if (keepalive) {
+      const saved = await saveAllFlowState(pid, payload, { keepalive: true });
+      if (saved?.ok === false) {
+        setSaveStatus("error");
+        return false;
+      }
+      allowEmptySaveRef.current = false;
+      return true;
+    }
+    setSaveStatus("saving");
+    try {
+      await saveAllFlowState(pid, payload);
+      allowEmptySaveRef.current = false;
+      setSaveStatus("saved");
+      return true;
+    } catch {
+      setSaveStatus("error");
+      return false;
+    }
+  }, []);
+  persistAllFlowNowRef.current = persistAllFlowNow;
+
+  const handleCloseAllFlow = useCallback(async () => {
+    if (closingAllFlowRef.current) return;
+    closingAllFlowRef.current = true;
+    try {
+      let saved = await persistAllFlowNow();
+      if (saved === false) saved = await persistAllFlowNow();
+      if (saved === false) return;
+      onClose?.();
+    } finally {
+      closingAllFlowRef.current = false;
+    }
+  }, [onClose, persistAllFlowNow]);
+
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
     if (!open || !projectId) return undefined;
@@ -2048,61 +2172,8 @@ export function BtFlowCompareModal({
     // that empty snapshot or reopen loses Exact Location pins.
     if (!mapPins.length && !allowEmptySaveRef.current) return undefined;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(async () => {
-      if (!mapPins.length && !allowEmptySaveRef.current) return;
-      const payload = buildAllFlowStatePayload({
-        pins: mapPins,
-        labels,
-        pinDisplayNames,
-        cells,
-        nodeSlots,
-        pinGridArrowsById,
-        ui: {
-          selected_types: selectedTypes,
-          from_min: fromMin,
-          to_min: toMin,
-          active_periods: activePeriods,
-          view_mode: viewMode === "map" ? "map" : "legs",
-          selected_pin_keys: selectedKeys
-            .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
-            .filter(Boolean),
-          grid_heading_offset_by_pin_key: Object.fromEntries(
-            Object.entries(gridHeadingOffsetByPinId)
-              .map(([id, off]) => {
-                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
-                return code && Number.isFinite(Number(off)) ? [code, Number(off)] : null;
-              })
-              .filter(Boolean),
-          ),
-          confirmed_legs_by_pin_key: Object.fromEntries(
-            Object.entries(confirmedLegsByPinId)
-              .map(([id, sides]) => {
-                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
-                const list = Array.isArray(sides) ? sides.filter(Boolean) : [];
-                return code && list.length ? [code, list] : null;
-              })
-              .filter(Boolean),
-          ),
-          north_approach_by_pin_key: Object.fromEntries(
-            Object.entries(northApproachByPinId)
-              .map(([id, side]) => {
-                const code = normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim();
-                const n = sanitizeNorthApproach(side);
-                return code && n && n !== "north" ? [code, n] : null;
-              })
-              .filter(Boolean),
-          ),
-          corridor_overrides: sanitizeCorridorOverrides(savedCorridorOverrides),
-        },
-      });
-      setSaveStatus("saving");
-      try {
-        await saveAllFlowState(projectId, payload);
-        allowEmptySaveRef.current = false;
-        setSaveStatus("saved");
-      } catch {
-        setSaveStatus("error");
-      }
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistAllFlowNow();
     }, 900);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -2120,13 +2191,36 @@ export function BtFlowCompareModal({
     confirmedLegsByPinId,
     northApproachByPinId,
     savedCorridorOverrides,
+    globalViewCellPositions,
     selectedTypes,
     selectedKeys,
     fromMin,
     toMin,
     activePeriods,
     viewMode,
+    iterateAdjByPairKey,
+    persistAllFlowNow,
   ]);
+
+  const globalViewWasOpenRef = useRef(false);
+  useEffect(() => {
+    if (globalViewOpen) {
+      globalViewWasOpenRef.current = true;
+      return undefined;
+    }
+    if (!globalViewWasOpenRef.current) return undefined;
+    globalViewWasOpenRef.current = false;
+    void persistAllFlowNow();
+    return undefined;
+  }, [globalViewOpen, persistAllFlowNow]);
+
+  useEffect(() => {
+    const flush = () => {
+      void persistAllFlowNowRef.current({ keepalive: true });
+    };
+    window.addEventListener("beforeunload", flush);
+    return () => window.removeEventListener("beforeunload", flush);
+  }, []);
 
   useEffect(() => {
     if (!connectionEditMode) return undefined;
@@ -2390,7 +2484,7 @@ export function BtFlowCompareModal({
             </span>
           ) : null}
           <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
-          <button type="button" onClick={onClose}
+          <button type="button" onClick={() => { void handleCloseAllFlow(); }}
             className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
             {isPage ? "Close tab" : "Close"}
           </button>
@@ -2497,6 +2591,10 @@ export function BtFlowCompareModal({
             viewMode={viewMode}
             globalViewOpen={globalViewOpen}
             onCloseGlobalView={() => setGlobalViewOpen(false)}
+            onGlobalViewCorridorOverridesChange={handleGlobalViewCorridorOverrides}
+            globalViewCellPositions={globalViewCellPositions}
+            onGlobalViewLayoutChange={handleGlobalViewLayoutChange}
+            saveStatus={saveStatus}
             skipAutoPinAll={hydratedFromDb}
             theme={isPage ? canvasTheme : theme}
             d={isPage ? true : d}

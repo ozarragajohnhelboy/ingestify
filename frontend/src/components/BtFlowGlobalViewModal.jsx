@@ -15,30 +15,43 @@ import {
   iterateStreamSlots,
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
-import { locApproachOnPair } from "../lib/corridorOverrides.js";
+import {
+  cloneCorridorOverrides,
+  EMPTY_CORRIDOR_OVERRIDES,
+  locApproachOnPair,
+  withAddedPair,
+  withRemovedPair,
+} from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
 import { inspectCountDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
   GLOBAL_VIEW_GOOD,
+  applyGlobalViewCellPositions,
   applyGlobalViewEdits,
   assignGlobalViewCode,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
-  omitConnectsOnTakenSlots,
+  corridorOverrideSpecFromGlobalViewLink,
+  globalViewEditsFromSavedLinks,
+  sanitizeGlobalViewLayout,
+  snapshotGlobalViewLayout,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
   dropGlobalViewCell,
   formatCollectionDateLabel,
   globalViewCellsForPeriod,
   globalViewCollectionDates,
-  globalViewConnectCandidatesForKeys,
   globalViewConnectionPaint,
   globalViewDrawnLinks,
   globalViewGutterX,
   globalViewGutterY,
   globalViewLinkSegments,
   globalViewDropRect,
+  shiftSchematicCells,
+  globalViewVacantLegDots,
+  hitGlobalViewVacantLeg,
+  makeGlobalViewLinkFromLegs,
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
@@ -47,7 +60,6 @@ import {
   globalViewStatusText,
   globalViewSummary,
   placeGlobalViewLinkChips,
-  shiftGlobalViewGroup,
 } from "../lib/globalView.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 
@@ -59,6 +71,11 @@ const ZOOM_MAX = 2.5;
 /** Fit never blows a small project up past this, so a few blocks still read as blocks. */
 const FIT_MAX = 1.6;
 const ZOOM_STEP = 1.2;
+const HISTORY_LIMIT = 50;
+/** Extra empty slots around a live drag so a location can sit far from the cluster. */
+const DRAG_DROP_PAD = 8;
+const EDGE_PAN_MARGIN = 44;
+const EDGE_PAN_STEP = 28;
 /** Empty space on each side of the location grid, so a zoomed-in block is never flush to the viewport. */
 const SHEET_PAD_X = 72;
 /** Extra inset kept when the user has zoomed in, so panning cannot glue a location to the side. */
@@ -158,10 +175,12 @@ function schematicCellCenterOffset(cell, {
   tileHeight,
   viewW,
   viewH,
+  originRow = 0,
+  originCol = 0,
 }) {
   return {
-    left: SHEET_PAD_X * viewZoom + cell.col * pitchX * viewZoom + (tileWidth * viewZoom) / 2 - viewW / 2,
-    top: cell.row * pitchY * viewZoom + (tileHeight * viewZoom) / 2 - viewH / 2,
+    left: SHEET_PAD_X * viewZoom + (cell.col - originCol) * pitchX * viewZoom + (tileWidth * viewZoom) / 2 - viewW / 2,
+    top: (cell.row - originRow) * pitchY * viewZoom + (tileHeight * viewZoom) / 2 - viewH / 2,
   };
 }
 
@@ -526,6 +545,52 @@ function LinkChips({ links, d, onUnconnect }) {
  * One block: the location code in the middle is editable, so a wrong pairing
  * can be corrected by typing the loc code that really belongs here.
  */
+function linksShareEnds(links, aKey, bKey) {
+  return (links || []).some((link) => (
+    (link.aCellKey === aKey && link.bCellKey === bKey)
+    || (link.aCellKey === bKey && link.bCellKey === aKey)
+  ));
+}
+
+function VacantLegDot({
+  dot,
+  code,
+  d,
+  active = false,
+  hover = false,
+  dragging = false,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onHover,
+  onLeave,
+}) {
+  const label = `Vacant ${dot.side} of ${locHeading(code)}`;
+  const size = active || hover ? "h-4 w-4" : "h-3.5 w-3.5";
+  const fill = d ? "bg-emerald-400" : "bg-emerald-500";
+  return (
+    <button
+      type="button"
+      data-vacant-leg={`${dot.cellKey}:${dot.side}`}
+      data-testid="global-view-vacant-leg"
+      aria-label={label}
+      title={label}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onMouseEnter={onHover}
+      onMouseLeave={onLeave}
+      className={`pointer-events-auto absolute z-40 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full ${
+        dragging ? "cursor-grabbing" : "cursor-grab"
+      }`}
+      style={{ left: dot.left, top: dot.top }}
+    >
+      <span className={`block rounded-full ${size} ${fill}`} />
+    </button>
+  );
+}
+
 const LocationBlock = memo(function LocationBlock({
   code,
   displayName,
@@ -936,6 +1001,11 @@ export function BtFlowGlobalViewModal({
   flowTypes = [],
   onFlowTypeSelection = null,
   corridorPairs = null,
+  corridorOverrides = null,
+  onCorridorOverridesChange = null,
+  savedSchematicLayout = null,
+  onSchematicLayoutChange = null,
+  saveStatus = "",
   projectId = "",
   theme,
   d,
@@ -958,8 +1028,29 @@ export function BtFlowGlobalViewModal({
   const [addedPairs, setAddedPairs] = useState([]);
   const [blockDrag, setBlockDrag] = useState(null);
   const blockDragRef = useRef(null);
+  const [dragZoom, setDragZoom] = useState(null);
+  const originRef = useRef({ row: 0, col: 0 });
   const [editing, setEditing] = useState(false);
   const [connectHoverKeys, setConnectHoverKeys] = useState(null);
+  const [legDrag, setLegDrag] = useState(null);
+  const legDragRef = useRef(null);
+  const vacantDotsRef = useRef([]);
+  const displayCellsRef = useRef([]);
+  const editedLinksRef = useRef([]);
+  const previewLineRef = useRef(null);
+  const connectPairRef = useRef(() => {});
+  const moveLegDragRef = useRef(() => {});
+  const endLegDragRef = useRef(() => {});
+  const corridorOverridesRef = useRef(corridorOverrides);
+  const onSchematicLayoutChangeRef = useRef(onSchematicLayoutChange);
+  onSchematicLayoutChangeRef.current = onSchematicLayoutChange;
+  const undoStackRef = useRef([]);
+  const redoStackRef = useRef([]);
+  const undoRef = useRef(() => {});
+  const redoRef = useRef(() => {});
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+  const [historyTick, setHistoryTick] = useState(0);
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
@@ -983,18 +1074,40 @@ export function BtFlowGlobalViewModal({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
-  const handleEscape = useCallback((event) => {
-    if (event.key !== "Escape") return;
-    // The map is in use. Escape must not close Global View while it is minimized.
-    if (minimized) return;
-    onClose?.();
-  }, [minimized, onClose]);
+  const handleGlobalViewKey = useCallback((event) => {
+    if (event.key === "Escape") {
+      // The map is in use. Escape must not close Global View while it is minimized.
+      if (minimized) return;
+      onClose?.();
+      return;
+    }
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+    const key = String(event.key || "").toLowerCase();
+    if (!editing) return;
+    if (key === "z" && event.shiftKey) {
+      event.preventDefault();
+      redoRef.current();
+      return;
+    }
+    if (key === "z") {
+      event.preventDefault();
+      undoRef.current();
+      return;
+    }
+    if (key === "y") {
+      event.preventDefault();
+      redoRef.current();
+    }
+  }, [minimized, onClose, editing]);
 
   useEffect(() => {
     if (!open) return undefined;
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [open, handleEscape]);
+    window.addEventListener("keydown", handleGlobalViewKey);
+    return () => window.removeEventListener("keydown", handleGlobalViewKey);
+  }, [open, handleGlobalViewKey]);
 
   useEffect(() => {
     if (open) return;
@@ -1013,9 +1126,16 @@ export function BtFlowGlobalViewModal({
     setSchematicCells(null);
     setRemovedLinkKeys([]);
     setAddedPairs([]);
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistoryTick(0);
     setBlockDrag(null);
+    setDragZoom(null);
+    originRef.current = { row: 0, col: 0 };
     setEditing(false);
     setConnectHoverKeys(null);
+    setLegDrag(null);
+    legDragRef.current = null;
     setDraft(null);
     setDataTabAdjByKey({});
     setDataTabBoundByCard({});
@@ -1039,18 +1159,53 @@ export function BtFlowGlobalViewModal({
 
   const layout = useMemo(
     () => (open
-      ? buildGlobalViewLayout({ pins, labels, corridorPairs })
+      ? buildGlobalViewLayout({
+        pins,
+        labels,
+        corridorPairs,
+        cellPositions: schematicCells ? null : savedSchematicLayout,
+      })
       : { cells: [], links: [], codeByPinId: {}, pinIdByCode: {}, rowCount: 0, colCount: 0 }),
-    [open, pins, labels, corridorPairs],
+    [open, pins, labels, corridorPairs, schematicCells, savedSchematicLayout],
   );
+  const sessionCells = useMemo(() => {
+    if (schematicCells) return schematicCells;
+    if (!open) return null;
+    const placed = applyGlobalViewCellPositions(layout.cells, savedSchematicLayout);
+    return placed === layout.cells ? null : placed;
+  }, [open, schematicCells, layout.cells, savedSchematicLayout]);
   const editedLayout = useMemo(
     () => applyGlobalViewEdits(layout, {
-      cells: schematicCells,
+      cells: sessionCells,
       removedKeys: removedLinkKeys,
       added: addedPairs,
     }),
-    [layout, schematicCells, removedLinkKeys, addedPairs],
+    [layout, sessionCells, removedLinkKeys, addedPairs],
   );
+  const schematicCellsRef = useRef(schematicCells);
+  schematicCellsRef.current = schematicCells;
+  const addedPairsRef = useRef(addedPairs);
+  addedPairsRef.current = addedPairs;
+  const removedLinkKeysRef = useRef(removedLinkKeys);
+  removedLinkKeysRef.current = removedLinkKeys;
+  const editedLayoutRef = useRef(editedLayout);
+  editedLayoutRef.current = editedLayout;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const restoredLinksRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      restoredLinksRef.current = false;
+      return;
+    }
+    if (restoredLinksRef.current || !layout.cells?.length) return;
+    const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
+    restoredLinksRef.current = true;
+    if (!saved.links.length) return;
+    const edits = globalViewEditsFromSavedLinks(layout, saved.links);
+    setAddedPairs(edits.added);
+    setRemovedLinkKeys(edits.removedKeys);
+  }, [open, layout, savedSchematicLayout]);
   const assignments = useMemo(() => {
     const base = defaultGlobalViewAssignments(editedLayout);
     for (const key of Object.keys(base)) {
@@ -1118,60 +1273,54 @@ export function BtFlowGlobalViewModal({
   );
   const pitchX = tile.width + gutterX;
   const pitchY = tile.height + gutterY;
-  const linkPlacements = useMemo(
-    () => placeGlobalViewLinkChips(editedLayout.cells, drawnLinks, {
-      tileW: tile.width,
-      tileH: tile.height,
-      pitchX,
-      pitchY,
-    }),
-    [editedLayout.cells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
-  );
   const displayCells = useMemo(() => {
-    if (!blockDrag) return editedLayout.cells;
-    const from = editedLayout.cells.find((cell) => cell.key === blockDrag.key);
-    if (!from) return editedLayout.cells;
-    const moved = shiftGlobalViewGroup(
-      editedLayout.cells,
-      [blockDrag.key],
-      blockDrag.row - from.row,
-      blockDrag.col - from.col,
-    );
-    return moved || editedLayout.cells;
+    if (!blockDrag?.live) return editedLayout.cells;
+    return editedLayout.cells.map((cell) => (
+      cell.key === blockDrag.key
+        ? { ...cell, row: blockDrag.row, col: blockDrag.col }
+        : cell
+    ));
   }, [editedLayout.cells, blockDrag]);
-  const linkLines = useMemo(
-    () => globalViewLinkSegments(displayCells, drawnLinks, {
+  const dropRect = useMemo(() => {
+    const pad = blockDrag?.live ? DRAG_DROP_PAD : (editing ? 1 : 0);
+    return globalViewDropRect(displayCells, pad, blockDrag?.live ? blockDrag : null);
+  }, [displayCells, blockDrag, editing]);
+  const originRow = dropRect.minRow;
+  const originCol = dropRect.minCol;
+  const renderCells = useMemo(
+    () => shiftSchematicCells(displayCells, originRow, originCol),
+    [displayCells, originRow, originCol],
+  );
+  const linkPlacements = useMemo(
+    () => placeGlobalViewLinkChips(renderCells, drawnLinks, {
       tileW: tile.width,
       tileH: tile.height,
       pitchX,
       pitchY,
     }),
-    [displayCells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
+    [renderCells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
   );
-  const dropRect = useMemo(
-    () => globalViewDropRect(displayCells, 1),
-    [displayCells],
+  const linkLines = useMemo(
+    () => globalViewLinkSegments(renderCells, drawnLinks, {
+      tileW: tile.width,
+      tileH: tile.height,
+      pitchX,
+      pitchY,
+    }),
+    [renderCells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
   );
-  const connectCandidates = useMemo(() => {
+  const vacantDots = useMemo(() => {
     if (!editing) return [];
-    return globalViewConnectCandidatesForKeys(
-      displayCells,
-      editedLayout.links,
-      displayCells.map((cell) => cell.key),
-    );
-  }, [editing, displayCells, editedLayout.links]);
-  const connectPlacements = useMemo(
-    () => omitConnectsOnTakenSlots(
-      linkPlacements,
-      placeGlobalViewLinkChips(displayCells, connectCandidates, {
-        tileW: tile.width,
-        tileH: tile.height,
-        pitchX,
-        pitchY,
-      }),
-    ),
-    [linkPlacements, displayCells, connectCandidates, tile.width, tile.height, pitchX, pitchY],
-  );
+    return globalViewVacantLegDots(renderCells, editedLayout.links, {
+      tileW: tile.width,
+      tileH: tile.height,
+      pitchX,
+      pitchY,
+    });
+  }, [editing, renderCells, editedLayout.links, tile.width, tile.height, pitchX, pitchY]);
+  vacantDotsRef.current = vacantDots;
+  displayCellsRef.current = displayCells;
+  editedLinksRef.current = editedLayout.links;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -1218,8 +1367,8 @@ export function BtFlowGlobalViewModal({
     setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
   }, [open, tab, minimized]);
 
-  const colCount = Math.max(1, editedLayout.colCount, dropRect.maxCol + 1);
-  const rowCount = Math.max(1, editedLayout.rowCount, dropRect.maxRow + 1);
+  const colCount = Math.max(1, dropRect.maxCol - dropRect.minCol + 1);
+  const rowCount = Math.max(1, dropRect.maxRow - dropRect.minRow + 1);
   const contentWidth = SHEET_PAD_X * 2 + colCount * pitchX;
   const contentHeight = rowCount * pitchY;
   const fitZoom = viewportSize.width > 0 && viewportSize.height > 0
@@ -1229,7 +1378,9 @@ export function BtFlowGlobalViewModal({
       (viewportSize.height - 32) / contentHeight,
     )
     : 1;
-  const viewZoom = zoom == null ? fitZoom : Math.max(fitZoom, zoom);
+  const viewZoom = dragZoom != null
+    ? dragZoom
+    : (zoom == null ? fitZoom : Math.max(fitZoom, zoom));
   fitZoomRef.current = fitZoom;
   const sheetW = contentWidth * viewZoom;
   const sheetH = contentHeight * viewZoom;
@@ -1242,6 +1393,10 @@ export function BtFlowGlobalViewModal({
     if (!viewW || !viewH) return;
     const previous = zoomRef.current;
     zoomRef.current = viewZoom;
+    const prevOrigin = originRef.current;
+    originRef.current = { row: originRow, col: originCol };
+    const originShiftX = (prevOrigin.col - originCol) * pitchX * viewZoom;
+    const originShiftY = (prevOrigin.row - originRow) * pitchY * viewZoom;
     const place = (next) => clampPan(next, viewW, viewH, sheetW, sheetH, sidePad);
     const focus = searchFocusRef.current;
     if (focus) {
@@ -1254,30 +1409,35 @@ export function BtFlowGlobalViewModal({
         tileHeight: tile.height,
         viewW,
         viewH,
+        originRow,
+        originCol,
       });
       const centered = place({ x: -left, y: -top });
       setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
       return;
     }
-    if (zoom == null) {
+    if (zoom == null && dragZoom == null && !blockDrag?.live) {
       const centered = place({ x: (viewW - sheetW) / 2, y: (viewH - sheetH) / 2 });
       setPan((current) => (current.x === centered.x && current.y === centered.y ? current : centered));
       return;
     }
+    const shifted = originShiftX || originShiftY
+      ? { x: panRef.current.x - originShiftX, y: panRef.current.y - originShiftY }
+      : panRef.current;
     if (previous === viewZoom) {
-      setPan((current) => place(current));
+      const next = place(shifted);
+      setPan((current) => (current.x === next.x && current.y === next.y ? current : next));
       return;
     }
     const anchor = zoomAnchor.current || { x: viewW / 2, y: viewH / 2 };
     zoomAnchor.current = null;
-    const current = panRef.current;
-    const pointX = (anchor.x - current.x) / (previous || 1);
-    const pointY = (anchor.y - current.y) / (previous || 1);
+    const pointX = (anchor.x - shifted.x) / (previous || 1);
+    const pointY = (anchor.y - shifted.y) / (previous || 1);
     setPan(place({
       x: anchor.x - pointX * viewZoom,
       y: anchor.y - pointY * viewZoom,
     }));
-  }, [viewZoom, zoom, sheetW, sheetH, sidePad, viewportSize.width, viewportSize.height]);
+  }, [viewZoom, zoom, dragZoom, blockDrag, sheetW, sheetH, sidePad, viewportSize.width, viewportSize.height, originRow, originCol, pitchX, pitchY]);
 
   const stepZoom = (factor) => {
     zoomAnchor.current = null;
@@ -1354,6 +1514,8 @@ export function BtFlowGlobalViewModal({
           tileHeight: tile.height,
           viewW: viewportSize.width,
           viewH: viewportSize.height,
+          originRow,
+          originCol,
         });
         jumpTo(left, top);
       } else {
@@ -1397,6 +1559,8 @@ export function BtFlowGlobalViewModal({
         tileHeight: tile.height,
         viewW: viewportSize.width,
         viewH: viewportSize.height,
+        originRow,
+        originCol,
       });
       jumpTo(left, top);
       return;
@@ -1410,17 +1574,19 @@ export function BtFlowGlobalViewModal({
     const el = viewportRef.current;
     if (!el) return null;
     const rect = el.getBoundingClientRect();
-    const x = (clientX - rect.left - pan.x) / viewZoom - SHEET_PAD_X;
-    const y = (clientY - rect.top - pan.y) / viewZoom;
-    const col = Math.max(0, Math.round(x / pitchX));
-    const row = Math.max(0, Math.round(y / pitchY));
+    const zoom = zoomRef.current || 1;
+    const x = (clientX - rect.left - panRef.current.x) / zoom - SHEET_PAD_X;
+    const y = (clientY - rect.top - panRef.current.y) / zoom;
+    const col = Math.round(x / pitchX) + originCol;
+    const row = Math.round(y / pitchY) + originRow;
     return { row, col };
   };
 
   const beginBlockDrag = (event, cell) => {
     if (!editing) return;
+    if (legDragRef.current) return;
     if (typeof event.button === "number" && event.button > 0) return;
-    if (event.target?.closest?.("input, textarea, select, button, a")) return;
+    if (event.target?.closest?.("input, textarea, select, button, a, [data-vacant-leg]")) return;
     event.stopPropagation();
     const next = {
       key: cell.key,
@@ -1433,6 +1599,7 @@ export function BtFlowGlobalViewModal({
     };
     blockDragRef.current = next;
     setBlockDrag(next);
+    setDragZoom((prev) => (prev == null ? zoomRef.current : prev));
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
@@ -1440,6 +1607,28 @@ export function BtFlowGlobalViewModal({
     const drag = blockDragRef.current;
     if (!drag) return;
     if (drag.pointerId != null && event.pointerId != null && drag.pointerId !== event.pointerId) return;
+    const view = viewportRef.current;
+    if (view) {
+      const box = view.getBoundingClientRect();
+      let dx = 0;
+      let dy = 0;
+      if (event.clientX > box.right - EDGE_PAN_MARGIN) dx = -EDGE_PAN_STEP;
+      else if (event.clientX < box.left + EDGE_PAN_MARGIN) dx = EDGE_PAN_STEP;
+      if (event.clientY > box.bottom - EDGE_PAN_MARGIN) dy = -EDGE_PAN_STEP;
+      else if (event.clientY < box.top + EDGE_PAN_MARGIN) dy = EDGE_PAN_STEP;
+      if (dx || dy) {
+        const nextPan = clampPan(
+          { x: panRef.current.x + dx, y: panRef.current.y + dy },
+          viewportSize.width,
+          viewportSize.height,
+          sheetW,
+          sheetH,
+          sidePad,
+        );
+        panRef.current = nextPan;
+        setPan(nextPan);
+      }
+    }
     const slot = clientToSlot(event.clientX, event.clientY);
     if (!slot) return;
     const live = drag.live || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4;
@@ -1447,6 +1636,74 @@ export function BtFlowGlobalViewModal({
     blockDragRef.current = next;
     setBlockDrag(next);
   };
+
+  const persistSchematicGraph = (cells, added, removed) => {
+    // Write the graph into refs before the parent snapshot. A second
+    // connect, unconnect, or undo in the same turn must not persist the
+    // render that started the turn.
+    if (cells) schematicCellsRef.current = cells;
+    if (added) addedPairsRef.current = added;
+    if (removed) removedLinkKeysRef.current = removed;
+    const next = applyGlobalViewEdits(layoutRef.current, {
+      cells: schematicCellsRef.current || editedLayoutRef.current?.cells,
+      removedKeys: removedLinkKeysRef.current || [],
+      added: addedPairsRef.current || [],
+    });
+    editedLayoutRef.current = next;
+    onSchematicLayoutChangeRef.current?.(snapshotGlobalViewLayout(next));
+  };
+
+  const persistCorridorChange = (next) => {
+    corridorOverridesRef.current = next;
+    onCorridorOverridesChange?.(next);
+  };
+
+  const cloneHistoryState = () => ({
+    cells: (schematicCellsRef.current || editedLayoutRef.current.cells || []).map((cell) => ({ ...cell })),
+    addedPairs: (addedPairsRef.current || []).map((pair) => ({ ...pair })),
+    removedLinkKeys: [...(removedLinkKeysRef.current || [])],
+    corridorOverrides: cloneCorridorOverrides(corridorOverridesRef.current || EMPTY_CORRIDOR_OVERRIDES),
+  });
+
+  const applyHistoryState = (snap) => {
+    if (!snap) return;
+    const cells = (snap.cells || []).map((cell) => ({ ...cell }));
+    setSchematicCells(cells);
+    setAddedPairs((snap.addedPairs || []).map((pair) => ({ ...pair })));
+    setRemovedLinkKeys([...(snap.removedLinkKeys || [])]);
+    persistCorridorChange(cloneCorridorOverrides(snap.corridorOverrides || EMPTY_CORRIDOR_OVERRIDES));
+    persistSchematicGraph(cells, snap.addedPairs, snap.removedLinkKeys);
+  };
+
+  const pushUndo = () => {
+    undoStackRef.current = [...undoStackRef.current.slice(-(HISTORY_LIMIT - 1)), cloneHistoryState()];
+    redoStackRef.current = [];
+    setHistoryTick((n) => n + 1);
+  };
+
+  const undoSchematic = () => {
+    if (!editingRef.current) return;
+    const prev = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!prev) return;
+    const current = cloneHistoryState();
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, current];
+    applyHistoryState(prev);
+    setHistoryTick((n) => n + 1);
+  };
+
+  const redoSchematic = () => {
+    if (!editingRef.current) return;
+    const next = redoStackRef.current[redoStackRef.current.length - 1];
+    if (!next) return;
+    const current = cloneHistoryState();
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, current];
+    applyHistoryState(next);
+    setHistoryTick((n) => n + 1);
+  };
+  undoRef.current = undoSchematic;
+  redoRef.current = redoSchematic;
 
   const endBlockDrag = (event) => {
     const drag = blockDragRef.current;
@@ -1457,31 +1714,206 @@ export function BtFlowGlobalViewModal({
     }
     blockDragRef.current = null;
     setBlockDrag(null);
+    setDragZoom(null);
     if (!drag.live) return;
-    setSchematicCells(dropGlobalViewCell(
-      editedLayout.cells,
+    const baseCells = schematicCellsRef.current || editedLayoutRef.current?.cells || [];
+    const next = dropGlobalViewCell(
+      baseCells,
       drag.key,
       drag.row,
       drag.col,
-    ));
+    );
+    const same = next.length === baseCells.length
+      && next.every((cell) => {
+        const from = baseCells.find((item) => item.key === cell.key);
+        return from && from.row === cell.row && from.col === cell.col;
+      });
+    if (same) return;
+    pushUndo();
+    setSchematicCells(next);
+    persistSchematicGraph(next, addedPairsRef.current, removedLinkKeysRef.current);
+  };
+
+  const freezeSchematicCells = () => {
+    const cells = schematicCellsRef.current || editedLayoutRef.current?.cells;
+    if (!schematicCellsRef.current && cells) schematicCellsRef.current = cells;
+    setSchematicCells((prev) => prev || cells);
   };
 
   const unconnectLink = (link) => {
-    setRemovedLinkKeys((prev) => (prev.includes(link.key) ? prev : [...prev, link.key]));
-    setAddedPairs((prev) => prev.filter((pair) => !(
+    pushUndo();
+    freezeSchematicCells();
+    const layoutNow = editedLayoutRef.current;
+    const removedNow = removedLinkKeysRef.current || [];
+    const addedNow = addedPairsRef.current || [];
+    const cellsNow = schematicCellsRef.current || layoutNow?.cells;
+    const nextRemoved = removedNow.includes(link.key)
+      ? removedNow
+      : [...removedNow, link.key];
+    const nextAdded = addedNow.filter((pair) => !(
       (pair.aCellKey === link.aCellKey && pair.bCellKey === link.bCellKey)
       || (pair.aCellKey === link.bCellKey && pair.bCellKey === link.aCellKey)
-    )));
+    ));
+    setRemovedLinkKeys(nextRemoved);
+    setAddedPairs(nextAdded);
+    persistSchematicGraph(cellsNow, nextAdded, nextRemoved);
+    const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
+    if (spec) persistCorridorChange(withRemovedPair(corridorOverridesRef.current, spec.a, spec.b, link.street));
   };
 
   const connectPair = (link) => {
-    setAddedPairs((prev) => [...prev, { aCellKey: link.aCellKey, bCellKey: link.bCellKey }]);
-    setRemovedLinkKeys((prev) => prev.filter((key) => key !== link.key));
+    pushUndo();
+    freezeSchematicCells();
+    const layoutNow = editedLayoutRef.current;
+    const addedNow = addedPairsRef.current || [];
+    const removedNow = removedLinkKeysRef.current || [];
+    const cellsNow = schematicCellsRef.current || layoutNow?.cells;
+    const occupying = (layoutNow?.links || []).filter((row) => {
+      if (!row?.aCellKey || !row?.bCellKey) return false;
+      const sameEnds = (row.aCellKey === link.aCellKey && row.bCellKey === link.bCellKey)
+        || (row.aCellKey === link.bCellKey && row.bCellKey === link.aCellKey);
+      if (sameEnds) return false;
+      const legs = [
+        [row.aCellKey, row.sideA],
+        [row.bCellKey, row.sideB],
+      ];
+      return legs.some(([key, side]) => (
+        (key === link.aCellKey && side === link.sideA)
+        || (key === link.bCellKey && side === link.sideB)
+      ));
+    });
+    const nextAdded = [...addedNow, {
+      aCellKey: link.aCellKey,
+      bCellKey: link.bCellKey,
+      sideA: link.sideA,
+      sideB: link.sideB,
+    }];
+    const nextRemoved = [...new Set([
+      ...removedNow.filter((key) => key !== link.key),
+      ...occupying.map((row) => row.key).filter(Boolean),
+    ])];
+    setAddedPairs(nextAdded);
+    setRemovedLinkKeys(nextRemoved);
+    persistSchematicGraph(cellsNow, nextAdded, nextRemoved);
+    let next = corridorOverridesRef.current;
+    for (const row of occupying) {
+      const occ = corridorOverrideSpecFromGlobalViewLink(layoutNow, row);
+      if (occ) next = withRemovedPair(next, occ.a, occ.b, row.street);
+    }
+    const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
+    if (spec) next = withAddedPair(next, spec);
+    persistCorridorChange(next);
   };
+  connectPairRef.current = connectPair;
+
+  const clientToSheet = (clientX, clientY) => {
+    const el = viewportRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const zoom = zoomRef.current || 1;
+    return {
+      x: (clientX - rect.left - panRef.current.x) / zoom - SHEET_PAD_X,
+      y: (clientY - rect.top - panRef.current.y) / zoom,
+    };
+  };
+
+  const beginLegDrag = (event, dot) => {
+    if (!editing) return;
+    if (blockDragRef.current) return;
+    if (typeof event.button === "number" && event.button > 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const next = {
+      pointerId: event.pointerId,
+      fromCellKey: dot.cellKey,
+      fromSide: dot.side,
+      fromLeft: dot.left,
+      fromTop: dot.top,
+      x: dot.left,
+      y: dot.top,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      live: false,
+      hoverCellKey: "",
+      hoverSide: "",
+    };
+    legDragRef.current = next;
+    setLegDrag(next);
+    setConnectHoverKeys([dot.cellKey]);
+  };
+
+  const moveLegDrag = (event) => {
+    const drag = legDragRef.current;
+    if (!drag) return;
+    if (drag.pointerId != null && event.pointerId != null && drag.pointerId !== event.pointerId) return;
+    const sheet = clientToSheet(event.clientX, event.clientY);
+    if (!sheet) return;
+    const live = drag.live || Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) > 4;
+    let hover = hitGlobalViewVacantLeg(vacantDotsRef.current, sheet.x, sheet.y);
+    if (
+      hover
+      && (
+        hover.cellKey === drag.fromCellKey
+        || linksShareEnds(editedLinksRef.current, drag.fromCellKey, hover.cellKey)
+      )
+    ) {
+      hover = null;
+    }
+    const snapX = hover ? hover.left : sheet.x;
+    const snapY = hover ? hover.top : sheet.y;
+    if (previewLineRef.current) {
+      previewLineRef.current.setAttribute("x2", String(snapX));
+      previewLineRef.current.setAttribute("y2", String(snapY));
+      previewLineRef.current.setAttribute("opacity", live ? "1" : "0");
+    }
+    const hoverCellKey = hover?.cellKey || "";
+    const hoverSide = hover?.side || "";
+    const changed = live !== drag.live || hoverCellKey !== drag.hoverCellKey || hoverSide !== drag.hoverSide;
+    const next = { ...drag, x: snapX, y: snapY, live, hoverCellKey, hoverSide };
+    legDragRef.current = next;
+    if (changed) {
+      setLegDrag(next);
+      setConnectHoverKeys(hoverCellKey ? [drag.fromCellKey, hoverCellKey] : [drag.fromCellKey]);
+    }
+  };
+  moveLegDragRef.current = moveLegDrag;
+
+  const endLegDrag = (event) => {
+    const drag = legDragRef.current;
+    if (!drag) return;
+    if (drag.pointerId != null && event.pointerId != null && drag.pointerId !== event.pointerId) return;
+    const attr = event.target?.closest?.("[data-vacant-leg]")?.getAttribute("data-vacant-leg") || "";
+    let to = null;
+    if (attr) {
+      const [cellKey, side] = attr.split(":");
+      to = vacantDotsRef.current.find((dot) => dot.cellKey === cellKey && dot.side === side) || null;
+    }
+    if (!to) {
+      const sheet = clientToSheet(event.clientX, event.clientY);
+      if (sheet) to = hitGlobalViewVacantLeg(vacantDotsRef.current, sheet.x, sheet.y);
+    }
+    const droppedOnOther = Boolean(to && to.cellKey !== drag.fromCellKey);
+    legDragRef.current = null;
+    setLegDrag(null);
+    setConnectHoverKeys(null);
+    if (!drag.live && !droppedOnOther) return;
+    if (!to || to.cellKey === drag.fromCellKey) return;
+    if (linksShareEnds(editedLinksRef.current, drag.fromCellKey, to.cellKey)) return;
+    const link = makeGlobalViewLinkFromLegs(
+      displayCellsRef.current,
+      drag.fromCellKey,
+      drag.fromSide,
+      to.cellKey,
+      to.side,
+    );
+    if (link) connectPairRef.current(link);
+  };
+  endLegDragRef.current = endLegDrag;
 
   const beginPan = (event) => {
     if (typeof event.button === "number" && event.button > 0) return;
-    if (event.target?.closest?.("input, textarea, select, button, a, [data-link-chips]")) return;
+    if (event.target?.closest?.("input, textarea, select, button, a, [data-link-chips], [data-vacant-leg]")) return;
+    if (legDragRef.current) return;
     if (editing && event.target?.closest?.("[data-schematic-block]")) return;
     if (zoom == null) setZoom(viewZoom);
     dragRef.current = {
@@ -1523,8 +1955,24 @@ export function BtFlowGlobalViewModal({
     scheduleHideMinimap();
   };
 
+  useEffect(() => {
+    if (!legDrag) return undefined;
+    const move = (event) => moveLegDragRef.current(event);
+    const up = (event) => endLegDragRef.current(event);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, [legDrag ? legDrag.pointerId : null]);
+
   if (!open) return null;
 
+  const canUndo = editing && historyTick >= 0 && undoStackRef.current.length > 0;
+  const canRedo = editing && historyTick >= 0 && redoStackRef.current.length > 0;
   const query = locQuery.trim().toLowerCase();
   const shownLinks = links.filter((link) => {
     if (BT_FLOW_STATUS_COLUMN_ENABLED && statusFilter === "good" && link.status !== GLOBAL_VIEW_GOOD) return false;
@@ -1574,9 +2022,34 @@ export function BtFlowGlobalViewModal({
       >
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 ${theme.divider}`}>
           <div className="min-w-0">
-            <h2 id="bt-flow-global-view-title" className={`text-sm font-bold tracking-tight ${theme.text}`}>
-              Global View
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 id="bt-flow-global-view-title" className={`text-sm font-bold tracking-tight ${theme.text}`}>
+                Global View
+              </h2>
+              {saveStatus ? (
+                <span
+                  data-testid="global-view-save-status"
+                  className={`text-[11px] font-medium ${
+                    saveStatus === "error"
+                      ? "text-red-500"
+                      : saveStatus === "saving"
+                        ? (d ? "text-slate-400" : "text-slate-500")
+                        : saveStatus === "saved"
+                          ? (d ? "text-emerald-400" : "text-emerald-600")
+                          : (d ? "text-slate-500" : "text-slate-400")
+                  }`}
+                  title="Global View edits autosave with All Flow"
+                >
+                  {saveStatus === "saving"
+                    ? "Saving…"
+                    : saveStatus === "saved"
+                      ? "Saved"
+                      : saveStatus === "error"
+                        ? "Save failed"
+                        : ""}
+                </span>
+              ) : null}
+            </div>
             <p className={`mt-0.5 text-[11px] ${theme.textSub}`}>
               {projectId ? `Project ${projectId} · ` : ""}
               {collectionLabel ? `Date of collection: ${collectionLabel} · ` : ""}
@@ -1696,12 +2169,14 @@ export function BtFlowGlobalViewModal({
               <button
                 type="button"
                 aria-pressed={editing}
-                title={editing ? "Leave edit mode" : "Move one location, or connect an open side"}
+                title={editing ? "Leave edit mode" : "Move one location, or drag a vacant-side dot to connect"}
                 onClick={() => {
                   setEditing((on) => !on);
                   blockDragRef.current = null;
                   setBlockDrag(null);
                   setConnectHoverKeys(null);
+                  legDragRef.current = null;
+                  setLegDrag(null);
                 }}
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
                   editing
@@ -1711,10 +2186,34 @@ export function BtFlowGlobalViewModal({
               >
                 Edit mode
               </button>
+              <button
+                type="button"
+                aria-label="Undo"
+                title={editing ? "Undo (Ctrl+Z)" : "Turn on Edit mode to undo"}
+                disabled={!canUndo}
+                onClick={() => undoRef.current()}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm disabled:opacity-40 ${
+                  d ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-white/10 disabled:hover:bg-[#0b1730]" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:hover:bg-white"
+                }`}
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                aria-label="Redo"
+                title={editing ? "Redo (Ctrl+Y)" : "Turn on Edit mode to redo"}
+                disabled={!canRedo}
+                onClick={() => redoRef.current()}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm disabled:opacity-40 ${
+                  d ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-white/10 disabled:hover:bg-[#0b1730]" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:hover:bg-white"
+                }`}
+              >
+                Redo
+              </button>
               </div>
               <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
                 {editing
-                  ? "Drag one location. Click a percentage to unconnect. Connect shows only when the next location on that side is close."
+                  ? "Drag one location. Click a percentage to unconnect. Hold a vacant-side dot and drag it to another vacant dot to connect."
                   : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
               </p>
               <div
@@ -1757,9 +2256,10 @@ export function BtFlowGlobalViewModal({
                   }}
                 >
                   <svg
-                    className="pointer-events-none absolute inset-0 z-0"
+                    className="pointer-events-none absolute inset-0 z-0 overflow-visible"
                     width={colCount * pitchX}
                     height={contentHeight}
+                    overflow="visible"
                     aria-hidden="true"
                   >
                     {linkLines.map((line) => {
@@ -1827,8 +2327,8 @@ export function BtFlowGlobalViewModal({
                             d ? "border-slate-600/70 bg-slate-800/20" : "border-slate-300 bg-slate-100/40"
                           }`}
                           style={{
-                            gridRow: row + 1,
-                            gridColumn: col + 1,
+                            gridRow: row - originRow + 1,
+                            gridColumn: col - originCol + 1,
                             width: tile.width,
                             height: tile.height,
                           }}
@@ -1841,17 +2341,23 @@ export function BtFlowGlobalViewModal({
                     const code = editedLayout.codeByPinId?.[pinId] || "";
                     const matched = locMatchesQuery(code, pinDisplayNames?.[pinId], query);
                     const dragging = Boolean(blockDrag?.live && blockDrag.key === cell.key);
-                    const connectHover = connectHoverKeys?.includes(cell.key);
+                    const connectHover = (legDrag
+                      ? [legDrag.fromCellKey, legDrag.hoverCellKey]
+                      : (connectHoverKeys || [])
+                    ).includes(cell.key);
                     return (
                       <div
                         key={cell.key}
                         data-schematic-block="true"
+                        data-loc-code={code}
+                        data-row={cell.row}
+                        data-col={cell.col}
                         data-loc-match={matched ? "true" : "false"}
                         data-connect-hover={connectHover ? "true" : "false"}
                         className={`relative ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
                         style={{
-                          gridRow: cell.row + 1,
-                          gridColumn: cell.col + 1,
+                          gridRow: cell.row - originRow + 1,
+                          gridColumn: cell.col - originCol + 1,
                           width: tile.width,
                           height: tile.height,
                           justifySelf: "start",
@@ -1892,31 +2398,52 @@ export function BtFlowGlobalViewModal({
                         />
                       </div>
                     ))}
-                    {connectPlacements.map((placed) => (
-                      <div
-                        key={`connect-${placed.key}`}
-                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2"
-                        style={{ left: placed.left, top: placed.top }}
-                      >
-                        <button
-                          type="button"
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold shadow-sm ${
-                            d
-                              ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-100"
-                              : "border-emerald-500 bg-emerald-50 text-emerald-800"
-                          }`}
-                          aria-label={`Connect ${locHeading(editedLayout.codeByPinId?.[placed.link.aCellKey])} and ${locHeading(editedLayout.codeByPinId?.[placed.link.bCellKey])}`}
-                          onMouseEnter={() => setConnectHoverKeys([placed.link.aCellKey, placed.link.bCellKey])}
-                          onMouseLeave={() => setConnectHoverKeys(null)}
-                          onClick={() => {
-                            setConnectHoverKeys(null);
-                            connectPair(placed.link);
+                    {legDrag ? (
+                      <svg className="pointer-events-none absolute inset-0 z-30 overflow-visible" aria-hidden="true">
+                        <line
+                          ref={previewLineRef}
+                          x1={legDrag.fromLeft}
+                          y1={legDrag.fromTop}
+                          x2={legDrag.x}
+                          y2={legDrag.y}
+                          stroke={d ? "#6ee7b7" : "#059669"}
+                          strokeWidth="2"
+                          strokeDasharray="6 4"
+                          strokeLinecap="round"
+                          opacity={legDrag.live ? 1 : 0}
+                        />
+                      </svg>
+                    ) : null}
+                    {vacantDots.map((dot) => {
+                      const pinId = assignments[dot.cellKey] || dot.cellKey;
+                      const code = editedLayout.codeByPinId?.[pinId] || dot.code;
+                      const active = legDrag?.fromCellKey === dot.cellKey && legDrag?.fromSide === dot.side;
+                      const hover = legDrag
+                        ? (legDrag.hoverCellKey === dot.cellKey && legDrag.hoverSide === dot.side)
+                        : Boolean(connectHoverKeys?.includes(dot.cellKey) && !legDrag);
+                      return (
+                        <VacantLegDot
+                          key={dot.key}
+                          dot={dot}
+                          code={code}
+                          d={d}
+                          active={active}
+                          hover={hover && !active}
+                          dragging={Boolean(legDrag)}
+                          onPointerDown={(event) => beginLegDrag(event, dot)}
+                          onPointerMove={(event) => moveLegDragRef.current(event)}
+                          onPointerUp={(event) => endLegDragRef.current(event)}
+                          onHover={() => {
+                            if (legDragRef.current) return;
+                            setConnectHoverKeys([dot.cellKey]);
                           }}
-                        >
-                          Connect
-                        </button>
-                      </div>
-                    ))}
+                          onLeave={() => {
+                            if (legDragRef.current) return;
+                            setConnectHoverKeys(null);
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
                 </div>
@@ -1925,7 +2452,7 @@ export function BtFlowGlobalViewModal({
               {showMinimap ? (
                 <SchematicMinimap
                   scrollBox={scrollBox}
-                  layout={editedLayout}
+                  layout={{ ...editedLayout, cells: renderCells }}
                   tile={tile}
                   zoom={viewZoom}
                   gutterX={gutterX}
