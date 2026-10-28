@@ -66,6 +66,9 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   // The map may paint from the previous tab's cache. The misspelling banner
   // stays hidden until this tab has loaded the latest upload and its counts.
   const [vehicleClassReady, setVehicleClassReady] = useState(() => !loadAllLocations);
+  const [countDatesReady, setCountDatesReady] = useState(
+    () => !loadAllLocations || Array.isArray(initialFiles?.countDates),
+  );
   const networkCatalogKeyRef = useRef("");
   const [resolvedFiles, setResolvedFiles] = useState(() =>
     loadAllLocations ? initialFiles : fallbackFiles,
@@ -144,8 +147,14 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
         if (!nextFiles?.length) return false;
         const next = keepHydratedSeries(resolvedFilesRef.current, nextFiles);
         if (authoritative) networkCatalogKeyRef.current = allFlowCatalogKey(next);
-        setCatalogFiles((prev) => (sameFileRows(next, prev) ? prev : next));
-        if (!sameFileRows(next, resolvedFilesRef.current)) setResolvedFiles(next);
+        const sameRows = sameFileRows(next, resolvedFilesRef.current);
+        const datesChanged = Array.isArray(next.countDates)
+          && next.countDates !== resolvedFilesRef.current?.countDates;
+        if (sameRows && !datesChanged) return true;
+        const published = sameRows ? resolvedFilesRef.current.slice() : next;
+        if (sameRows) published.countDates = next.countDates;
+        setCatalogFiles(published);
+        setResolvedFiles(published);
         return true;
       };
       // A series cache is the previous tab's upload. Leave it on screen for the
@@ -164,6 +173,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       }
     } finally {
       refreshInFlightRef.current = false;
+      if (catalogGen === catalogGenRef.current) setCountDatesReady(true);
     }
   }, [projectId, loadAllLocations, fallbackFiles, setLoadStageMonotonic]);
 
@@ -297,6 +307,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
             onToggleTheme={() => setIsDarkMode((value) => !value)}
             onLayoutReady={handleLayoutReady}
             vehicleClassReady={vehicleClassReady}
+            countDatesReady={countDatesReady}
           />
         </Suspense>
       ) : null}

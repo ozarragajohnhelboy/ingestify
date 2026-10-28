@@ -657,14 +657,17 @@ export function BtFlowCompareModal({
   onLayoutReady = null,
   onToggleTheme = null,
   vehicleClassReady = true,
+  countDatesReady = true,
 }) {
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const canvasTheme = useMemo(() => getUploadTheme(true), []);
-  const files = useMemo(
-    () => latestAllFlowClassFiles(result?.files || []),
-    [result],
-  );
+  const files = useMemo(() => {
+    const source = Array.isArray(result?.files) ? result.files : [];
+    const next = latestAllFlowClassFiles(source);
+    if (Array.isArray(source.countDates)) next.countDates = source.countDates;
+    return next;
+  }, [result]);
   const dayScope = useMemo(
     () => inspectCountDayScope(files, result?.files?.countDates),
     [files, result?.files?.countDates],
@@ -2334,17 +2337,33 @@ export function BtFlowCompareModal({
         </label>
       </div>
 
-      {dayScope.showPicker ? (
-        <UploadDayPicker
-          days={dayScope.days}
-          selectedDays={selectedUploadDays == null ? dayScope.days : selectedUploadDays}
-          onChange={handleUploadDaysChange}
-          theme={theme}
-          d={d}
-          label="Choose a date of collection"
-          labelCls={labelCls}
-          hint=""
-        />
+      {dayScope.showPicker || (isPage && !countDatesReady) ? (
+        <div className="flex flex-col gap-1.5">
+          {dayScope.showPicker ? (
+            <UploadDayPicker
+              days={dayScope.days}
+              selectedDays={selectedUploadDays == null ? dayScope.days : selectedUploadDays}
+              onChange={handleUploadDaysChange}
+              theme={theme}
+              d={d}
+              label="Choose a date of collection"
+              labelCls={labelCls}
+              hint=""
+            />
+          ) : (
+            <span className={labelCls}>Choose a date of collection</span>
+          )}
+          {isPage && !countDatesReady ? (
+            <div
+              aria-busy="true"
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm ${
+                d ? "border-[#1e3052] text-slate-400" : "border-slate-300 text-slate-500"
+              }`}
+            >
+              Loading dates…
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="flex flex-col gap-1.5">
