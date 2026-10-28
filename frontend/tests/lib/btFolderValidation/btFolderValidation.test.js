@@ -4,6 +4,7 @@ import { collectFlowCompareTypes, isFlowCompareFile } from "@/lib/flowCompareCor
 import {
   buildCsvValidationPayload,
   csvTextHasTimeHeader,
+  csvTextHasMeaningfulCellContent,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
   formatBtPreUploadDataQualityAlert,
@@ -26,6 +27,7 @@ import {
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
   allCsvUploadRows,
+  btFlowedCsvDatabaseRows,
   interleaveRowsBySourceFolder,
   looksLikeBinaryCsvBytes,
   mapWithConcurrency,
@@ -889,6 +891,174 @@ describe("allCsvUploadRows", () => {
     expect(rows[0].generatedPath).toBe("CSV/26-430064 Cars-001.csv");
   });
 
+});
+
+describe("btFlowedCsvDatabaseRows", () => {
+  const csv = (name) => new File(["TIME,NL\n08:00,1"], name, { type: "text/csv" });
+
+  it("keeps only Flowed/CSV database rows for a Flowed folder pick", () => {
+    const rows = btFlowedCsvDatabaseRows(
+      [
+        { relativePath: "Flowed/CSV/26-430064 Cars-001.csv", file: csv("Cars-001.csv") },
+        { relativePath: "Flowed/26-430064-Corrupted.csv", file: csv("Corrupted.csv") },
+        { relativePath: "Flowed/Processed/26-430064 Bikes-001.csv", file: csv("Bikes-001.csv") },
+      ],
+      { filePickMode: "folder", pickRoot: "Flowed" },
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].generatedPath).toBe("CSV/26-430064 Cars-001.csv");
+  });
+
+  it("recognizes Flowed/CSV rows beneath a Data Archive BT pick root", () => {
+    const rows = btFlowedCsvDatabaseRows(
+      [
+        {
+          relativePath: "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv",
+          file: csv("Cars-001.csv"),
+        },
+        {
+          relativePath: "Data Archive BT/Processed/CSV/26-430064 Bikes-001.csv",
+          file: csv("Bikes-001.csv"),
+        },
+      ],
+      { filePickMode: "folder", pickRoot: "Data Archive BT" },
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].generatedPath).toBe("Flowed/CSV/26-430064 Cars-001.csv");
+  });
+
+  it("returns an empty list when no CSVs are selected", () => {
+    expect(btFlowedCsvDatabaseRows([], { filePickMode: "folder", pickRoot: "Flowed" })).toEqual([]);
+  });
+});
+
+describe("BT validation branch edge cases", () => {
+  it("handles empty and CSV-root selections without Flowed database rows", () => {
+    expect(btFlowedFolderPickLacksCsvSubfolder([], "Flowed")).toBe(true);
+    expect(btFlowedFolderPickLacksCsvSubfolder([], "Other")).toBe(false);
+    expect(btFlowedFolderPickLacksCsvSubfolder(
+      [{ file: { name: "CSV/26-430064 Cars-001.csv" } }],
+      "Flowed",
+    )).toBe(false);
+    expect(btSelectionIncludesFlowedOrCsvFolder([])).toBe(false);
+    expect(btSelectionIncludesFlowedOrCsvFolder([
+      { file: { name: "Flowed/CSV/26-430064 Cars-001.csv" } },
+    ])).toBe(true);
+  });
+
+  it("formats the GCS-only warning only when database plotting is unavailable", () => {
+    expect(formatBtGcsOnlyNoDatabasePlotAlert({ csvFiles: 0 })).toBeNull();
+    expect(formatBtGcsOnlyNoDatabasePlotAlert({ csvFiles: 2, pickRoot: "CSV" })).toBeNull();
+    expect(formatBtGcsOnlyNoDatabasePlotAlert({ csvFiles: 2, pickRoot: "Flowed" })).toMatchObject({
+      severity: "warning",
+    });
+  });
+
+  it("skips the missing-layout warning when the selection already has a usable layout", () => {
+    expect(formatBtMissingFlowedCsvLayoutWarningIfNeeded([], { ok: true }, { filePickMode: "files" })).toBeNull();
+    expect(formatBtMissingFlowedCsvLayoutWarningIfNeeded([], { ok: false })).toBeNull();
+    expect(formatBtMissingFlowedCsvLayoutWarningIfNeeded([], { ok: true, plottableCsv: 1 })).toBeNull();
+    expect(formatBtMissingFlowedCsvLayoutWarningIfNeeded([], { ok: true })).toMatchObject({ severity: "warning" });
+  });
+
+  it("uses available item lists for local CSV preflight", () => {
+    const allItems = [{ relativePath: "all.csv" }];
+    const scopedItems = [{ relativePath: "scoped.csv" }];
+    expect(btCsvLocalPreflightFileItems(allItems, scopedItems)).toBe(scopedItems);
+    expect(btCsvLocalPreflightFileItems(allItems, [])).toBe(allItems);
+    expect(btCsvLocalPreflightFileItems([], [])).toEqual([]);
+  });
+
+  it("returns no meaningful-content match for whitespace and separators only", () => {
+    expect(csvTextHasMeaningfulCellContent("  \n\t")).toBe(false);
+    expect(csvTextHasMeaningfulCellContent(",;\t\n ;,\t")).toBe(false);
+    expect(csvTextHasMeaningfulCellContent("TIME, count")).toBe(true);
+  });
+
+  it("formats single-file duplicate groups and classification alerts with fallback labels", () => {
+    const duplicate = formatDuplicateContentAlert([{ files: ["26-430064 Cars-001.csv"] }]);
+    expect(duplicate.categories[0].items).toContain("26-430064 Cars-001.csv");
+
+    const misspellings = Array.from({ length: 11 }, (_, index) => ({
+      loc: index === 0 ? "001" : "002",
+      fileName: `26-430064 Bikesdfgs-${String(index + 1).padStart(3, "0")}.csv`,
+      token: "Bikesdfgs",
+      expected: "Bikes",
+    }));
+    const misspelledAlert = formatMisspelledClassificationAlert(misspellings, { context: "allFlow" });
+    expect(misspelledAlert.summary).toMatch(/2 locations/);
+    expect(misspelledAlert.technical).toMatch(/\+1 more/);
+    expect(misspelledAlert.categories[0].name).toBe("Unknown vehicle class");
+
+    const gaps = Array.from({ length: 11 }, (_, index) => ({
+      loc: index === 0 ? "001" : "002",
+      type: "Buses",
+      exampleFileName: `26-430064 Buses-${String(index + 1).padStart(3, "0")}.csv`,
+    }));
+    const missingAlert = formatMissingClassificationAlert(gaps);
+    expect(missingAlert.summary).toMatch(/2 locations/);
+    expect(missingAlert.technical).toMatch(/\+1 more/);
+  });
+
+  it("formats validation failures that only have file names", () => {
+    const alert = formatCsvValidationAlert({
+      results: [{ file_name: "26-430064 Cars-001.csv", ok: false, errors: null }],
+    });
+    expect(alert.technical).toContain("Invalid CSV");
+    expect(alert.categories[0].items[0]).toContain("Invalid CSV");
+    expect(uploadAlertFindingLines({ findings: [null, " found ", ""] })).toEqual(["found"]);
+  });
+
+  it("keeps path validation results when the API response has no matching rows", async () => {
+    validateUploadCsvs.mockResolvedValueOnce({});
+    const { results } = await validateAllPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/CSV/26-430064 Cars-001.csv",
+        file: new File(["TIME,NL\n08:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(true);
+  });
+
+  it("normalizes an aborted API request to AbortError", async () => {
+    validateUploadCsvs.mockRejectedValueOnce(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    await expect(validateAllPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/CSV/26-430064 Cars-001.csv",
+        file: new File(["TIME,NL\n08:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+    ])).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("handles empty and non-CSV inputs in sync and async scanners", async () => {
+    expect(allCsvUploadRows(undefined)).toEqual([]);
+    await expect(allCsvUploadRowsAsync(undefined)).resolves.toEqual([]);
+    const csvItem = { relativePath: "Flowed/CSV/26-430064 Cars-001.csv" };
+    expect(await allCsvUploadRowsAsync([csvItem])).toHaveLength(1);
+    expect(await allCsvUploadRowsAsync([{ relativePath: "notes.txt" }])).toEqual([]);
+    await expect(countFolderCsvPreflightRowsAsync([])).resolves.toEqual([]);
+    expect(hasCountFolderCsvPreflight([])).toBe(false);
+    expect(await countFolderCsvPreflightRowsAsync([{ relativePath: "notes.txt" }])).toEqual([]);
+  });
+
+  it("returns early for empty mapping and single-source interleave inputs", async () => {
+    expect(await mapWithConcurrency(undefined, 0, async (item) => item)).toEqual([]);
+    const rows = [{ generatedPath: "CSV/26-430064 Cars-001.csv" }];
+    expect(interleaveRowsBySourceFolder(undefined)).toEqual([]);
+    expect(interleaveRowsBySourceFolder(rows)).toBe(rows);
+  });
+
+  it("keeps only valid manual-count files in pre-upload review rows", () => {
+    const items = [
+      { relativePath: "Project/26-430064 Cars-001.csv" },
+      { relativePath: "Project/notes.csv" },
+      { relativePath: "Project/Bikes/26-430064 Bikes-001.csv" },
+    ];
+    expect(preUploadCheckCsvRows(items)).toHaveLength(1);
+  });
 });
 
 describe("mapWithConcurrency", () => {
