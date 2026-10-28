@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { applyCorridorOverrides } from "../../../src/lib/corridorOverrides.js";
 import {
+  applyGlobalViewCellPositions,
   applyGlobalViewEdits,
   assignGlobalViewCode,
   buildGlobalViewLayout,
@@ -8,6 +10,8 @@ import {
   defaultGlobalViewAssignments,
   dropGlobalViewCell,
   dropGlobalViewGroup,
+  globalViewDropRect,
+  shiftSchematicCells,
   formatCollectionDateLabel,
   GLOBAL_VIEW_GRID_SIZE,
   globalViewCellsForPeriod,
@@ -21,7 +25,16 @@ import {
   globalViewStatusForCmp,
   globalViewSummary,
   layoutGlobalViewCells,
+  sanitizeGlobalViewCellPositions,
+  sanitizeGlobalViewLayout,
+  snapshotGlobalViewCellPositions,
+  snapshotGlobalViewLayout,
+  globalViewEditsFromSavedLinks,
   makeGlobalViewLink,
+  makeGlobalViewLinkFromLegs,
+  globalViewVacantLegDots,
+  hitGlobalViewVacantLeg,
+  corridorOverrideSpecFromGlobalViewLink,
   omitConnectsOnTakenSlots,
   globalViewConnectionPaint,
   globalViewDrawnLinks,
@@ -493,7 +506,103 @@ describe("schematic edits", () => {
     expect(swapped.find((cell) => cell.key === "b")).toEqual(expect.objectContaining({ row: 0, col: 0 }));
   });
 
-  it("connects two aligned blocks and refuses a diagonal", () => {
+  it("grows the drop window far past the current cluster", () => {
+    const tight = globalViewDropRect(layout.cells, 1);
+    const wide = globalViewDropRect(layout.cells, 8);
+    expect(tight.maxCol - tight.minCol).toBeLessThan(wide.maxCol - wide.minCol);
+    expect(tight.maxRow - tight.minRow).toBeLessThan(wide.maxRow - wide.minRow);
+    expect(wide.maxCol).toBeGreaterThanOrEqual(layout.cells[1].col + 8);
+    expect(wide.minCol).toBeLessThan(0);
+    expect(wide.minRow).toBeLessThan(0);
+    const shifted = shiftSchematicCells(layout.cells, wide.minRow, wide.minCol);
+    expect(Math.min(...shifted.map((cell) => cell.col))).toBe(-wide.minCol);
+    expect(Math.min(...shifted.map((cell) => cell.row))).toBe(-wide.minRow);
+  });
+
+  it("saves and restores schematic slots by loc code, not pin id", () => {
+    expect(sanitizeGlobalViewCellPositions({
+      "1": { row: 4, col: 2 },
+      bad: { row: 1.5, col: 0 },
+      "002": null,
+    })).toEqual({ "001": { row: 4, col: 2 } });
+    expect(snapshotGlobalViewCellPositions(layout.cells)).toEqual({
+      "001": { row: 0, col: 0 },
+      "002": { row: 0, col: 1 },
+      "003": { row: 1, col: 0 },
+    });
+    const rebound = applyGlobalViewCellPositions(
+      [
+        { key: "uuid-a", pinId: "uuid-a", code: "001", row: 0, col: 0 },
+        { key: "uuid-b", pinId: "uuid-b", code: "002", row: 0, col: 1 },
+      ],
+      { "001": { row: 4, col: 2 } },
+    );
+    expect(rebound.find((cell) => cell.code === "001")).toEqual(expect.objectContaining({
+      key: "uuid-a",
+      row: 4,
+      col: 2,
+    }));
+    expect(rebound.find((cell) => cell.code === "002")).toEqual(expect.objectContaining({ row: 0, col: 1 }));
+  });
+
+  it("saves dash legs so a reopen keeps the L instead of the auto neighbor", () => {
+    expect(sanitizeGlobalViewLayout({ "001": { row: 0, col: 0 } })).toEqual({
+      cells: { "001": { row: 0, col: 0 } },
+      links: [],
+    });
+    const wrapped = sanitizeGlobalViewLayout({
+      cells: {
+        "005": { row: 0, col: 0 },
+        "006": { row: 1, col: 0 },
+        "001": { row: 1, col: 1 },
+      },
+      links: [
+        { a: "005", b: "006", fromSide: "south", toSide: "north" },
+        { a: "005", b: "001", fromSide: "north", toSide: "west" },
+      ],
+    });
+    expect(sanitizeGlobalViewCellPositions(wrapped)).toEqual(wrapped.cells);
+    expect(wrapped.links).toEqual([
+      { a: "005", b: "006", fromSide: "south", toSide: "north" },
+      { a: "005", b: "001", fromSide: "north", toSide: "west" },
+    ]);
+    const loc005 = { id: "p5", lat: 34.072, lng: -118.02 };
+    const loc006 = { id: "p6", lat: 34.07, lng: -118.02 };
+    const loc001 = { id: "p1", lat: 34.07, lng: -118.018 };
+    const names = { p5: "005", p6: "006", p1: "001" };
+    const autoLayout = buildGlobalViewLayout({
+      pins: [loc005, loc006, loc001],
+      labels: names,
+      corridorPairs: [
+        { a: loc005, b: loc006, key: "p5|p6", approachA: "south", approachB: "north" },
+        { a: loc006, b: loc001, key: "p6|p1", approachA: "east", approachB: "west" },
+      ],
+      cellPositions: wrapped.cells,
+    });
+    const edits = globalViewEditsFromSavedLinks(autoLayout, wrapped.links);
+    const restored = applyGlobalViewEdits(autoLayout, {
+      cells: autoLayout.cells,
+      removedKeys: edits.removedKeys,
+      added: edits.added,
+    });
+    const pairCodes = (link) => {
+      const a = restored.cells.find((cell) => cell.key === link.aCellKey)?.code;
+      const b = restored.cells.find((cell) => cell.key === link.bCellKey)?.code;
+      return [a, b].sort().join("|");
+    };
+    const drawn = globalViewDrawnLinks(restored.links);
+    expect(drawn.map(pairCodes)).toEqual(expect.arrayContaining(["001|005", "005|006"]));
+    expect(drawn.map(pairCodes)).not.toContain("001|006");
+    const turn = drawn.find((link) => pairCodes(link) === "001|005");
+    expect(new Set([turn.sideA, turn.sideB])).toEqual(new Set(["north", "west"]));
+    expect(snapshotGlobalViewLayout(restored).links.some((row) => locPair(row) === "001|005")).toBe(true);
+  });
+
+  function locPair(row) {
+    return [row.a, row.b].sort().join("|");
+  }
+
+  it("connects two aligned blocks or a diagonal turn", () => {
     const bare = { ...layout, links: [] };
     const joined = applyGlobalViewEdits(bare, { added: [{ aCellKey: "a", bCellKey: "c" }] });
     expect(joined.links).toHaveLength(1);
@@ -501,17 +610,139 @@ describe("schematic edits", () => {
       direction: "v",
       aCellKey: "a",
       bCellKey: "c",
+      sideA: "south",
+      sideB: "north",
       adjacent: true,
     });
-    expect(makeGlobalViewLink(layout.cells, "b", "c")).toBeNull();
+    expect(makeGlobalViewLink(layout.cells, "b", "c")).toMatchObject({
+      aCellKey: "c",
+      bCellKey: "b",
+      sideA: "north",
+      sideB: "west",
+      adjacent: true,
+    });
+    const turned = applyGlobalViewEdits(bare, { added: [{ aCellKey: "b", bCellKey: "c" }] });
+    expect(turned.links[0]).toMatchObject({
+      aCellKey: "c",
+      bCellKey: "b",
+      sideA: "north",
+      sideB: "west",
+      adjacent: true,
+    });
   });
 
-  it("lists unconnected partners on the same row or column", () => {
+  it("lists unconnected partners on a side or a diagonal", () => {
     const bare = { ...layout, links: [] };
     const open = globalViewConnectCandidates(bare.cells, bare.links, "a", 0, 0);
     expect(open.map((item) => item.partnerKey).sort()).toEqual(["b", "c"]);
+    const fromEast = globalViewConnectCandidates(bare.cells, bare.links, "b", 0, 1);
+    expect(fromEast.map((item) => item.partnerKey).sort()).toEqual(["a", "c"]);
     const already = globalViewConnectCandidates(layout.cells, layout.links, "a", 0, 0);
     expect(already.map((item) => item.partnerKey)).toEqual(["c"]);
+  });
+
+  it("does not offer a diagonal Connect onto a side that already has a dash", () => {
+    const open = globalViewConnectCandidates(layout.cells, layout.links, "b", 0, 1);
+    expect(open.map((item) => item.partnerKey)).toEqual([]);
+  });
+
+  it("names loc codes and N/S/E/W so Grid can store a Global View link", () => {
+    const link = makeGlobalViewLink(layout.cells, "b", "c");
+    expect(corridorOverrideSpecFromGlobalViewLink(layout, link)).toEqual({
+      a: "003",
+      b: "002",
+      fromSide: "north",
+      toSide: "west",
+    });
+  });
+
+  it("places dots on vacant legs and skips a side that already has a dash", () => {
+    const dots = globalViewVacantLegDots(layout.cells, layout.links);
+    const keys = dots.map((dot) => `${dot.cellKey}:${dot.side}`).sort();
+    expect(keys).toContain("a:south");
+    expect(keys).toContain("a:west");
+    expect(keys).not.toContain("a:east");
+    expect(keys).not.toContain("b:west");
+    expect(keys.filter((key) => key.startsWith("c:")).sort()).toEqual([
+      "c:east",
+      "c:north",
+      "c:south",
+      "c:west",
+    ]);
+    expect(hitGlobalViewVacantLeg(dots, dots[0].left, dots[0].top, 4)?.key).toBe(dots[0].key);
+    expect(hitGlobalViewVacantLeg(dots, -400, -400, 10)).toBeNull();
+  });
+
+  it("keeps the chosen legs when the user joins two vacant dots", () => {
+    const bare = { ...layout, links: [] };
+    const link = makeGlobalViewLinkFromLegs(layout.cells, "a", "south", "b", "east");
+    expect(link).toMatchObject({
+      aCellKey: "a",
+      bCellKey: "b",
+      sideA: "south",
+      sideB: "east",
+      manual: true,
+    });
+    const joined = applyGlobalViewEdits(bare, {
+      added: [{ aCellKey: "a", bCellKey: "b", sideA: "south", sideB: "east" }],
+    });
+    expect(joined.links[0]).toMatchObject({
+      sideA: "south",
+      sideB: "east",
+      manual: true,
+    });
+    expect(globalViewDrawnLinks(joined.links)).toHaveLength(1);
+  });
+
+  it("draws a south-to-north connection even when the blocks are not in the same column", () => {
+    const cells = [
+      { key: "004", pinId: "004", code: "004", row: 0, col: 0 },
+      { key: "001", pinId: "001", code: "001", row: 3, col: 1 },
+    ];
+    const layout = {
+      cells,
+      links: [],
+      codeByPinId: { "004": "004", "001": "001" },
+    };
+    const next = applyGlobalViewEdits(layout, {
+      added: [{ aCellKey: "004", bCellKey: "001", sideA: "south", sideB: "north" }],
+    });
+    expect(globalViewDrawnLinks(next.links)).toHaveLength(1);
+    const [line] = globalViewLinkSegments(next.cells, next.links);
+    expect(line.points.length).toBeGreaterThanOrEqual(2);
+    const start = line.points[0];
+    const end = line.points[line.points.length - 1];
+    expect(start.y).toBeCloseTo(156, 0);
+    expect(end.y).toBeCloseTo(3 * 244, 0);
+    expect(Math.abs(start.x - end.x)).toBeGreaterThan(10);
+  });
+
+  it("keeps the line after the auto lattice already has that pair", () => {
+    const cells = [
+      { key: "004", pinId: "004", code: "004", row: 0, col: 0 },
+      { key: "001", pinId: "001", code: "001", row: 3, col: 1 },
+    ];
+    const layout = {
+      cells,
+      links: [{
+        key: "v-004-001",
+        direction: "v",
+        aCellKey: "004",
+        bCellKey: "001",
+        sideA: "south",
+        sideB: "north",
+        adjacent: false,
+        aligned: false,
+      }],
+      codeByPinId: { "004": "004", "001": "001" },
+    };
+    const next = applyGlobalViewEdits(layout, {
+      added: [{ aCellKey: "004", bCellKey: "001", sideA: "south", sideB: "north" }],
+    });
+    expect(next.links).toHaveLength(1);
+    expect(next.links[0].manual).toBe(true);
+    expect(globalViewDrawnLinks(next.links)).toHaveLength(1);
+    expect(globalViewLinkSegments(next.cells, next.links)).toHaveLength(1);
   });
 
   it("does not offer Connect across a neighbor that is already connected", () => {
@@ -847,6 +1078,23 @@ describe("placeGlobalViewLinkChips", () => {
     // Boxes sit on a diagonal so the L corner clears both tiles (linear legs).
     expect(cellA.row).not.toBe(cellB.row);
     expect(cellA.col).not.toBe(cellB.col);
+    const parked = buildGlobalViewLayout({
+      pins: [loc001, loc003],
+      labels: { p1: "001", p3: "003" },
+      corridorPairs: [{
+        a: loc001,
+        b: loc003,
+        key: "p1|p3",
+        approachA: "south",
+        approachB: "west",
+        manual: true,
+      }],
+      cellPositions: { "001": { row: 0, col: 0 }, "003": { row: 0, col: 2 } },
+    });
+    expect(parked.cells.find((cell) => cell.code === "001")).toEqual(expect.objectContaining({ row: 0, col: 0 }));
+    expect(parked.cells.find((cell) => cell.code === "003")).toEqual(expect.objectContaining({ row: 0, col: 2 }));
+    expect(parked.links[0]).toMatchObject({ sideA: "south", sideB: "west", manual: true });
+    expect(globalViewDrawnLinks(parked.links)).toHaveLength(1);
     // Turn links stay drawable even though they no longer share a row/column.
     expect(globalViewDrawnLinks(placed.links).map((row) => row.key)).toContain(link.key);
     const [line] = globalViewLinkSegments(placed.cells, globalViewDrawnLinks(placed.links), tile);
@@ -899,6 +1147,45 @@ describe("placeGlobalViewLinkChips", () => {
         && chip.top >= top && chip.top <= top + tile.tileH;
     });
     expect(onBlock).toBe(false);
+  });
+
+  it("reopens a saved L on the parked slots instead of the auto neighbor dash", () => {
+    const loc005 = { id: "p5", lat: 34.072, lng: -118.02 };
+    const loc006 = { id: "p6", lat: 34.07, lng: -118.02 };
+    const loc001 = { id: "p1", lat: 34.07, lng: -118.018 };
+    const names = { p5: "005", p6: "006", p1: "001" };
+    const auto = [
+      { a: loc005, b: loc006, key: "p5|p6", approachA: "south", approachB: "north" },
+      { a: loc006, b: loc001, key: "p6|p1", approachA: "east", approachB: "west" },
+    ];
+    const pairs = applyCorridorOverrides(auto, {
+      removed: [],
+      added: [{ a: "005", b: "001", fromSide: "north", toSide: "west" }],
+    }, [loc005, loc006, loc001], names);
+    const layout = buildGlobalViewLayout({
+      pins: [loc005, loc006, loc001],
+      labels: names,
+      corridorPairs: pairs,
+      cellPositions: {
+        "005": { row: 0, col: 0 },
+        "006": { row: 1, col: 0 },
+        "001": { row: 1, col: 1 },
+      },
+    });
+    expect(layout.cells.find((cell) => cell.code === "005")).toEqual(expect.objectContaining({ row: 0, col: 0 }));
+    expect(layout.cells.find((cell) => cell.code === "006")).toEqual(expect.objectContaining({ row: 1, col: 0 }));
+    expect(layout.cells.find((cell) => cell.code === "001")).toEqual(expect.objectContaining({ row: 1, col: 1 }));
+    const pairCodes = (link) => {
+      const a = layout.cells.find((cell) => cell.key === link.aCellKey)?.code;
+      const b = layout.cells.find((cell) => cell.key === link.bCellKey)?.code;
+      return [a, b].sort().join("|");
+    };
+    const drawn = globalViewDrawnLinks(layout.links);
+    expect(drawn.map(pairCodes)).toEqual(expect.arrayContaining(["001|005", "005|006"]));
+    expect(drawn.map(pairCodes)).not.toContain("001|006");
+    const turn = drawn.find((link) => pairCodes(link) === "001|005");
+    expect(new Set([turn.sideA, turn.sideB])).toEqual(new Set(["north", "west"]));
+    expect(turn.manual).toBe(true);
   });
 
   it("goes down the south leg before turning into the west leg", () => {
@@ -1403,8 +1690,8 @@ describe("placeGlobalViewLinkChips", () => {
     );
     expect(connects[0].slotKey).toBe(percentages[0].slotKey);
     expect(omitConnectsOnTakenSlots(percentages, connects)).toEqual(connects);
-    expect(globalViewConnectCandidates(cells, [], "008", 1, 0).map((item) => item.partnerKey))
-      .toEqual(["007"]);
+    expect(globalViewConnectCandidates(cells, [], "008", 1, 0).map((item) => item.partnerKey).sort())
+      .toEqual(["005", "007", "012"]);
   });
 });
 
