@@ -65,9 +65,9 @@ import {
 
 describe("flowCompareCore", () => {
   it("parses a BT class and an unbounded numeric location id from the filename", () => {
-    const fileName = "26-360037 Auto-123456789012.csv";
+    const fileName = "26-360037 Auto-123456789012345678901234.csv";
     expect(parseVehicleTypeTokenFromFileName(fileName)).toBe("Auto");
-    expect(flowFileLocIndexes(fileName)).toEqual(["123456789012"]);
+    expect(flowFileLocIndexes(fileName)).toEqual(["123456789012345678901234"]);
   });
 
   it("resolves Loc display from edited pin name", () => {

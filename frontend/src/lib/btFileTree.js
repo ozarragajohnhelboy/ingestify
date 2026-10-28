@@ -299,7 +299,8 @@ export function firstBtFileTreeIndex(files, options = {}) {
 
 function isLocFolderNode(node) {
   const name = String(node?.name || "");
-  return node?.type === "folder" && (/^\d+$/.test(name) || name === "unknown");
+  const hasChildren = Boolean(node?.children?.length);
+  return node?.type === "folder" && hasChildren && (/^\d+$/.test(name) || name === "unknown");
 }
 
 function locHasOnlyFileLeaves(locNode) {
