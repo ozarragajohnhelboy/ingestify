@@ -64,12 +64,30 @@ export async function fetchAllFlowState(projectId, signal) {
 }
 
 /** Persist All Flow layout into each location's dim_loc.payload. */
-export async function saveAllFlowState(projectId, state, { modifiedBy } = {}) {
-  const { data } = await api.put("/ops/all-flow-state", {
+export async function saveAllFlowState(projectId, state, { modifiedBy, keepalive = false } = {}) {
+  const body = {
     project_id: projectId,
     state: state || {},
     modified_by: modifiedBy || undefined,
-  }, {
+  };
+  if (keepalive && typeof fetch === "function") {
+    const token = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("bt_jwt") : null;
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    try {
+      const response = await fetch("/api/ops/all-flow-state", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(body),
+        keepalive: true,
+      });
+      if (!response.ok) return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+    return { ok: true };
+  }
+  const { data } = await api.put("/ops/all-flow-state", body, {
     timeout: 60000,
   });
   return data;

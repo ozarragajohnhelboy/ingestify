@@ -32,6 +32,7 @@ describe("allFlowState", () => {
           removed: ["001|040"],
           added: [{ a: "001", b: "041", fromSide: "east", toSide: "west" }],
         },
+        global_view_layout: { "001": { row: 2, col: 1 }, "007": { row: 2, col: 2 } },
       },
     });
 
@@ -53,6 +54,7 @@ describe("allFlowState", () => {
     expect(hydrated.iterateAdjByPairKey["001|002"].EB["420"].a).toBe("5");
     expect(hydrated.ui.selected_types).toEqual(["Cars"]);
     expect(hydrated.ui.corridor_overrides.removed).toEqual(["001|040"]);
+    expect(hydrated.ui.global_view_layout).toEqual({ "001": { row: 2, col: 1 }, "007": { row: 2, col: 2 } });
   });
 
   it("treats saved out-of-scope pins as in-scope after Data Radius removal", () => {

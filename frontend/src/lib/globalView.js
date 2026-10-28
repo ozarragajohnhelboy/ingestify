@@ -32,7 +32,7 @@ import {
   snapPeriodToAvailableTimes,
   startSlotValues,
 } from "./flowCompareCore.js";
-import { pinLocCode } from "./corridorOverrides.js";
+import { locPairKey, pinLocCode } from "./corridorOverrides.js";
 import { filterFilesByCountDays, filterFilesByUploadDays } from "./uploadDayScope.js";
 import {
   directedConnectionStreams,
@@ -152,6 +152,11 @@ function approachesByPairKey(corridorPairs) {
 function connectionBends(sideA, sideB) {
   if (!sideA || !sideB) return false;
   return OPPOSITE_SIDE[sideA] !== sideB;
+}
+
+/** User-chosen legs, or a turn: draw from those N/S/E/W dots, not a chord. */
+function linkRoutesByLegs(link) {
+  return Boolean(link?.manual) || connectionBends(link?.sideA, link?.sideB);
 }
 
 function medianPositive(values) {
@@ -834,13 +839,19 @@ export function buildGlobalViewLayout({
   pins = [],
   labels = {},
   corridorPairs = null,
+  cellPositions = null,
 } = {}) {
   const list = (pins || []).filter((pin) => pin?.id != null);
   const { horizontal, vertical } = findCardinalNeighborPairs(
     list,
     Array.isArray(corridorPairs) ? { pairs: corridorPairs } : {},
   );
-  const cells = layoutGlobalViewCells(list, labels, horizontal, vertical);
+  const savedPositions = sanitizeGlobalViewCellPositions(cellPositions);
+  const hasSavedPositions = Object.keys(savedPositions).length > 0;
+  const cells = applyGlobalViewCellPositions(
+    layoutGlobalViewCells(list, labels, horizontal, vertical),
+    savedPositions,
+  );
   const cellKeys = new Set(cells.map((cell) => cell.key));
   const codeByPinId = {};
   const pinIdByCode = {};
@@ -853,6 +864,11 @@ export function buildGlobalViewLayout({
 
   const streets = streetsByPairKey(corridorPairs);
   const approaches = approachesByPairKey(corridorPairs);
+  const manualKeys = new Set();
+  for (const pair of corridorPairs || []) {
+    if (!pair?.manual || pair?.a?.id == null || pair?.b?.id == null) continue;
+    manualKeys.add(pairKeyOf(pair.a.id, pair.b.id));
+  }
   const cellByKey = new Map(cells.map((cell) => [cell.key, cell]));
   const links = [];
   const seen = new Set();
@@ -883,21 +899,23 @@ export function buildGlobalViewLayout({
       aligned: cellsShareAxis(direction, cellA, cellB)
         && !cellSitsBetween(direction, cellA, cellB, cells),
       street: streets.get(pairKeyOf(a, b)) || "",
+      ...(manualKeys.has(pairKeyOf(a, b)) ? { manual: true } : {}),
     });
   };
   for (const { west, east } of horizontal) addLink(west, east, "h");
   for (const { north, south } of vertical) addLink(north, south, "v");
 
   // Turn pairs often land on the same row/column (classified as h/v). Nudge the
-  // far block onto a diagonal so the line stays a clean one-elbow L.
-  const nudgedCells = nudgeTurnConnectedCells(cells, links);
+  // far block onto a diagonal so the line stays a clean one-elbow L. Saved
+  // schematic slots already encode that angle — do not reshuffle them.
+  const nudgedCells = hasSavedPositions ? cells : nudgeTurnConnectedCells(cells, links);
   const nudgedByKey = new Map(nudgedCells.map((cell) => [cell.key, cell]));
   const nudgedLinks = links.map((link) => {
     const cellA = nudgedByKey.get(link.aCellKey);
     const cellB = nudgedByKey.get(link.bCellKey);
     return {
       ...link,
-      adjacent: cellsShareSide(link.direction, cellA, cellB),
+      adjacent: schematicLinkAdjacent(link.direction, cellA, cellB, link.sideA, link.sideB),
       aligned: cellsShareAxis(link.direction, cellA, cellB)
         && !cellSitsBetween(link.direction, cellA, cellB, nudgedCells),
     };
@@ -932,6 +950,15 @@ function cellsShareSide(direction, a, b) {
   if (!a || !b) return false;
   if (direction === "h") return a.row === b.row && Math.abs(a.col - b.col) === 1;
   return a.col === b.col && Math.abs(a.row - b.row) === 1;
+}
+
+function cellsAreKingNeighbors(a, b) {
+  return Math.abs(a.row - b.row) === 1 && Math.abs(a.col - b.col) === 1;
+}
+
+function schematicLinkAdjacent(direction, a, b, sideA, sideB) {
+  if (cellsShareSide(direction, a, b)) return true;
+  return connectionBends(sideA, sideB) && cellsAreKingNeighbors(a, b);
 }
 
 /**
@@ -1030,9 +1057,14 @@ function refreshLinkAdjacent(cells, links = []) {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) return link;
+    const sides = link.sideA && link.sideB
+      ? { sideA: link.sideA, sideB: link.sideB }
+      : (sidesForSchematicPair(...orderSchematicPair(a, b)) || {});
     return {
       ...link,
-      adjacent: cellsShareSide(link.direction, a, b),
+      sideA: sides.sideA || link.sideA,
+      sideB: sides.sideB || link.sideB,
+      adjacent: schematicLinkAdjacent(link.direction, a, b, sides.sideA || link.sideA, sides.sideB || link.sideB),
       aligned: cellsShareAxis(link.direction, a, b)
         && !cellSitsBetween(link.direction, a, b, cells),
     };
@@ -1040,54 +1072,124 @@ function refreshLinkAdjacent(cells, links = []) {
 }
 
 /** Empty-slot window around the current blocks, so a drag can sit beside them. */
-export function globalViewDropRect(cells = [], pad = 1) {
-  if (!cells.length) return { minRow: 0, minCol: 0, maxRow: 0, maxCol: 0 };
-  const rows = cells.map((cell) => cell.row);
-  const cols = cells.map((cell) => cell.col);
+export function globalViewDropRect(cells = [], pad = 1, extra = null) {
+  const list = [...(cells || [])];
+  if (extra && Number.isFinite(Number(extra.row)) && Number.isFinite(Number(extra.col))) {
+    list.push({ row: extra.row, col: extra.col });
+  }
+  if (!list.length) return { minRow: 0, minCol: 0, maxRow: 0, maxCol: 0 };
+  const rows = list.map((cell) => Number(cell.row) || 0);
+  const cols = list.map((cell) => Number(cell.col) || 0);
+  const p = Math.max(0, Number(pad) || 0);
   return {
-    minRow: Math.max(0, Math.min(...rows) - pad),
-    minCol: Math.max(0, Math.min(...cols) - pad),
-    maxRow: Math.max(...rows) + pad,
-    maxCol: Math.max(...cols) + pad,
+    minRow: Math.min(...rows) - p,
+    minCol: Math.min(...cols) - p,
+    maxRow: Math.max(...rows) + p,
+    maxCol: Math.max(...cols) + p,
+  };
+}
+
+/** Shift schematic slots so the drop-rect origin sits at 0,0 for CSS/SVG. */
+export function shiftSchematicCells(cells = [], originRow = 0, originCol = 0) {
+  if (!originRow && !originCol) return cells;
+  return (cells || []).map((cell) => ({
+    ...cell,
+    row: cell.row - originRow,
+    col: cell.col - originCol,
+  }));
+}
+
+function orderSchematicPair(a, b) {
+  if (a.col !== b.col) return a.col < b.col ? [a, b] : [b, a];
+  return a.row <= b.row ? [a, b] : [b, a];
+}
+
+/**
+ * Facing legs for a schematic pair. West then north is end A.
+ * A shared row is EB/WB, a shared column is SB/NB, and a diagonal is a turn
+ * (leave north/south on A, enter east/west on B) so the sheet can draw an L.
+ */
+export function sidesForSchematicPair(first, second) {
+  if (!first || !second || first.key === second.key) return null;
+  const dRow = second.row - first.row;
+  const dCol = second.col - first.col;
+  if (!dRow && !dCol) return null;
+  if (!dRow) return { direction: "h", sideA: "east", sideB: "west" };
+  if (!dCol) return { direction: "v", sideA: "south", sideB: "north" };
+  return {
+    direction: Math.abs(dCol) >= Math.abs(dRow) ? "h" : "v",
+    sideA: dRow > 0 ? "south" : "north",
+    sideB: dCol > 0 ? "west" : "east",
+  };
+}
+
+function schematicLinkRecord(first, second, sideA, sideB, extra = {}) {
+  const direction = connectionBends(sideA, sideB)
+    ? (Math.abs(second.col - first.col) >= Math.abs(second.row - first.row) ? "h" : "v")
+    : (sideA === "east" || sideA === "west" ? "h" : "v");
+  return {
+    key: `${direction}-${first.key}-${second.key}`,
+    direction,
+    aCellKey: first.key,
+    bCellKey: second.key,
+    sideA,
+    sideB,
+    adjacent: schematicLinkAdjacent(direction, first, second, sideA, sideB),
+    street: "",
+    ...extra,
   };
 }
 
 /**
- * A new schematic link only when the two blocks share a row (WB/EB) or a
- * column (NB/SB). West/north is always end A so bound labels stay consistent.
+ * A new schematic link on a shared row (WB/EB), a shared column (NB/SB), or a
+ * diagonal turn. West/north is always end A so bound labels stay consistent.
  */
 export function makeGlobalViewLink(cells = [], aKey, bKey) {
   const at = new Map(cells.map((cell) => [cell.key, cell]));
   const a = at.get(aKey);
   const b = at.get(bKey);
   if (!a || !b || a.key === b.key) return null;
-  let first = a;
-  let second = b;
-  let direction = "";
-  if (a.row === b.row && a.col !== b.col) {
-    direction = "h";
-    if (a.col > b.col) {
-      first = b;
-      second = a;
-    }
-  } else if (a.col === b.col && a.row !== b.row) {
-    direction = "v";
-    if (a.row > b.row) {
-      first = b;
-      second = a;
-    }
-  } else {
-    return null;
-  }
+  const [first, second] = orderSchematicPair(a, b);
+  const sides = sidesForSchematicPair(first, second);
+  if (!sides) return null;
+  return schematicLinkRecord(first, second, sides.sideA, sides.sideB);
+}
+
+/**
+ * A link from two chosen N/S/E/W dots. The user picked the legs, so those
+ * sides win over the geometry guess.
+ */
+export function makeGlobalViewLinkFromLegs(cells = [], aKey, aSide, bKey, bSide) {
+  const at = new Map(cells.map((cell) => [cell.key, cell]));
+  const a = at.get(aKey);
+  const b = at.get(bKey);
+  const sideFrom = normalizeSide(aSide);
+  const sideTo = normalizeSide(bSide);
+  if (!a || !b || a.key === b.key || !sideFrom || !sideTo) return null;
+  const [first, second] = orderSchematicPair(a, b);
+  const sideA = first.key === a.key ? sideFrom : sideTo;
+  const sideB = first.key === a.key ? sideTo : sideFrom;
+  return schematicLinkRecord(first, second, sideA, sideB, { manual: true });
+}
+
+/** Loc codes and N/S/E/W for a Global View link, so Grid and Iterate can store it. */
+export function corridorOverrideSpecFromGlobalViewLink(layout, link) {
+  const cells = layout?.cells || [];
+  const codeByPinId = layout?.codeByPinId || {};
+  const at = new Map(cells.map((cell) => [cell.key, cell]));
+  const a = at.get(link?.aCellKey);
+  const b = at.get(link?.bCellKey);
+  const codeA = a?.code || codeByPinId[link?.aCellKey] || "";
+  const codeB = b?.code || codeByPinId[link?.bCellKey] || "";
+  if (!codeA || !codeB || codeA === codeB) return null;
+  const sides = link?.sideA && link?.sideB
+    ? { sideA: link.sideA, sideB: link.sideB }
+    : sidesForSchematicPair(a, b);
   return {
-    key: `${direction}-${first.key}-${second.key}`,
-    direction,
-    aCellKey: first.key,
-    bCellKey: second.key,
-    adjacent: direction === "h"
-      ? second.col === first.col + 1
-      : second.row === first.row + 1,
-    street: "",
+    a: codeA,
+    b: codeB,
+    fromSide: sides?.sideA,
+    toSide: sides?.sideB,
   };
 }
 
@@ -1100,13 +1202,77 @@ function nearestCell(cells, self) {
 }
 
 /**
- * Connect targets: the nearest block in each direction (left, right, up, down)
- * that is not already linked. A partner more than GLOBAL_VIEW_MAX_GAP blank
- * cells away is too far — the button would sit in empty space.
+ * Connect targets: the nearest block on a side or a diagonal that is not
+ * already linked. A partner more than GLOBAL_VIEW_MAX_GAP blank cells away is
+ * too far — the button would sit in empty space. A taken N/S/E/W dash also
+ * blocks that Connect, so Grid and Iterate keep one occupancy per side.
  */
 function withinConnectReach(self, cell) {
   const span = Math.max(Math.abs(cell.row - self.row), Math.abs(cell.col - self.col));
   return span > 0 && span <= GLOBAL_VIEW_MAX_GAP + 1;
+}
+
+function occupiedSchematicSides(links = []) {
+  const byCell = new Map();
+  const add = (cellKey, side) => {
+    if (!cellKey || !side) return;
+    if (!byCell.has(cellKey)) byCell.set(cellKey, new Set());
+    byCell.get(cellKey).add(side);
+  };
+  for (const link of links || []) {
+    add(link.aCellKey, link.sideA || (link.direction === "v" ? "south" : "east"));
+    add(link.bCellKey, link.sideB || (link.direction === "v" ? "north" : "west"));
+  }
+  return byCell;
+}
+
+const VACANT_LEG_SIDES = ["north", "south", "east", "west"];
+const VACANT_LEG_OUTSET = 10;
+
+/**
+ * One dot per free N/S/E/W on a location block. Occupied legs stay blank so
+ * Edit Mode can drag from a vacant dot to another location's vacant dot.
+ */
+export function globalViewVacantLegDots(cells = [], links = [], {
+  tileW = 172,
+  tileH = 156,
+  pitchX = 320,
+  pitchY = 244,
+  outset = VACANT_LEG_OUTSET,
+} = {}) {
+  const occupied = occupiedSchematicSides(links);
+  const out = [];
+  for (const cell of cells || []) {
+    const taken = occupied.get(cell.key) || new Set();
+    for (const side of VACANT_LEG_SIDES) {
+      if (taken.has(side)) continue;
+      const point = edgeAnchor(cell, side, tileW, tileH, pitchX, pitchY);
+      const n = outwardOf(side);
+      out.push({
+        key: `${cell.key}:${side}`,
+        cellKey: cell.key,
+        code: cell.code || "",
+        side,
+        left: point.x + n.x * outset,
+        top: point.y + n.y * outset,
+      });
+    }
+  }
+  return out;
+}
+
+/** Nearest vacant-leg dot within `radius` sheet pixels, or null. */
+export function hitGlobalViewVacantLeg(dots = [], x, y, radius = 28) {
+  let best = null;
+  let bestDist = radius;
+  for (const dot of dots || []) {
+    const dist = Math.hypot(dot.left - x, dot.top - y);
+    if (dist <= bestDist) {
+      best = dot;
+      bestDist = dist;
+    }
+  }
+  return best;
 }
 
 export function globalViewConnectCandidates(cells = [], links = [], cellKey, row, col) {
@@ -1119,18 +1285,26 @@ export function globalViewConnectCandidates(cells = [], links = [], cellKey, row
   for (const link of links || []) {
     taken.add(pairEndsKey(link.aCellKey, link.bCellKey));
   }
+  const occupied = occupiedSchematicSides(links);
   const others = preview.filter((cell) => cell.key !== cellKey);
   const nearest = [
     nearestCell(others.filter((cell) => cell.row === self.row && cell.col > self.col), self),
     nearestCell(others.filter((cell) => cell.row === self.row && cell.col < self.col), self),
     nearestCell(others.filter((cell) => cell.col === self.col && cell.row > self.row), self),
     nearestCell(others.filter((cell) => cell.col === self.col && cell.row < self.row), self),
+    nearestCell(others.filter((cell) => cell.row < self.row && cell.col > self.col), self),
+    nearestCell(others.filter((cell) => cell.row < self.row && cell.col < self.col), self),
+    nearestCell(others.filter((cell) => cell.row > self.row && cell.col > self.col), self),
+    nearestCell(others.filter((cell) => cell.row > self.row && cell.col < self.col), self),
   ];
   const out = [];
   for (const cell of nearest) {
     if (!cell || !withinConnectReach(self, cell) || taken.has(pairEndsKey(cellKey, cell.key))) continue;
     const link = makeGlobalViewLink(preview, cellKey, cell.key);
-    if (link) out.push({ ...link, partnerKey: cell.key, partnerCode: cell.code });
+    if (!link) continue;
+    if (occupied.get(link.aCellKey)?.has(link.sideA)) continue;
+    if (occupied.get(link.bCellKey)?.has(link.sideB)) continue;
+    out.push({ ...link, partnerKey: cell.key, partnerCode: cell.code });
   }
   return out;
 }
@@ -1216,6 +1390,155 @@ export function dropGlobalViewGroup(cells = [], keys = [], grabbedKey, row, col)
   return shiftGlobalViewGroup(cells, keys, row - from.row, col - from.col) || cells;
 }
 
+const GLOBAL_VIEW_CELL_POS_MAX = 200;
+
+function globalViewLayoutCellsSource(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const nested = raw.cells;
+  if (nested && typeof nested === "object" && !Array.isArray(nested) && nested.row == null && nested.col == null) {
+    return nested;
+  }
+  return raw;
+}
+
+/** Loc-code → { row, col } so schematic positions survive close/reopen (pin UUIDs do not). */
+export function sanitizeGlobalViewCellPositions(raw) {
+  const source = globalViewLayoutCellsSource(raw);
+  const out = {};
+  for (const [code, pos] of Object.entries(source)) {
+    if (code === "cells" || code === "links") continue;
+    const loc = normalizeLocIndex(code);
+    if (!loc || !pos || typeof pos !== "object" || Array.isArray(pos)) continue;
+    const row = Number(pos.row);
+    const col = Number(pos.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+    if (Math.abs(row) > GLOBAL_VIEW_CELL_POS_MAX || Math.abs(col) > GLOBAL_VIEW_CELL_POS_MAX) continue;
+    out[loc] = { row, col };
+  }
+  return out;
+}
+
+/** Saved N/S/E/W dashes, so an L is not rebuilt as the auto neighbor line. */
+export function sanitizeGlobalViewLinks(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : (raw && typeof raw === "object" && Array.isArray(raw.links) ? raw.links : []);
+  const out = [];
+  const seen = new Set();
+  for (const row of list) {
+    if (!row || typeof row !== "object") continue;
+    const a = normalizeLocIndex(row.a);
+    const b = normalizeLocIndex(row.b);
+    const fromSide = normalizeSide(row.fromSide);
+    const toSide = normalizeSide(row.toSide);
+    if (!a || !b || a === b || !fromSide || !toSide) continue;
+    const key = locPairKey(a, b);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ a, b, fromSide, toSide });
+  }
+  return out;
+}
+
+export function sanitizeGlobalViewLayout(raw) {
+  return {
+    cells: sanitizeGlobalViewCellPositions(raw),
+    links: sanitizeGlobalViewLinks(raw),
+  };
+}
+
+export function snapshotGlobalViewCellPositions(cells = []) {
+  const out = {};
+  for (const cell of cells || []) {
+    const code = normalizeLocIndex(cell?.code);
+    if (!code) continue;
+    const row = Number(cell.row);
+    const col = Number(cell.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+    out[code] = { row, col };
+  }
+  return out;
+}
+
+export function snapshotGlobalViewLinks(layout = {}) {
+  const out = [];
+  const seen = new Set();
+  for (const link of layout.links || []) {
+    const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
+    if (!spec?.a || !spec?.b || !spec.fromSide || !spec.toSide) continue;
+    const key = locPairKey(spec.a, spec.b);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      a: spec.a,
+      b: spec.b,
+      fromSide: spec.fromSide,
+      toSide: spec.toSide,
+    });
+  }
+  return out;
+}
+
+export function snapshotGlobalViewLayout(layout = {}) {
+  return {
+    cells: snapshotGlobalViewCellPositions(layout.cells),
+    links: snapshotGlobalViewLinks(layout),
+  };
+}
+
+/**
+ * Session overlay that recreates saved dashes on top of the auto lattice:
+ * drop auto neighbors the user unconnected, and stamp the saved N/S/E/W.
+ */
+export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
+  const links = sanitizeGlobalViewLinks(savedLinks);
+  if (!links.length) return { added: [], removedKeys: [] };
+  const pinIdByCode = layout.pinIdByCode || {};
+  const cellByCode = new Map(
+    (layout.cells || []).map((cell) => [normalizeLocIndex(cell?.code), cell]),
+  );
+  const keyFor = (code) => {
+    const loc = normalizeLocIndex(code);
+    return pinIdByCode[loc] || cellByCode.get(loc)?.key || "";
+  };
+  const savedEnds = new Set(links.map((row) => locPairKey(row.a, row.b)).filter(Boolean));
+  const removedKeys = [];
+  for (const link of layout.links || []) {
+    const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
+    const ends = spec ? locPairKey(spec.a, spec.b) : "";
+    if (!ends || savedEnds.has(ends)) continue;
+    if (link?.key) removedKeys.push(link.key);
+  }
+  const added = [];
+  for (const row of links) {
+    const aCellKey = keyFor(row.a);
+    const bCellKey = keyFor(row.b);
+    if (!aCellKey || !bCellKey || aCellKey === bCellKey) continue;
+    added.push({
+      aCellKey,
+      bCellKey,
+      sideA: row.fromSide,
+      sideB: row.toSide,
+    });
+  }
+  return { added, removedKeys };
+}
+
+export function applyGlobalViewCellPositions(cells = [], saved = {}) {
+  const map = sanitizeGlobalViewCellPositions(saved);
+  if (!Object.keys(map).length) return cells;
+  let changed = false;
+  const next = (cells || []).map((cell) => {
+    const code = normalizeLocIndex(cell?.code);
+    const pos = code ? map[code] : null;
+    if (!pos) return cell;
+    if (cell.row === pos.row && cell.col === pos.col) return cell;
+    changed = true;
+    return { ...cell, row: pos.row, col: pos.col };
+  });
+  return changed ? next : cells;
+}
+
 /**
  * Applies session edits on top of the auto lattice: moved blocks, unconnected
  * pairs, and pairs the user joined. The auto layout is not run again, so a
@@ -1228,11 +1551,39 @@ export function applyGlobalViewEdits(layout = {}, {
 } = {}) {
   const nextCells = normalizeSchematicCells(cells || layout.cells || []);
   const removed = new Set(removedKeys || []);
-  const kept = (layout.links || []).filter((link) => !removed.has(link.key));
-  const seen = new Set(kept.map((link) => pairEndsKey(link.aCellKey, link.bCellKey)));
+  const addedByEnds = new Map();
+  for (const pair of added || []) {
+    const ends = pairEndsKey(pair.aCellKey, pair.bCellKey);
+    if (ends) addedByEnds.set(ends, pair);
+  }
+  const kept = [];
+  const seen = new Set();
+  for (const link of layout.links || []) {
+    if (removed.has(link.key)) continue;
+    const ends = pairEndsKey(link.aCellKey, link.bCellKey);
+    const pair = addedByEnds.get(ends);
+    let next = link;
+    if (pair?.sideA && pair?.sideB) {
+      const sideFor = (cellKey) => (
+        cellKey === pair.aCellKey ? pair.sideA
+          : cellKey === pair.bCellKey ? pair.sideB
+            : ""
+      );
+      next = {
+        ...link,
+        sideA: sideFor(link.aCellKey) || link.sideA,
+        sideB: sideFor(link.bCellKey) || link.sideB,
+        manual: true,
+      };
+    }
+    seen.add(ends);
+    kept.push(next);
+  }
   const extra = [];
   for (const pair of added || []) {
-    const link = makeGlobalViewLink(nextCells, pair.aCellKey, pair.bCellKey);
+    const link = pair.sideA && pair.sideB
+      ? makeGlobalViewLinkFromLegs(nextCells, pair.aCellKey, pair.sideA, pair.bCellKey, pair.sideB)
+      : makeGlobalViewLink(nextCells, pair.aCellKey, pair.bCellKey);
     if (!link || seen.has(pairEndsKey(link.aCellKey, link.bCellKey))) continue;
     seen.add(pairEndsKey(link.aCellKey, link.bCellKey));
     extra.push(link);
@@ -1471,7 +1822,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       && Math.abs(y - chip.top) < halfH + box.halfH + 8;
   });
   const segmentList = (link) => {
-    if (connectionBends(link.sideA, link.sideB)) return elbows.get(link.key) || [];
+    if (linkRoutesByLegs(link)) return elbows.get(link.key) || [];
     const ends = straightLinkEnds(at.get(link.aCellKey), at.get(link.bCellKey), tileW, tileH, pitchX, pitchY);
     return ends ? [{ x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 }] : [];
   };
@@ -1506,7 +1857,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   for (const item of raw) {
     // An elbow is drawn on its own path, so it must not shove the straight
     // percentage off the middle of the line it actually belongs to.
-    if (connectionBends(item.link.sideA, item.link.sideB)) {
+    if (linkRoutesByLegs(item.link)) {
       bends.push(item);
       continue;
     }
@@ -1535,8 +1886,8 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       // An elbow's gutter is not on the drawn path. Sit on the path so the
       // percentages stay with the line when it turns, and keep the whole chip
       // off every location block — including the two ends of this link.
-      if (connectionBends(item.link.sideA, item.link.sideB)) {
-        const points = elbows.get(item.link.key) || bendLinkPoints(
+      if (linkRoutesByLegs(item.link)) {
+        const points = elbows.get(item.link.key) || pointsForLegLink(
           item.cellA,
           item.cellB,
           item.link.sideA,
@@ -1547,6 +1898,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
           pitchY,
           cells,
           bendLeadFor(item.link),
+          [],
         );
         const onLine = placeChipClearOfTiles(
           points, cells, tileBox, halfW, halfH, null, pointOnTile,
@@ -1612,7 +1964,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
  */
 export function globalViewDrawnLinks(links = []) {
   return (links || []).filter((link) => {
-    if (connectionBends(link?.sideA, link?.sideB)) return true;
+    if (linkRoutesByLegs(link)) return true;
     if (link?.aligned === true) return true;
     if (link?.aligned === false) return false;
     return link?.adjacent !== false;
@@ -1837,6 +2189,65 @@ function bendLinkPoints(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY
   return chosen;
 }
 
+function pathConnectsEnds(points, start, end, slop = 3) {
+  if (!points || points.length < 2 || !start || !end) return false;
+  const first = points[0];
+  const last = points[points.length - 1];
+  return Math.hypot(first.x - start.x, first.y - start.y) < slop
+    && Math.hypot(last.x - end.x, last.y - end.y) < slop;
+}
+
+/**
+ * Always a complete orthogonal path from one chosen leg to the other.
+ * Used when the tight L would miss the far block or run off the sheet.
+ */
+function routeBetweenLegs(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY) {
+  const a = edgeAnchor(cellA, sideA, tileW, tileH, pitchX, pitchY);
+  const b = edgeAnchor(cellB, sideB, tileW, tileH, pitchX, pitchY);
+  const lead = 28;
+  const aOut = nudgeOut(sideA, a, lead);
+  const bOut = nudgeOut(sideB, b, lead);
+  const midX = (aOut.x + bOut.x) / 2;
+  const midY = (aOut.y + bOut.y) / 2;
+  const candidates = [
+    dedupePoints([a, aOut, { x: aOut.x, y: bOut.y }, bOut, b]),
+    dedupePoints([a, aOut, { x: bOut.x, y: aOut.y }, bOut, b]),
+    dedupePoints([a, aOut, { x: aOut.x, y: midY }, { x: bOut.x, y: midY }, bOut, b]),
+    dedupePoints([a, aOut, { x: midX, y: aOut.y }, { x: midX, y: bOut.y }, bOut, b]),
+  ];
+  const score = (points) => {
+    let len = 0;
+    for (let i = 1; i < points.length; i += 1) {
+      len += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    const minX = Math.min(...points.map((point) => point.x));
+    const minY = Math.min(...points.map((point) => point.y));
+    const outside = (minX < 0 ? -minX : 0) + (minY < 0 ? -minY : 0);
+    return outside * 10000 + len;
+  };
+  let best = candidates[0];
+  let bestScore = Infinity;
+  for (const points of candidates) {
+    if (points.length < 2) continue;
+    const next = score(points);
+    if (next < bestScore) {
+      best = points;
+      bestScore = next;
+    }
+  }
+  return best;
+}
+
+function pointsForLegLink(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells, lead, busy) {
+  const start = edgeAnchor(cellA, sideA, tileW, tileH, pitchX, pitchY);
+  const end = edgeAnchor(cellB, sideB, tileW, tileH, pitchX, pitchY);
+  const routed = bendLinkPoints(
+    cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY, cells, lead, busy,
+  );
+  if (pathConnectsEnds(routed, start, end)) return routed;
+  return routeBetweenLegs(cellA, cellB, sideA, sideB, tileW, tileH, pitchX, pitchY);
+}
+
 /** Keep the next elbow off a line that already belongs to another connection. */
 const LANE_PAD = 22;
 
@@ -1959,7 +2370,7 @@ function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
-    if (connectionBends(link.sideA, link.sideB)) {
+    if (linkRoutesByLegs(link)) {
       bends.push(link);
       continue;
     }
@@ -1970,7 +2381,7 @@ function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
   }
   const paths = new Map();
   for (const link of bends) {
-    const routed = bendLinkPoints(
+    const routed = pointsForLegLink(
       at.get(link.aCellKey),
       at.get(link.bCellKey),
       link.sideA,
@@ -2009,7 +2420,7 @@ export function globalViewLinkSegments(cells = [], links = [], {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
-    if (connectionBends(link.sideA, link.sideB)) {
+    if (linkRoutesByLegs(link)) {
       const points = elbows.get(link.key) || [];
       if (points.length < 2) continue;
       const first = points[0];
