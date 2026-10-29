@@ -6,8 +6,10 @@ import {
   applyBtFlowCompareAuth,
   latestBtAllFlowFiles,
   uploadAndPlotKmz,
+  uploadAndPlotAtrKmz,
   validateLocationsListPick,
   validateKmzPick,
+  validateAtrKmzPick,
 } from "@/lib/btFlowCompareLaunch.js";
 
 const fetchUploadLimits = vi.fn();
@@ -102,6 +104,21 @@ describe("validateKmzPick", () => {
     expect(validateKmzPick(kmz, "26-450017").file).toBe(kmz);
     const kml = fakeFile("26-450017 map.kml");
     expect(validateKmzPick(kml, "26-450017").file).toBe(kml);
+  });
+});
+
+describe("validateAtrKmzPick", () => {
+  it("rejects non-KMZ files", () => {
+    const result = validateAtrKmzPick(fakeFile("26-770145 Counts.xlsx"));
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("not_kmz");
+  });
+
+  it("does not use TMC project-id filename rules", () => {
+    const file = fakeFile("26-770145 ATR Google Map.kmz");
+    expect(validateKmzPick(file, "26-770146").errorKind).toBe("project_mismatch");
+    expect(validateAtrKmzPick(file).file).toBe(file);
+    expect(validateAtrKmzPick(fakeFile("ATR stations.kml")).file).toBeTruthy();
   });
 });
 
@@ -201,6 +218,29 @@ describe("uploadAndPlotKmz", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/Aborted|Failed to upload/i);
     expect(settleBulkPlotItems).not.toHaveBeenCalled();
+  });
+
+  it("plots ATR KMZ without requiring TMC coords in the overlay file", async () => {
+    fetchProjectLocations.mockResolvedValue({
+      locations: [
+        { loc_index: "001", lat: 29.9655, lng: -95.284 },
+        { loc_index: "a001", lat: 29.9697, lng: -95.2832 },
+      ],
+    });
+    const result = await uploadAndPlotAtrKmz(fakeFile("26-770145 ATR Google Map.kmz"), "26-770146");
+    expect(result.ok).toBe(true);
+    expect(executeResumableUpload).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.any(Object),
+      "req-test",
+      expect.stringContaining("26-770146"),
+      expect.any(Function),
+      "26-770146",
+      expect.objectContaining({
+        plotItemExtra: { kmz_study: "ATR" },
+      }),
+    );
+    expect(result.locations.some((loc) => loc.loc_index === "a001")).toBe(true);
   });
 });
 

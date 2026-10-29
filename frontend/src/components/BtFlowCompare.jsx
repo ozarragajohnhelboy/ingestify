@@ -1701,9 +1701,7 @@ export function BtFlowCompareModal({
   ]);
 
   /**
-   * Pairs exactly as the grid draws them (OSM corridors + overrides). The
-   * geometric fallback attaches dashes to other legs, so clicking a vacant arm
-   * looked occupied to these handlers while the schematic showed it free.
+   * Pairs exactly as the grid draws them (Google Directions + overrides).
    */
   const livePairsRef = useRef(null);
   const [drawnCorridorPairs, setDrawnCorridorPairs] = useState(null);
@@ -1723,6 +1721,7 @@ export function BtFlowCompareModal({
     return effectiveCorridorNeighborPairs(mapPins, {
       corridorOverrides: draftCorridorOverrides,
       labels,
+      pairs: [],
     });
   }, [mapPins, draftCorridorOverrides, labels]);
 
@@ -1980,10 +1979,7 @@ export function BtFlowCompareModal({
     // Use the dashes drawn for every location. A pair picked in Iterate Mode
     // is connected only when that dash exists. Selecting 002 and 003 while
     // 001 sits between them is not a connection.
-    const corridorPairs = iterateCorridorPairs ?? drawnCorridorPairs ?? effectiveCorridorNeighborPairs(mapPins, {
-      corridorOverrides: effectiveCorridorOverrides,
-      labels,
-    });
+    const corridorPairs = iterateCorridorPairs ?? drawnCorridorPairs ?? [];
     const ordered = orderPinsByCorridorPairs(geoOrdered, corridorPairs) || geoOrdered;
     const boundByPinId = {};
     const pinDirs = ordered.map((p, idx) => {

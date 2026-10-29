@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from app.bt.bt_kmz import (
+    atr_loc_index,
+    atr_placemarks,
     extract_loc_code_from_placemark_label,
     infer_study_type,
     parse_kmz_or_kml_bytes,
@@ -87,6 +89,36 @@ def test_parse_synthetic_kmz_tmc_only() -> None:
     assert all(p["study_type"] == "TMC" for p in tmc)
     assert tmc[0]["lat"] == pytest.approx(29.9655, abs=1e-4)
     assert tmc[0]["lng"] == pytest.approx(-95.2840, abs=1e-4)
+    atr = atr_placemarks(placemarks)
+    assert [p["location_index"] for p in atr] == ["a001"]
+    assert atr[0]["study_type"] == "ATR"
+    assert atr[0]["lat"] == pytest.approx(29.9697, abs=1e-4)
+    assert atr[0]["lng"] == pytest.approx(-95.2832, abs=1e-4)
+    assert atr_loc_index("001") == "a001"
+    assert atr_loc_index("a1") == "a001"
+
+
+def test_force_atr_treats_unlabeled_pins_as_atr() -> None:
+    kml = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <name>001</name>
+      <Point><coordinates>-95.2832,29.9697,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>TMC-002</name>
+      <Point><coordinates>-95.2849,29.9658,0</coordinates></Point>
+    </Placemark>
+  </Document>
+</kml>
+"""
+    placemarks = parse_kmz_or_kml_bytes(_make_kmz(kml), filename="26-770145 ATR.kmz")
+    labeled = atr_placemarks(placemarks)
+    assert labeled == []
+    overlay = atr_placemarks(placemarks, force_atr=True)
+    assert [p["location_index"] for p in overlay] == ["a001", "a002"]
+    assert all(p["study_type"] == "ATR" for p in overlay)
 
 
 @pytest.mark.skipif(not SAMPLE_HOUSTON.is_file(), reason="Sample Houston KMZ not on disk")
@@ -103,6 +135,9 @@ def test_sample_houston_kmz_excludes_atr() -> None:
     atr = next(p for p in placemarks if p.get("study_type") == "ATR")
     assert atr["location_index"] == "001"
     assert atr["lat"] != tmc[0]["lat"]
+    saved = atr_placemarks(placemarks)
+    assert saved[0]["location_index"] == "a001"
+    assert saved[0]["lat"] == atr["lat"]
 
 
 @pytest.mark.skipif(not SAMPLE_TMC_ONLY.is_file(), reason="Sample TMC Google Map KMZ not on disk")

@@ -3,7 +3,13 @@
 from unittest.mock import patch
 
 from app.bt import bt_persist as db_plotter
-from app.bt.bt_persist import _dim_loc_update_sets, ensure_dim_loc_for_csv, ensure_dim_loc_for_metrocount
+from app.bt.bt_persist import (
+    _canonical_location_index,
+    _dim_loc_update_sets,
+    _location_index_lookup_values,
+    ensure_dim_loc_for_csv,
+    ensure_dim_loc_for_metrocount,
+)
 
 
 @patch("app.bt.bt_persist._dim_loc_has", return_value=True)
@@ -372,3 +378,12 @@ def test_locations_list_enriches_csv_dim_loc_stub(monkeypatch):
     assert row["loc_street_ns"] == "Main St"
     assert row["loc_street_ew"] == "Oak Ave"
     assert row["loc_city"] == "Springfield"
+
+
+def test_canonical_atr_index_does_not_collapse_to_tmc() -> None:
+    assert _canonical_location_index("a001") == "a001"
+    assert _canonical_location_index("A1") == "a001"
+    assert _canonical_location_index("001") == "001"
+    lookup = _location_index_lookup_values("a001")
+    assert "a001" in lookup
+    assert "001" not in lookup

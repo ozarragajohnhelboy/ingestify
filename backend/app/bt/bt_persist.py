@@ -18,7 +18,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import get_engine, json_dumps_db
 from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
-from app.bt.bt_kmz import parse_kmz_or_kml_bytes, tmc_placemarks
+from app.bt.bt_kmz import atr_loc_index, atr_placemarks, parse_kmz_or_kml_bytes, tmc_placemarks
 from app.bt.bt_parse import (
     build_dim_csv_payload,
     build_dim_loc_payload,
@@ -211,6 +211,9 @@ def _canonical_location_index(location_index: str | None) -> str | None:
     raw = str(location_index).strip()
     if not raw:
         return None
+    # a001 must stay a001 — parse_location_index("a001") would collapse to TMC 001.
+    if raw[:1].lower() == "a":
+        return atr_loc_index(raw) or raw
     return parse_location_index(raw) or raw
 
 
@@ -245,6 +248,9 @@ def _location_index_lookup_values(location_index: str | None) -> list[str]:
 
     raw = str(location_index).strip()
     add(raw)
+    if raw[:1].lower() == "a":
+        add(atr_loc_index(raw))
+        return values
     padded = parse_location_index(raw)
     add(padded)
     digits = re.sub(r"\D", "", raw)
@@ -1143,8 +1149,12 @@ def plot_kmz_locations(
     *,
     plot_project_code: str | None = None,
     created_by: str | None = None,
+    kmz_study: str | None = None,
 ) -> dict:
-    """Plot TMC KMZ/KML placemarks to dim_loc (loc_index + lat/lng in payload)."""
+    """Plot KMZ/KML placemarks to dim_loc (loc_index + lat/lng in payload).
+
+    TMC (default) writes 001. ATR writes a001 and never updates TMC 001.
+    """
     engine = get_engine()
     if engine is None:
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": "DB not configured"}
@@ -1174,20 +1184,26 @@ def plot_kmz_locations(
         logger.warning("KMZ/KML parse failed for %s: %s", filename, exc)
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": f"Parse error: {exc}"}
 
-    tmc_pins = tmc_placemarks(placemarks)
-    if not tmc_pins:
+    study = str(kmz_study or "TMC").strip().upper() or "TMC"
+    pins = (
+        atr_placemarks(placemarks, force_atr=True)
+        if study == "ATR"
+        else tmc_placemarks(placemarks)
+    )
+    study_label = "ATR" if study == "ATR" else "TMC"
+    if not pins:
         return {
             "plotted": False,
             "table": "dim_loc",
             "rows_inserted": 0,
-            "skipped_reason": "No TMC point placemarks with a Loc index found in the KMZ/KML",
+            "skipped_reason": f"No {study_label} point placemarks with a Loc index found in the KMZ/KML",
         }
 
     try:
         with engine.begin() as conn:
             proj_id = _ensure_project(conn, project_code, created_by=created_by)
             dim_loc_rows = 0
-            for pin in tmc_pins:
+            for pin in pins:
                 location_index = str(pin.get("location_index") or "").strip()
                 lat = pin.get("lat")
                 lng = pin.get("lng")
@@ -1198,7 +1214,7 @@ def plot_kmz_locations(
                     "lat": float(lat),
                     "lng": float(lng),
                     "source": "kmz",
-                    "study_type": "TMC",
+                    "study_type": study_label,
                     "kmz_name": pin.get("name") or "",
                     "source_file": filename,
                 }
@@ -1221,7 +1237,7 @@ def plot_kmz_locations(
                 "plotted": False,
                 "table": "dim_loc",
                 "rows_inserted": 0,
-                "skipped_reason": "No plottable TMC placemarks",
+                "skipped_reason": f"No plottable {study_label} placemarks",
             }
 
         logger.info(

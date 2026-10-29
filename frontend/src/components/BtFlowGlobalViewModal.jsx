@@ -2,7 +2,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
-import { FLOW_COMPARE_PERIOD_OPTIONS, flowCompare } from "../lib/flowCompareCore.js";
+import {
+  FLOW_COMPARE_PERIOD_OPTIONS,
+  atrThroughSlots,
+  flowCompare,
+  isAtrLocIndex,
+} from "../lib/flowCompareCore.js";
 import {
   ITER_BOUNDS,
   defaultBoundForConnection,
@@ -30,10 +35,14 @@ import {
   applyGlobalViewCellPositions,
   applyGlobalViewEdits,
   assignGlobalViewCode,
+  atrLaneNudge,
+  atrSchematicTile,
+  atrThroughAxisForSchematicCell,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
   corridorOverrideSpecFromGlobalViewLink,
   globalViewEditsFromSavedLinks,
+  seatNewStraightCorridors,
   sanitizeGlobalViewLayout,
   snapshotGlobalViewLayout,
   buildGlobalViewPinFileMap,
@@ -596,6 +605,8 @@ const LocationBlock = memo(function LocationBlock({
   displayName,
   values,
   visibleSlots,
+  throughAxis = null,
+  laneNudge = { x: 0, y: 0 },
   tile,
   draftValue,
   onDraftChange,
@@ -605,6 +616,7 @@ const LocationBlock = memo(function LocationBlock({
   d,
 }) {
   const label = locHeading(code);
+  const atr = isAtrLocIndex(code);
   const center = (
     <input
       type="text"
@@ -622,25 +634,35 @@ const LocationBlock = memo(function LocationBlock({
         }
       }}
       onBlur={onCommit}
-      className={`w-full select-text bg-transparent text-center text-[11px] font-bold outline-none ${
+      className={`w-full select-text bg-transparent text-center font-bold outline-none ${
+        atr ? "text-[8px] leading-none" : "text-[11px]"
+      } ${
         d ? "text-[#0b1730]" : "text-white"
       }`}
       aria-label={`Location on this block, ${label}`}
       title={`${displayName || label}\nType the loc code that belongs here and press Enter`}
     />
   );
+  const axis = throughAxis === "ew" ? "ew" : "ns";
+  const size = atr ? atrSchematicTile(axis) : tile;
+  const nudgeX = Number(laneNudge?.x) || 0;
+  const nudgeY = Number(laneNudge?.y) || 0;
   return (
+    <div style={(nudgeX || nudgeY) ? { transform: `translate(${nudgeX}px, ${nudgeY}px)` } : undefined}>
     <FlowSlotGrid
       values={values}
-      visibleSlots={visibleSlots}
+      visibleSlots={atr ? atrThroughSlots(axis) : visibleSlots}
       centerLabel={center}
       readOnly
-      width={tile.width}
-      height={tile.height}
+      width={size.width}
+      height={size.height}
       ariaPrefix={label}
       theme={theme}
       d={d}
+      layout={atr ? "atr" : "intersection"}
+      throughAxis={atr ? axis : null}
     />
+    </div>
   );
 });
 
@@ -1174,14 +1196,16 @@ export function BtFlowGlobalViewModal({
     const placed = applyGlobalViewCellPositions(layout.cells, savedSchematicLayout);
     return placed === layout.cells ? null : placed;
   }, [open, schematicCells, layout.cells, savedSchematicLayout]);
-  const editedLayout = useMemo(
-    () => applyGlobalViewEdits(layout, {
+  const editedLayout = useMemo(() => {
+    const next = applyGlobalViewEdits(layout, {
       cells: sessionCells,
       removedKeys: removedLinkKeys,
       added: addedPairs,
-    }),
-    [layout, sessionCells, removedLinkKeys, addedPairs],
-  );
+    });
+    if (schematicCells) return next;
+    const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
+    return seatNewStraightCorridors(next, saved.links);
+  }, [layout, sessionCells, removedLinkKeys, addedPairs, schematicCells, savedSchematicLayout]);
   const schematicCellsRef = useRef(schematicCells);
   schematicCellsRef.current = schematicCells;
   const addedPairsRef = useRef(addedPairs);
@@ -1264,12 +1288,12 @@ export function BtFlowGlobalViewModal({
   );
   const tile = TILE;
   const gutterX = useMemo(
-    () => globalViewGutterX(drawnLinks, { minGap: GUTTER_X }),
-    [drawnLinks],
+    () => globalViewGutterX(drawnLinks, { minGap: GUTTER_X, cells: editedLayout.cells }),
+    [drawnLinks, editedLayout.cells],
   );
   const gutterY = useMemo(
-    () => globalViewGutterY(drawnLinks, { minGap: GUTTER_Y }),
-    [drawnLinks],
+    () => globalViewGutterY(drawnLinks, { minGap: GUTTER_Y, cells: editedLayout.cells }),
+    [drawnLinks, editedLayout.cells],
   );
   const pitchX = tile.width + gutterX;
   const pitchY = tile.height + gutterY;
@@ -2354,7 +2378,7 @@ export function BtFlowGlobalViewModal({
                         data-col={cell.col}
                         data-loc-match={matched ? "true" : "false"}
                         data-connect-hover={connectHover ? "true" : "false"}
-                        className={`relative ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
+                        className={`relative flex items-center justify-center ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
                         style={{
                           gridRow: cell.row - originRow + 1,
                           gridColumn: cell.col - originCol + 1,
@@ -2373,6 +2397,10 @@ export function BtFlowGlobalViewModal({
                           displayName={pinDisplayNames?.[pinId] || ""}
                           values={viewCells?.[pinId]}
                           visibleSlots={nodeSlots?.[pinId] || []}
+                          throughAxis={isAtrLocIndex(code)
+                            ? atrThroughAxisForSchematicCell(cell, editedLayout.links, displayCells)
+                            : null}
+                          laneNudge={isAtrLocIndex(code) ? atrLaneNudge(cell, displayCells) : { x: 0, y: 0 }}
                           tile={tile}
                           draftValue={draft?.key === cell.key ? draft.value : null}
                           onDraftChange={(value) => setDraft({ key: cell.key, value })}

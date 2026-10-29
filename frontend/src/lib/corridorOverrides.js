@@ -6,9 +6,12 @@
 
 import {
   bearingDeg,
+  addTmcPairsAcrossAtr,
   findCorridorNeighborPairs,
   haversineMeters,
+  isAtrLocIndex,
   normalizeLocIndex,
+  throughAxisFromSide,
 } from "./flowCompareCore.js";
 
 export const EMPTY_CORRIDOR_OVERRIDES = { removed: [], added: [], streets: {} };
@@ -411,6 +414,12 @@ export function locApproachSide(pairs, code, labels = {}) {
   return "";
 }
 
+/** ATR through-street axis from the corridor dash that already touches it. */
+export function atrThroughAxisFromPairs(code, pairs, labels = {}) {
+  if (!isAtrLocIndex(code)) return "";
+  return throughAxisFromSide(locApproachSide(pairs, code, labels));
+}
+
 /** Approach of `wantCode` on the specific loc-code pair, not any other dash. */
 /** Pairs that already touch this loc code. */
 export function pairsForLocCode(pairs, code, labels = {}) {
@@ -457,10 +466,13 @@ export function locApproachOnPair(pairs, codeA, codeB, wantCode, labels = {}) {
 }
 
 export function effectiveCorridorNeighborPairs(pins, options = {}) {
+  // An array (including []) is the caller's pairing. Omit `pairs` only when a
+  // test wants geometric auto neighbors. The map always passes Google pairs.
   const auto = Array.isArray(options.pairs)
     ? options.pairs
     : findCorridorNeighborPairs(pins, options);
-  return applyCorridorOverrides(auto, options.corridorOverrides, pins, options.labels);
+  const withTmcAcrossAtr = addTmcPairsAcrossAtr(auto, pins, options.labels);
+  return applyCorridorOverrides(withTmcAcrossAtr, options.corridorOverrides, pins, options.labels);
 }
 
 /**

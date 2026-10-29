@@ -44,9 +44,11 @@ import {
 import { iterateDisplayedDif } from "../lib/iterateDirectionCompare.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
 import {
+  atrPinsFromPlacemarks,
   mergeKmzOverridesIntoCoords,
+  parseKmzOrKmlFile,
 } from "../lib/kmzPinCoords.js";
-import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
+import { validateAtrKmzPick } from "../lib/btFlowCompareLaunch.js";
 import {
   legStreetSamplePoint,
   notifyGoogleGeocoderReady,
@@ -1987,7 +1989,7 @@ function ProjectLocationSelect({
   );
 }
 
-/** KMZ/KML upload — plots TMC placemarks to dim_loc, then applies pin coords. */
+/** Optional ATR KMZ upload — overlays a001 pins without moving TMC. */
 function KmzExactPinsUpload({
   disabled,
   busy,
@@ -2006,7 +2008,7 @@ function KmzExactPinsUpload({
   return (
     <div className="flex w-full flex-col gap-1.5">
       <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-        KMZ exact pins
+        ATR KMZ
       </span>
       <input
         ref={inputRef}
@@ -2025,18 +2027,18 @@ function KmzExactPinsUpload({
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
           className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Upload KMZ/KML — saves TMC loc_index pins to the database and plots them on the map"
+          title="Optional. Overlay ATR pins (a001) on the map. TMC pins stay where they are."
         >
-          {busy ? "Uploading…" : "Upload KMZ"}
+          {busy ? "Uploading…" : "Upload ATR KMZ"}
         </button>
         <button
           type="button"
           disabled={!canClear || busy}
           onClick={onClear}
           className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Clear KMZ overrides and restore geocoded positions"
+          title="Remove ATR pins from this map. TMC pins stay."
         >
-          Clear KMZ
+          Clear ATR KMZ
         </button>
       </div>
       {status ? (
@@ -2045,7 +2047,7 @@ function KmzExactPinsUpload({
         </p>
       ) : (
         <p className={`text-[10px] leading-snug ${theme.textSub}`}>
-          Saved to database — match placemarks by Loc 001/002.
+          Optional ATR map. Filename does not need to match the TMC project ID.
         </p>
       )}
     </div>
@@ -2108,11 +2110,11 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
           </span>
           <div className="min-w-0 flex-1">
             <h2 id="flow-clear-kmz-confirm-title" className={`text-base font-bold ${theme.text}`}>
-              Clear KMZ pins?
+              Clear ATR KMZ pins?
             </h2>
             <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              This removes the session KMZ overrides and deletes the pins placed from that upload.
-              Period, type, and time settings stay as they are. You can upload the KMZ again to restore them.
+              This removes ATR pins from the map. TMC pins stay where they are.
+              Period, type, and time settings stay as they are. You can upload the ATR KMZ again to restore them.
             </p>
           </div>
         </div>
@@ -2135,7 +2137,7 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
               d ? "bg-red-600 hover:bg-red-500 text-white" : "bg-red-600 hover:bg-red-700 text-white"
             }`}
           >
-            Clear KMZ
+            Clear ATR KMZ
           </button>
         </div>
       </div>
@@ -2882,8 +2884,8 @@ function FlowCompareMapSidebar({
         on={!showKmzPanel}
         onChange={(showList) => setShowKmzPanel(!showList)}
         d={d}
-        ariaLabel="Show location list instead of KMZ upload"
-        titleOn="Show KMZ exact pins"
+        ariaLabel="Show location list instead of ATR KMZ upload"
+        titleOn="Show ATR KMZ"
         titleOff="Show location list"
       />
     </div>
@@ -3251,7 +3253,7 @@ export default function BtFlowCompareMap({
   const geocodeCoordsByKeyRef = useRef({});
   /** Session KMZ overrides by loc code (001 → {lat,lng}). */
   const kmzByCodeRef = useRef({});
-  /** Location keys auto-pinned from the current KMZ session (removed on Clear KMZ). */
+  /** Location keys auto-pinned from the current ATR KMZ overlay (removed on Clear ATR KMZ). */
   const kmzPinnedKeysRef = useRef(new Set());
   const pendingAutoPinAllRef = useRef(false);
   /** Fit once to hydrated pins after the Google Map instance exists. */
@@ -3348,8 +3350,8 @@ export default function BtFlowCompareMap({
 
   /**
    * Corridor dashes follow Google driving routes between nearby pins. Directions
-   * is a separate call from the map display. There is no OpenStreetMap fallback:
-   * if Directions refuses the key, the grid keeps approximate links and says so.
+   * is a separate call from the map display. There is no geometric fallback:
+   * if Directions fails, the grid stays empty until Retry succeeds.
    */
   const roadPinKey = useMemo(() => roadNetworkCacheKey(pins), [pins]);
   const roadPinsRef = useRef(pins);
@@ -3586,7 +3588,7 @@ export default function BtFlowCompareMap({
         locByIndex,
         corridorOverrides,
         labels,
-        pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
+        pairs: roadCorridors?.pairs || [],
       }),
       enriched,
       iterateHeadingByPinId,
@@ -4126,7 +4128,7 @@ export default function BtFlowCompareMap({
         .filter(Boolean),
     );
 
-    projectLocations.forEach((loc) => {
+    projectLocationsRef.current.forEach((loc) => {
       const key = locationRowKey(loc);
       if (!key || !keySet.has(key) || pinned.has(key)) return;
       const coord = resolveCoordForKey(key);
@@ -4168,74 +4170,69 @@ export default function BtFlowCompareMap({
   }, [pins, labels, findPinForLocationKey, openLocationInfoBox]);
 
   const handleKmzFile = useCallback(async (file) => {
-    if (!file || !projectId) return;
+    if (!file) return;
+    const picked = validateAtrKmzPick(file);
+    if (picked.error || !picked.file) {
+      setKmzStatus(picked.error || "Could not read ATR KMZ.");
+      return;
+    }
     setKmzBusy(true);
     try {
-      const result = await uploadAndPlotKmz(file, projectId);
-      if (!result.ok) {
-        setKmzStatus(result.error || "Could not upload KMZ.");
+      const placemarks = await parseKmzOrKmlFile(picked.file);
+      const atrPins = atrPinsFromPlacemarks(placemarks);
+      if (!atrPins.length) {
+        setKmzStatus("No point placemarks in that ATR KMZ. TMC pins were left as they are.");
         return;
       }
 
-      const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
-      const locations = mergeProjectLocations(result.locations || [], fileIndexes);
-      setProjectLocations(locations);
-
-      const coordsByKey = {};
-      for (const loc of locations) {
-        const rowKey = locationRowKey(loc);
-        if (!rowKey) continue;
-        const lat = Number(loc.lat);
-        const lng = Number(loc.lng);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-        const coord = { lat, lng };
-        coordsByKey[rowKey] = coord;
-        const norm = normalizeLocIndex(loc.loc_index);
-        if (norm) coordsByKey[norm] = coord;
-      }
-      geocodeCoordsByKeyRef.current = coordsByKey;
-      kmzByCodeRef.current = {};
-      for (const loc of locations) {
-        const code = normalizeLocIndex(loc?.loc_index);
-        const lat = Number(loc?.lat);
-        const lng = Number(loc?.lng);
-        if (!code || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-        kmzByCodeRef.current[code] = { lat, lng };
+      const prevKeys = kmzPinnedKeysRef.current;
+      if (prevKeys.size) {
+        const prevIds = pins
+          .filter((pin) => pin.locationKey && prevKeys.has(pin.locationKey))
+          .map((pin) => pin.id);
+        for (const id of prevIds) onRemovePin?.(id);
       }
 
       const matchedKeys = new Set();
-      for (const loc of locations) {
-        const code = normalizeLocIndex(loc?.loc_index);
-        if (!code || !kmzByCodeRef.current[code]) continue;
-        const key = locationRowKey(loc);
-        if (key) matchedKeys.add(key);
+      const byCode = {};
+      for (const pin of atrPins) {
+        matchedKeys.add(pin.locationKey);
+        byCode[pin.code] = { lat: pin.lat, lng: pin.lng };
+        addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
       }
+      kmzByCodeRef.current = byCode;
       kmzPinnedKeysRef.current = matchedKeys;
       setKmzSessionOverride(true);
-
-      rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
       setKmzStatus(
-        `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`,
+        `ATR overlay (${atrPins.length} pin${atrPins.length === 1 ? "" : "s"}). TMC pins were not moved.`,
       );
-
-      setLocationsError("");
       setShowKmzPanel(true);
-      setSelectedLocationKey(ALL_LOCATIONS_KEY);
-      window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
+
+      const tmcCoords = pins
+        .filter((pin) => !prevKeys.has(pin.locationKey))
+        .map((pin) => ({ lat: pin.lat, lng: pin.lng }))
+        .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng));
+      const fitCoords = [
+        ...tmcCoords,
+        ...atrPins.map((pin) => ({ lat: pin.lat, lng: pin.lng })),
+      ];
+      if (fitCoords.length) fitMapToCoordsRef.current?.(fitCoords);
     } catch (err) {
-      setKmzStatus(err?.message || "Could not upload KMZ/KML.");
+      setKmzStatus(err?.message || "Could not read ATR KMZ/KML.");
     } finally {
       setKmzBusy(false);
     }
-  }, [
-    projectId,
-    fileLocIndexes,
-    rebuildCoordsFromGeocodeAndKmz,
-    autoPinLocationKeys,
-  ]);
+  }, [pins, addPin, onRemovePin]);
 
   const handleKmzClear = useCallback(() => {
     const keysToRemove = kmzPinnedKeysRef.current;
+    const atrCodes = Object.keys(kmzByCodeRef.current);
+    for (const key of keysToRemove) {
+      delete geocodeCoordsByKeyRef.current[key];
+    }
+    for (const code of atrCodes) {
+      delete geocodeCoordsByKeyRef.current[code];
+    }
     kmzByCodeRef.current = {};
     kmzPinnedKeysRef.current = new Set();
     setKmzSessionOverride(false);

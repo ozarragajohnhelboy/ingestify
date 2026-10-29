@@ -24,6 +24,8 @@ const GCS_PLOT_IN_FLIGHT = 8;
  * @property {(generatedPath: string) => boolean} [isLocationsListFn]
  *   Override the Locations-List detection used to inject `plot_project_code`.
  *   Defaults to the standard `isLocationsListPlotPath`.
+ * @property {object} [plotItemExtra]
+ *   Extra fields merged into each plot/bulk item (e.g. kmz_study: "ATR").
  * @property {(state: { waiting: boolean; remainingMs: number }) => void} [onNetworkWait]
  *   Called while waiting for network recovery during GCS upload.
  * @property {AbortSignal} [signal]
@@ -241,6 +243,10 @@ export async function executeResumableUpload(
 
         if (resolvedPlotTypeFn(objectName)) {
           const body = buildPlotPayload(objectName, gcsUri, manualCountProject, resolvedIsLocListFn);
+          const extra = uploadConfig.plotItemExtra;
+          if (extra && typeof extra === "object") {
+            Object.assign(body, extra);
+          }
           if (uploadConfig.skipPlotItems && onPlottableGcsUploaded) {
             onPlottableGcsUploaded(body);
           } else if (!uploadConfig.skipPlotItems) {

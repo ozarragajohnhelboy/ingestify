@@ -78,6 +78,28 @@ describe("executeResumableUpload", () => {
     expect(uploadFileResumable).toHaveBeenCalledTimes(2);
   });
 
+  it("merges plotItemExtra onto KMZ plot payloads", async () => {
+    const rows = [csvRow("maps/26-450017 ATR Google Map.kmz")];
+    const { plotItems } = await executeResumableUpload(
+      rows,
+      { max_concurrent_resumable: 1 },
+      "req-1",
+      "dest",
+      () => {},
+      "26-450017",
+      {
+        plotTypeFn: () => "kmz",
+        isLocationsListFn: () => true,
+        plotItemExtra: { kmz_study: "ATR" },
+      },
+    );
+    expect(plotItems[0]).toMatchObject({
+      object_name: "maps/26-450017 ATR Google Map.kmz",
+      kmz_study: "ATR",
+      plot_project_code: "26-450017",
+    });
+  });
+
   it("keeps GCS successes when a file hits a 429 that is not recovered", async () => {
     initResumableUpload.mockImplementation(async ({ object_name }) => {
       if (object_name.includes("fail")) {

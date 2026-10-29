@@ -4,6 +4,7 @@ import { resolveCorridorPairSides } from "../../src/lib/flowViewSync.js";
 import { buildGlobalViewLayout } from "../../src/lib/globalView.js";
 import {
   confirmFacingRoutes,
+  corridorCandidateWaves,
   corridorLegToward,
   corridorsFromGoogleRoutes,
   googleCorridorCandidates,
@@ -89,6 +90,34 @@ describe("google road corridors", () => {
     expect(judgeGoogleRoute(A, B, straightRoute(A, B, { distanceScale: 4 }), [A, B])).toBeNull();
   });
 
+  it("keeps a TMC–TMC drive that passes an ATR, but not one that passes a TMC", () => {
+    const atr = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: B.lat, lng: B.lng };
+    expect(judgeGoogleRoute(A, C, straightRoute(A, C), [A, atr, C])).not.toBeNull();
+    expect(judgeGoogleRoute(A, C, straightRoute(A, C), [A, B, C])).toBeNull();
+  });
+
+  it("asks TMC neighbors without an ATR taking the slot, and never ATR to ATR", () => {
+    const atrMid = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: 34.070, lng: -118.03 };
+    const atrFar = { id: "atr-2", locIndex: "a002", locationKey: "atr:a002", lat: 34.078, lng: -118.03 };
+    const waves = corridorCandidateWaves([A, atrMid, B, atrFar], { perSide: 1 });
+    const keys = waves.flat().map((cand) => cand.key);
+    expect(waves[0].map((cand) => cand.key)).toEqual(["a|b"]);
+    expect(keys).toContain("a|atr-1");
+    expect(keys).toContain("atr-1|b");
+    expect(keys.some((key) => key.includes("atr-1") && key.includes("atr-2"))).toBe(false);
+  });
+
+  it("links 009 to 010 even with ATRs parked on both corners", async () => {
+    const loc009 = { id: "009", locIndex: "009", lat: 34.070, lng: -118.050 };
+    const a003 = { id: "atr-3", locIndex: "a003", locationKey: "atr:a003", lat: 34.0712, lng: -118.050 };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.032 };
+    const a004 = { id: "atr-4", locIndex: "a004", locationKey: "atr:a004", lat: 34.0705, lng: -118.0322 };
+    const routes = await loadGoogleRoadCorridors([loc009, a003, loc010, a004], {
+      routeBetween: async (from, to) => straightRoute(from, to),
+    });
+    expect(routes.map((route) => route.key)).toContain("009|010");
+  });
+
   it("asks for the next neighbor on a side only after the nearest is listed first", () => {
     const waves = googleCorridorCandidates([A, B, C], { perSide: 2 });
     expect(waves[0].map((cand) => cand.key).sort()).toEqual(["a|b", "b|c"]);
@@ -121,11 +150,56 @@ describe("google road corridors", () => {
     ])).toBe(false);
   });
 
-  it("keeps a long same-street drive and still drops a long hop between different streets", () => {
+  it("keeps a straight same-road drive past 3 km and drops one that turns", () => {
     const far = { id: "far", lat: 34.11, lng: -118.03 };
-    const same = { ...straightRoute(A, far), sameRoad: true };
-    expect(judgeGoogleRoute(A, far, same, [A, far])).not.toBeNull();
-    expect(judgeGoogleRoute(A, far, straightRoute(A, far), [A, far])).toBeNull();
+    expect(judgeGoogleRoute(A, far, straightRoute(A, far), [A, far])).not.toBeNull();
+    expect(judgeGoogleRoute(A, far, straightRoute(A, far, { distanceScale: 1.5 }), [A, far])).toBeNull();
+  });
+
+  it("keeps 009 to 010 when both locations list E 160th and the drive bends", () => {
+    const loc009 = { id: "009", locIndex: "009", lat: 34.07, lng: -118.05 };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.075, lng: -118.02 };
+    const locByIndex = new Map([
+      ["009", { loc_street_ew: "E 160th Ave", loc_street_ns: "Yosemite St" }],
+      ["010", { loc_street_ew: "E 160th Avenue", loc_street_ns: "Havana St" }],
+    ]);
+    const bent = straightRoute(loc009, loc010, { distanceScale: 1.45, street: "State Hwy 7" });
+    expect(judgeGoogleRoute(loc009, loc010, bent, [loc009, loc010])).toBeNull();
+    expect(judgeGoogleRoute(loc009, loc010, bent, [loc009, loc010], { locByIndex })).not.toBeNull();
+  });
+
+  it("ignores a U-turn when naming which way the road leaves the far pin", () => {
+    const west = { id: "009", lat: 39.9867, lng: -104.8844 };
+    const east = { id: "010", lat: 39.9867, lng: -104.8655 };
+    const beyond = { lat: 39.9867, lng: -104.858 };
+    const there = [west, { lat: 39.9867, lng: -104.87 }, beyond];
+    const back = [{ lat: 39.98675, lng: -104.858 }, { lat: 39.98675, lng: -104.8655 }];
+    const route = {
+      distanceM: haversineMeters(west, beyond) + haversineMeters(beyond, east),
+      path: [...there, ...back],
+      street: "E 160th Ave",
+      sameRoad: true,
+    };
+    const judged = judgeGoogleRoute(west, east, route, [west, east]);
+    expect(judged).not.toBeNull();
+    // The drive came back from the east, but the road at 010 runs toward 009 (west).
+    expect(judged.arriveBearing).toBeGreaterThan(255);
+    expect(judged.arriveBearing).toBeLessThan(285);
+  });
+
+  it("keeps a turn that leaves a right angle off the far pin", () => {
+    const from = { id: "a", lat: 34.07, lng: -118.05 };
+    const to = { id: "b", lat: 34.07, lng: -118.04 };
+    const corner = { lat: 34.0685, lng: -118.05 };
+    const route = {
+      distanceM: haversineMeters(from, corner) + haversineMeters(corner, to),
+      path: [from, corner, to],
+      street: "Peck Rd",
+    };
+    const judged = judgeGoogleRoute(from, to, route, [from, to]);
+    expect(judged).not.toBeNull();
+    expect(judged.leaveBearing).toBeGreaterThan(170);
+    expect(judged.leaveBearing).toBeLessThan(190);
   });
 
   it("asks about a farther pin that the locations list puts on the same street", () => {

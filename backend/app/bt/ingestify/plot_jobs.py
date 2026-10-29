@@ -268,6 +268,7 @@ async def execute_bt_plot_bulk_async(
                     destination_prefix,
                     plot_project_code=plot_project_code or item.get("plot_project_code"),
                     created_by=created_by,
+                    kmz_study=item.get("kmz_study"),
                 )
                 file_results.append({"object_name": object_name, "plot_type": plot_type, **result})
             except Exception as exc:

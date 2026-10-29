@@ -163,6 +163,10 @@ class PlotBulkItem(BaseModel):
         None,
         description="Optional project for Locations List dim_loc",
     )
+    kmz_study: str | None = Field(
+        None,
+        description="When plotting a KMZ, ATR saves midblock pins as a001 without touching TMC 001.",
+    )
 
 
 class PlotBulkRequest(BaseModel):

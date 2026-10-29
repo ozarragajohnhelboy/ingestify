@@ -23,6 +23,8 @@ import {
   intervalMinutes,
   mergeFlowFiles,
   minutesToHHMM,
+  atrPhysicalSides,
+  isAtrLocIndex,
   normalizeLocIndex,
   resolveFilesForPin,
   indexFlowCompareFiles,
@@ -610,7 +612,7 @@ function latticeForCluster(ids, edges, located) {
     taken.add(`${spot.row}|${spot.col}`);
   }
 
-  closeSharedAxisGaps(positions, edges);
+  closeSharedAxisGaps(positions, edges, located);
 
   const spots = [...positions.values()];
   if (!spots.length) return { positions, width: 0, height: 0 };
@@ -631,7 +633,7 @@ function latticeForCluster(ids, edges, located) {
  * free cell on that same row or column. 004 was sitting a blank row under 003,
  * so the grid's connection never shared a side and Global View dropped it.
  */
-function closeSharedAxisGaps(positions, edges) {
+export function closeSharedAxisGaps(positions, edges, located) {
   const axes = new Map();
   for (const edge of edges || []) {
     for (const id of [edge.a, edge.b]) {
@@ -650,6 +652,22 @@ function closeSharedAxisGaps(positions, edges) {
     for (const spot of positions.values()) at.add(`${spot.row}|${spot.col}`);
     return at;
   };
+  // An ATR sitting nearer to the location below it than to its partner above
+  // belongs with the lower one. It must not jump up the column to a far TMC.
+  const closerNeighborBelow = (southId, northId) => {
+    const south = positions.get(southId);
+    let below = null;
+    for (const [id, spot] of positions) {
+      if (spot.col !== south.col || spot.row <= south.row) continue;
+      if (!below || spot.row < positions.get(below).row) below = id;
+    }
+    const here = located?.get(southId);
+    const near = located?.get(below);
+    const far = located?.get(northId);
+    if (!here?.atr || !near || !far) return null;
+    const closer = Math.hypot(here.x - near.x, here.y - near.y) < Math.hypot(here.x - far.x, here.y - far.y);
+    return closer ? positions.get(below) : null;
+  };
   for (let guard = 0; guard < 40; guard += 1) {
     const at = occupied();
     let moved = false;
@@ -663,6 +681,14 @@ function closeSharedAxisGaps(positions, edges) {
         if (!canSlide(southId, "v")) continue;
         const north = positions.get(northId);
         const south = positions.get(southId);
+        const lower = closerNeighborBelow(southId, northId);
+        if (lower) {
+          const row = lower.row - 1;
+          if (row <= south.row || at.has(`${row}|${south.col}`)) continue;
+          positions.set(southId, { row, col: south.col });
+          moved = true;
+          break;
+        }
         const row = north.row + 1;
         if (at.has(`${row}|${south.col}`)) continue;
         positions.set(southId, { row, col: south.col });
@@ -736,7 +762,11 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
     const midLat = (geo.reduce((sum, pin) => sum + Number(pin.lat), 0) / geo.length) * (Math.PI / 180);
     const lngScale = Math.max(0.01, Math.cos(midLat));
     for (const pin of geo) {
-      located.set(pinKey(pin.id), { x: Number(pin.lng) * lngScale, y: -Number(pin.lat) });
+      located.set(pinKey(pin.id), {
+        x: Number(pin.lng) * lngScale,
+        y: -Number(pin.lat),
+        atr: isAtrLocIndex(codeOf(pin)),
+      });
     }
   }
 
@@ -832,8 +862,8 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
 
 /**
  * Blocks packed into corridor rows, plus the corridor links between them.
- * Links are slot to slot, so a corrected slot keeps its connections and only
- * the compared counts change.
+ * Links follow the Google Directions pairs the grid passed in. Missing pairs
+ * stay empty; this does not invent geometric or OSM neighbors.
  */
 export function buildGlobalViewLayout({
   pins = [],
@@ -844,7 +874,7 @@ export function buildGlobalViewLayout({
   const list = (pins || []).filter((pin) => pin?.id != null);
   const { horizontal, vertical } = findCardinalNeighborPairs(
     list,
-    Array.isArray(corridorPairs) ? { pairs: corridorPairs } : {},
+    { pairs: Array.isArray(corridorPairs) ? corridorPairs : [], labels },
   );
   const savedPositions = sanitizeGlobalViewCellPositions(cellPositions);
   const hasSavedPositions = Object.keys(savedPositions).length > 0;
@@ -895,7 +925,8 @@ export function buildGlobalViewLayout({
       // matter: a north/south pair can end up with the "north" end lower.
       adjacent: cellsShareSide(direction, cellA, cellB),
       // Same row or same column. A blank gap still follows the grid. A line
-      // that would pass through another location does not.
+      // that would pass through another location does not. ATR is a parallel
+      // half-rect on this corridor, not a TMC hop that kills the TMC–TMC line.
       aligned: cellsShareAxis(direction, cellA, cellB)
         && !cellSitsBetween(direction, cellA, cellB, cells),
       street: streets.get(pairKeyOf(a, b)) || "",
@@ -1038,17 +1069,113 @@ function cellSitsBetween(direction, a, b, cells) {
     const lo = Math.min(a.col, b.col);
     const hi = Math.max(a.col, b.col);
     return (cells || []).some((cell) => (
-      cell.key !== a.key && cell.key !== b.key && cell.row === a.row && cell.col > lo && cell.col < hi
+      cell.key !== a.key
+      && cell.key !== b.key
+      && !isAtrLocIndex(cell.code)
+      && cell.row === a.row
+      && cell.col > lo
+      && cell.col < hi
     ));
   }
   if (direction === "v" && a.col === b.col) {
     const lo = Math.min(a.row, b.row);
     const hi = Math.max(a.row, b.row);
     return (cells || []).some((cell) => (
-      cell.key !== a.key && cell.key !== b.key && cell.col === a.col && cell.row > lo && cell.row < hi
+      cell.key !== a.key
+      && cell.key !== b.key
+      && !isAtrLocIndex(cell.code)
+      && cell.col === a.col
+      && cell.row > lo
+      && cell.row < hi
     ));
   }
   return false;
+}
+
+/** ATR midblock is two through-boxes: half a TMC rectangle on the unused axis. */
+export function atrSchematicTile(axis) {
+  return axis === "ew"
+    ? { width: 172, height: 78 }
+    : { width: 86, height: 156 };
+}
+
+/** Gap between the ATR stroke and the parallel TMC–TMC stroke. */
+export const TMC_ATR_LANE_PX = 72;
+
+function atrCellBetween(direction, a, b, cells) {
+  if (!a || !b) return null;
+  if (direction === "h" && a.row === b.row) {
+    const lo = Math.min(a.col, b.col);
+    const hi = Math.max(a.col, b.col);
+    return (cells || []).find((cell) => (
+      isAtrLocIndex(cell.code)
+      && cell.key !== a.key
+      && cell.key !== b.key
+      && cell.row === a.row
+      && cell.col > lo
+      && cell.col < hi
+    )) || null;
+  }
+  if (direction === "v" && a.col === b.col) {
+    const lo = Math.min(a.row, b.row);
+    const hi = Math.max(a.row, b.row);
+    return (cells || []).find((cell) => (
+      isAtrLocIndex(cell.code)
+      && cell.key !== a.key
+      && cell.key !== b.key
+      && cell.col === a.col
+      && cell.row > lo
+      && cell.row < hi
+    )) || null;
+  }
+  return null;
+}
+
+/**
+ * Park the ATR half-rect on the ATR stroke so the TMC–TMC stroke misses the box.
+ */
+export function atrLaneNudge(cell, cells = []) {
+  if (!isAtrLocIndex(cell?.code)) return { x: 0, y: 0 };
+  const half = TMC_ATR_LANE_PX / 2;
+  const tmcsCol = (cells || []).filter((item) => !isAtrLocIndex(item.code) && item.col === cell.col);
+  if (tmcsCol.some((item) => item.row < cell.row) && tmcsCol.some((item) => item.row > cell.row)) {
+    return { x: -half, y: 0 };
+  }
+  const tmcsRow = (cells || []).filter((item) => !isAtrLocIndex(item.code) && item.row === cell.row);
+  if (tmcsRow.some((item) => item.col < cell.col) && tmcsRow.some((item) => item.col > cell.col)) {
+    return { x: 0, y: -half };
+  }
+  return { x: 0, y: 0 };
+}
+
+/**
+ * Two parallel strokes share the corridor center: TMC–TMC one side of
+ * the axis, TMC–ATR the other, so the pair reads even.
+ */
+function corridorLaneShift(a, b, cells) {
+  const half = TMC_ATR_LANE_PX / 2;
+  if (!a || !b) return { dx: 0, dy: 0 };
+  const aAtr = isAtrLocIndex(a.code);
+  const bAtr = isAtrLocIndex(b.code);
+  if (!aAtr && !bAtr) {
+    if (a.col === b.col && atrCellBetween("v", a, b, cells)) return { dx: half, dy: 0 };
+    if (a.row === b.row && atrCellBetween("h", a, b, cells)) return { dx: 0, dy: half };
+    return { dx: 0, dy: 0 };
+  }
+  if (aAtr === bAtr) return { dx: 0, dy: 0 };
+  const atr = aAtr ? a : b;
+  const nudge = atrLaneNudge(atr, cells);
+  return { dx: nudge.x, dy: nudge.y };
+}
+
+function schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links = [], cells = []) {
+  const size = isAtrLocIndex(cell?.code)
+    ? atrSchematicTile(atrThroughAxisForSchematicCell(cell, links, cells))
+    : { width: tileW, height: tileH };
+  const nudge = atrLaneNudge(cell, cells);
+  const left = cell.col * pitchX + (tileW - size.width) / 2 + nudge.x;
+  const top = cell.row * pitchY + (tileH - size.height) / 2 + nudge.y;
+  return { left, top, right: left + size.width, bottom: top + size.height };
 }
 
 function refreshLinkAdjacent(cells, links = []) {
@@ -1230,6 +1357,35 @@ const VACANT_LEG_SIDES = ["north", "south", "east", "west"];
 const VACANT_LEG_OUTSET = 10;
 
 /**
+ * ATR midblock axis on the schematic: follow the dash, else the neighbor
+ * on the same row (EW) or column (NS). Defaults to north–south.
+ */
+export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
+  if (!cell) return "ns";
+  for (const link of links || []) {
+    const hit = link?.aCellKey === cell.key
+      || link?.bCellKey === cell.key
+      || (cell.pinId && (link?.aPinId === cell.pinId || link?.bPinId === cell.pinId));
+    if (!hit) continue;
+    if (link.direction === "h") return "ew";
+    if (link.direction === "v") return "ns";
+  }
+  const others = Array.isArray(cells) ? cells : [];
+  const ns = others.some((other) => (
+    other?.key !== cell.key
+    && other?.col === cell.col
+    && Math.abs((other?.row ?? 0) - (cell.row ?? 0)) === 1
+  ));
+  const ew = others.some((other) => (
+    other?.key !== cell.key
+    && other?.row === cell.row
+    && Math.abs((other?.col ?? 0) - (cell.col ?? 0)) === 1
+  ));
+  if (ew && !ns) return "ew";
+  return "ns";
+}
+
+/**
  * One dot per free N/S/E/W on a location block. Occupied legs stay blank so
  * Edit Mode can drag from a vacant dot to another location's vacant dot.
  */
@@ -1244,7 +1400,10 @@ export function globalViewVacantLegDots(cells = [], links = [], {
   const out = [];
   for (const cell of cells || []) {
     const taken = occupied.get(cell.key) || new Set();
-    for (const side of VACANT_LEG_SIDES) {
+    const sides = isAtrLocIndex(cell.code)
+      ? atrPhysicalSides(atrThroughAxisForSchematicCell(cell, links, cells))
+      : VACANT_LEG_SIDES;
+    for (const side of sides) {
       if (taken.has(side)) continue;
       const point = edgeAnchor(cell, side, tileW, tileH, pitchX, pitchY);
       const n = outwardOf(side);
@@ -1486,9 +1645,101 @@ export function snapshotGlobalViewLayout(layout = {}) {
   };
 }
 
+function savedLegSet(savedLinks) {
+  const legs = new Set();
+  for (const row of savedLinks || []) {
+    if (row?.a && row.fromSide) legs.add(`${row.a}|${row.fromSide}`);
+    if (row?.b && row.toSide) legs.add(`${row.b}|${row.toSide}`);
+  }
+  return legs;
+}
+
+/** The saved sheet already drew this dash, so leaving it out of the save was a choice. */
+function savedSheetCouldDraw(layout, link) {
+  const cells = layout?.cells || [];
+  const a = cells.find((cell) => cell.key === link?.aCellKey);
+  const b = cells.find((cell) => cell.key === link?.bCellKey);
+  if (!a || !b || !cellsShareAxis(link?.direction, a, b)) return false;
+  return !cellSitsBetween(link.direction, a, b, cells);
+}
+
+/** A saved dash already leaves this auto link's N/S/E/W, so the user replaced it. */
+function savedDashUsesAutoLeg(layout, link, savedLegs) {
+  const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
+  if (!spec) return false;
+  const a = normalizeLocIndex(spec.a);
+  const b = normalizeLocIndex(spec.b);
+  const fromSide = normalizeSide(spec.fromSide);
+  const toSide = normalizeSide(spec.toSide);
+  return (a && fromSide && savedLegs.has(`${a}|${fromSide}`))
+    || (b && toSide && savedLegs.has(`${b}|${toSide}`));
+}
+
+function linkDegree(links, cellKey) {
+  let count = 0;
+  for (const link of links || []) {
+    if (link?.aCellKey === cellKey || link?.bCellKey === cellKey) count += 1;
+  }
+  return count;
+}
+
+function straightMoveBreaks(mover, nextRow, nextCol, links, cells) {
+  const at = new Map((cells || []).map((cell) => [cell.key, cell]));
+  for (const link of links || []) {
+    if (connectionBends(link?.sideA, link?.sideB)) continue;
+    const otherKey = link.aCellKey === mover.key ? link.bCellKey
+      : link.bCellKey === mover.key ? link.aCellKey : "";
+    if (!otherKey) continue;
+    const other = at.get(otherKey);
+    if (!other) continue;
+    const aligned = link.direction === "h" ? mover.row === other.row : mover.col === other.col;
+    if (!aligned) continue;
+    const still = link.direction === "h" ? nextRow === other.row : nextCol === other.col;
+    if (!still) return true;
+  }
+  return false;
+}
+
+function corridorSpanOpen(cells, direction, row, col, anchor, moverKey) {
+  const lo = direction === "h" ? Math.min(col, anchor.col) : Math.min(row, anchor.row);
+  const hi = direction === "h" ? Math.max(col, anchor.col) : Math.max(row, anchor.row);
+  return !(cells || []).some((cell) => {
+    if (cell.key === anchor.key || cell.key === moverKey || isAtrLocIndex(cell.code)) return false;
+    if (direction === "h") return cell.row === row && cell.col > lo && cell.col < hi;
+    return cell.col === col && cell.row > lo && cell.row < hi;
+  });
+}
+
+function seatTarget(mover, anchor, direction) {
+  return {
+    row: direction === "h" ? anchor.row : mover.row,
+    col: direction === "v" ? anchor.col : mover.col,
+  };
+}
+
+function seatOptionWorks(mover, anchor, direction, cells, links) {
+  const next = seatTarget(mover, anchor, direction);
+  if (next.row === mover.row && next.col === mover.col) return false;
+  const occupied = (cells || []).some((cell) => (
+    cell.key !== mover.key && cell.row === next.row && cell.col === next.col
+  ));
+  if (occupied) return false;
+  if (straightMoveBreaks(mover, next.row, next.col, links, cells)) return false;
+  return corridorSpanOpen(cells, direction, next.row, next.col, anchor, mover.key);
+}
+
+function pickSeatMove(a, b, direction, cells, links) {
+  const options = [
+    { mover: a, anchor: b },
+    { mover: b, anchor: a },
+  ].filter((option) => seatOptionWorks(option.mover, option.anchor, direction, cells, links));
+  options.sort((left, right) => linkDegree(links, left.mover.key) - linkDegree(links, right.mover.key));
+  return options[0] || null;
+}
+
 /**
- * Session overlay that recreates saved dashes on top of the auto lattice:
- * drop auto neighbors the user unconnected, and stamp the saved N/S/E/W.
+ * A same-road pair the last save never stored stays on the sheet. A pair whose
+ * leg the save already gave to a different dash stays removed (the L wins).
  */
 export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
   const links = sanitizeGlobalViewLinks(savedLinks);
@@ -1502,11 +1753,15 @@ export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
     return pinIdByCode[loc] || cellByCode.get(loc)?.key || "";
   };
   const savedEnds = new Set(links.map((row) => locPairKey(row.a, row.b)).filter(Boolean));
+  const savedLegs = savedLegSet(links);
   const removedKeys = [];
   for (const link of layout.links || []) {
     const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
     const ends = spec ? locPairKey(spec.a, spec.b) : "";
     if (!ends || savedEnds.has(ends)) continue;
+    const replaced = savedDashUsesAutoLeg(layout, link, savedLegs);
+    const shown = savedSheetCouldDraw(layout, link);
+    if (!replaced && !shown) continue;
     if (link?.key) removedKeys.push(link.key);
   }
   const added = [];
@@ -1522,6 +1777,47 @@ export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
     });
   }
   return { added, removedKeys };
+}
+
+/**
+ * Slide a straight corridor the save never had onto one row or column so the
+ * dash can draw. A block that already shares an axis with another dash stays.
+ */
+export function seatNewStraightCorridors(layout = {}, savedLinks = []) {
+  const saved = sanitizeGlobalViewLinks(savedLinks);
+  if (!saved.length || !layout?.links?.length) return layout;
+  const savedEnds = new Set(saved.map((row) => locPairKey(row.a, row.b)).filter(Boolean));
+  const cells = (layout.cells || []).map((cell) => ({ ...cell }));
+  const byKey = new Map(cells.map((cell) => [cell.key, cell]));
+  let moved = false;
+  for (const link of layout.links) {
+    if (connectionBends(link?.sideA, link?.sideB)) continue;
+    if (link?.direction !== "h" && link?.direction !== "v") continue;
+    const spec = corridorOverrideSpecFromGlobalViewLink({ ...layout, cells }, link);
+    const ends = spec ? locPairKey(spec.a, spec.b) : "";
+    if (!ends || savedEnds.has(ends)) continue;
+    const a = byKey.get(link.aCellKey);
+    const b = byKey.get(link.bCellKey);
+    if (!a || !b) continue;
+    const shares = link.direction === "h" ? a.row === b.row : a.col === b.col;
+    if (shares) continue;
+    const choice = pickSeatMove(a, b, link.direction, cells, layout.links);
+    if (!choice) continue;
+    const live = byKey.get(choice.mover.key);
+    const next = seatTarget(live, choice.anchor, link.direction);
+    live.row = next.row;
+    live.col = next.col;
+    moved = true;
+  }
+  if (!moved) return layout;
+  const nextCells = normalizeSchematicCells(cells);
+  return {
+    ...layout,
+    cells: nextCells,
+    links: refreshLinkAdjacent(nextCells, layout.links),
+    rowCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.row)) + 1 : 0,
+    colCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.col)) + 1 : 0,
+  };
 }
 
 export function applyGlobalViewCellPositions(cells = [], saved = {}) {
@@ -1749,21 +2045,34 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
 } = {}) {
   const occupied = new Set((cells || []).map((cell) => `${cell.row}|${cell.col}`));
   const at = new Map((cells || []).map((cell) => [cell.key, cell]));
-  const tileBox = (row, col) => ({
-    left: col * pitchX,
-    top: row * pitchY,
-    right: col * pitchX + tileW,
-    bottom: row * pitchY + tileH,
-  });
+  const tileBox = (row, col) => {
+    const cell = (cells || []).find((item) => item.row === row && item.col === col);
+    if (cell) return schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links, cells);
+    return {
+      left: col * pitchX,
+      top: row * pitchY,
+      right: col * pitchX + tileW,
+      bottom: row * pitchY + tileH,
+    };
+  };
   const pointOnTile = (x, y) => {
     for (const cell of cells || []) {
-      const box = tileBox(cell.row, cell.col);
+      const box = schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links, cells);
       if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return true;
     }
     return false;
   };
 
   const slotFor = (link, a, b) => {
+    const lane = corridorLaneShift(a, b, cells);
+    if (lane.dx || lane.dy) {
+      const atr = a.col === b.col
+        ? atrCellBetween("v", a, b, cells)
+        : atrCellBetween("h", a, b, cells);
+      if (atr && !isAtrLocIndex(a.code) && !isAtrLocIndex(b.code)) {
+        return { kind: "lane", row: atr.row, col: atr.col };
+      }
+    }
     if (link.direction === "v") {
       const col = a.col === b.col ? a.col : Math.min(a.col, b.col);
       const lo = Math.min(a.row, b.row);
@@ -1795,6 +2104,12 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   };
 
   const pixelFor = (slot) => {
+    if (slot.kind === "lane") {
+      return {
+        left: slot.col * pitchX + tileW / 2,
+        top: slot.row * pitchY + tileH / 2,
+      };
+    }
     if (slot.kind === "hgutter") {
       return {
         left: slot.col * pitchX + tileW + (pitchX - tileW) / 2,
@@ -1823,7 +2138,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   });
   const segmentList = (link) => {
     if (linkRoutesByLegs(link)) return elbows.get(link.key) || [];
-    const ends = straightLinkEnds(at.get(link.aCellKey), at.get(link.bCellKey), tileW, tileH, pitchX, pitchY);
+    const ends = straightLinkEnds(at.get(link.aCellKey), at.get(link.bCellKey), tileW, tileH, pitchX, pitchY, cells);
     return ends ? [{ x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 }] : [];
   };
   // A percentage that sits on another connection's stroke reads as that pair.
@@ -1907,6 +2222,9 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
         left = onLine.x;
         top = onLine.y;
       } else {
+        const shift = corridorLaneShift(item.cellA, item.cellB, cells);
+        left += shift.dx;
+        top += shift.dy;
         if (pointOnTile(left, top) || !clearChip(left, top, halfW, halfH, null)) {
           // Last-resort nudge into the nearest gutter so a stack never covers a block.
           if (verticalLink) top = item.slot.row * pitchY + tileH + (pitchY - tileH) / 2;
@@ -2330,11 +2648,12 @@ function rememberLane(busy, points) {
   }
 }
 
-function straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY) {
-  const x1 = a.col * pitchX + tileW / 2;
-  const y1 = a.row * pitchY + tileH / 2;
-  const x2 = b.col * pitchX + tileW / 2;
-  const y2 = b.row * pitchY + tileH / 2;
+function straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY, cells = []) {
+  const shift = corridorLaneShift(a, b, cells);
+  const x1 = a.col * pitchX + tileW / 2 + shift.dx;
+  const y1 = a.row * pitchY + tileH / 2 + shift.dy;
+  const x2 = b.col * pitchX + tileW / 2 + shift.dx;
+  const y2 = b.row * pitchY + tileH / 2 + shift.dy;
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len = Math.hypot(dx, dy);
@@ -2364,7 +2683,7 @@ function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
   const busySegs = [];
   const blockers = (cells || [])
     .filter((cell) => Number.isFinite(cell?.col) && Number.isFinite(cell?.row))
-    .map((cell) => tileRect(cell, tileW, tileH, pitchX, pitchY));
+    .map((cell) => schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links, cells));
   const bends = [];
   for (const link of links || []) {
     const a = at.get(link.aCellKey);
@@ -2374,7 +2693,7 @@ function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
       bends.push(link);
       continue;
     }
-    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY);
+    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY, cells);
     if (!ends) continue;
     rememberLane(busy, ends);
     pushSegment(busySegs, { x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 });
@@ -2436,7 +2755,7 @@ export function globalViewLinkSegments(cells = [], links = [], {
       });
       continue;
     }
-    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY);
+    const ends = straightLinkEnds(a, b, tileW, tileH, pitchX, pitchY, cells);
     if (!ends) continue;
     out.push({
       key: link.key,
@@ -2467,8 +2786,24 @@ export function globalViewComparisonChipWidth(entry) {
  * side-by-side percentage is wider than that gap, then opens up so the chip
  * sits between the blocks instead of covering them.
  */
-export function globalViewGutterX(links = [], { minGap = 148, tileW = 172 } = {}) {
+function atrPackedAgainstTmc(cells = [], axis) {
+  for (const atr of cells || []) {
+    if (!isAtrLocIndex(atr.code)) continue;
+    for (const tmc of cells || []) {
+      if (isAtrLocIndex(tmc.code) || tmc.key === atr.key) continue;
+      if (axis === "v" && tmc.col === atr.col && Math.abs(tmc.row - atr.row) === 1) return true;
+      if (axis === "h" && tmc.row === atr.row && Math.abs(tmc.col - atr.col) === 1) return true;
+    }
+  }
+  return false;
+}
+
+/** Extra schematic gap so ATR percentages do not sit on the TMC box. */
+export const ATR_PACK_GUTTER_PX = 80;
+
+export function globalViewGutterX(links = [], { minGap = 148, tileW = 172, cells = [] } = {}) {
   let gap = minGap;
+  if (atrPackedAgainstTmc(cells, "h")) gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX);
   for (const link of links || []) {
     const box = globalViewLinkChipBox(link);
     if (linkChipAxis(link) === "h") {
@@ -2489,8 +2824,9 @@ export function globalViewGutterX(links = [], { minGap = 148, tileW = 172 } = {}
  * Vertical gap between location blocks. Opens when a percentage stacked on a
  * north/south leg is taller than the default gap.
  */
-export function globalViewGutterY(links = [], { minGap = 88 } = {}) {
+export function globalViewGutterY(links = [], { minGap = 88, cells = [] } = {}) {
   let gap = minGap;
+  if (atrPackedAgainstTmc(cells, "v")) gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX);
   for (const link of links || []) {
     if (linkChipAxis(link) !== "v") continue;
     const aRow = link?.aCell?.row;
