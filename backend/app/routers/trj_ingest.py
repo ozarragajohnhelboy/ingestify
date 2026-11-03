@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import uuid
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,14 @@ from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.gcs_client import get_gcs_client
 from app.trj.trj_parse import validate_trj_payload_schema
-from app.trj.trj_validate import check_existing_trj_uploads, fetch_trj_analytics_rows, validate_latest_trj_job_trans
+from app.trj.trj_validate import (
+    check_existing_trj_uploads,
+    fetch_alg_report_intervals,
+    fetch_saved_alg_report_intervals,
+    save_alg_report_intervals,
+    fetch_trj_analytics_rows,
+    validate_latest_trj_job_trans,
+)
 from app.trj.trj_export import (
     build_trj_class_report,
     build_trj_speed_report,
@@ -180,6 +188,14 @@ class TrjAnalyticsRowsRequest(BaseModel):
     include_all_zones: bool = False
 
 
+class AlgReportRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+    dates: list[str] = Field(..., min_length=1)
+    movements: list[str] = Field(..., min_length=1, max_length=24)
+    run_trans_id: str | None = None
+
+
 class TrjExportRequest(BaseModel):
     project_id: str = ""
     location_id: str = ""
@@ -245,6 +261,40 @@ class TrjAnalyticsRowsResponse(BaseModel):
     analytics_mode: str = "per_file"
     results: list[TrjAnalyticsRowsFileResult] = Field(default_factory=list)
     zone_results: dict[str, list[TrjAnalyticsRowsFileResult]] = Field(default_factory=dict)
+
+
+class AlgReportInterval(BaseModel):
+    interval_start: Any | None = None
+    movement_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class AlgReportResponse(BaseModel):
+    ok: bool
+    project_code: str
+    location_id: str
+    run_trans_id: str | None = None
+    intervals: list[AlgReportInterval] = Field(default_factory=list)
+
+
+class AlgReportSaveInterval(BaseModel):
+    interval_start: datetime
+    movement_counts: dict[str, int] = Field(..., min_length=1)
+    original_algorithm_counts: dict[str, int] = Field(..., min_length=1)
+    manual_counts: dict[str, int | None] = Field(default_factory=dict)
+    review_decision: str | None = None
+
+
+class AlgReportSaveRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+    run_trans_id: str = Field(..., min_length=1)
+    intervals: list[AlgReportSaveInterval] = Field(..., min_length=1)
+
+
+class AlgReportSavedRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+    run_trans_id: str | None = None
 
 
 class TrjValidateJobTransFileResult(BaseModel):
@@ -487,6 +537,92 @@ def fetch_trj_analytics_rows_endpoint(
         raise HTTPException(status_code=500, detail=f"TRJ analytics rows fetch failed: {exc}") from exc
 
     return TrjAnalyticsRowsResponse(**payload)
+
+
+@router.post("/alg-report", response_model=AlgReportResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def fetch_alg_report_endpoint(
+    request: Request,
+    body: AlgReportRequest,
+) -> AlgReportResponse:
+    try:
+        project_id = validate_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        dates = sorted({date.fromisoformat(value).isoformat() for value in body.dates})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid ALG report date: {exc}") from exc
+    movements = list(dict.fromkeys(value.strip().upper() for value in body.movements if value.strip()))
+    if not movements:
+        raise HTTPException(status_code=400, detail="At least one ALG report movement is required.")
+
+    try:
+        payload = fetch_alg_report_intervals(
+            project_code=project_id,
+            location_id=location_id,
+            dates=dates,
+            movements=movements,
+            run_trans_id=body.run_trans_id,
+        )
+    except Exception as exc:
+        logger.exception("ALG report data fetch failed")
+        raise HTTPException(status_code=500, detail=f"ALG report data fetch failed: {exc}") from exc
+
+    return AlgReportResponse(**payload)
+
+
+@router.post("/alg-report/save")
+@limiter.limit(_RL_TRJ_INGEST)
+def save_alg_report_endpoint(
+    request: Request,
+    body: AlgReportSaveRequest,
+) -> dict[str, Any]:
+    try:
+        project_id = validate_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+        run_trans_id = validate_trj_identifier(body.run_trans_id, "TRJ run transaction ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        return save_alg_report_intervals(
+            project_code=project_id,
+            location_id=location_id,
+            run_trans_id=run_trans_id,
+            intervals=[item.model_dump() for item in body.intervals],
+            created_by=resolve_request_created_by(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("ALG report save failed")
+        raise HTTPException(status_code=500, detail=f"ALG report save failed: {exc}") from exc
+
+
+@router.post("/alg-report/saved")
+@limiter.limit(_RL_TRJ_INGEST)
+def fetch_saved_alg_report_endpoint(
+    request: Request,
+    body: AlgReportSavedRequest,
+) -> dict[str, Any]:
+    try:
+        project_id = validate_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        return fetch_saved_alg_report_intervals(
+            project_code=project_id,
+            location_id=location_id,
+            run_trans_id=body.run_trans_id,
+        )
+    except Exception as exc:
+        logger.exception("Saved ALG report fetch failed")
+        raise HTTPException(status_code=500, detail=f"Saved ALG report fetch failed: {exc}") from exc
 
 
 @router.get("/connectivity", response_model=TrjConnectivityResponse)

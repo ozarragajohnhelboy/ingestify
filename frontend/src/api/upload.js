@@ -97,6 +97,33 @@ export async function fetchTrjAnalyticsRows(payload, requestId) {
   return data;
 }
 
+/** Fetch the ALG report's independent 15-minute movement aggregation for Excel dates. */
+export async function fetchAlgReportIntervals(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/alg-report", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 900000,
+  });
+  return data;
+}
+
+/** Save the reviewed ALG report counts as deliverable interval rows. */
+export async function saveAlgReportIntervals(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/alg-report/save", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
+/** Check for and load a previously finished ALG report for a TRJ run. */
+export async function fetchSavedAlgReport(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/alg-report/saved", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
 /**
  * Download an ALG-style report of the latest TRJ ingest run (DB-only).
  * Volume, Class, and Speed return .xlsx files. Triggers a browser download and

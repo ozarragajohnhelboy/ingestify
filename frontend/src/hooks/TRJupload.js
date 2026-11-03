@@ -3,6 +3,9 @@ import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   checkTrjExisting,
   detectTrjFiles,
+  fetchAlgReportIntervals,
+  fetchSavedAlgReport,
+  saveAlgReportIntervals,
   fetchTrjAnalyticsRows,
   ingestTrjFromGcs,
   ingestTrjFromLocal,
@@ -163,9 +166,19 @@ export function useTrjUpload({
   const [dbAnalyticsLoading, setDbAnalyticsLoading] = useState(false);
   const [dbAnalyticsResult, setDbAnalyticsResult] = useState(null);
   const [dbAnalyticsError, setDbAnalyticsError] = useState(null);
+  const [algReportLoading, setAlgReportLoading] = useState(false);
+  const [algReportResult, setAlgReportResult] = useState(null);
+  const [algReportError, setAlgReportError] = useState(null);
+  const [algReportSaving, setAlgReportSaving] = useState(false);
+  const [algReportSaveError, setAlgReportSaveError] = useState(null);
+  const [algReportSavedLoading, setAlgReportSavedLoading] = useState(false);
+  const [algReportSavedResult, setAlgReportSavedResult] = useState(null);
+  const [algReportSavedError, setAlgReportSavedError] = useState(null);
   const [dbValidationAck, setDbValidationAck] = useState({});
   const dbValidationGen = useRef(0);
   const dbAnalyticsGen = useRef(0);
+  const algReportGen = useRef(0);
+  const algReportSavedGen = useRef(0);
 
   const projectPathSegments = useMemo(() => {
     const trimmed = projectId.trim();
@@ -991,6 +1004,138 @@ export function useTrjUpload({
     }
   };
 
+  const runAlgReportFetch = async (dates, movements) => {
+    const requestedDates = [...new Set((Array.isArray(dates) ? dates : []).filter(Boolean))].sort();
+    const requestedMovements = [...new Set(
+      (Array.isArray(movements) ? movements : [])
+        .map((movement) => String(movement || "").trim().toUpperCase())
+        .filter(Boolean),
+    )];
+    if (!requestedDates.length) {
+      setAlgReportError("No dates were found in the ALG report file.");
+      setAlgReportResult(null);
+      return;
+    }
+    if (!requestedMovements.length) {
+      setAlgReportError("No movement columns were found under Manual Counts.");
+      setAlgReportResult(null);
+      return;
+    }
+    if (!projectId.trim() || !locationId.trim()) {
+      setAlgReportError("Project ID and zone are required to fetch ALG report data.");
+      setAlgReportResult(null);
+      return;
+    }
+
+    const gen = ++algReportGen.current;
+    setAlgReportLoading(true);
+    setAlgReportError(null);
+    setAlgReportSaveError(null);
+    setAlgReportResult(null);
+    const requestId = newRequestId();
+    const runTransId = result?.ingest_summary?.run_trans_id
+      || dbAnalyticsResult?.run_trans_id
+      || dbValidationResult?.run_trans_id
+      || null;
+
+    try {
+      const data = await fetchAlgReportIntervals(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          dates: requestedDates,
+          movements: requestedMovements,
+          run_trans_id: runTransId,
+        },
+        requestId,
+      );
+      if (gen !== algReportGen.current) return;
+      setAlgReportResult(data);
+    } catch (err) {
+      if (gen !== algReportGen.current) return;
+      setAlgReportError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === algReportGen.current) setAlgReportLoading(false);
+    }
+  };
+
+  const runAlgReportSave = async ({ runTransId, intervals } = {}) => {
+    const selectedRunTransId = runTransId || algReportResult?.run_trans_id;
+    if (!projectId.trim() || !locationId.trim()) {
+      setAlgReportSaveError("Project ID and zone are required to save ALG report data.");
+      return false;
+    }
+    if (!selectedRunTransId) {
+      setAlgReportSaveError("Could not identify the TRJ run to save this ALG report against.");
+      return false;
+    }
+    if (!Array.isArray(intervals) || !intervals.length) {
+      setAlgReportSaveError("There are no ALG report counts to save.");
+      return false;
+    }
+
+    setAlgReportSaving(true);
+    setAlgReportSaveError(null);
+    const requestId = newRequestId();
+    try {
+      await saveAlgReportIntervals(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          run_trans_id: selectedRunTransId,
+          intervals,
+        },
+        requestId,
+      );
+      await runAlgReportSavedFetch({ runTransId: selectedRunTransId });
+      return true;
+    } catch (err) {
+      setAlgReportSaveError(friendlyTopLevelApiError(err, requestId));
+      return false;
+    } finally {
+      setAlgReportSaving(false);
+    }
+  };
+
+  const runAlgReportSavedFetch = async ({ runTransId } = {}) => {
+    if (!projectId.trim() || !locationId.trim()) {
+      setAlgReportSavedError("Project ID and zone are required to check saved ALG report data.");
+      setAlgReportSavedResult(null);
+      return null;
+    }
+
+    const gen = ++algReportSavedGen.current;
+    setAlgReportSavedLoading(true);
+    setAlgReportSavedError(null);
+    const requestId = newRequestId();
+    const selectedRunTransId = runTransId
+      || algReportResult?.run_trans_id
+      || result?.ingest_summary?.run_trans_id
+      || dbAnalyticsResult?.run_trans_id
+      || dbValidationResult?.run_trans_id
+      || null;
+    try {
+      const data = await fetchSavedAlgReport(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          run_trans_id: selectedRunTransId,
+        },
+        requestId,
+      );
+      if (gen !== algReportSavedGen.current) return null;
+      setAlgReportSavedResult(data);
+      return data;
+    } catch (err) {
+      if (gen !== algReportSavedGen.current) return null;
+      setAlgReportSavedError(friendlyTopLevelApiError(err, requestId));
+      setAlgReportSavedResult(null);
+      return null;
+    } finally {
+      if (gen === algReportSavedGen.current) setAlgReportSavedLoading(false);
+    }
+  };
+
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
@@ -1353,6 +1498,17 @@ export function useTrjUpload({
     dbAnalyticsLoading,
     dbAnalyticsResult,
     dbAnalyticsError,
+    algReportLoading,
+    algReportResult,
+    algReportError,
+    algReportSaving,
+    algReportSaveError,
+    algReportSavedLoading,
+    algReportSavedResult,
+    algReportSavedError,
+    onFetchAlgReport: runAlgReportFetch,
+    onSaveAlgReport: runAlgReportSave,
+    onCheckSavedAlgReport: runAlgReportSavedFetch,
     dbValidationIssueCount,
     dbValidationHasIssues,
     dbValidationAck,

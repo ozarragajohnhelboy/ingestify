@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import datetime, timedelta
+import re
+import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -946,6 +948,538 @@ def _trj_analytics_rows_aggregated_for_run(
             }
         )
     return aggregated
+
+
+def fetch_alg_report_intervals(
+    *,
+    project_code: str,
+    location_id: str,
+    dates: list[str],
+    movements: list[str],
+    run_trans_id: str | None = None,
+) -> dict[str, Any]:
+    """Build ALG's 15-minute movement counts independently from TRJ chart data."""
+    engine = get_engine()
+    if engine is None:
+        raise RuntimeError("Database is not configured.")
+
+    requested_dates = sorted({date.fromisoformat(value) for value in dates})
+    if not requested_dates:
+        raise ValueError("At least one ALG report date is required.")
+    requested_movements = list(
+        dict.fromkeys(
+            str(value or "").strip().upper()
+            for value in movements
+            if str(value or "").strip()
+        )
+    )
+    if not requested_movements:
+        raise ValueError("At least one ALG report movement is required.")
+
+    interval_counts: dict[datetime, dict[str, int]] = {}
+    with engine.connect() as conn:
+        run = _trj_run_by_trans_id(conn, run_trans_id=run_trans_id) if run_trans_id else None
+        if not run:
+            run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
+        if not run:
+            return {
+                "ok": False,
+                "project_code": project_code,
+                "location_id": location_id,
+                "run_trans_id": None,
+                "intervals": [],
+            }
+
+        date_params = {f"alg_date_{index}": value.isoformat() for index, value in enumerate(requested_dates)}
+        date_placeholders = ", ".join(
+            f"CAST(:alg_date_{index} AS date)" for index in range(len(requested_dates))
+        )
+        movement_params = {
+            f"alg_movement_{index}": value
+            for index, value in enumerate(requested_movements)
+        }
+        movement_placeholders = ", ".join(
+            f":alg_movement_{index}" for index in range(len(requested_movements))
+        )
+        rows = conn.execute(
+            text(
+                f"""
+                SELECT
+                  {_TRJ_EVENT_MINUTE_SQL} AS interval_start,
+                  UPPER(BTRIM(o.movement)) AS movement,
+                  o.types,
+                  SUM(COALESCE(o.count_value, 0)) AS count_value
+                FROM dim_job_trans d
+                JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+                JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+                WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
+                  AND d.trans_type = 'source_file'
+                  AND d.source = 'trj'
+                  AND t.interval_start IS NOT NULL
+                  AND UPPER(BTRIM(o.movement)) IN ({movement_placeholders})
+                  AND CAST(({_TRJ_EVENT_MINUTE_SQL}) AS date) IN ({date_placeholders})
+                  AND EXISTS (
+                    SELECT 1
+                    FROM dim_loc l
+                    WHERE l.loc_id = t.loc_id
+                      AND __TRJ_LOC_INDEX_EQ__
+                  )
+                GROUP BY {_TRJ_EVENT_MINUTE_SQL}, UPPER(BTRIM(o.movement)), o.types
+                ORDER BY interval_start, UPPER(BTRIM(o.movement))
+                """
+            ),
+            {
+                "run_trans_id": run["trans_id"],
+                "location_id": location_id,
+                **date_params,
+                **movement_params,
+            },
+        ).fetchall()
+
+        for event_start, movement, type_value, count_value in rows:
+            if not isinstance(event_start, datetime):
+                continue
+            type_tokens = _type_tokens_from_value(type_value)
+            has_bike_type = False
+            is_fhwa_class = False
+            for token in type_tokens:
+                if re.fullmatch(r"FHWA\d+", token):
+                    is_fhwa_class = True
+                    break
+                if "BIKE" in token:
+                    has_bike_type = True
+            if has_bike_type and not is_fhwa_class:
+                continue
+
+            interval_start = event_start.replace(
+                minute=(event_start.minute // 15) * 15,
+                second=0,
+                microsecond=0,
+            )
+            counts = interval_counts.setdefault(
+                interval_start,
+                {code: 0 for code in requested_movements},
+            )
+            counts[str(movement or "").strip().upper()] += int(count_value or 0)
+
+        if not interval_counts:
+            return {
+                "ok": True,
+                "project_code": project_code,
+                "location_id": location_id,
+                "run_trans_id": str(run["trans_id"]),
+                "intervals": [],
+            }
+
+        intervals = []
+        for requested_date in requested_dates:
+            date_times = [value for value in interval_counts if value.date() == requested_date]
+            if not date_times:
+                continue
+            interval_start = min(date_times)
+            last_interval = max(date_times)
+            while interval_start <= last_interval:
+                counts = interval_counts.get(
+                    interval_start,
+                    {code: 0 for code in requested_movements},
+                )
+                intervals.append(
+                    {
+                        "interval_start": interval_start.isoformat(),
+                        "movement_counts": counts,
+                    }
+                )
+                interval_start += _INTERVAL_STEP
+
+    return {
+        "ok": True,
+        "project_code": project_code,
+        "location_id": location_id,
+        "run_trans_id": str(run["trans_id"]),
+        "intervals": intervals,
+    }
+
+
+def save_alg_report_intervals(
+    *,
+    project_code: str,
+    location_id: str,
+    run_trans_id: str,
+    intervals: list[dict[str, Any]],
+    created_by: str | None,
+) -> dict[str, Any]:
+    """Replace the finished ALG report for the given TRJ run and location."""
+    engine = get_engine()
+    if engine is None:
+        raise RuntimeError("Database is not configured.")
+
+    normalized_intervals: list[dict[str, Any]] = []
+    seen_intervals: set[datetime] = set()
+
+    def normalize_counts(raw_counts: Any, *, allow_blank: bool = False) -> dict[str, int | None]:
+        counts: dict[str, int | None] = {}
+        for raw_movement, raw_count in (raw_counts or {}).items():
+            movement = str(raw_movement or "").strip().upper()
+            if not movement:
+                raise ValueError("ALG report movement names cannot be blank.")
+            if raw_count is None and allow_blank:
+                counts[movement] = None
+                continue
+            if isinstance(raw_count, bool):
+                raise ValueError(f"ALG report count for {movement} must be a whole number.")
+            try:
+                count_value = int(raw_count)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"ALG report count for {movement} must be a whole number.") from exc
+            if count_value < 0 or str(raw_count).strip() not in {str(count_value), f"{count_value}.0"}:
+                raise ValueError(f"ALG report count for {movement} must be a non-negative whole number.")
+            counts[movement] = count_value
+        return counts
+
+    for item in intervals:
+        raw_interval = item.get("interval_start")
+        if isinstance(raw_interval, datetime):
+            interval_start = raw_interval
+        else:
+            try:
+                interval_start = datetime.fromisoformat(str(raw_interval))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid ALG report interval: {raw_interval}") from exc
+        if interval_start in seen_intervals:
+            raise ValueError(f"Duplicate ALG report interval: {interval_start.isoformat()}")
+        seen_intervals.add(interval_start)
+
+        movement_counts = normalize_counts(item.get("movement_counts"))
+        original_algorithm_counts = normalize_counts(item.get("original_algorithm_counts"))
+        manual_counts = normalize_counts(item.get("manual_counts"), allow_blank=True)
+        review_decision = item.get("review_decision")
+        if review_decision not in {None, "accepted", "rejected"}:
+            raise ValueError("ALG report review decision must be accepted or rejected.")
+        if not movement_counts or not original_algorithm_counts:
+            raise ValueError("Each ALG report interval must contain at least one movement count.")
+        if set(movement_counts) != set(original_algorithm_counts):
+            raise ValueError("Original and saved algorithm movements must match.")
+        has_manual_counts = any(value is not None for value in manual_counts.values())
+        if has_manual_counts and review_decision not in {"accepted", "rejected"}:
+            raise ValueError("Rows with manual counts must be accepted or rejected before saving.")
+        for movement in movement_counts:
+            original_count = original_algorithm_counts[movement]
+            manual_count = manual_counts.get(movement)
+            expected_count = (
+                manual_count
+                if review_decision == "accepted" and manual_count is not None
+                else original_count
+            )
+            if movement_counts[movement] != expected_count:
+                raise ValueError(f"Saved {movement} count does not match its review decision.")
+        normalized_intervals.append(
+            {
+                "interval_start": interval_start,
+                "movement_counts": movement_counts,
+                "original_algorithm_counts": original_algorithm_counts,
+                "manual_counts": manual_counts,
+                "review_decision": review_decision,
+            }
+        )
+
+    if not normalized_intervals:
+        raise ValueError("At least one ALG report interval is required.")
+
+    payload_prefix = '{"source":"alg_report",'
+    parent_rows: list[dict[str, Any]] = []
+    object_rows: list[dict[str, Any]] = []
+
+    with engine.begin() as conn:
+        matching_locations = conn.execute(
+            text(
+                """
+                SELECT DISTINCT d.trans_id::text, l.loc_id::text
+                FROM dim_job_trans d
+                JOIN dim_proj p ON p.proj_id = d.proj_id
+                JOIN dim_job_trans f ON f.parent_trans_id = d.trans_id
+                JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                JOIN dim_loc l ON l.loc_id = t.loc_id AND l.proj_id = p.proj_id
+                WHERE d.trans_id = CAST(:run_trans_id AS uuid)
+                  AND d.trans_type = 'trj_ingest_run'
+                  AND d.source = 'trj_upload_app'
+                  AND p.project_code = :project_code
+                  AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
+                  AND f.trans_type = 'source_file'
+                  AND f.source = 'trj'
+                  AND __TRJ_LOC_INDEX_EQ__
+                """
+            ),
+            {
+                "run_trans_id": run_trans_id,
+                "project_code": project_code,
+                "location_id": location_id,
+            },
+        ).fetchall()
+        if not matching_locations:
+            raise ValueError("The selected TRJ run does not contain this project and location.")
+        if len(matching_locations) != 1:
+            raise ValueError("The selected location maps to more than one database location ID.")
+
+        actual_run_trans_id, loc_id = matching_locations[0]
+        movements = sorted(
+            {
+                movement
+                for item in normalized_intervals
+                for movement in item["movement_counts"]
+            }
+        )
+        movement_pairs = conn.execute(
+            text(
+                """
+                SELECT
+                  UPPER(BTRIM(o.movement)) AS movement,
+                  NULLIF(UPPER(BTRIM(o.entry_name)), '') AS entry_name,
+                  NULLIF(UPPER(BTRIM(o.exit_name)), '') AS exit_name,
+                  o.types,
+                  SUM(COALESCE(o.count_value, 0)) AS movement_count,
+                  COUNT(*) AS row_count
+                FROM dim_job_trans f
+                JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+                WHERE f.parent_trans_id = CAST(:run_trans_id AS uuid)
+                  AND f.trans_type = 'source_file'
+                  AND f.source = 'trj'
+                  AND t.loc_id = CAST(:loc_id AS uuid)
+                  AND UPPER(BTRIM(o.movement)) = ANY(CAST(:movements AS text[]))
+                  AND NULLIF(BTRIM(o.entry_name), '') IS NOT NULL
+                  AND NULLIF(BTRIM(o.exit_name), '') IS NOT NULL
+                GROUP BY 1, 2, 3, 4
+                ORDER BY movement, movement_count DESC, row_count DESC, entry_name, exit_name
+                """
+            ),
+            {
+                "run_trans_id": actual_run_trans_id,
+                "loc_id": loc_id,
+                "movements": movements,
+            },
+        ).fetchall()
+        pair_weights: dict[str, dict[tuple[str, str], int]] = {}
+        for movement, entry_name, exit_name, type_value, movement_count, _row_count in movement_pairs:
+            type_tokens = _type_tokens_from_value(type_value)
+            has_bike_type = any("BIKE" in token for token in type_tokens)
+            is_fhwa_class = any(re.fullmatch(r"FHWA\d+", token) for token in type_tokens)
+            if has_bike_type and not is_fhwa_class:
+                continue
+            normalized_movement = str(movement).strip().upper()
+            pair = (str(entry_name).strip(), str(exit_name).strip())
+            movement_weights = pair_weights.setdefault(normalized_movement, {})
+            movement_weights[pair] = movement_weights.get(pair, 0) + int(movement_count or 0)
+
+        entry_exit_by_movement: dict[str, tuple[str, str]] = {}
+        for normalized_movement, movement_weights in pair_weights.items():
+            if len(movement_weights) > 1:
+                raise ValueError(
+                    f"TRJ movement {normalized_movement} maps to multiple entry/exit pairs in this run."
+                )
+            entry_exit_by_movement[normalized_movement] = next(iter(movement_weights))
+
+        from app.trj.trj_parse import _MOVEMENT_BY_ENTRY_EXIT
+
+        trj_fallback_pairs = {
+            movement: (entry_name, exit_name)
+            for (entry_name, exit_name), movement in _MOVEMENT_BY_ENTRY_EXIT.items()
+        }
+        for item in normalized_intervals:
+            job_txn_id = uuid.uuid4()
+            payload = json.dumps(
+                {
+                    "source": "alg_report",
+                    "version": 1,
+                    "original_algorithm_counts": item["original_algorithm_counts"],
+                    "manual_counts": item["manual_counts"],
+                    "review_decision": item["review_decision"],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            parent_rows.append(
+                {
+                    "job_txn_id": job_txn_id,
+                    "trans_id": uuid.UUID(actual_run_trans_id),
+                    "loc_id": uuid.UUID(loc_id),
+                    "interval_start": item["interval_start"],
+                    "payload": payload,
+                    "created_by": created_by,
+                }
+            )
+            for movement, count_value in item["movement_counts"].items():
+                entry_name, exit_name = entry_exit_by_movement.get(
+                    movement,
+                    trj_fallback_pairs.get(movement, (None, None)),
+                )
+                object_rows.append(
+                    {
+                        "trans_obj_id": uuid.uuid4(),
+                        "job_txn_id": job_txn_id,
+                        "entry_name": entry_name,
+                        "exit_name": exit_name,
+                        "movement": movement,
+                        "count_value": count_value,
+                    }
+                )
+
+        conn.execute(
+            text(
+                """
+                DELETE FROM tbl_deliv_job_trans
+                WHERE trans_id = CAST(:trans_id AS uuid)
+                  AND loc_id = CAST(:loc_id AS uuid)
+                  AND (payload LIKE :payload_prefix OR payload = 'alg_report:v1')
+                """
+            ),
+            {
+                "trans_id": actual_run_trans_id,
+                "loc_id": loc_id,
+                "payload_prefix": f"{payload_prefix}%",
+            },
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO tbl_deliv_job_trans
+                    (job_txn_id, trans_id, loc_id, interval_start, payload, created_by)
+                VALUES
+                    (:job_txn_id, :trans_id, :loc_id, :interval_start, :payload, :created_by)
+                """
+            ),
+            parent_rows,
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO tbl_deliv_object
+                    (trans_obj_id, job_txn_id, entry_name, exit_name, movement, count_value)
+                VALUES
+                    (:trans_obj_id, :job_txn_id, :entry_name, :exit_name, :movement, :count_value)
+                """
+            ),
+            object_rows,
+        )
+
+    return {
+        "ok": True,
+        "run_trans_id": actual_run_trans_id,
+        "location_id": location_id,
+        "loc_id": loc_id,
+        "intervals_saved": len(parent_rows),
+        "movement_counts_saved": len(object_rows),
+    }
+
+
+def fetch_saved_alg_report_intervals(
+    *,
+    project_code: str,
+    location_id: str,
+    run_trans_id: str | None = None,
+) -> dict[str, Any]:
+    """Fetch previously finished ALG report values for the selected TRJ run."""
+    engine = get_engine()
+    if engine is None:
+        raise RuntimeError("Database is not configured.")
+
+    with engine.connect() as conn:
+        saved_run = conn.execute(
+            text(
+                """
+                SELECT j.trans_id::text, j.loc_id::text
+                FROM tbl_deliv_job_trans j
+                JOIN dim_job_trans d ON d.trans_id = j.trans_id
+                JOIN dim_proj p ON p.proj_id = d.proj_id
+                JOIN dim_loc l ON l.loc_id = j.loc_id AND l.proj_id = p.proj_id
+                WHERE d.trans_type = 'trj_ingest_run'
+                  AND d.source = 'trj_upload_app'
+                  AND p.project_code = :project_code
+                  AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
+                  AND __TRJ_LOC_INDEX_EQ__
+                  AND (j.payload LIKE :payload_prefix OR j.payload = 'alg_report:v1')
+                GROUP BY j.trans_id, j.loc_id
+                ORDER BY
+                  CASE
+                    WHEN :run_trans_id IS NOT NULL
+                     AND LOWER(j.trans_id::text) = LOWER(:run_trans_id)
+                    THEN 0 ELSE 1
+                  END,
+                  MAX(j.created_at) DESC
+                LIMIT 1
+                """
+            ),
+            {
+                "project_code": project_code,
+                "location_id": location_id,
+                "run_trans_id": run_trans_id,
+                "payload_prefix": '{"source":"alg_report",%',
+            },
+        ).fetchone()
+        if not saved_run:
+            return {
+                "ok": True,
+                "found": False,
+                "run_trans_id": None,
+                "loc_id": None,
+                "intervals": [],
+                "movements": [],
+            }
+
+        actual_run_trans_id, loc_id = saved_run
+        rows = conn.execute(
+            text(
+                """
+                SELECT j.interval_start, j.payload, o.movement, o.count_value
+                FROM tbl_deliv_job_trans j
+                JOIN tbl_deliv_object o ON o.job_txn_id = j.job_txn_id
+                WHERE j.trans_id = CAST(:run_trans_id AS uuid)
+                  AND j.loc_id = CAST(:loc_id AS uuid)
+                  AND (j.payload LIKE :payload_prefix OR j.payload = 'alg_report:v1')
+                ORDER BY j.interval_start, o.movement
+                """
+            ),
+            {
+                "run_trans_id": actual_run_trans_id,
+                "loc_id": loc_id,
+                "payload_prefix": '{"source":"alg_report",%',
+            },
+        ).fetchall()
+
+    intervals_by_time: dict[str, dict[str, Any]] = {}
+    movements: set[str] = set()
+    for interval_start, payload_raw, movement_raw, count_value in rows:
+        if interval_start is None:
+            continue
+        interval_key = interval_start.isoformat() if hasattr(interval_start, "isoformat") else str(interval_start)
+        movement = str(movement_raw or "").strip().upper()
+        if not movement:
+            continue
+        try:
+            payload = json.loads(payload_raw) if payload_raw else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+        interval = intervals_by_time.setdefault(
+            interval_key,
+            {
+                "interval_start": interval_key,
+                "movement_counts": {},
+                "original_algorithm_counts": payload.get("original_algorithm_counts") or {},
+                "manual_counts": payload.get("manual_counts") or {},
+                "review_decision": payload.get("review_decision"),
+            },
+        )
+        interval["movement_counts"][movement] = int(count_value or 0)
+        movements.add(movement)
+
+    intervals = list(intervals_by_time.values())
+    return {
+        "ok": True,
+        "found": bool(intervals),
+        "run_trans_id": actual_run_trans_id,
+        "loc_id": loc_id,
+        "intervals": intervals,
+        "movements": sorted(movements),
+    }
 
 
 def _invalid_type_code_summaries_for_run(
