@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   atrPinsFromPlacemarks,
   extractLocCodeFromPlacemarkLabel,
+  tmcPinsFromPlacemarks,
   matchKmzPlacemarksToLocations,
   mergeKmzOverridesIntoCoords,
   parseKmlPlacemarkPoints,
@@ -128,6 +129,18 @@ describe("atrPinsFromPlacemarks", () => {
     expect(pins[0].locationKey).toBe("atr:a001");
     expect(pins[0].lat).toBe(29.9697);
     expect(pins.some((p) => p.code === "001")).toBe(false);
+  });
+});
+
+describe("tmcPinsFromPlacemarks", () => {
+  it("plots TMC 001 from the KMZ and skips ATR a001", () => {
+    const pins = tmcPinsFromPlacemarks([
+      { name: "TMC-001", lat: 29.96, lng: -95.28, code: "001" },
+      { name: "a001", lat: 29.97, lng: -95.29, code: "a001" },
+      { name: "Main St", lat: 29.98, lng: -95.27 },
+    ]);
+    expect(pins.map((pin) => pin.code)).toEqual(["001"]);
+    expect(pins[0].locationKey).toBe("001");
   });
 });
 

@@ -1092,11 +1092,11 @@ function cellSitsBetween(direction, a, b, cells) {
   return false;
 }
 
-/** ATR midblock is two through-boxes: half a TMC rectangle on the unused axis. */
+/** ATR midblock fits in and out on each end, and still clears the parallel TMC stroke. */
 export function atrSchematicTile(axis) {
   return axis === "ew"
-    ? { width: 172, height: 78 }
-    : { width: 86, height: 156 };
+    ? { width: 172, height: 112 }
+    : { width: 96, height: 156 };
 }
 
 /** Gap between the ATR stroke and the parallel TMC–TMC stroke. */
@@ -2037,6 +2037,64 @@ function placeChipClearOfTiles(points, cells, tileBoxFn, halfW, halfH, ignoreKey
  * stay with the line whatever shape it takes. A chip never covers a
  * location block — including one the line only passes near.
  */
+function chipBoxesOverlap(a, b, pad = 8) {
+  const boxA = chipHalfSize(a.link);
+  const boxB = chipHalfSize(b.link);
+  return Math.abs(a.left - b.left) < boxA.halfW + boxB.halfW + pad
+    && Math.abs(a.top - b.top) < boxA.halfH + boxB.halfH + pad;
+}
+
+function chipEndIsAtr(chip, end, at) {
+  const code = end === "a" ? chip.link?.aCode : chip.link?.bCode;
+  if (isAtrLocIndex(code)) return true;
+  const key = end === "a" ? chip.link?.aCellKey : chip.link?.bCellKey;
+  return isAtrLocIndex(at.get(key)?.code);
+}
+
+function atrTmcChip(chip, at) {
+  return chipEndIsAtr(chip, "a", at) !== chipEndIsAtr(chip, "b", at);
+}
+
+function slideClearsChip(chip, left, top, clearChip, pointOnTile) {
+  const { halfW, halfH } = chipHalfSize(chip.link);
+  return !pointOnTile(left, top) && clearChip(left, top, halfW, halfH, null);
+}
+
+/**
+ * An ATR–TMC percentage sits in the gap above a TMC that also has a TMC–TMC
+ * percentage beside it. Slide the TMC–TMC chip along its own link until the
+ * two chips no longer share that corner.
+ */
+function separateAtrJunctionChips(chips, at, clearChip, pointOnTile) {
+  const step = 18;
+  for (let guard = 0; guard < 12; guard += 1) {
+    let moved = false;
+    for (const atr of chips) {
+      if (!atrTmcChip(atr, at)) continue;
+      const ends = new Set([atr.link.aCellKey, atr.link.bCellKey]);
+      for (const tmc of chips) {
+        if (tmc === atr || atrTmcChip(tmc, at)) continue;
+        if (isAtrLocIndex(tmc.link?.aCode) || isAtrLocIndex(tmc.link?.bCode)) continue;
+        const shared = [tmc.link.aCellKey, tmc.link.bCellKey].find((key) => ends.has(key));
+        if (!shared || !chipBoxesOverlap(atr, tmc, 36)) continue;
+        const otherKey = tmc.link.aCellKey === shared ? tmc.link.bCellKey : tmc.link.aCellKey;
+        const sharedCell = at.get(shared);
+        const otherCell = at.get(otherKey);
+        if (!sharedCell || !otherCell) continue;
+        const dx = tmc.link.direction === "h" ? (otherCell.col >= sharedCell.col ? step : -step) : 0;
+        const dy = tmc.link.direction === "v" ? (otherCell.row >= sharedCell.row ? step : -step) : 0;
+        const nextLeft = tmc.left + dx;
+        const nextTop = tmc.top + dy;
+        if (!slideClearsChip(tmc, nextLeft, nextTop, clearChip, pointOnTile)) continue;
+        tmc.left = nextLeft;
+        tmc.top = nextTop;
+        moved = true;
+      }
+    }
+    if (!moved) return;
+  }
+}
+
 export function placeGlobalViewLinkChips(cells = [], links = [], {
   tileW = 172,
   tileH = 156,
@@ -2270,6 +2328,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       });
     }
   }
+  separateAtrJunctionChips(out, at, clearChip, pointOnTile);
   return out;
 }
 

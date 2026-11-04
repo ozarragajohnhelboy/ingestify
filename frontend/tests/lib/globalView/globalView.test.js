@@ -385,8 +385,8 @@ describe("buildGlobalViewLayout", () => {
     expect(tmcSeg.x1).toBeGreaterThan(boxRight);
     expect(atrSeg.x1).toBeGreaterThan(boxLeft);
     expect(atrSeg.x1).toBeLessThan(boxRight);
-    expect(atrBox).toEqual({ width: 86, height: 156 });
-    expect(atrSchematicTile("ew")).toEqual({ width: 172, height: 78 });
+    expect(atrBox).toEqual({ width: 96, height: 156 });
+    expect(atrSchematicTile("ew")).toEqual({ width: 172, height: 112 });
   });
 
   it("does not draw a T-junction chord from a side-street TMC to an ATR", () => {
@@ -1098,6 +1098,60 @@ describe("placeGlobalViewLinkChips", () => {
     const box = boxOf(cell.row, cell.col);
     return point.left >= box.left && point.left <= box.right
       && point.top >= box.top && point.top <= box.bottom;
+  });
+
+  it("moves a TMC–TMC percentage off the ATR–TMC percentage at the same corner", () => {
+    const cells = [
+      { key: "a003", code: "a003", row: 0, col: 0 },
+      { key: "009", code: "009", row: 1, col: 0 },
+      { key: "010", code: "010", row: 1, col: 1 },
+    ];
+    const links = [
+      {
+        key: "v-a003-009",
+        direction: "v",
+        aCellKey: "a003",
+        bCellKey: "009",
+        aCode: "a003",
+        bCode: "009",
+        sideA: "south",
+        sideB: "north",
+        adjacent: true,
+        comparisons: [{ bound: "NB", text: "+5 | +4 | -2%" }],
+      },
+      {
+        key: "h-009-010",
+        direction: "h",
+        aCellKey: "009",
+        bCellKey: "010",
+        aCode: "009",
+        bCode: "010",
+        sideA: "east",
+        sideB: "west",
+        adjacent: true,
+        comparisons: [
+          { bound: "EB", text: "+37 | +4 | -4%" },
+          { bound: "WB", text: "-31 | +1 | 2%" },
+        ],
+      },
+    ];
+    const placed = placeGlobalViewLinkChips(cells, links, tile);
+    const box = (chip) => {
+      const size = globalViewLinkChipBox(chip.link);
+      return {
+        left: chip.left - size.halfW,
+        right: chip.left + size.halfW,
+        top: chip.top - size.halfH,
+        bottom: chip.top + size.halfH,
+      };
+    };
+    const atr = box(placed.find((chip) => chip.key === "v-a003-009"));
+    const tmc = box(placed.find((chip) => chip.key === "h-009-010"));
+    const overlaps = atr.right + 8 > tmc.left && atr.left < tmc.right + 8
+      && atr.bottom + 8 > tmc.top && atr.top < tmc.bottom + 8;
+    expect(overlaps).toBe(false);
+    const gutter = tile.tileW + (tile.pitchX - tile.tileW) / 2;
+    expect(placed.find((chip) => chip.key === "h-009-010").left).toBeGreaterThan(gutter);
   });
 
   it("puts an adjacent pair in the gutter, not on either block", () => {

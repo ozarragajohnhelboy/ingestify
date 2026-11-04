@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import {
+  atrProjectIdFromKmzName,
+  ATR_PIN_FILL,
+  ATR_VOLUME_TYPE,
+  atrFileForPin,
+  mapPinFillColor,
+  atrFilesForCountDays,
+  keepAtrFilesInPinMap,
+  atrViewToggleLabel,
+  pinsForStreetView,
+  resolveAtrFilesForPin,
+} from "../../../src/lib/atrView.js";
+import { startSlotValues } from "../../../src/lib/flowCompareCore.js";
+
+const atrFile = (locIndex, intervals = ["5/5/2026 7:00", "5/5/2026 7:15"]) => ({
+  file_name: `26-770146 Volume-${locIndex}`,
+  loc_index: locIndex,
+  movements: ["NT", "ST"],
+  intervals,
+  series: { NT: { values: intervals.map(() => 10) }, ST: { values: intervals.map(() => 20) } },
+});
+
+describe("atrView", () => {
+  it("reads the ATR project ID from the KMZ file name", () => {
+    expect(atrProjectIdFromKmzName("26-770145 ATR Google Map.kmz")).toBe("26-770145");
+    expect(atrProjectIdFromKmzName("ATR stations.kml")).toBe("");
+  });
+
+  it("paints ATR map pins red", () => {
+    expect(mapPinFillColor({ atr: true, matched: true })).toBe(ATR_PIN_FILL);
+    expect(mapPinFillColor({ atr: true, matched: false })).toBe(ATR_PIN_FILL);
+    expect(mapPinFillColor({ atr: false, matched: true })).toBe("#2563eb");
+    expect(mapPinFillColor({ inScope: false, atr: true })).toBe("#9ca3af");
+  });
+
+  it("names the view switch ATR/ADT or TMC", () => {
+    expect(atrViewToggleLabel(true)).toBe("ATR/ADT view");
+    expect(atrViewToggleLabel(false)).toBe("TMC view");
+  });
+
+  it("names the one ATR flow type Volume", () => {
+    expect(ATR_VOLUME_TYPE).toBe("Volume");
+  });
+
+  it("matches an ATR pin to its own TRJ file and nothing else", () => {
+    const files = [atrFile("a001"), atrFile("a002")];
+    expect(resolveAtrFilesForPin("a001", files).map((f) => f.loc_index)).toEqual(["a001"]);
+    expect(resolveAtrFilesForPin("A002", files).map((f) => f.loc_index)).toEqual(["a002"]);
+    expect(resolveAtrFilesForPin("001", files)).toEqual([]);
+  });
+
+  it("gives an ATR volume while Volume is checked, including after switching to TMC tools", () => {
+    const files = [atrFile("a001")];
+    expect(atrFileForPin("a001", files, { volumeOn: false })).toBeNull();
+    expect(atrFileForPin("a001", files, { volumeOn: true })).toBe(files[0]);
+    expect(atrFileForPin("a009", files, { volumeOn: true })).toBeNull();
+  });
+
+  it("fills the four ATR boxes from through volume in the shared time window", () => {
+    const file = atrFileForPin("a001", [atrFile("a001")], { volumeOn: true });
+    const values = startSlotValues(file, 7 * 60, 7 * 60 + 15);
+    expect(values.NL).toBe("40");
+    expect(values.NT).toBe("20");
+    expect(values.SL).toBe("40");
+    expect(values.ST).toBe("20");
+  });
+
+  it("keeps only the count days the TMC picker has selected", () => {
+    const files = [atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00"])];
+    const dayScope = {
+      showPicker: true,
+      days: ["5/5/2026", "5/6/2026"],
+      keyByDay: { "5/5/2026": "2026-05-05", "5/6/2026": "2026-05-06" },
+    };
+    const [kept] = atrFilesForCountDays(files, ["5/6/2026"], dayScope);
+    expect(kept.intervals).toEqual(["5/6/2026 7:00"]);
+    expect(kept.series.NT.values).toEqual([10]);
+    expect(atrFilesForCountDays(files, null, { showPicker: false })).toBe(files);
+  });
+
+  it("puts ATR volume back after Global View rebuilds TMC files", () => {
+    const file = atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00"]);
+    const pins = [{ id: "tmc" }, { id: "atr" }];
+    const labels = { tmc: "001", atr: "a001" };
+    const dayScope = {
+      showPicker: true,
+      days: ["5/5/2026", "5/6/2026"],
+      keyByDay: { "5/5/2026": "2026-05-05", "5/6/2026": "2026-05-06" },
+    };
+    const kept = keepAtrFilesInPinMap(
+      { tmc: { file_name: "Cars-001" } },
+      pins,
+      labels,
+      { atr: file },
+      ["5/6/2026"],
+      dayScope,
+    );
+    expect(kept.tmc.file_name).toBe("Cars-001");
+    expect(kept.atr.intervals).toEqual(["5/6/2026 7:00"]);
+    expect(kept.atr.series.NT.values).toEqual([10]);
+  });
+
+  it("lists ATR stations in the ATR/ADT Street View and TMC pins in the TMC one", () => {
+    const pins = [
+      { id: "p1" },
+      { id: "p2" },
+      { id: "p3", locationKey: "atr:a001" },
+    ];
+    const labels = { p1: "001", p2: "002", p3: "a001" };
+    expect(pinsForStreetView(pins, labels, false).map((p) => p.id)).toEqual(["p1", "p2"]);
+    expect(pinsForStreetView(pins, labels, true).map((p) => p.id)).toEqual(["p3"]);
+  });
+});

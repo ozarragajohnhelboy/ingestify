@@ -3,7 +3,7 @@
  * Stable keys are loc_index / locationKey — not ephemeral React pin UUIDs.
  */
 
-import { newMapPinId, normalizeLocIndex } from "./flowCompareCore.js";
+import { isAtrLocIndex, newMapPinId, normalizeLocIndex } from "./flowCompareCore.js";
 
 export const ALL_FLOW_STATE_VERSION = 1;
 
@@ -119,10 +119,12 @@ export function buildAllFlowStatePayload({
       in_scope: true,
     });
 
-    if (cells?.[pin.id] && typeof cells[pin.id] === "object") {
+    // ATR volume comes from the ALG report and only shows in the ATR/ADT view. Do not freeze it into the layout.
+    const keepSlotValues = !isAtrLocIndex(code);
+    if (keepSlotValues && cells?.[pin.id] && typeof cells[pin.id] === "object") {
       cellsByKey[pinKey] = { ...cells[pin.id] };
     }
-    if (Array.isArray(nodeSlots?.[pin.id])) {
+    if (keepSlotValues && Array.isArray(nodeSlots?.[pin.id])) {
       slotsByKey[pinKey] = [...nodeSlots[pin.id]];
     }
     const arrows = (pinGridArrowsById?.[pin.id] || []).map(sanitizeGridArrow).filter(Boolean);
@@ -139,6 +141,18 @@ export function buildAllFlowStatePayload({
     node_slots_by_pin_key: slotsByKey,
     arrows_by_pin_key: arrowsByKey,
     iterate_adj_by_pair_key: iterateAdj,
+  };
+}
+
+/**
+ * Projects the saved KMZ uploads pointed at.
+ * tmc: ATR study only (the TMC KMZ named the BT project). atr: where the ATR volume is read.
+ */
+export function savedKmzDataProjects(ui, atrStudy = false) {
+  const clean = (value) => String(value || "").trim();
+  return {
+    tmc: atrStudy ? clean(ui?.tmc_data_project_id) : "",
+    atr: clean(ui?.atr_data_project_id),
   };
 }
 

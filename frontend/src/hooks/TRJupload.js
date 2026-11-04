@@ -21,6 +21,8 @@ import {
   isTrjIdInput,
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
+import { algResultFromTrj, trjMovementsForReport } from "../lib/algReportBatch.js";
+import { cloudFolderCountsFromDetect } from "../lib/trjLocationIds.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
 import {
@@ -30,6 +32,7 @@ import {
   trjValidFilesReady,
 } from "../lib/trjInvalidFiles.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
+import { useTrjLocationIdDetection } from "./useTrjLocationIdDetection.js";
 
 const EMPTY_TRJ_DETECTION = {
   status: "idle",
@@ -193,6 +196,19 @@ export function useTrjUpload({
   const locationIdValid = isTrjIdInput(locationId);
   const locationIdsValid = locationIds.every((value) => isTrjIdInput(value));
   const destinationReady = projectIdValid && locationIdsValid;
+  const {
+    detectLocalLocationIds,
+    detectedLocationIds,
+    locationIdsNotFound,
+    locationIdsEdited,
+  } = useTrjLocationIdDetection({
+    locationIds,
+    setLocationId,
+    setAdditionalLocationIds,
+    trjLocalMode,
+    trjSourcePrefixes,
+    trjDetection,
+  });
   const [localTrjPartition, setLocalTrjPartition] = useState({ validItems: [], invalidFiles: [] });
   const localTrjItemsRef = useRef(trjLocalItems);
   localTrjItemsRef.current = trjLocalItems;
@@ -253,10 +269,7 @@ export function useTrjUpload({
       status: count > 0 ? "ready" : invalidFiles.length > 0 ? "invalid" : "empty",
       count,
       totalCount,
-      folderCounts: selected.map((prefix, index) => ({
-        folder: trjFolderLabel(prefix),
-        trj_file_count: Number(cached[index]?.trj_file_count || 0),
-      })),
+      folderCounts: cached.flatMap((data, index) => cloudFolderCountsFromDetect(data, selected[index])),
       invalidFiles,
       message:
         count > 0
@@ -378,8 +391,7 @@ export function useTrjUpload({
     resetUploadSession();
     const projectCode = inferTrjProjectIdFromLocalFolder(items, rootName);
     setProjectId(projectCode ? sanitizeTrjIdInput(projectCode) : "");
-    setLocationId("");
-    setAdditionalLocationIds([]);
+    detectLocalLocationIds(items, rootName);
     setTrjLocalMode(true);
     setTrjLocalItems(items);
     setFolderLabel(rootName);
@@ -1004,6 +1016,52 @@ export function useTrjUpload({
     }
   };
 
+  /** Algorithm Counts come from the TRJ data saved for each report's location. Manual Counts come from the report. */
+  const runAlgReportLoad = async (reports) => {
+    const runTransId = result?.ingest_summary?.run_trans_id
+      || dbAnalyticsResult?.run_trans_id
+      || dbValidationResult?.run_trans_id
+      || null;
+    setAlgReportSaveError(null);
+    if (!runTransId) {
+      setAlgReportError("Could not identify the TRJ run for these ALG reports.");
+      setAlgReportResult(null);
+      return;
+    }
+    const gen = ++algReportGen.current;
+    setAlgReportLoading(true);
+    setAlgReportError(null);
+    setAlgReportResult(null);
+    const requestId = newRequestId();
+    try {
+      const intervalsByLocation = {};
+      for (const report of reports) {
+        const data = await fetchAlgReportIntervals(
+          {
+            project_id: projectId.trim(),
+            location_id: report.locationId,
+            dates: report.dates,
+            movements: trjMovementsForReport(report),
+            run_trans_id: runTransId,
+          },
+          requestId,
+        );
+        if (gen !== algReportGen.current) return;
+        if (data?.ok === false) {
+          setAlgReportError(`No TRJ data was found for location ${report.locationId}.`);
+          return;
+        }
+        intervalsByLocation[report.locationId] = data?.intervals || [];
+      }
+      setAlgReportResult(algResultFromTrj(reports, runTransId, intervalsByLocation));
+    } catch (err) {
+      if (gen !== algReportGen.current) return;
+      setAlgReportError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === algReportGen.current) setAlgReportLoading(false);
+    }
+  };
+
   const runAlgReportFetch = async (dates, movements) => {
     const requestedDates = [...new Set((Array.isArray(dates) ? dates : []).filter(Boolean))].sort();
     const requestedMovements = [...new Set(
@@ -1022,7 +1080,7 @@ export function useTrjUpload({
       return;
     }
     if (!projectId.trim() || !locationId.trim()) {
-      setAlgReportError("Project ID and zone are required to fetch ALG report data.");
+      setAlgReportError("Project ID and location ID are required to fetch ALG report data.");
       setAlgReportResult(null);
       return;
     }
@@ -1059,10 +1117,11 @@ export function useTrjUpload({
     }
   };
 
-  const runAlgReportSave = async ({ runTransId, intervals } = {}) => {
+  const runAlgReportSave = async ({ runTransId, intervals, locationId: locationIdOverride } = {}) => {
     const selectedRunTransId = runTransId || algReportResult?.run_trans_id;
-    if (!projectId.trim() || !locationId.trim()) {
-      setAlgReportSaveError("Project ID and zone are required to save ALG report data.");
+    const selectedLocationId = String(locationIdOverride || locationId || "").trim();
+    if (!projectId.trim() || !selectedLocationId) {
+      setAlgReportSaveError("Project ID and location ID are required to save ALG report data.");
       return false;
     }
     if (!selectedRunTransId) {
@@ -1081,13 +1140,12 @@ export function useTrjUpload({
       await saveAlgReportIntervals(
         {
           project_id: projectId.trim(),
-          location_id: locationId.trim(),
+          location_id: selectedLocationId,
           run_trans_id: selectedRunTransId,
           intervals,
         },
         requestId,
       );
-      await runAlgReportSavedFetch({ runTransId: selectedRunTransId });
       return true;
     } catch (err) {
       setAlgReportSaveError(friendlyTopLevelApiError(err, requestId));
@@ -1099,7 +1157,7 @@ export function useTrjUpload({
 
   const runAlgReportSavedFetch = async ({ runTransId } = {}) => {
     if (!projectId.trim() || !locationId.trim()) {
-      setAlgReportSavedError("Project ID and zone are required to check saved ALG report data.");
+      setAlgReportSavedError("Project ID and location ID are required to check saved ALG report data.");
       setAlgReportSavedResult(null);
       return null;
     }
@@ -1114,18 +1172,36 @@ export function useTrjUpload({
       || dbAnalyticsResult?.run_trans_id
       || dbValidationResult?.run_trans_id
       || null;
+    const ids = [...new Set(locationIds.map((value) => String(value || "").trim()).filter(Boolean))];
     try {
-      const data = await fetchSavedAlgReport(
-        {
-          project_id: projectId.trim(),
-          location_id: locationId.trim(),
-          run_trans_id: selectedRunTransId,
-        },
-        requestId,
-      );
+      const locations = [];
+      for (const id of ids) {
+        const data = await fetchSavedAlgReport(
+          {
+            project_id: projectId.trim(),
+            location_id: id,
+            run_trans_id: selectedRunTransId,
+          },
+          requestId,
+        );
+        if (gen !== algReportSavedGen.current) return null;
+        if (data?.found) {
+          locations.push({
+            ...data,
+            location_id: id,
+            movements: data.movements || [],
+          });
+        }
+      }
       if (gen !== algReportSavedGen.current) return null;
-      setAlgReportSavedResult(data);
-      return data;
+      const payload = {
+        ok: true,
+        found: locations.length > 0,
+        locations,
+        run_trans_id: locations[0]?.run_trans_id || selectedRunTransId,
+      };
+      setAlgReportSavedResult(payload);
+      return payload;
     } catch (err) {
       if (gen !== algReportSavedGen.current) return null;
       setAlgReportSavedError(friendlyTopLevelApiError(err, requestId));
@@ -1445,6 +1521,9 @@ export function useTrjUpload({
     setLocationId,
     locationIds,
     locationIdsValid,
+    detectedLocationIds,
+    locationIdsNotFound,
+    locationIdsEdited,
     setTrjZoneLocationId,
     onAddTrjZone,
     onRemoveTrjZone,
@@ -1507,6 +1586,7 @@ export function useTrjUpload({
     algReportSavedResult,
     algReportSavedError,
     onFetchAlgReport: runAlgReportFetch,
+    onLoadAlgReports: runAlgReportLoad,
     onSaveAlgReport: runAlgReportSave,
     onCheckSavedAlgReport: runAlgReportSavedFetch,
     dbValidationIssueCount,

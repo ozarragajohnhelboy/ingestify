@@ -3,7 +3,7 @@
  * Parses placemarks in the browser — nothing is uploaded to the API/DB.
  */
 
-import { locationRowKey, normalizeLocIndex, toAtrLocIndex } from "./flowCompareCore.js";
+import { isAtrLocIndex, locationRowKey, normalizeLocIndex, toAtrLocIndex } from "./flowCompareCore.js";
 
 const ZIP_LOCAL_SIG = 0x04034b50;
 
@@ -278,6 +278,33 @@ export function atrPinsFromPlacemarks(placemarks) {
       lng,
       name: String(pm?.name || code),
       locationKey: `atr:${code}`,
+    });
+  }
+  return pins;
+}
+
+/**
+ * Overlay TMC pins from a KMZ without writing them to the database.
+ * ATR a001 placemarks stay out so the overlay does not steal ATR stations.
+ */
+export function tmcPinsFromPlacemarks(placemarks) {
+  const used = new Set();
+  const pins = [];
+  for (const pm of Array.isArray(placemarks) ? placemarks : []) {
+    const lat = Number(pm?.lat);
+    const lng = Number(pm?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const raw = String(pm?.code || "").trim() || extractLocCodeFromPlacemarkLabel(pm?.name);
+    if (isAtrLocIndex(raw)) continue;
+    const code = normalizeLocIndex(raw);
+    if (!code || used.has(code)) continue;
+    used.add(code);
+    pins.push({
+      code,
+      lat,
+      lng,
+      name: String(pm?.name || code),
+      locationKey: code,
     });
   }
   return pins;

@@ -41,7 +41,7 @@ export default function TrjProcessConfirmModal({
               <div className="mt-1 space-y-1">
                 {locationIds.map((value, zoneIndex) => (
                   <p key={`confirm-zone-${zoneIndex}`} className={`font-mono text-sm font-semibold break-all ${theme.text}`}>
-                    Zone {zoneIndex}: {value}
+                    Location {zoneIndex + 1}: {value}
                   </p>
                 ))}
               </div>

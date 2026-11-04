@@ -43,6 +43,7 @@ from app.trj.trj_identity import validate_optional_trj_identifier, validate_trj_
 from app.services.ad_identity import resolve_request_created_by
 from app.text_chars import normalize_created_by
 from app.trj.ingestify.jobs import ingest_trj_files_async
+from app.trj.trj_folder_locations import location_folder_under_prefix
 from app.trj.trj_stream import iter_trj_ingest_ndjson, put_ingest_failure
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
@@ -340,7 +341,7 @@ def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCoun
             continue
         relative_name = name[len(prefix) :] if prefix else name
         parts = [part for part in relative_name.split("/") if part]
-        folder = parts[0].strip() if len(parts) >= 2 else selected_folder
+        folder = location_folder_under_prefix(parts[:-1]) or selected_folder
         counts[folder] = counts.get(folder, 0) + 1
 
     if not counts:

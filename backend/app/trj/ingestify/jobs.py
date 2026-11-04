@@ -23,6 +23,7 @@ from app.trj.ingestify import rust_bridge
 from app.trj.ingestify.runtime import IngestifyRuntime, build_trj_form_from_bytes_worker, get_ingestify_runtime
 from app.trj.ingestify.trj_parser import inspect_trj_file_bytes
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
+from app.trj.trj_folder_locations import loc_assignment_for_file, ordered_folder_location_ids
 from app.trj.trj_jobs import (
     _normalize_prefix,
     build_trj_source_prefix,
@@ -241,6 +242,7 @@ async def _ingest_trj_work_items_async(
         created_by=created_by,
     )
 
+    folder_original_ids = ordered_folder_location_ids([name for name, _, _ in work_items])
     ingested_objects: list[str] = []
     skipped_objects: list[str] = []
     pre_skipped = [item for item in (pre_skipped_objects or []) if item]
@@ -289,6 +291,11 @@ async def _ingest_trj_work_items_async(
         if cancel_check and cancel_check():
             raise InterruptedError("TRJ ingest canceled by user.")
         file_label = Path(object_name).name or object_name
+        file_loc_id, file_loc_ids_by_zone = loc_assignment_for_file(
+            object_name,
+            folder_original_ids,
+            base_dim_context.get("loc_ids_by_zone"),
+        )
         async with sem:
             if cancel_check and cancel_check():
                 raise InterruptedError("TRJ ingest canceled by user.")
@@ -308,8 +315,8 @@ async def _ingest_trj_work_items_async(
                             trans_id=uuid.uuid4(),
                             parent_trans_id=run_trans_uuid,
                             created_by=created_by,
-                            loc_id=base_dim_context.get("loc_id"),
-                            loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
+                            loc_id=file_loc_id,
+                            loc_ids_by_zone=file_loc_ids_by_zone,
                             proj_id=base_dim_context.get("proj_id"),
                             project_code=base_dim_context.get("project_code"),
                         )
@@ -320,8 +327,8 @@ async def _ingest_trj_work_items_async(
                             trans_id=uuid.uuid4(),
                             parent_trans_id=run_trans_uuid,
                             created_by=created_by,
-                            loc_id=base_dim_context.get("loc_id"),
-                            loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
+                            loc_id=file_loc_id,
+                            loc_ids_by_zone=file_loc_ids_by_zone,
                             proj_id=base_dim_context.get("proj_id"),
                             project_code=base_dim_context.get("project_code"),
                         )
@@ -402,8 +409,9 @@ async def _ingest_trj_work_items_async(
                     parent_trans_id=run_trans_uuid,
                     created_by=created_by,
                     wait_for_ack=True,
-                    loc_id=dim_context["loc_id"],
-                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone")
+                    loc_id=file_loc_id or dim_context["loc_id"],
+                    loc_ids_by_zone=file_loc_ids_by_zone
+                    or dim_context.get("loc_ids_by_zone")
                     or base_dim_context.get("loc_ids_by_zone"),
                     proj_id=dim_context["proj_id"],
                     project_code=dim_context["project_code"],

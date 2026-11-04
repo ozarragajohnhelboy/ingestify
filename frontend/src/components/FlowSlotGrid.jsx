@@ -1,11 +1,15 @@
 import { FLOW_SLOT_ORDER, atrThroughSlots, slotPixel } from "../lib/flowCompareCore.js";
 
-/** ATR two-box layout: one cell on each end of the through-street. */
+/** ATR four-box layout: in and out side by side on each end of the through-street. */
 const ATR_SLOT_COORDS = {
-  NT: { x: 0.5, y: 0.12 },
-  ST: { x: 0.5, y: 0.88 },
-  WT: { x: 0.12, y: 0.5 },
-  ET: { x: 0.88, y: 0.5 },
+  NL: { x: 0.25, y: 0.12 },
+  NT: { x: 0.75, y: 0.12 },
+  SL: { x: 0.25, y: 0.88 },
+  ST: { x: 0.75, y: 0.88 },
+  WL: { x: 0.12, y: 0.32 },
+  WT: { x: 0.12, y: 0.68 },
+  EL: { x: 0.88, y: 0.32 },
+  ET: { x: 0.88, y: 0.68 },
 };
 
 function atrSlotPixel(mvKey, width, height) {
@@ -17,7 +21,7 @@ function atrSlotPixel(mvKey, width, height) {
 /**
  * Excel-style 5×5 block: center location ID + 8 peripheral value boxes.
  * Spatial layout only — no direction name labels beside inputs.
- * ATR (`layout="atr"`) is a midblock tube: two through boxes on one axis.
+ * ATR (`layout="atr"`) is a midblock tube: in and out on each end of one axis.
  */
 export function FlowSlotGrid({
   values,

@@ -12,7 +12,7 @@ import { fetchAllFlowState, fetchBtAllFlow, fetchProjectLocations } from "../api
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
-import { hasAtrPinCoords, hasKmzPinCoords } from "./flowCompareCore.js";
+import { hasAtrPinCoords, hasTmcPinCoords } from "./flowCompareCore.js";
 import { attachCountDates } from "./uploadDayScope.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
@@ -66,6 +66,7 @@ export function validateLocationsListPick(picked, expectedProjectId) {
  * Validate a picked/dropped KMZ/KML for the All Flow pin-source upload modal.
  * Returns { file } on success or { error, errorKind } on failure.
  * errorKind: "project_mismatch" | "missing_project" | "not_kmz"
+ * Pass matchProjectId: false for an overlay KMZ (confirm-only, any project ID).
  */
 export function validateKmzPick(picked, expectedProjectId, options = {}) {
   if (!picked) return { file: null };
@@ -76,6 +77,9 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
       error: 'That file is not a KMZ/KML map (expected ".kmz" or ".kml").',
       errorKind: "not_kmz",
     };
+  }
+  if (options.matchProjectId === false) {
+    return { file: picked };
   }
   const expected = String(expectedProjectId || "").trim().toLowerCase();
   const fileProject = extractProjectCodeFromFileName(picked.name);
@@ -119,6 +123,41 @@ export function validateAtrKmzPick(picked) {
 }
 
 /**
+ * ATR pick in All Flow. An ATR study opened from a TRJ project only takes an ATR KMZ whose
+ * file name carries that project ID. Outside an ATR study any KMZ/KML is accepted.
+ */
+export function pickAtrKmz(picked, projectId, atrStudy) {
+  if (!atrStudy) return validateAtrKmzPick(picked);
+  return validateKmzPick(picked, projectId, {
+    exampleFileName: `${projectId} ATR Google Map.kmz`,
+  });
+}
+
+/**
+ * The study KMZ is uploaded at the All Flow gate. Its toolbar button stays off.
+ * ATR study → ATR KMZ locked. BT study → TMC KMZ locked.
+ */
+export function kmzToolbarUploadLocked(atrStudy, variant) {
+  return variant === "atr" ? Boolean(atrStudy) : !atrStudy;
+}
+
+/** Overlay KMZ (the other study) asks the user to confirm the file. */
+export function overlayKmzConfirmCopy(variant) {
+  if (variant === "atr") {
+    return {
+      title: "Upload this ATR KMZ?",
+      body: "This overlays ATR pins so you can compare TMC with ATR. Check that this is the right KMZ.",
+      action: "Yes, upload",
+    };
+  }
+  return {
+    title: "Upload this TMC KMZ?",
+    body: "This plots TMC pins so you can compare ATR with TMC. Check that this is the right KMZ.",
+    action: "Yes, upload",
+  };
+}
+
+/**
  * Upload a KMZ/KML and plot TMC placemarks into dim_loc (loc_index + lat/lng payload).
  * Pass kmzStudy: "ATR" to save midblock pins as a001 without touching TMC 001.
  * @param {File} file
@@ -132,6 +171,7 @@ export async function uploadAndPlotKmz(file, projectId, options = {}) {
     ? validateAtrKmzPick(file)
     : validateKmzPick(file, projectId, {
       exampleFileName: options.exampleFileName,
+      matchProjectId: options.matchProjectId,
     });
   if (recheck.error || !recheck.file) {
     return { ok: false, error: recheck.error || "File rejected." };
@@ -211,7 +251,7 @@ export async function uploadAndPlotKmz(file, projectId, options = {}) {
           "The file uploaded, but no ATR pin coordinates were found. Check that the KMZ has ATR-### placemarks. TMC pins were not changed.",
       };
     }
-    if (!atrPlot && !hasKmzPinCoords(locations)) {
+    if (!atrPlot && !hasTmcPinCoords(locations)) {
       return {
         ok: false,
         error:
@@ -431,12 +471,13 @@ export async function loadBtAllFlowFiles(
   }
 }
 
-function buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations }) {
+function buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations, atrStudy = false }) {
   const loadAll = Boolean(loadAllLocations);
   return {
     projectId,
     files: loadAll ? [] : files || [],
     loadAllLocations: loadAll,
+    atrStudy: Boolean(atrStudy),
     authToken: readCurrentJwt(),
     storedAt: Date.now(),
   };
@@ -455,15 +496,26 @@ function persistBtFlowCompareHandoff(token, payload) {
  * the standalone tab loads the file list from `/ops/bt-all-flow`, then counts
  * in batches from `/upload/data-visual`.
  *
- * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
+ * `atrStudy` opens All Flow for an ATR study: no BT files, ATR volume from the
+ * finished ALG report, TMC tools off until a TMC KMZ is uploaded.
+ *
+ * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean; atrStudy?: boolean }} data
  * @returns {boolean}
  */
-export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocations = false }) {
+export function openBtFlowCompareStandaloneTab({
+  projectId,
+  files,
+  loadAllLocations = false,
+  atrStudy = false,
+}) {
   const token = newToken();
   const loadAll = Boolean(loadAllLocations);
   try {
     pruneExpiredHandoffs(localStorage);
-    persistBtFlowCompareHandoff(token, buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations }));
+    persistBtFlowCompareHandoff(
+      token,
+      buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations, atrStudy }),
+    );
   } catch {
     if (!loadAll) {
       window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
@@ -472,7 +524,7 @@ export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocati
     try {
       persistBtFlowCompareHandoff(
         token,
-        buildBtFlowCompareHandoffPayload({ projectId, files: [], loadAllLocations: true }),
+        buildBtFlowCompareHandoffPayload({ projectId, files: [], loadAllLocations: true, atrStudy }),
       );
     } catch {
       window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
@@ -543,6 +595,7 @@ export function consumeBtFlowCompareStandaloneData(token) {
       projectId: parsed.projectId || "",
       files: Array.isArray(parsed.files) ? parsed.files : [],
       loadAllLocations: Boolean(parsed.loadAllLocations),
+      atrStudy: Boolean(parsed.atrStudy),
       authToken: parsed.authToken || "",
     };
   } catch {

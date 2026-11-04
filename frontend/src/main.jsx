@@ -32,6 +32,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
         projectId={flowCompareData?.projectId || ""}
         files={flowCompareData?.files || []}
         loadAllLocations={Boolean(flowCompareData?.loadAllLocations)}
+        atrStudy={Boolean(flowCompareData?.atrStudy)}
       />
     ) : (
       <App />

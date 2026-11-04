@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { readAlgReportFile } from "../lib/algReportFile.js";
+import {
+  algProjectMismatchError,
+  algUploadCountMessage,
+  locationIdFromAlgFileName,
+  projectIdFromAlgFileName,
+  resolveAlgReportLocations,
+  validateAlgReportSelection,
+  withTypedLocationIds,
+} from "../lib/algReportBatch.js";
 
-export default function AlgReportModal({ d, theme, onClose, onFileSelected }) {
+export default function AlgReportModal({ d, theme, projectId = "", locationIds = [], locationIdsEdited = false, onClose, onFilesSelected }) {
   const inputRef = useRef(null);
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
   const [readingFile, setReadingFile] = useState(false);
   const [fileError, setFileError] = useState("");
+  const reminder = algUploadCountMessage(locationIds);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -15,30 +25,47 @@ export default function AlgReportModal({ d, theme, onClose, onFileSelected }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const processFile = async (nextFile) => {
-    if (!nextFile) return;
-    setFile(nextFile);
+  const processFiles = async (fileList) => {
+    const nextFiles = [...(fileList || [])];
+    if (!nextFiles.length) return;
+    setFiles(nextFiles);
     setFileError("");
     setReadingFile(true);
     try {
-      const reportData = await readAlgReportFile(nextFile);
+      const reports = [];
+      for (const file of nextFiles) {
+        const parsed = await readAlgReportFile(file);
+        reports.push({
+          ...parsed,
+          fileName: file.name,
+          locationId: locationIdFromAlgFileName(file.name),
+          projectId: projectIdFromAlgFileName(file.name),
+        });
+      }
+      const located = resolveAlgReportLocations(reports, locationIds, { edited: locationIdsEdited });
+      const selectionError = algProjectMismatchError(reports, projectId)
+        || located.error
+        || validateAlgReportSelection(located.reports, locationIds, projectId);
+      if (selectionError) {
+        setFileError(selectionError);
+        setReadingFile(false);
+        return;
+      }
       setReadingFile(false);
-      onFileSelected?.(reportData);
+      onFilesSelected?.(withTypedLocationIds(located.reports, locationIds));
     } catch (error) {
       setFileError(error instanceof Error ? error.message : "Could not read the Excel file.");
       setReadingFile(false);
     }
   };
 
-  const pickDroppedFile = (event) => {
+  const pickDroppedFiles = (event) => {
     event.preventDefault();
-    const nextFile = event.dataTransfer?.files?.[0];
-    void processFile(nextFile);
+    void processFiles(event.dataTransfer?.files);
   };
 
-  const pickSelectedFile = (event) => {
-    const nextFile = event.target.files?.[0] || null;
-    void processFile(nextFile);
+  const pickSelectedFiles = (event) => {
+    void processFiles(event.target.files);
     event.target.value = "";
   };
 
@@ -61,9 +88,7 @@ export default function AlgReportModal({ d, theme, onClose, onFileSelected }) {
             <h2 id="alg-report-modal-title" className={`text-lg font-bold ${theme.text}`}>
               Upload ALG Report
             </h2>
-            <p className={`mt-1 text-sm ${theme.textSub}`}>
-              Choose an ALG report file to add.
-            </p>
+            <p className={`mt-1 text-sm ${theme.textSub}`}>{reminder}</p>
           </div>
           <button
             type="button"
@@ -82,15 +107,16 @@ export default function AlgReportModal({ d, theme, onClose, onFileSelected }) {
         <input
           ref={inputRef}
           type="file"
-          accept=".xls,.xlsx,.xlsm,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          multiple
+          accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
           className="sr-only"
-          onChange={pickSelectedFile}
+          onChange={pickSelectedFiles}
         />
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
           onDragOver={(event) => event.preventDefault()}
-          onDrop={pickDroppedFile}
+          onDrop={pickDroppedFiles}
           disabled={readingFile}
           className={`flex min-h-52 w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-5 py-8 text-center transition-colors ${
             d
@@ -100,10 +126,14 @@ export default function AlgReportModal({ d, theme, onClose, onFileSelected }) {
         >
           <span className="text-3xl text-blue-400" aria-hidden="true">↑</span>
           <span className={`text-base font-bold ${theme.text}`}>
-            {file ? "Selected file" : "Choose an ALG report file"}
+            {files.length ? "Selected files" : "Choose ALG report files"}
           </span>
-          <span className={`max-w-full break-all text-sm ${file ? theme.text : theme.textSub}`}>
-            {readingFile ? "Reading TIME column dates…" : file?.name || "Click to browse or drag an Excel file here."}
+          <span className={`max-w-full break-all text-sm ${files.length ? theme.text : theme.textSub}`}>
+            {readingFile
+              ? "Reading ALG report files…"
+              : files.length
+                ? files.map((file) => file.name).join(", ")
+                : "Click to browse or drag the .xlsx or .csv files here."}
           </span>
         </button>
 

@@ -443,9 +443,9 @@ export function isAtrLocIndex(raw) {
   return /^a\d+$/i.test(String(raw || "").trim());
 }
 
-/** Midblock through slots: NB/SB on a north–south tube, EB/WB on east–west. */
-export const ATR_NS_SLOTS = ["NT", "ST"];
-export const ATR_EW_SLOTS = ["WT", "ET"];
+/** Midblock in and out on each end: two boxes north and two south, or two west and two east. */
+export const ATR_NS_SLOTS = ["NL", "NT", "SL", "ST"];
+export const ATR_EW_SLOTS = ["WL", "WT", "EL", "ET"];
 
 /** "north"/"south" → ns, "east"/"west" → ew. Empty when the side is unknown. */
 export function throughAxisFromSide(side) {
@@ -463,7 +463,7 @@ export function throughAxisFromHeadingDeg(deg) {
   return folded >= 45 && folded < 135 ? "ew" : "ns";
 }
 
-/** The two All Flow through slots for an ATR station. Defaults to NB/SB. */
+/** The four All Flow in/out slots for an ATR station. Defaults to north–south. */
 export function atrThroughSlots(axis) {
   return axis === "ew" ? ATR_EW_SLOTS.slice() : ATR_NS_SLOTS.slice();
 }
@@ -501,6 +501,17 @@ export function hasAtrPinCoords(locations) {
   });
 }
 
+/** True when at least one TMC (non-ATR) location has map coordinates. */
+export function hasTmcPinCoords(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some((loc) => {
+    if (isAtrLocIndex(loc?.loc_index)) return false;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng);
+  });
+}
+
 /**
  * ATR rows with map coords, keyed for overlay without touching TMC 001.
  * @param {Array<object>} locations
@@ -524,6 +535,71 @@ export function atrKmzOverlayFromLocations(locations) {
     atr.push(loc);
   }
   return { byCode, matchedKeys, atr };
+}
+
+/**
+ * TMC rows with map coords. ATR a001 pins stay out so a TMC KMZ does not
+ * treat the ATR overlay as TMC stations.
+ */
+export function tmcKmzOverlayFromLocations(locations) {
+  /** @type {Record<string, { lat: number, lng: number }>} */
+  const byCode = {};
+  const matchedKeys = [];
+  const tmc = [];
+  for (const loc of Array.isArray(locations) ? locations : []) {
+    if (isAtrLocIndex(loc?.loc_index)) continue;
+    const code = normalizeLocIndex(loc?.loc_index);
+    if (!code) continue;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const coord = { lat, lng };
+    byCode[code] = coord;
+    const key = locationRowKey(loc);
+    if (key) matchedKeys.push(key);
+    tmc.push(loc);
+  }
+  return { byCode, matchedKeys, tmc };
+}
+
+/**
+ * TMC pins still missing from the map after a KMZ plot. Skips ATR overlay
+ * keys and pins the user already placed by hand.
+ */
+export function tmcPinsFromKmzLocations(locations, existingPins, labels = {}) {
+  const overlay = tmcKmzOverlayFromLocations(locations);
+  const pinned = new Set((existingPins || []).map((pin) => pin.locationKey).filter(Boolean));
+  const manualCodes = new Set(
+    (existingPins || [])
+      .filter((pin) => !pin.locationKey)
+      .map((pin) => normalizeLocIndex(labels[pin.id]))
+      .filter(Boolean),
+  );
+  const pins = [];
+  for (const loc of overlay.tmc) {
+    const key = locationRowKey(loc);
+    const code = normalizeLocIndex(loc.loc_index);
+    if (!key || pinned.has(key) || manualCodes.has(code)) continue;
+    const coord = overlay.byCode[code];
+    if (!coord) continue;
+    pinned.add(key);
+    pins.push({ code, locationKey: key, lat: coord.lat, lng: coord.lng });
+  }
+  return pins;
+}
+
+/**
+ * Pin ids a new KMZ of that study replaces. Read from the pins, not from the session,
+ * so a reopened layout is replaced too. ATR: every ATR station. TMC: every keyed TMC pin.
+ */
+export function kmzStudyPinIds(pins, labels, study) {
+  return (Array.isArray(pins) ? pins : [])
+    .filter((pin) => {
+      if (!pin) return false;
+      if (study === "atr") return pinIsAtrStation(pin, labels);
+      return Boolean(pin.locationKey) && !pinIsAtrStation(pin, labels);
+    })
+    .map((pin) => pin.id);
 }
 
 /**
@@ -551,6 +627,15 @@ export function hasLocationsListStreetData(locations) {
   return rows.some(
     (loc) => String(loc?.loc_street_ns || "").trim() || String(loc?.loc_street_ew || "").trim(),
   );
+}
+
+/** The All Flow gate uploaded a Locations List, and no KMZ plot replaced it. */
+export function projectPlottedFromLocationsList(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  const sourceOf = (loc) => String(loc?.pin_source || "").trim().toLowerCase();
+  const hasList = rows.some((loc) => sourceOf(loc) === "locations_list");
+  const hasKmz = rows.some((loc) => sourceOf(loc) === "kmz");
+  return hasList && !hasKmz;
 }
 
 /**

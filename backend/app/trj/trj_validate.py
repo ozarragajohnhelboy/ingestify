@@ -1100,6 +1100,57 @@ def fetch_alg_report_intervals(
     }
 
 
+def _alg_report_save_target(
+    conn: Any,
+    *,
+    project_code: str,
+    location_id: str,
+    run_trans_id: str,
+) -> tuple[str, str]:
+    """Return the TRJ run and dim_loc UUID used to write tbl_deliv_* rows.
+
+    ALG counts are saved against the location ID on the report, not against
+    TRJ event rows. A typed location can have no trajectories and still receive
+    the finished report.
+    """
+    run = conn.execute(
+        text(
+            """
+            SELECT d.trans_id::text, d.proj_id::text
+            FROM dim_job_trans d
+            JOIN dim_proj p ON p.proj_id = d.proj_id
+            WHERE d.trans_id = CAST(:run_trans_id AS uuid)
+              AND d.trans_type = 'trj_ingest_run'
+              AND d.source = 'trj_upload_app'
+              AND p.project_code = :project_code
+              AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
+            """
+        ),
+        {"run_trans_id": run_trans_id, "project_code": project_code},
+    ).fetchone()
+    if not run:
+        raise ValueError("The selected TRJ run does not contain this project.")
+
+    actual_run_trans_id, proj_id = run
+    loc_rows = conn.execute(
+        text(
+            """
+            SELECT l.loc_id::text
+            FROM dim_loc l
+            WHERE l.proj_id = CAST(:proj_id AS uuid)
+              AND __TRJ_LOC_INDEX_EQ__
+            ORDER BY l.created_at ASC
+            """
+        ),
+        {"proj_id": proj_id, "location_id": location_id},
+    ).fetchall()
+    if not loc_rows:
+        raise ValueError(f"Location {location_id} is not in this project.")
+    if len(loc_rows) != 1:
+        raise ValueError("The selected location maps to more than one database location ID.")
+    return actual_run_trans_id, loc_rows[0][0]
+
+
 def save_alg_report_intervals(
     *,
     project_code: str,
@@ -1190,37 +1241,12 @@ def save_alg_report_intervals(
     object_rows: list[dict[str, Any]] = []
 
     with engine.begin() as conn:
-        matching_locations = conn.execute(
-            text(
-                """
-                SELECT DISTINCT d.trans_id::text, l.loc_id::text
-                FROM dim_job_trans d
-                JOIN dim_proj p ON p.proj_id = d.proj_id
-                JOIN dim_job_trans f ON f.parent_trans_id = d.trans_id
-                JOIN tbl_job_trans t ON t.trans_id = f.trans_id
-                JOIN dim_loc l ON l.loc_id = t.loc_id AND l.proj_id = p.proj_id
-                WHERE d.trans_id = CAST(:run_trans_id AS uuid)
-                  AND d.trans_type = 'trj_ingest_run'
-                  AND d.source = 'trj_upload_app'
-                  AND p.project_code = :project_code
-                  AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
-                  AND f.trans_type = 'source_file'
-                  AND f.source = 'trj'
-                  AND __TRJ_LOC_INDEX_EQ__
-                """
-            ),
-            {
-                "run_trans_id": run_trans_id,
-                "project_code": project_code,
-                "location_id": location_id,
-            },
-        ).fetchall()
-        if not matching_locations:
-            raise ValueError("The selected TRJ run does not contain this project and location.")
-        if len(matching_locations) != 1:
-            raise ValueError("The selected location maps to more than one database location ID.")
-
-        actual_run_trans_id, loc_id = matching_locations[0]
+        actual_run_trans_id, loc_id = _alg_report_save_target(
+            conn,
+            project_code=project_code,
+            location_id=location_id,
+            run_trans_id=run_trans_id,
+        )
         movements = sorted(
             {
                 movement

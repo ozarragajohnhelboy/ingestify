@@ -28,6 +28,7 @@ import {
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
+import { keepAtrFilesInPinMap } from "../lib/atrView.js";
 import { inspectCountDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -1246,12 +1247,13 @@ export function BtFlowGlobalViewModal({
   const dayPick = selectedDays == null ? dayScope.days : selectedDays;
   const viewPinFileMap = useMemo(() => {
     if (!dayScope.showPicker || !files.length) return pinFileMap;
-    return buildGlobalViewPinFileMap(pins, labels, files, {
+    const built = buildGlobalViewPinFileMap(pins, labels, files, {
       selectedTypes,
       selectedDays: dayPick,
       showPicker: true,
       countDayScope: dayScope,
     });
+    return keepAtrFilesInPinMap(built, pins, labels, pinFileMap, dayPick, dayScope);
   }, [dayScope, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
   const hasFiles = Object.keys(viewPinFileMap || {}).length > 0;
   const periodWindow = useMemo(

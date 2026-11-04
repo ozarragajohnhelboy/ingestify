@@ -7,10 +7,15 @@ import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { BtCsvExportControl } from "./BtCsvExportControl.jsx";
-import { saveAllFlowState } from "../api/ops.js";
+import { fetchBtAtrFlow, saveAllFlowState } from "../api/ops.js";
+import {
+  ATR_VOLUME_TYPE,
+  atrFileForPin,
+  atrFilesForCountDays,
+} from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
-import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
+import { buildAllFlowStatePayload, hydrateAllFlowState, savedKmzDataProjects } from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
@@ -90,6 +95,7 @@ import {
   balanceFlowFile,
   indexFlowCompareFiles,
   flowFilesForPin,
+  isAtrLocIndex,
   minutesToHHMM,
   newMapPinId,
   normalizeLocIndex,
@@ -658,16 +664,31 @@ export function BtFlowCompareModal({
   onToggleTheme = null,
   vehicleClassReady = true,
   countDatesReady = true,
+  /** ATR study: no BT files until a TMC KMZ is uploaded. ATR volume comes from the ALG report. */
+  atrStudy = false,
+  onTmcDataProjectChange = null,
+  tmcNote = "",
 }) {
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const canvasTheme = useMemo(() => getUploadTheme(true), []);
-  const files = useMemo(() => {
+  /** ATR/ADT view: Volume from finished ALG reports. Period, From/To, and days stay the TMC ones. */
+  const [atrView, setAtrView] = useState(atrStudy);
+  /** ALG project: the open project in an ATR study, else the ATR KMZ file name. */
+  const [atrDataProjectId, setAtrDataProjectId] = useState(() => (atrStudy ? String(projectId || "").trim() : ""));
+  const [atrFiles, setAtrFiles] = useState(null);
+  const tmcFiles = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
     const next = latestAllFlowClassFiles(source);
     if (Array.isArray(source.countDates)) next.countDates = source.countDates;
     return next;
   }, [result]);
+  // An ATR study with no TMC data takes its time scope from the ATR counts.
+  const atrIsTimeBasis = atrStudy && !tmcFiles.length;
+  const files = useMemo(
+    () => (atrIsTimeBasis ? atrFiles || tmcFiles : tmcFiles),
+    [atrIsTimeBasis, atrFiles, tmcFiles],
+  );
   const dayScope = useMemo(
     () => inspectCountDayScope(files, result?.files?.countDates),
     [files, result?.files?.countDates],
@@ -714,6 +735,56 @@ export function BtFlowCompareModal({
   }, [scopedFiles]);
 
   const types = useMemo(() => collectFlowCompareTypes(scopedFiles), [scopedFiles]);
+
+  const [atrVolumeOn, setAtrVolumeOn] = useState(true);
+  const [atrLoadError, setAtrLoadError] = useState("");
+  const scopedAtrFiles = useMemo(
+    () => atrFilesForCountDays(atrFiles, selectedUploadDays, dayScope),
+    [atrFiles, selectedUploadDays, dayScope],
+  );
+
+  useEffect(() => {
+    setAtrDataProjectId(atrStudy ? String(projectId || "").trim() : "");
+    setAtrFiles(null);
+  }, [projectId, atrStudy]);
+
+  const handleAtrDataProjectChange = useCallback((next) => {
+    // An ATR study always has the open project's ALG report, even without a project ID in the file name.
+    const id = String(next || "").trim() || (atrStudy ? String(projectId || "").trim() : "");
+    setAtrDataProjectId(id);
+    setAtrFiles(null);
+    setAtrLoadError("");
+  }, [atrStudy, projectId]);
+
+  /** ATR study: the project whose BT files the TMC KMZ named. Saved with the layout so a reopen loads it again. */
+  const [tmcDataProjectId, setTmcDataProjectId] = useState("");
+  const handleTmcDataProjectChange = useCallback((next) => {
+    setTmcDataProjectId(String(next || "").trim());
+    onTmcDataProjectChange?.(next);
+  }, [onTmcDataProjectChange]);
+
+  /** A reopened layout brings back the projects its KMZ uploads named, so the tools unlock again. */
+  const restoreKmzDataProjects = useCallback((ui) => {
+    const saved = savedKmzDataProjects(ui, atrStudy);
+    if (saved.tmc) handleTmcDataProjectChange(saved.tmc);
+    if (saved.atr) handleAtrDataProjectChange(saved.atr);
+  }, [atrStudy, handleTmcDataProjectChange, handleAtrDataProjectChange]);
+
+  useEffect(() => {
+    if (!open || atrFiles || !atrDataProjectId) return undefined;
+    let cancelled = false;
+    setAtrLoadError("");
+    fetchBtAtrFlow(atrDataProjectId)
+      .then((payload) => {
+        if (!cancelled) setAtrFiles(Array.isArray(payload?.files) ? payload.files : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAtrFiles([]);
+        setAtrLoadError("Could not load ATR/ADT volume.");
+      });
+    return () => { cancelled = true; };
+  }, [open, atrFiles, atrDataProjectId]);
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -840,10 +911,15 @@ export function BtFlowCompareModal({
   const populated = nodeKeys.length > 0;
 
   const fileForPinName = useCallback((name) => {
+    if (isAtrLocIndex(name)) {
+      return atrFileForPin(name, scopedAtrFiles, { volumeOn: atrVolumeOn });
+    }
+    // ATR counts only set the time scope here. They are not TMC files.
+    if (atrIsTimeBasis) return null;
     const pool = flowFilesForPin(filesByLocRef.current, name, scopedFiles);
     const matches = resolveFilesForPin(name, selectedTypes, pool);
     return mergeFlowFiles(matches);
-  }, [scopedFiles, selectedTypes]);
+  }, [scopedFiles, selectedTypes, scopedAtrFiles, atrVolumeOn, atrIsTimeBasis]);
 
   const toggleNodeSelection = useCallback((key, on) => {
     setSelectedKeys((prev) => {
@@ -1289,6 +1365,7 @@ export function BtFlowCompareModal({
         setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
         setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
         setGlobalViewCellPositions(sanitizeGlobalViewLayout(hydrated.ui?.global_view_layout));
+        restoreKmzDataProjects(hydrated.ui);
         setConnectionEditMode(false);
         setConnectionSel(emptyConnectionEdit());
         setHydratedFromDb(true);
@@ -1393,24 +1470,25 @@ export function BtFlowCompareModal({
   }, [syncActivePeriodsFromRange, fromMin]);
 
   const hasFlowCompareFiles = useMemo(() => {
+    if (atrStudy) return true;
     return files.some((f) => {
       if (!isFlowCompareFile(f)) return false;
       const t = detectFlowType(f.file_name);
       return Boolean(t) && !isFlowCompareSkipType(t);
     });
-  }, [files]);
+  }, [files, atrStudy]);
 
   const vehicleClassAlert = useMemo(() => {
     if (!vehicleClassReady) return null;
-    const rows = findMisspelledClassificationsInAllFlowFiles(files);
+    const rows = findMisspelledClassificationsInAllFlowFiles(tmcFiles);
     return formatMisspelledClassificationAlert(rows, { context: "allFlow" });
-  }, [files, vehicleClassReady]);
+  }, [tmcFiles, vehicleClassReady]);
 
   useEffect(() => {
     setVehicleClassAlertDismissed(false);
   }, [projectId]);
 
-  const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
+  const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(tmcFiles), [tmcFiles]);
 
   const pinMatchName = useCallback((pinId) => {
     const edited = pinNameEdits[pinId];
@@ -1450,6 +1528,16 @@ export function BtFlowCompareModal({
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
+  }, []);
+
+  const handleAtrViewChange = useCallback((on) => {
+    skipApplyPinDataRef.current = false;
+    setAtrView(Boolean(on));
+  }, []);
+
+  const handleAtrVolumeToggle = useCallback((on) => {
+    skipApplyPinDataRef.current = false;
+    setAtrVolumeOn(Boolean(on));
   }, []);
 
   const handleFlowTypeSelection = useCallback((next) => {
@@ -2108,6 +2196,8 @@ export function BtFlowCompareModal({
       ),
       corridor_overrides: sanitizeCorridorOverrides(savedCorridorOverrides),
       global_view_layout: sanitizeGlobalViewLayout(globalViewCellPositions),
+      tmc_data_project_id: tmcDataProjectId || undefined,
+      atr_data_project_id: atrDataProjectId || undefined,
     },
   };
 
@@ -2202,6 +2292,8 @@ export function BtFlowCompareModal({
     activePeriods,
     viewMode,
     iterateAdjByPairKey,
+    tmcDataProjectId,
+    atrDataProjectId,
     persistAllFlowNow,
   ]);
 
@@ -2291,8 +2383,21 @@ export function BtFlowCompareModal({
 
   const labelCls = `text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`;
 
+  const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : types;
+  const atrStatusNote = atrLoadError
+    || (!atrDataProjectId
+      ? "Upload the ATR KMZ. Its file name has the ATR project ID."
+      : "")
+    || (atrFiles && !atrFiles.length
+      ? `No finished ALG report found for project ${atrDataProjectId}.`
+      : "");
+  // ATR study: TMC tools work once a TMC KMZ brings in TMC data. ATR Volume waits for the ATR KMZ.
+  const tmcToolsLocked = atrStudy && !atrView && !tmcFiles.length;
+  const atrVolumeLocked = atrView && !atrDataProjectId;
+  const tmcLockNote = tmcNote || "Upload the TMC KMZ to use the TMC tools.";
+
   const sidebarFilters = (
-    <>
+    <fieldset disabled={tmcToolsLocked} className={`m-0 min-w-0 space-y-3 border-0 p-0 ${tmcToolsLocked ? "opacity-50" : ""}`}>
       <div className="flex flex-col gap-1.5">
         <span className={labelCls}>Period</span>
         <div className={`flex flex-wrap overflow-hidden rounded-lg border shadow-sm ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
@@ -2364,19 +2469,19 @@ export function BtFlowCompareModal({
 
       <div className="flex flex-col gap-1.5">
         <span className={labelCls}>
-          Flow Type{selectedTypes.length > 1 ? "s (added together)" : ""}
+          Flow Type{!atrView && selectedTypes.length > 1 ? "s (added together)" : ""}
         </span>
         <div
           className={`grid grid-cols-2 gap-1.5 ${
-            types.length >= 4
+            flowTypeChoices.length >= 4
               ? `max-h-[6.5rem] overflow-y-auto overscroll-contain pr-1 rounded-lg border p-1.5 ${
                   d ? "border-[#1e3052]/80" : "border-slate-200"
                 }`
               : ""
           }`}
         >
-          {types.map((t) => {
-            const checked = selectedTypes.includes(t);
+          {flowTypeChoices.map((t) => {
+            const checked = atrView ? atrVolumeOn : selectedTypes.includes(t);
             return (
               <label
                 key={t}
@@ -2390,18 +2495,27 @@ export function BtFlowCompareModal({
                   type="checkbox"
                   className="h-3.5 w-3.5 shrink-0 rounded accent-blue-600"
                   checked={checked}
-                  onChange={(e) => handleTypeToggle(t, e.target.checked)}
+                  disabled={atrVolumeLocked}
+                  onChange={(e) => (
+                    atrView ? handleAtrVolumeToggle(e.target.checked) : handleTypeToggle(t, e.target.checked)
+                  )}
                 />
                 <span className="truncate">{t}</span>
               </label>
             );
           })}
-          {!types.length ? (
+          {!atrView && !types.length && !tmcToolsLocked ? (
             <span className={`col-span-2 text-xs ${theme.textSub}`}>No vehicle types found in the uploaded CSVs.</span>
+          ) : null}
+          {atrView && atrStatusNote ? (
+            <span className={`col-span-2 text-xs ${theme.textSub}`}>{atrStatusNote}</span>
+          ) : null}
+          {tmcToolsLocked ? (
+            <span className={`col-span-2 text-xs ${theme.textSub}`}>{tmcLockNote}</span>
           ) : null}
         </div>
       </div>
-    </>
+    </fieldset>
   );
 
   const shell = (
@@ -2612,6 +2726,11 @@ export function BtFlowCompareModal({
             onGlobalViewLayoutChange={handleGlobalViewLayoutChange}
             saveStatus={saveStatus}
             skipAutoPinAll={hydratedFromDb}
+            atrView={atrView}
+            onAtrViewChange={handleAtrViewChange}
+            onAtrDataProjectChange={handleAtrDataProjectChange}
+            atrStudy={atrStudy}
+            onTmcDataProjectChange={handleTmcDataProjectChange}
             theme={isPage ? canvasTheme : theme}
             d={isPage ? true : d}
             shellTheme={theme}

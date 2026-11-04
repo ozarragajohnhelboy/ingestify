@@ -18,10 +18,15 @@ import {
   streetsMatch,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
+  projectPlottedFromLocationsList,
   hasAtrPinCoords,
   hasKmzPinCoords,
+  hasTmcPinCoords,
   isAtrLocIndex,
   atrKmzOverlayFromLocations,
+  tmcKmzOverlayFromLocations,
+  tmcPinsFromKmzLocations,
+  kmzStudyPinIds,
   atrPhysicalSides,
   atrThroughSlots,
   toAtrLocIndex,
@@ -115,6 +120,15 @@ describe("flowCompareCore", () => {
     ).toBe(true);
   });
 
+  it("shows the location list map control only for a Locations List plot", () => {
+    const list = [{ loc_index: "001", pin_source: "locations_list", lat: 29.9, lng: -95.2 }];
+    const kmz = [{ loc_index: "001", pin_source: "kmz", lat: 29.9, lng: -95.2 }];
+    expect(projectPlottedFromLocationsList(list)).toBe(true);
+    expect(projectPlottedFromLocationsList(kmz)).toBe(false);
+    expect(projectPlottedFromLocationsList([...list, ...kmz])).toBe(false);
+    expect(projectPlottedFromLocationsList([])).toBe(false);
+  });
+
   it("detects saved KMZ pin coordinates among project locations", () => {
     expect(hasKmzPinCoords([])).toBe(false);
     expect(hasKmzPinCoords(null)).toBe(false);
@@ -140,6 +154,8 @@ describe("flowCompareCore", () => {
     expect(toAtrLocIndex("A1")).toBe("a001");
     expect(hasAtrPinCoords([{ loc_index: "001", lat: 1, lng: 2 }])).toBe(false);
     expect(hasAtrPinCoords([{ loc_index: "a001", lat: 29.97, lng: -95.28 }])).toBe(true);
+    expect(hasTmcPinCoords([{ loc_index: "a001", lat: 29.97, lng: -95.28 }])).toBe(false);
+    expect(hasTmcPinCoords([{ loc_index: "001", lat: 29.97, lng: -95.28 }])).toBe(true);
     const overlay = atrKmzOverlayFromLocations([
       { loc_id: "tmc", loc_index: "001", lat: 29.9655, lng: -95.284 },
       { loc_id: "atr", loc_index: "a001", lat: 29.9697, lng: -95.2832 },
@@ -147,9 +163,42 @@ describe("flowCompareCore", () => {
     expect(overlay.matchedKeys).toEqual(["atr"]);
     expect(overlay.byCode.a001).toEqual({ lat: 29.9697, lng: -95.2832 });
     expect(overlay.byCode["001"]).toBeUndefined();
+    const tmcOverlay = tmcKmzOverlayFromLocations([
+      { loc_id: "tmc", loc_index: "001", lat: 29.9655, lng: -95.284 },
+      { loc_id: "atr", loc_index: "a001", lat: 29.9697, lng: -95.2832 },
+    ]);
+    expect(tmcOverlay.matchedKeys).toEqual(["tmc"]);
+    expect(tmcOverlay.byCode["001"]).toEqual({ lat: 29.9655, lng: -95.284 });
+    expect(tmcOverlay.byCode.a001).toBeUndefined();
   });
 
-  it("maps ATR midblock to two through slots on one axis", () => {
+  it("plots TMC KMZ pins that are not already on the map and skips ATR overlay pins", () => {
+    const locations = [
+      { loc_id: "tmc-1", loc_index: "001", lat: 29.96, lng: -95.28 },
+      { loc_id: "tmc-2", loc_index: "002", lat: 29.97, lng: -95.29 },
+      { loc_id: "atr-1", loc_index: "a001", lat: 29.98, lng: -95.30 },
+    ];
+    const already = [{ id: "p1", locationKey: "tmc-1" }];
+    expect(tmcPinsFromKmzLocations(locations, already, { p1: "001" })).toEqual([
+      { code: "002", locationKey: "tmc-2", lat: 29.97, lng: -95.29 },
+    ]);
+  });
+
+  it("finds the pins a new KMZ replaces, also after a reopened layout", () => {
+    const pins = [
+      { id: "t1", locationKey: "tmc-1" },
+      { id: "t2", locationKey: "002" },
+      { id: "manual" },
+      { id: "a1", locationKey: "atr:a001" },
+      { id: "a2", locationKey: "a002" },
+    ];
+    const labels = { t1: "001", t2: "002", manual: "003", a1: "a001", a2: "a002" };
+    expect(kmzStudyPinIds(pins, labels, "tmc")).toEqual(["t1", "t2"]);
+    expect(kmzStudyPinIds(pins, labels, "atr")).toEqual(["a1", "a2"]);
+    expect(kmzStudyPinIds(null, labels, "atr")).toEqual([]);
+  });
+
+  it("maps ATR midblock to in and out on each end of one axis", () => {
     expect(throughAxisFromSide("south")).toBe("ns");
     expect(throughAxisFromSide("east")).toBe("ew");
     expect(throughAxisFromSide("")).toBe("");
@@ -157,8 +206,8 @@ describe("flowCompareCore", () => {
     expect(throughAxisFromHeadingDeg(90)).toBe("ew");
     expect(throughAxisFromHeadingDeg(40)).toBe("ns");
     expect(throughAxisFromHeadingDeg(50)).toBe("ew");
-    expect(atrThroughSlots("ns")).toEqual(["NT", "ST"]);
-    expect(atrThroughSlots("ew")).toEqual(["WT", "ET"]);
+    expect(atrThroughSlots("ns")).toEqual(["NL", "NT", "SL", "ST"]);
+    expect(atrThroughSlots("ew")).toEqual(["WL", "WT", "EL", "ET"]);
     expect(atrPhysicalSides("ns")).toEqual(["north", "south"]);
     expect(atrPhysicalSides("ew")).toEqual(["east", "west"]);
   });

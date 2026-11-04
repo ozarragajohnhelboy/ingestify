@@ -10,6 +10,9 @@ import {
   validateLocationsListPick,
   validateKmzPick,
   validateAtrKmzPick,
+  pickAtrKmz,
+  kmzToolbarUploadLocked,
+  overlayKmzConfirmCopy,
 } from "@/lib/btFlowCompareLaunch.js";
 
 const fetchUploadLimits = vi.fn();
@@ -105,6 +108,31 @@ describe("validateKmzPick", () => {
     const kml = fakeFile("26-450017 map.kml");
     expect(validateKmzPick(kml, "26-450017").file).toBe(kml);
   });
+
+  it("skips project-id rules for an overlay KMZ", () => {
+    const other = fakeFile("26-999999 TMC Google Map.kmz");
+    expect(validateKmzPick(other, "26-450017", { matchProjectId: false }).file).toBe(other);
+    const unnamed = fakeFile("TMC Google Map.kmz");
+    expect(validateKmzPick(unnamed, "26-450017", { matchProjectId: false }).file).toBe(unnamed);
+    expect(validateKmzPick(fakeFile("notes.xlsx"), "26-450017", { matchProjectId: false }).errorKind).toBe("not_kmz");
+  });
+});
+
+describe("kmzToolbarUploadLocked", () => {
+  it("locks the study KMZ in tools and leaves the overlay KMZ open", () => {
+    expect(kmzToolbarUploadLocked(true, "atr")).toBe(true);
+    expect(kmzToolbarUploadLocked(true, "tmc")).toBe(false);
+    expect(kmzToolbarUploadLocked(false, "tmc")).toBe(true);
+    expect(kmzToolbarUploadLocked(false, "atr")).toBe(false);
+  });
+});
+
+describe("overlayKmzConfirmCopy", () => {
+  it("asks the user to confirm the overlay KMZ", () => {
+    expect(overlayKmzConfirmCopy("tmc").title).toMatch(/TMC KMZ/i);
+    expect(overlayKmzConfirmCopy("atr").title).toMatch(/ATR KMZ/i);
+    expect(overlayKmzConfirmCopy("tmc").action).toMatch(/upload/i);
+  });
 });
 
 describe("validateAtrKmzPick", () => {
@@ -119,6 +147,32 @@ describe("validateAtrKmzPick", () => {
     expect(validateKmzPick(file, "26-770146").errorKind).toBe("project_mismatch");
     expect(validateAtrKmzPick(file).file).toBe(file);
     expect(validateAtrKmzPick(fakeFile("ATR stations.kml")).file).toBeTruthy();
+  });
+});
+
+describe("pickAtrKmz", () => {
+  it("takes an ATR KMZ named for the TRJ project in an ATR study", () => {
+    const file = fakeFile("26-770145 ATR Google Map.kmz");
+    expect(pickAtrKmz(file, "26-770145", true).file).toBe(file);
+  });
+
+  it("rejects an ATR KMZ of another project in an ATR study", () => {
+    const result = pickAtrKmz(fakeFile("26-770146 ATR Google Map.kmz"), "26-770145", true);
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("project_mismatch");
+    expect(result.error).toMatch(/26-770146/);
+    expect(result.error).toMatch(/26-770145/);
+  });
+
+  it("rejects an ATR KMZ with no project ID in an ATR study", () => {
+    const result = pickAtrKmz(fakeFile("ATR stations.kmz"), "26-770145", true);
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("missing_project");
+  });
+
+  it("keeps accepting any KMZ outside an ATR study", () => {
+    const file = fakeFile("26-770146 ATR Google Map.kmz");
+    expect(pickAtrKmz(file, "26-770145", false).file).toBe(file);
   });
 });
 
@@ -242,6 +296,32 @@ describe("uploadAndPlotKmz", () => {
     );
     expect(result.locations.some((loc) => loc.loc_index === "a001")).toBe(true);
   });
+
+  it("does not treat ATR overlay coords as a successful TMC KMZ plot", async () => {
+    fetchProjectLocations.mockResolvedValue({
+      locations: [{ loc_index: "a001", lat: 29.9697, lng: -95.2832 }],
+    });
+    const result = await uploadAndPlotKmz(fakeFile("26-450017 TMC Google Map.kmz"), "26-450017");
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/TMC pin coordinates/i);
+  });
+
+  it("uploads an overlay TMC KMZ whose filename is not the open project", async () => {
+    const result = await uploadAndPlotKmz(
+      fakeFile("26-450017 TMC Google Map.kmz"),
+      "26-770145",
+      { matchProjectId: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(executeResumableUpload).toHaveBeenCalled();
+  });
+
+  it("rejects a TMC KMZ of another project when the gate requires a match", async () => {
+    const result = await uploadAndPlotKmz(fakeFile("26-450017 TMC Google Map.kmz"), "26-770145");
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/26-450017/);
+    expect(executeResumableUpload).not.toHaveBeenCalled();
+  });
 });
 
 describe("btFlowCompareLaunch localStorage handoff", () => {
@@ -317,6 +397,7 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
       projectId: "26-450017",
       files: [],
       loadAllLocations: true,
+      atrStudy: false,
       authToken: "test-jwt-token",
     });
     const stored = JSON.parse(sessionStorage.getItem(`btFlowCompare:${token}`) || "{}");
@@ -326,5 +407,18 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     // localStorage is one-shot; sessionStorage keeps a sticky copy for refresh/remount
     expect(localStorage.length).toBe(0);
     expect(consumeBtFlowCompareStandaloneData(token)).toEqual(data);
+  });
+
+  it("hands an ATR study to the new tab with no BT files", () => {
+    const ok = openBtFlowCompareStandaloneTab({ projectId: "26-770145", atrStudy: true });
+    expect(ok).toBe(true);
+
+    const url = new URL(opened[0], "http://localhost/");
+    const token = readBtFlowCompareStandaloneToken(url.search);
+    const data = consumeBtFlowCompareStandaloneData(token);
+    expect(data.projectId).toBe("26-770145");
+    expect(data.atrStudy).toBe(true);
+    expect(data.files).toEqual([]);
+    expect(data.loadAllLocations).toBe(false);
   });
 });

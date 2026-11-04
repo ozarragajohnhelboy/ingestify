@@ -23,6 +23,8 @@ from app.services.location_index import (
     sql_path_contains_project_location,
 )
 from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+from app.trj.alg_saved_report import fetch_project_saved_alg_report
+from app.trj.trj_atr_flow import fetch_project_atr_files
 from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
 from app.deliverable.deliv_analytics import fetch_deliverable_analytics_rows, row_kind, worksheets_for_rows
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
@@ -1124,6 +1126,31 @@ def get_bt_all_flow(project_id: str) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
 
     return _bt_all_locations_payload(project_code=str(project_row[1]), proj_id=project_row[0])
+
+
+@router.get("/bt-atr-flow")
+def get_bt_atr_flow(project_id: str) -> dict[str, Any]:
+    """ATR/ADT through-volumes from the project's finished ALG reports (one file per ATR loc)."""
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+    try:
+        files = fetch_project_atr_files(project_code)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "project_code": project_code, "files": files}
+
+
+@router.get("/alg-report-saved")
+def get_alg_report_saved(project_id: str) -> dict[str, Any]:
+    """Finished ALG report of every location in the project (latest saved run per location)."""
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+    try:
+        return fetch_project_saved_alg_report(project_code)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 class AllFlowStateResponse(BaseModel):

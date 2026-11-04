@@ -160,3 +160,50 @@ def test_trj_ingest_excludes_empty_and_named_invalid_files(monkeypatch) -> None:
     assert "root/empty.trj: empty TRJ file" in result["skipped_objects"]
     assert "root/corrupt.trj: excluded as invalid TRJ file" in result["skipped_objects"]
 
+
+def test_ingest_saves_each_folder_under_the_user_location_id(monkeypatch) -> None:
+    published: list[dict] = []
+    blobs = [
+        _Blob("moved-from-storage/26-770145/004_trajectories/a.trj"),
+        _Blob("moved-from-storage/26-770145/005 trajectories/b.trj"),
+    ]
+    loc_ids_by_zone = {0: "uuid-of-001", 1: "uuid-of-999"}
+    _patch_trj_ingest_success(monkeypatch, blobs)
+    monkeypatch.setattr(
+        trj_jobs,
+        "_prepare_trj_base_dimension_context",
+        lambda *args, **kwargs: {
+            "project_code": "P1",
+            "location_id": "001",
+            "proj_id": None,
+            "loc_id": "uuid-of-001",
+            "loc_ids_by_zone": loc_ids_by_zone,
+        },
+    )
+
+    def _publish(*args, **kwargs):
+        published.append(
+            {
+                "loc_id": kwargs.get("loc_id"),
+                "loc_ids_by_zone": kwargs.get("loc_ids_by_zone"),
+            }
+        )
+        return {"job_rows": 1}
+
+    monkeypatch.setattr(trj_jobs, "publish_trj_upload_form", _publish)
+
+    asyncio.run(
+        trj_jobs.ingest_trj_files_async(
+            project_id="P1",
+            location_id="001",
+            location_ids=["001", "999"],
+            source_prefix="moved-from-storage/26-770145",
+            runtime=SimpleNamespace(parse_pool=None, pubsub=object()),
+        )
+    )
+
+    assert published[0]["loc_id"] == "uuid-of-001"
+    assert published[0]["loc_ids_by_zone"] == {0: "uuid-of-001", 1: "uuid-of-001"}
+    assert published[1]["loc_id"] == "uuid-of-999"
+    assert published[1]["loc_ids_by_zone"] == {0: "uuid-of-999", 1: "uuid-of-999"}
+

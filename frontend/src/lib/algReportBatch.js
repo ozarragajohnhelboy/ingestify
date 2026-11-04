@@ -1,0 +1,412 @@
+import { parseDeliverableIdsFromFileName } from "./uploadClassification.js";
+import { locationIdsFromText } from "./trjLocationIds.js";
+
+export function locationIdFromAlgFileName(fileName) {
+  return parseDeliverableIdsFromFileName(fileName).locationId || "";
+}
+
+export function projectIdFromAlgFileName(fileName) {
+  return parseDeliverableIdsFromFileName(fileName).projectId || "";
+}
+
+function projectKey(value) {
+  return String(value ?? "").trim().toUpperCase();
+}
+
+/** The file name or the sheet names a project that is not the one typed in the TRJ upload. */
+function algProjectMismatch(report, projectId) {
+  const typed = projectKey(projectId);
+  if (!typed) return "";
+  const found = [report?.projectId, report?.sheetProjectId].map(projectKey).find((key) => key && key !== typed);
+  if (!found) return "";
+  return "Project ID mismatch. Please upload a file with the matching Project ID.";
+}
+
+/** The first project mismatch among the selected reports, or "". */
+export function algProjectMismatchError(reports, projectId) {
+  for (const report of Array.isArray(reports) ? reports : []) {
+    const error = algProjectMismatch(report, projectId);
+    if (error) return error;
+  }
+  return "";
+}
+
+export function locationKey(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  return /^\d+$/.test(text) ? String(Number(text)) : text;
+}
+
+/** Location IDs the user typed in the TRJ upload, without blanks or repeats. */
+export function typedAlgLocationIds(values) {
+  const seen = new Set();
+  const ids = [];
+  for (const value of Array.isArray(values) ? values : []) {
+    const id = String(value ?? "").trim();
+    const key = locationKey(id);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    ids.push(id);
+  }
+  return ids;
+}
+
+export function algUploadCountMessage(locationIds) {
+  const ids = typedAlgLocationIds(locationIds);
+  if (!ids.length) return "";
+  const fileLabel = ids.length === 1 ? "file" : "files";
+  const locationLabel = ids.length === 1 ? "location ID" : "location IDs";
+  return `Upload ${ids.length} ALG report ${fileLabel} at the same time. This TRJ upload has ${ids.length} ${locationLabel}: ${ids.join(", ")}.`;
+}
+
+export function validateAlgReportSelection(reports, locationIds, projectId = "") {
+  const files = Array.isArray(reports) ? reports : [];
+  const typed = typedAlgLocationIds(locationIds);
+  if (!typed.length) return "This TRJ upload has no location IDs to match.";
+  if (files.length !== typed.length) {
+    return `Upload ${typed.length} ALG report files at the same time. ${files.length} selected.`;
+  }
+  const typedKeys = new Set(typed.map(locationKey));
+  const seen = new Set();
+  for (const report of files) {
+    const fileName = report?.fileName || "An ALG report file";
+    const projectError = algProjectMismatch(report, projectId);
+    if (projectError) return projectError;
+    const locationId = String(report?.locationId || "").trim();
+    if (!locationId) return `${fileName} has no location ID in the file name.`;
+    const key = locationKey(locationId);
+    if (seen.has(key)) return `Location ${locationId} is on more than one ALG report file.`;
+    if (!typedKeys.has(key)) {
+      return `${fileName} has location ${locationId}, which is not one of this TRJ upload's location IDs: ${typed.join(", ")}.`;
+    }
+    seen.add(key);
+  }
+  return "";
+}
+
+/** Use the typed spelling of each location ID, in the order the user typed them. */
+export function withTypedLocationIds(reports, locationIds) {
+  const typed = typedAlgLocationIds(locationIds);
+  const orderByKey = new Map(typed.map((id, index) => [locationKey(id), index]));
+  return (Array.isArray(reports) ? reports : [])
+    .map((report) => {
+      const index = orderByKey.get(locationKey(report?.locationId));
+      return { ...report, locationId: index === undefined ? report?.locationId : typed[index] };
+    })
+    .sort((left, right) => (
+      (orderByKey.get(locationKey(left.locationId)) ?? 0) - (orderByKey.get(locationKey(right.locationId)) ?? 0)
+    ));
+}
+
+/** The location an ALG report's notes point to, if it is one of the TRJ upload's locations. */
+function notesLocationId(report, typed) {
+  const typedByKey = new Map(typed.map((id) => [locationKey(id), id]));
+  for (const id of locationIdsFromText(report?.notes)) {
+    const hit = typedByKey.get(locationKey(id));
+    if (hit) return hit;
+  }
+  return "";
+}
+
+/**
+ * Which TRJ location each ALG report reads. After the user edited the IDs, the ID on the
+ * report file matches the edited ID. Otherwise the report's notes name the location.
+ */
+export function resolveAlgReportLocations(reports, locationIds, { edited = false } = {}) {
+  const files = Array.isArray(reports) ? reports : [];
+  if (edited) return { reports: files, error: "" };
+  const typed = typedAlgLocationIds(locationIds);
+  const resolved = [];
+  for (const report of files) {
+    const locationId = notesLocationId(report, typed);
+    if (!locationId) {
+      return {
+        reports: files,
+        error: `Could not find the location for ${report?.fileName || "an ALG report file"}. Its notes do not name one of this TRJ upload's location IDs: ${typed.join(", ")}.`,
+      };
+    }
+    resolved.push({ ...report, locationId });
+  }
+  return { reports: resolved, error: "" };
+}
+
+/** ATR through-directions travel as a pair: north/south or east/west. */
+export const ALG_DIRECTION_PAIRS = [
+  ["NT", "ST"],
+  ["ET", "WT"],
+];
+
+export function algPairKey(pair) {
+  return (Array.isArray(pair) ? pair : []).join("/");
+}
+
+export function algPairFromKey(key) {
+  return ALG_DIRECTION_PAIRS.find((pair) => algPairKey(pair) === key) || ALG_DIRECTION_PAIRS[0];
+}
+
+/** Directions to read from the TRJ data so a pair can be shown without another request. */
+export function trjMovementsForReport(report) {
+  const own = Array.isArray(report?.movements) ? report.movements : [];
+  return [...new Set([...ALG_DIRECTION_PAIRS.flat(), ...own])];
+}
+
+function pairVolume(intervals, pair) {
+  let total = 0;
+  for (const interval of Array.isArray(intervals) ? intervals : []) {
+    for (const movement of pair) total += Number(interval?.movement_counts?.[movement] || 0);
+  }
+  return total;
+}
+
+/** The ATR pair that actually has TRJ volume. Falls back to the report's pair when both are empty. */
+export function detectedAlgDirectionPair(intervals, fallback) {
+  const preferred = ALG_DIRECTION_PAIRS.find((pair) => algPairKey(pair) === algPairKey(fallback))
+    || ALG_DIRECTION_PAIRS[0];
+  let best = preferred;
+  let bestVolume = pairVolume(intervals, preferred);
+  for (const pair of ALG_DIRECTION_PAIRS) {
+    const volume = pairVolume(intervals, pair);
+    if (volume > bestVolume) {
+      best = pair;
+      bestVolume = volume;
+    }
+  }
+  return best;
+}
+
+export function algManualMovements(location) {
+  if (Array.isArray(location?.manual_movements) && location.manual_movements.length) {
+    return location.manual_movements;
+  }
+  return Array.isArray(location?.movements) ? location.movements : [];
+}
+
+export function algAlgorithmMovements(location) {
+  if (Array.isArray(location?.algorithm_movements) && location.algorithm_movements.length) {
+    return location.algorithm_movements;
+  }
+  return algManualMovements(location);
+}
+
+/** When Algorithm Counts headers and Manual Counts headers differ, the view stays locked. */
+export function algDirectionMismatchMessage(location) {
+  const shown = algAlgorithmMovements(location);
+  const report = algManualMovements(location);
+  if (!shown.length || !report.length) return "";
+  if (algPairKey(shown) === algPairKey(report)) return "";
+  return "Direction does not match. Change it first.";
+}
+
+/** Relabel Algorithm Counts to a pair. The TRJ numbers stay in the same columns. */
+export function remapAlgLocation(location, displayPair) {
+  if (!Array.isArray(location?.source_intervals) || !location.source_pair?.length) return location;
+  const sourcePair = location.source_pair;
+  const pair = Array.isArray(displayPair) && displayPair.length === sourcePair.length
+    ? displayPair
+    : location.algorithm_movements || sourcePair;
+  return {
+    ...location,
+    algorithm_movements: pair,
+    movements: pair,
+    intervals: location.source_intervals.map((interval) => ({
+      interval_start: interval.interval_start,
+      movement_counts: Object.fromEntries(
+        pair.map((movement, index) => [movement, interval.movement_counts?.[sourcePair[index]] ?? 0]),
+      ),
+    })),
+  };
+}
+
+/** One ALG location built from the TRJ counts of its matched dim_loc. */
+export function algLocationFromTrj(report, trjIntervals) {
+  const manualMovements = Array.isArray(report?.movements) ? report.movements : [];
+  const fallback = ALG_DIRECTION_PAIRS.find((pair) => algPairKey(pair) === algPairKey(manualMovements))
+    || ALG_DIRECTION_PAIRS[0];
+  const sourcePair = detectedAlgDirectionPair(trjIntervals, fallback);
+  return remapAlgLocation({
+    location_id: report.locationId,
+    movements: sourcePair,
+    manual_movements: manualMovements,
+    algorithm_movements: sourcePair,
+    source_pair: sourcePair,
+    source_intervals: Array.isArray(trjIntervals) ? trjIntervals : [],
+    direction_pairs: ALG_DIRECTION_PAIRS,
+    intervals: [],
+  }, sourcePair);
+}
+
+/** The view shows Algorithm Counts read from the TRJ data saved for each location. */
+export function algResultFromTrj(reports, runTransId, intervalsByLocation) {
+  return {
+    ok: true,
+    run_trans_id: runTransId,
+    locations: (Array.isArray(reports) ? reports : []).map((report) => (
+      algLocationFromTrj(report, intervalsByLocation?.[report.locationId])
+    )),
+  };
+}
+
+export function reviewStorageKey(locationId, rowKey) {
+  return `${locationId}::${rowKey}`;
+}
+
+export function hasManualCount(manual) {
+  return Boolean(manual)
+    && Object.values(manual).some((value) => value !== null && value !== undefined && value !== "");
+}
+
+/** "2026-05-05T07:00:00" -> "05/05/2026 7:00", the TIME column text. */
+export function formatAlgIntervalStart(value) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return String(value || "");
+  const [, year, month, day, hour, minute] = match;
+  return `${month}/${day}/${year} ${Number(hour)}:${minute}`;
+}
+
+/** Manual counts of a saved location, keyed by interval time like a fresh upload. */
+export function savedManualCounts(location) {
+  const manualByTime = {};
+  for (const interval of Array.isArray(location?.intervals) ? location.intervals : []) {
+    const key = String(interval?.interval_start || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/)?.[1] || "";
+    if (key) manualByTime[key] = interval.manual_counts || {};
+  }
+  return manualByTime;
+}
+
+export function rowsForAlgLocation(intervals, manualCounts) {
+  const rowsByTime = new Map();
+  for (const interval of Array.isArray(intervals) ? intervals : []) {
+    const key = String(interval?.interval_start || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/)?.[1] || "";
+    if (key) rowsByTime.set(key, { key, interval, manual: null });
+  }
+  for (const [key, manual] of Object.entries(manualCounts || {})) {
+    const row = rowsByTime.get(key) || { key, interval: null, manual: null };
+    row.manual = manual;
+    rowsByTime.set(key, row);
+  }
+  return [...rowsByTime.values()].sort((left, right) => left.key.localeCompare(right.key));
+}
+
+function locationNeedsReview(location, manualsByLocation, decisions) {
+  const locationId = location?.location_id || "";
+  const rows = rowsForAlgLocation(location?.intervals, manualsByLocation?.[locationId]);
+  return rows.some(
+    (row) => hasManualCount(row.manual) && !decisions?.[reviewStorageKey(locationId, row.key)],
+  );
+}
+
+export function reviewProgress(locations, manualsByLocation, decisions) {
+  const locationList = Array.isArray(locations) ? locations : [];
+  const pendingLocations = locationList.filter(
+    (location) => locationNeedsReview(location, manualsByLocation, decisions),
+  ).length;
+  return {
+    total: locationList.length,
+    reviewed: locationList.length - pendingLocations,
+    complete: locationList.length > 0 && pendingLocations === 0,
+  };
+}
+
+/** After a location is fully reviewed, the next unfinished one. Wraps to the first leftover. */
+export function nextAlgLocationId(locations, currentId, manualsByLocation, decisions) {
+  const locationList = Array.isArray(locations) ? locations : [];
+  if (!locationList.length) return "";
+  const currentIndex = locationList.findIndex((location) => location.location_id === currentId);
+  const current = currentIndex >= 0 ? locationList[currentIndex] : null;
+  if (current && locationNeedsReview(current, manualsByLocation, decisions)) {
+    return current.location_id;
+  }
+  for (let step = 1; step <= locationList.length; step += 1) {
+    const location = locationList[(Math.max(currentIndex, 0) + step) % locationList.length];
+    if (locationNeedsReview(location, manualsByLocation, decisions)) return location.location_id;
+  }
+  return currentId || locationList[0].location_id;
+}
+
+export function reviewProgressMessage(progress) {
+  if (!progress || progress.complete) return "";
+  return `Reviewed ${progress.reviewed} of ${progress.total} locations. Finish stays off until every location is reviewed.`;
+}
+
+export function algLocationList(result) {
+  if (Array.isArray(result?.locations) && result.locations.length) {
+    return result.locations.filter((location) => location?.location_id);
+  }
+  if (result?.location_id && Array.isArray(result?.intervals)) {
+    return [{
+      location_id: result.location_id,
+      movements: result.movements || [],
+      intervals: result.intervals,
+    }];
+  }
+  return [];
+}
+
+function wholeCount(value) {
+  if (value == null || String(value).trim() === "") return null;
+  const numeric = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isInteger(numeric) || numeric < 0) return undefined;
+  return numeric;
+}
+
+/** The count the algorithm gave, even after a manual count was accepted. */
+export function originalAlgorithmCount(interval, movement) {
+  return interval?.original_algorithm_counts?.[movement]
+    ?? interval?.movement_counts?.[movement]
+    ?? 0;
+}
+
+/** Manual minus Algorithm, like the report's Difference column. Blank when there is no manual count. */
+export function algDifference(manualValue, algorithmValue) {
+  const manual = wholeCount(manualValue);
+  if (manual == null) return "";
+  const algorithm = Number(algorithmValue);
+  return manual - (Number.isFinite(algorithm) ? algorithm : 0);
+}
+
+/** Difference / Manual, like the report's Percentage column. Blank without a usable manual count. */
+export function algPercentage(manualValue, algorithmValue) {
+  const difference = algDifference(manualValue, algorithmValue);
+  if (difference === "") return "";
+  const manual = wholeCount(manualValue);
+  if (!manual) return "";
+  const percent = (difference / manual) * 100;
+  if (!Number.isFinite(percent)) return "";
+  const rounded = Math.round(percent * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+export function intervalsForAlgSave(location, manualCounts, decisions) {
+  const locationId = location?.location_id || "";
+  const algorithmMovements = algAlgorithmMovements(location);
+  const manualMovements = algManualMovements(location);
+  const rows = rowsForAlgLocation(location?.intervals, manualCounts);
+  const intervals = [];
+  for (const row of rows) {
+    const decision = decisions?.[reviewStorageKey(locationId, row.key)] || null;
+    const movementCounts = {};
+    const originalAlgorithmCounts = {};
+    const manual = {};
+    for (let index = 0; index < algorithmMovements.length; index += 1) {
+      const movement = algorithmMovements[index];
+      const original = wholeCount(row.interval?.movement_counts?.[movement] ?? 0);
+      const manualValue = wholeCount(row.manual?.[manualMovements[index] ?? movement]);
+      if (original == null) {
+        return { error: `The original ${movement} count at ${row.key} is invalid.` };
+      }
+      if (manualValue === undefined) {
+        return { error: `The ${movement} count at ${row.key} must be a non-negative whole number.` };
+      }
+      originalAlgorithmCounts[movement] = original;
+      manual[movement] = manualValue;
+      movementCounts[movement] = decision === "accepted" && manualValue !== null ? manualValue : original;
+    }
+    intervals.push({
+      interval_start: row.interval?.interval_start || `${row.key}:00`,
+      movement_counts: movementCounts,
+      original_algorithm_counts: originalAlgorithmCounts,
+      manual_counts: manual,
+      review_decision: decision,
+    });
+  }
+  return { intervals };
+}

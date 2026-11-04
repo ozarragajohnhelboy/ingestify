@@ -90,6 +90,13 @@ describe("google road corridors", () => {
     expect(judgeGoogleRoute(A, B, straightRoute(A, B, { distanceScale: 4 }), [A, B])).toBeNull();
   });
 
+  it("keeps an ATR–ATR drive only when it stays on one road", () => {
+    const a1 = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: A.lat, lng: A.lng };
+    const a2 = { id: "atr-2", locIndex: "a002", locationKey: "atr:a002", lat: B.lat, lng: B.lng };
+    expect(judgeGoogleRoute(a1, a2, straightRoute(a1, a2), [a1, a2])).not.toBeNull();
+    expect(judgeGoogleRoute(a1, a2, straightRoute(a1, a2, { distanceScale: 1.5 }), [a1, a2])).toBeNull();
+  });
+
   it("keeps a TMC–TMC drive that passes an ATR, but not one that passes a TMC", () => {
     const atr = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: B.lat, lng: B.lng };
     expect(judgeGoogleRoute(A, C, straightRoute(A, C), [A, atr, C])).not.toBeNull();
@@ -105,6 +112,50 @@ describe("google road corridors", () => {
     expect(keys).toContain("a|atr-1");
     expect(keys).toContain("atr-1|b");
     expect(keys.some((key) => key.includes("atr-1") && key.includes("atr-2"))).toBe(false);
+  });
+
+  describe("an ATR-only project", () => {
+    const atr = (id, code, lat, lng) => ({ id, locIndex: code, locationKey: `atr:${code}`, lat, lng });
+    const a1 = atr("atr-1", "a001", 34.066, -118.03);
+    const a2 = atr("atr-2", "a002", 34.074, -118.03);
+    const a3 = atr("atr-3", "a003", 34.082, -118.03);
+
+    it("pairs each ATR with its neighbor, since no TMC can link them", () => {
+      const keys = corridorCandidateWaves([a1, a2, a3], { perSide: 1 }).flat().map((cand) => cand.key);
+      expect(keys).toEqual(expect.arrayContaining(["atr-1|atr-2", "atr-2|atr-3"]));
+    });
+
+    it("keeps the near ATR drives and drops the one that passes another ATR", async () => {
+      const routes = await loadGoogleRoadCorridors([a1, a2, a3], {
+        routeBetween: async (from, to) => straightRoute(from, to),
+      });
+      const keys = routes.map((route) => route.key);
+      expect(keys).toEqual(expect.arrayContaining(["atr-1|atr-2", "atr-2|atr-3"]));
+      expect(keys).not.toContain("atr-1|atr-3");
+    });
+
+    it("builds one connected column for the Global View", async () => {
+      const routes = await loadGoogleRoadCorridors([a1, a2, a3], {
+        routeBetween: async (from, to) => straightRoute(from, to),
+      });
+      const corridors = corridorsFromGoogleRoutes([a1, a2, a3], routes);
+      expect(corridors.pairs).toHaveLength(2);
+      const layout = buildGlobalViewLayout({
+        pins: [a1, a2, a3],
+        labels: { "atr-1": "a001", "atr-2": "a002", "atr-3": "a003" },
+        corridorPairs: corridors.pairs,
+      });
+      expect(layout.links).toHaveLength(2);
+      expect(new Set(layout.cells.map((cell) => cell.col)).size).toBe(1);
+      expect(layout.rowCount).toBe(3);
+    });
+
+    it("still never pairs ATR to ATR once a TMC is on the project", async () => {
+      const routes = await loadGoogleRoadCorridors([A, a1, a2], {
+        routeBetween: async (from, to) => straightRoute(from, to),
+      });
+      expect(routes.map((route) => route.key)).not.toContain("atr-1|atr-2");
+    });
   });
 
   it("links 009 to 010 even with ATRs parked on both corners", async () => {

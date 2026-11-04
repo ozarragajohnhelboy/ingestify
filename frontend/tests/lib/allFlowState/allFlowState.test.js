@@ -4,6 +4,7 @@ import {
   buildAllFlowStatePayload,
   hydrateAllFlowState,
   pinPersistenceKey,
+  savedKmzDataProjects,
 } from "../../../src/lib/allFlowState.js";
 
 describe("allFlowState", () => {
@@ -82,6 +83,36 @@ describe("allFlowState", () => {
       nodeSlots: {},
     });
     expect(payload.pins[0].in_scope).toBe(true);
+  });
+
+  it("does not freeze ATR volume into the saved layout", () => {
+    const payload = buildAllFlowStatePayload({
+      pins: [
+        { id: "tmc", lat: 29.9, lng: -95.1, locationKey: "001" },
+        { id: "atr", lat: 29.91, lng: -95.1, locationKey: "atr:a001" },
+      ],
+      labels: { tmc: "001", atr: "a001" },
+      cells: { tmc: { NT: "5" }, atr: { NT: "9" } },
+      nodeSlots: { tmc: ["NT"], atr: ["NT"] },
+    });
+    expect(payload.pins).toHaveLength(2);
+    expect(payload.cells_by_pin_key["001"]).toEqual({ NT: "5" });
+    expect(payload.cells_by_pin_key.a001).toBeUndefined();
+    expect(payload.node_slots_by_pin_key.a001).toBeUndefined();
+  });
+
+  it("keeps the projects the KMZ uploads named so a reopen unlocks the tools", () => {
+    const pinId = "pin-a";
+    const payload = buildAllFlowStatePayload({
+      pins: [{ id: pinId, lat: 29.9, lng: -95.1, locationKey: "001" }],
+      labels: { [pinId]: "001" },
+      ui: { tmc_data_project_id: "26-450017", atr_data_project_id: "26-770145" },
+    });
+    const hydrated = hydrateAllFlowState(payload);
+    expect(savedKmzDataProjects(hydrated.ui, true)).toEqual({ tmc: "26-450017", atr: "26-770145" });
+    // Only an ATR study reloads BT data from a TMC KMZ.
+    expect(savedKmzDataProjects(hydrated.ui, false)).toEqual({ tmc: "", atr: "26-770145" });
+    expect(savedKmzDataProjects(null, true)).toEqual({ tmc: "", atr: "" });
   });
 
   it("returns null when snapshot has no usable pins", () => {
