@@ -18,7 +18,20 @@ import {
   streetsMatch,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
+  projectPlottedFromLocationsList,
+  hasAtrPinCoords,
   hasKmzPinCoords,
+  hasTmcPinCoords,
+  isAtrLocIndex,
+  atrKmzOverlayFromLocations,
+  tmcKmzOverlayFromLocations,
+  tmcPinsFromKmzLocations,
+  kmzStudyPinIds,
+  atrPhysicalSides,
+  atrThroughSlots,
+  toAtrLocIndex,
+  throughAxisFromHeadingDeg,
+  throughAxisFromSide,
   mergeProjectLocations,
   locationLabel,
   locationRowKey,
@@ -53,6 +66,9 @@ import {
   sortComparisonBadgesByBound,
   groupPinComparisonsByPartner,
   findCorridorNeighborPairs,
+  addTmcPairsAcrossAtr,
+  corridorPairsForGridView,
+  pinIsAtrStation,
   CORRIDOR_FULL_VIA_MAX_PINS,
   findCardinalNeighborPairs,
   computeMapComparisonBadges,
@@ -104,6 +120,15 @@ describe("flowCompareCore", () => {
     ).toBe(true);
   });
 
+  it("shows the location list map control only for a Locations List plot", () => {
+    const list = [{ loc_index: "001", pin_source: "locations_list", lat: 29.9, lng: -95.2 }];
+    const kmz = [{ loc_index: "001", pin_source: "kmz", lat: 29.9, lng: -95.2 }];
+    expect(projectPlottedFromLocationsList(list)).toBe(true);
+    expect(projectPlottedFromLocationsList(kmz)).toBe(false);
+    expect(projectPlottedFromLocationsList([...list, ...kmz])).toBe(false);
+    expect(projectPlottedFromLocationsList([])).toBe(false);
+  });
+
   it("detects saved KMZ pin coordinates among project locations", () => {
     expect(hasKmzPinCoords([])).toBe(false);
     expect(hasKmzPinCoords(null)).toBe(false);
@@ -119,6 +144,72 @@ describe("flowCompareCore", () => {
         { loc_index: "002", lat: 29.9655, lng: -95.284 },
       ]),
     ).toBe(true);
+  });
+
+  it("keeps ATR loc indexes separate from TMC 001", () => {
+    expect(normalizeLocIndex("a001")).toBe("a001");
+    expect(isAtrLocIndex("a001")).toBe(true);
+    expect(isAtrLocIndex("001")).toBe(false);
+    expect(toAtrLocIndex("001")).toBe("a001");
+    expect(toAtrLocIndex("A1")).toBe("a001");
+    expect(hasAtrPinCoords([{ loc_index: "001", lat: 1, lng: 2 }])).toBe(false);
+    expect(hasAtrPinCoords([{ loc_index: "a001", lat: 29.97, lng: -95.28 }])).toBe(true);
+    expect(hasTmcPinCoords([{ loc_index: "a001", lat: 29.97, lng: -95.28 }])).toBe(false);
+    expect(hasTmcPinCoords([{ loc_index: "001", lat: 29.97, lng: -95.28 }])).toBe(true);
+    const overlay = atrKmzOverlayFromLocations([
+      { loc_id: "tmc", loc_index: "001", lat: 29.9655, lng: -95.284 },
+      { loc_id: "atr", loc_index: "a001", lat: 29.9697, lng: -95.2832 },
+    ]);
+    expect(overlay.matchedKeys).toEqual(["atr"]);
+    expect(overlay.byCode.a001).toEqual({ lat: 29.9697, lng: -95.2832 });
+    expect(overlay.byCode["001"]).toBeUndefined();
+    const tmcOverlay = tmcKmzOverlayFromLocations([
+      { loc_id: "tmc", loc_index: "001", lat: 29.9655, lng: -95.284 },
+      { loc_id: "atr", loc_index: "a001", lat: 29.9697, lng: -95.2832 },
+    ]);
+    expect(tmcOverlay.matchedKeys).toEqual(["tmc"]);
+    expect(tmcOverlay.byCode["001"]).toEqual({ lat: 29.9655, lng: -95.284 });
+    expect(tmcOverlay.byCode.a001).toBeUndefined();
+  });
+
+  it("plots TMC KMZ pins that are not already on the map and skips ATR overlay pins", () => {
+    const locations = [
+      { loc_id: "tmc-1", loc_index: "001", lat: 29.96, lng: -95.28 },
+      { loc_id: "tmc-2", loc_index: "002", lat: 29.97, lng: -95.29 },
+      { loc_id: "atr-1", loc_index: "a001", lat: 29.98, lng: -95.30 },
+    ];
+    const already = [{ id: "p1", locationKey: "tmc-1" }];
+    expect(tmcPinsFromKmzLocations(locations, already, { p1: "001" })).toEqual([
+      { code: "002", locationKey: "tmc-2", lat: 29.97, lng: -95.29 },
+    ]);
+  });
+
+  it("finds the pins a new KMZ replaces, also after a reopened layout", () => {
+    const pins = [
+      { id: "t1", locationKey: "tmc-1" },
+      { id: "t2", locationKey: "002" },
+      { id: "manual" },
+      { id: "a1", locationKey: "atr:a001" },
+      { id: "a2", locationKey: "a002" },
+    ];
+    const labels = { t1: "001", t2: "002", manual: "003", a1: "a001", a2: "a002" };
+    expect(kmzStudyPinIds(pins, labels, "tmc")).toEqual(["t1", "t2"]);
+    expect(kmzStudyPinIds(pins, labels, "atr")).toEqual(["a1", "a2"]);
+    expect(kmzStudyPinIds(null, labels, "atr")).toEqual([]);
+  });
+
+  it("maps ATR midblock to in and out on each end of one axis", () => {
+    expect(throughAxisFromSide("south")).toBe("ns");
+    expect(throughAxisFromSide("east")).toBe("ew");
+    expect(throughAxisFromSide("")).toBe("");
+    expect(throughAxisFromHeadingDeg(0)).toBe("ns");
+    expect(throughAxisFromHeadingDeg(90)).toBe("ew");
+    expect(throughAxisFromHeadingDeg(40)).toBe("ns");
+    expect(throughAxisFromHeadingDeg(50)).toBe("ew");
+    expect(atrThroughSlots("ns")).toEqual(["NL", "NT", "SL", "ST"]);
+    expect(atrThroughSlots("ew")).toEqual(["WL", "WT", "EL", "ET"]);
+    expect(atrPhysicalSides("ns")).toEqual(["north", "south"]);
+    expect(atrPhysicalSides("ew")).toEqual(["east", "west"]);
   });
 
   it("detects flow types from filenames", () => {
@@ -142,6 +233,7 @@ describe("flowCompareCore", () => {
   it("matches pin names to BT file labels", () => {
     expect(fileMatchesPinName("26-450017 Cars-001(3).csv", "001")).toBe(true);
     expect(fileMatchesPinName("26-450017 Cars-002(3).csv", "001")).toBe(false);
+    expect(fileMatchesPinName("26-450017 Cars-001(3).csv", "a001")).toBe(false);
   });
 
   it("resolves files for a pin name and type", () => {
@@ -787,6 +879,244 @@ describe("flowCompareCore", () => {
       .map((e) => e.key)
       .sort();
     expect(keys).toEqual(["004|005", "005|006"]);
+  });
+
+  it("keeps TMC–TMC plus TMC–ATR when an ATR sits on that road", () => {
+    const loc001 = { id: "001", locIndex: "001", lat: 40.006, lng: -74.000 };
+    const atr = {
+      id: "atr-1",
+      locIndex: "a001",
+      locationKey: "atr:a001",
+      lat: 40.003,
+      lng: -74.000,
+    };
+    const loc002 = { id: "002", locIndex: "002", lat: 40.000, lng: -74.000 };
+    expect(pinIsAtrStation(atr)).toBe(true);
+    expect(pinIsAtrStation(loc001)).toBe(false);
+    const keys = findCorridorNeighborPairs([loc001, atr, loc002]).map((e) => e.key).sort();
+    expect(keys).toEqual(["001|002", "001|atr-1", "002|atr-1"]);
+    const kept = addTmcPairsAcrossAtr(
+      [
+        { a: loc001, b: atr, dist: haversineMeters(loc001, atr) },
+        { a: atr, b: loc002, dist: haversineMeters(atr, loc002) },
+      ],
+      [loc001, atr, loc002],
+    );
+    expect(kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort()).toEqual([
+      "001|002",
+      "001|atr-1",
+      "002|atr-1",
+    ]);
+  });
+
+  it("joins the TMC next to an ATR when the ATR already reaches a far TMC on a bend", () => {
+    const loc010 = { id: "010", locIndex: "010", lat: 34.060, lng: -118.030 };
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.061,
+      lng: -118.030,
+    };
+    const loc018 = { id: "018", locIndex: "018", lat: 34.075, lng: -118.018 };
+    const kept = addTmcPairsAcrossAtr(
+      [
+        { a: loc010, b: a004, dist: haversineMeters(loc010, a004) },
+        { a: a004, b: loc018, dist: haversineMeters(a004, loc018) },
+      ],
+      [loc010, a004, loc018],
+    );
+    expect(kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort()).toEqual([
+      "010|018",
+      "010|atr-4",
+      "018|atr-4",
+    ]);
+  });
+
+  it("does not join perpendicular TMC neighbors of a crossroads ATR", () => {
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.071,
+      lng: -118.030,
+    };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.060, lng: -118.030 };
+    const loc018 = { id: "018", locIndex: "018", lat: 34.082, lng: -118.030 };
+    const loc009 = { id: "009", locIndex: "009", lat: 34.071, lng: -118.045 };
+    const loc011 = { id: "011", locIndex: "011", lat: 34.071, lng: -118.015 };
+    const pins = [loc010, loc018, loc009, loc011, a004];
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(loc010, a004), hop(loc018, a004), hop(loc009, a004), hop(loc011, a004)],
+      pins,
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort();
+    expect(keys).toEqual([
+      "009|011",
+      "009|atr-4",
+      "010|018",
+      "010|atr-4",
+      "011|atr-4",
+      "018|atr-4",
+    ]);
+  });
+
+  it("does not skip a TMC already on that through road", () => {
+    const loc009 = { id: "009", locIndex: "009", lat: 34.070, lng: -118.045 };
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.070,
+      lng: -118.030,
+    };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.022 };
+    const loc011 = { id: "011", locIndex: "011", lat: 34.070, lng: -118.015 };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(loc009, a004), hop(loc011, a004)],
+      [loc009, loc010, loc011, a004],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort();
+    expect(keys).toContain("009|atr-4");
+    expect(keys).toContain("011|atr-4");
+    expect(keys).not.toContain("009|011");
+  });
+
+  it("does not join 009 to 018 when Havana bends east of a004", () => {
+    const loc009 = { id: "009", locIndex: "009", lat: 34.070, lng: -118.045 };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const loc018 = { id: "018", locIndex: "018", lat: 34.082, lng: -118.018 };
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.071,
+      lng: -118.030,
+    };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [
+        hop(loc009, a004),
+        hop(loc010, a004),
+        hop(loc018, a004),
+        hop(loc009, loc018),
+        hop(loc009, loc010),
+      ],
+      [loc009, loc010, loc018, a004],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort();
+    expect(keys).toContain("009|010");
+    expect(keys).toContain("010|018");
+    expect(keys).not.toContain("009|018");
+  });
+
+  it("joins 009 to 010 on 160th when a004 sits just north of 010", () => {
+    const loc009 = { id: "009", locIndex: "009", lat: 34.070, lng: -118.045 };
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const loc018 = { id: "018", locIndex: "018", lat: 34.082, lng: -118.018 };
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.071,
+      lng: -118.030,
+    };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(loc009, a004), hop(loc010, a004), hop(loc018, a004)],
+      [loc009, loc010, loc018, a004],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|")).sort();
+    expect(keys).toContain("009|010");
+    expect(keys).toContain("010|018");
+    expect(keys).not.toContain("009|018");
+  });
+
+  it("connects the far TMC when the ATR sits between two TMCs on one road", () => {
+    const loc007 = { id: "007", locIndex: "007", lat: 40.000383, lng: -104.837322 };
+    const loc012 = { id: "012", locIndex: "012", lat: 39.986951, lng: -104.837384 };
+    const loc011 = { id: "011", locIndex: "011", lat: 39.987241, lng: -104.844851 };
+    const a006 = {
+      id: "atr-6",
+      locIndex: "a006",
+      locationKey: "atr:a006",
+      lat: 39.987807,
+      lng: -104.837376,
+    };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(loc007, loc012), hop(loc012, a006), hop(loc011, loc012)],
+      [loc007, loc012, loc011, a006],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|"));
+    expect(keys).toContain("007|atr-6");
+    expect(keys).toContain("012|atr-6");
+    expect(keys).toContain("007|012");
+    expect(keys).not.toContain("011|atr-6");
+    const drawn = corridorPairsForGridView(kept).map((e) => [e.a.id, e.b.id].sort().join("|"));
+    expect(drawn).toContain("007|012");
+    expect(drawn).not.toContain("007|atr-6");
+    expect(drawn).not.toContain("012|atr-6");
+  });
+
+  it("does not tie a side-street ATR to the TMCs on either side of its junction", () => {
+    const loc010 = { id: "010", locIndex: "010", lat: 39.98673, lng: -104.86553 };
+    const loc011 = { id: "011", locIndex: "011", lat: 39.98724, lng: -104.84485 };
+    const loc012 = { id: "012", locIndex: "012", lat: 39.98695, lng: -104.83738 };
+    const a005 = {
+      id: "atr-5",
+      locIndex: "a005",
+      locationKey: "atr:a005",
+      lat: 39.98686,
+      lng: -104.84496,
+    };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(loc010, loc011), hop(loc011, loc012), hop(loc011, a005)],
+      [loc010, loc011, loc012, a005],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|"));
+    expect(keys).toContain("011|atr-5");
+    expect(keys).not.toContain("010|atr-5");
+    expect(keys).not.toContain("012|atr-5");
+  });
+
+  it("does not chord a T-junction TMC to an ATR on the other street", () => {
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const loc011 = { id: "011", locIndex: "011", lat: 34.070, lng: -118.020 };
+    const atr = {
+      id: "atr-5",
+      locIndex: "a005",
+      locationKey: "atr:a005",
+      lat: 34.069,
+      lng: -118.020,
+    };
+    const keys = findCorridorNeighborPairs([loc010, loc011, atr]).map((e) => e.key).sort();
+    expect(keys).toEqual(["010|011", "011|atr-5"]);
+  });
+
+  it("does not join two ATRs that each sit on their own TMC", () => {
+    const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const loc011 = { id: "011", locIndex: "011", lat: 34.070, lng: -118.020 };
+    const a004 = {
+      id: "atr-4",
+      locIndex: "a004",
+      locationKey: "atr:a004",
+      lat: 34.071,
+      lng: -118.030,
+    };
+    const a005 = {
+      id: "atr-5",
+      locIndex: "a005",
+      locationKey: "atr:a005",
+      lat: 34.069,
+      lng: -118.020,
+    };
+    const keys = findCorridorNeighborPairs([loc010, loc011, a004, a005]).map((e) => e.key).sort();
+    expect(keys).toEqual(["010|011", "010|atr-4", "011|atr-5"]);
+    expect(keys).not.toContain("atr-4|atr-5");
   });
 
   it("links same-street neighbors when skipped loc numbers sit on a parallel street", () => {

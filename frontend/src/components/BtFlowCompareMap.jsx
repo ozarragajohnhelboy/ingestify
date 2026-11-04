@@ -31,8 +31,15 @@ import {
   isAutoFlowPinLabel,
   OUT_OF_SCOPE_PIN_MESSAGE,
   locationDropdownLabel,
+  hasAtrPinCoords,
   hasKmzPinCoords,
+  hasTmcPinCoords,
+  isAtrLocIndex,
+  tmcPinsFromKmzLocations,
+  kmzStudyPinIds,
   legFlowTotals,
+  pinIsAtrStation,
+  projectPlottedFromLocationsList,
 } from "../lib/flowCompareCore.js";
 import {
   GLOBAL_VIEW_GOOD,
@@ -44,9 +51,20 @@ import {
 import { iterateDisplayedDif } from "../lib/iterateDirectionCompare.js";
 import { fetchProjectLocationsCached } from "../api/ops.js";
 import {
+  atrPinsFromPlacemarks,
   mergeKmzOverridesIntoCoords,
+  parseKmzOrKmlFile,
+  tmcPinsFromPlacemarks,
 } from "../lib/kmzPinCoords.js";
-import { uploadAndPlotKmz } from "../lib/btFlowCompareLaunch.js";
+import { ATR_PIN_FILL, atrProjectIdFromKmzName, atrViewToggleLabel, mapPinFillColor, pinsForStreetView } from "../lib/atrView.js";
+import {
+  kmzToolbarUploadLocked,
+  overlayKmzConfirmCopy,
+  pickAtrKmz,
+  uploadAndPlotAtrKmz,
+  uploadAndPlotKmz,
+  validateKmzPick,
+} from "../lib/btFlowCompareLaunch.js";
 import {
   legStreetSamplePoint,
   notifyGoogleGeocoderReady,
@@ -86,6 +104,7 @@ import {
   SVG_SIZE as GRID_SVG_SIZE,
 } from "./BtFlowGridMapModal.jsx";
 import { BtFlowGlobalViewModal } from "./BtFlowGlobalViewModal.jsx";
+import { AtrKmzGateModal } from "./AtrKmzGateModal.jsx";
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
 import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
@@ -702,13 +721,8 @@ function PinMarker({
   }, [comparePartnerKey]);
 
   const matched = inScope && visibleSlots.length > 0;
-  const pinColor = !inScope
-    ? "#9ca3af"
-    : checked
-      ? "#d97706"
-      : matched
-        ? "#2563eb"
-        : "#eab308";
+  const atr = pinIsAtrStation(pin, pinCode ? { [pin.id]: pinCode } : {});
+  const pinColor = mapPinFillColor({ inScope, checked, matched, atr });
   // Solo pins bounce on local hover; stacks alternate bounce via parent.
   // Iterate Mode keeps bounce even while the hover info box is visible.
   const showHoverFx = (iterateMode || !showInfoBox) && (
@@ -1138,7 +1152,9 @@ function PinMarker({
               }
             }}
             className={`truncate rounded px-2 py-0.5 text-[10px] font-bold leading-snug shadow-sm ${
-              d ? "bg-[#0a1525]/95 text-yellow-200 ring-1 ring-yellow-600/40" : "bg-yellow-50/95 text-yellow-900 ring-1 ring-yellow-300"
+              atr
+                ? (d ? "bg-[#0a1525]/95 text-red-300 ring-1 ring-red-600/50" : "bg-red-50/95 text-red-800 ring-1 ring-red-300")
+                : (d ? "bg-[#0a1525]/95 text-yellow-200 ring-1 ring-yellow-600/40" : "bg-yellow-50/95 text-yellow-900 ring-1 ring-yellow-300")
             }`}
             title={displayName || pinCode}
           >
@@ -1153,6 +1169,7 @@ function PinMarker({
 const PIN_LEGEND_ITEMS = [
   { color: "#2563eb", label: "Has data" },
   { color: "#eab308", label: "No matching data" },
+  { color: ATR_PIN_FILL, label: "ATR station" },
   { color: "#d97706", label: "Selected (Iterate)" },
   { color: "#9ca3af", label: "Out of data radius" },
 ];
@@ -1987,18 +2004,40 @@ function ProjectLocationSelect({
   );
 }
 
-/** KMZ/KML upload — plots TMC placemarks to dim_loc, then applies pin coords. */
+/** Wording for the two KMZ uploads: TMC saves pins to the database, ATR overlays a001 pins. */
+const KMZ_COPY = {
+  tmc: {
+    label: "KMZ exact pins",
+    upload: "Upload KMZ",
+    uploadTitle: "Upload KMZ/KML — saves TMC loc_index pins to the database and plots them on the map",
+    hint: "You will be asked to confirm this is the right TMC KMZ. ATR pins stay.",
+    lockedTitle: "TMC KMZ is uploaded when All Flow opens",
+    lockedHint: "TMC KMZ is chosen when All Flow opens. Switch to ATR tools to overlay ATR pins.",
+  },
+  atr: {
+    label: "ATR KMZ",
+    upload: "Upload ATR KMZ",
+    uploadTitle: "Optional. Overlay ATR pins (a001) on the map. TMC pins stay where they are.",
+    hint: "You will be asked to confirm this is the right ATR KMZ. TMC pins stay.",
+    lockedTitle: "ATR KMZ is uploaded when All Flow opens",
+    lockedHint: "ATR KMZ is chosen when All Flow opens. Switch to TMC tools to overlay TMC pins.",
+  },
+};
+
+/** KMZ upload: `tmc` plots TMC placemarks, `atr` overlays a001 pins without moving TMC. */
 function KmzExactPinsUpload({
+  variant = "tmc",
   disabled,
+  locked = false,
   busy,
   status,
   onFile,
-  onClear,
-  canClear,
   theme,
   d,
 }) {
+  const copy = KMZ_COPY[variant] || KMZ_COPY.tmc;
   const inputRef = useRef(null);
+  const blocked = disabled || busy || locked;
   const btnCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
@@ -2006,7 +2045,7 @@ function KmzExactPinsUpload({
   return (
     <div className="flex w-full flex-col gap-1.5">
       <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-        KMZ exact pins
+        {copy.label}
       </span>
       <input
         ref={inputRef}
@@ -2019,33 +2058,22 @@ function KmzExactPinsUpload({
           if (file) onFile?.(file);
         }}
       />
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          disabled={disabled || busy}
-          onClick={() => inputRef.current?.click()}
-          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Upload KMZ/KML — saves TMC loc_index pins to the database and plots them on the map"
-        >
-          {busy ? "Uploading…" : "Upload KMZ"}
-        </button>
-        <button
-          type="button"
-          disabled={!canClear || busy}
-          onClick={onClear}
-          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Clear KMZ overrides and restore geocoded positions"
-        >
-          Clear KMZ
-        </button>
-      </div>
+      <button
+        type="button"
+        disabled={blocked}
+        onClick={() => inputRef.current?.click()}
+        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
+        title={locked ? copy.lockedTitle : copy.uploadTitle}
+      >
+        {busy ? "Uploading…" : copy.upload}
+      </button>
       {status ? (
         <p className={`text-[10px] leading-snug ${d ? "text-emerald-300/90" : "text-emerald-800"}`}>
           {status}
         </p>
       ) : (
         <p className={`text-[10px] leading-snug ${theme.textSub}`}>
-          Saved to database — match placemarks by Loc 001/002.
+          {locked ? copy.lockedHint : copy.hint}
         </p>
       )}
     </div>
@@ -2061,20 +2089,18 @@ function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn =
       aria-label={ariaLabel}
       title={on ? titleOn : titleOff}
       onClick={() => onChange(!on)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border px-0.5 transition-colors ${
         on
           ? d
-            ? "border-violet-500/60 bg-violet-500/80"
-            : "border-violet-500 bg-violet-500"
+            ? "justify-end border-violet-400 bg-violet-500"
+            : "justify-end border-violet-500 bg-violet-500"
           : d
-            ? "border-[#1e3052] bg-[#0a1525]"
-            : "border-slate-300 bg-slate-200"
+            ? "justify-start border-[#1e3052] bg-[#0a1525]"
+            : "justify-start border-slate-300 bg-slate-200"
       }`}
     >
       <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          on ? "translate-x-[1.125rem]" : "translate-x-0.5"
-        }`}
+        className="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
         aria-hidden
       />
       <span className="sr-only">{on ? "On" : "Off"}</span>
@@ -2082,7 +2108,8 @@ function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn =
   );
 }
 
-function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
+function OverlayKmzConfirmModal({ variant = "tmc", onConfirm, onCancel, d, theme }) {
+  const copy = overlayKmzConfirmCopy(variant);
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center px-4"
@@ -2094,7 +2121,7 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
         className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="flow-clear-kmz-confirm-title"
+        aria-labelledby="flow-overlay-kmz-confirm-title"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
@@ -2107,12 +2134,11 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
             !
           </span>
           <div className="min-w-0 flex-1">
-            <h2 id="flow-clear-kmz-confirm-title" className={`text-base font-bold ${theme.text}`}>
-              Clear KMZ pins?
+            <h2 id="flow-overlay-kmz-confirm-title" className={`text-base font-bold ${theme.text}`}>
+              {copy.title}
             </h2>
             <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              This removes the session KMZ overrides and deletes the pins placed from that upload.
-              Period, type, and time settings stay as they are. You can upload the KMZ again to restore them.
+              {copy.body}
             </p>
           </div>
         </div>
@@ -2131,11 +2157,9 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
           <button
             type="button"
             onClick={onConfirm}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-              d ? "bg-red-600 hover:bg-red-500 text-white" : "bg-red-600 hover:bg-red-700 text-white"
-            }`}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
           >
-            Clear KMZ
+            {copy.action}
           </button>
         </div>
       </div>
@@ -2143,8 +2167,63 @@ function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
+function removePinsById(pinIds, setOpenPinIds, onRemovePin) {
+  if (!pinIds.length) return;
+  setOpenPinIds((prev) => {
+    let changed = false;
+    const next = new Set(prev);
+    for (const id of pinIds) {
+      if (next.delete(id)) changed = true;
+    }
+    return changed ? next : prev;
+  });
+  for (const id of pinIds) onRemovePin?.(id);
+}
+
 const STREET_PREVIEW_RADIUS_M = 80;
 const SIDEBAR_MAP_CHROME_STYLE_ID = "bt-sidebar-map-hide-chrome";
+
+/** Save the ATR pins to the open project so a reopen finds a001, a002 without the KMZ. Returns an error text or "". */
+async function saveAtrPins(file, projectId) {
+  const saved = await uploadAndPlotAtrKmz(file, projectId);
+  return saved.ok ? "" : saved.error || "Could not save the ATR pins.";
+}
+
+/** Overlay TMC KMZ: plot pins on the map and load BT data. Do not write TMC pins to the ATR project. */
+async function plotOverlayTmcKmz(file, {
+  projectId,
+  pins,
+  labels,
+  addPin,
+  onRemovePin,
+  setOpenPinIds,
+  onTmcDataProjectChange,
+  setKmzStatus,
+  fitMap,
+}) {
+  const kmzProjectId = atrProjectIdFromKmzName(file.name) || projectId;
+  const tmcPins = tmcPinsFromPlacemarks(await parseKmzOrKmlFile(file));
+  if (!tmcPins.length) {
+    setKmzStatus("No TMC pin coordinates were found. Check that the KMZ has TMC-### placemarks.");
+    return;
+  }
+  const replacedIds = new Set(kmzStudyPinIds(pins, labels, "tmc"));
+  removePinsById([...replacedIds], setOpenPinIds, onRemovePin);
+  for (const pin of tmcPins) {
+    addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
+  }
+  onTmcDataProjectChange?.(kmzProjectId);
+  const countLabel = `${tmcPins.length} pin${tmcPins.length === 1 ? "" : "s"}`;
+  setKmzStatus(`TMC pins (${countLabel}). Not saved to the database.`);
+  const fitCoords = [
+    ...(pins || [])
+      .filter((pin) => !replacedIds.has(pin.id))
+      .map((pin) => ({ lat: pin.lat, lng: pin.lng }))
+      .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng)),
+    ...tmcPins.map((pin) => ({ lat: pin.lat, lng: pin.lng })),
+  ];
+  if (fitCoords.length) fitMap?.(fitCoords);
+}
 
 function ensureSidebarMapChromeHidden() {
   if (typeof document === "undefined") return;
@@ -2821,10 +2900,15 @@ function FlowCompareMapSidebar({
   kmzBusy = false,
   kmzStatus = "",
   onKmzFile,
-  onKmzClear,
-  canClearKmz = false,
-  showKmzPanel = false,
-  onShowKmzPanelChange = null,
+  atrKmzBusy = false,
+  atrKmzStatus = "",
+  onAtrKmzFile,
+  /** ATR/ADT view: ATR KMZ upload and ATR Street View instead of TMC. */
+  atrView = false,
+  atrStudy = false,
+  onAtrViewChange = null,
+  /** Pins the Street preview may pick from (ATR or TMC, never both). */
+  streetPins = [],
   /** When true, only Period / From-To / Flow Type filters are shown. */
   legsMode = false,
   canCloseUndo = false,
@@ -2853,7 +2937,6 @@ function FlowCompareMapSidebar({
   onConnectionListPick = null,
   onConnectionLegClick = null,
 }) {
-  const setShowKmzPanel = onShowKmzPanelChange || (() => {});
   const undoCls = d
     ? "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20 disabled:opacity-40"
     : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40";
@@ -2875,16 +2958,18 @@ function FlowCompareMapSidebar({
     </div>
   );
 
-  const locationListToggle = (
+  const atrViewToggle = (
     <div className="flex items-center gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>Location list</span>
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+        {atrViewToggleLabel(atrView)}
+      </span>
       <FiltersSectionToggle
-        on={!showKmzPanel}
-        onChange={(showList) => setShowKmzPanel(!showList)}
+        on={atrView}
+        onChange={(on) => onAtrViewChange?.(on)}
         d={d}
-        ariaLabel="Show location list instead of KMZ upload"
-        titleOn="Show KMZ exact pins"
-        titleOff="Show location list"
+        ariaLabel="Switch between the TMC view and the ATR/ADT view"
+        titleOn="Back to the TMC view"
+        titleOff="Show the ATR/ADT view"
       />
     </div>
   );
@@ -2922,7 +3007,7 @@ function FlowCompareMapSidebar({
     ro.observe(bodyEl);
     sync();
     return () => ro.disconnect();
-  }, [mapSidebar, legsMode, iterateMode, connectionEditMode, pins.length, showKmzPanel, sidebarFilters]);
+  }, [mapSidebar, legsMode, iterateMode, connectionEditMode, pins.length, atrView, sidebarFilters]);
 
   const asideCls = `flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden border-r ${theme.divider} ${
     d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
@@ -2944,7 +3029,7 @@ function FlowCompareMapSidebar({
         >
         {sidebarFilters ? (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
+            <SectionHeader icon="⏱" title="Filters" trailing={atrViewToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
             {legsMode ? (
               <div className="grid grid-cols-2 gap-1.5">
@@ -2971,7 +3056,7 @@ function FlowCompareMapSidebar({
           </section>
         ) : (
           <section className={`flex shrink-0 flex-col gap-2.5 ${legsMode ? "" : `border-b pb-3.5 ${theme.divider}`}`}>
-            <SectionHeader icon="⏱" title="Filters" trailing={legsMode ? null : locationListToggle} />
+            <SectionHeader icon="⏱" title="Filters" trailing={atrViewToggle} />
           </section>
         )}
 
@@ -3039,18 +3124,18 @@ function FlowCompareMapSidebar({
         {!legsMode ? (
           <section className="flex shrink-0 flex-col gap-2.5">
             <SectionHeader icon="◎" title="Map controls" />
-            {showKmzPanel ? (
+            {atrView ? (
               <KmzExactPinsUpload
+                variant="atr"
                 disabled={!projectId}
-                busy={kmzBusy}
-                status={kmzStatus}
-                onFile={onKmzFile}
-                onClear={onKmzClear}
-                canClear={canClearKmz}
+                locked={kmzToolbarUploadLocked(atrStudy, "atr")}
+                busy={atrKmzBusy}
+                status={atrKmzStatus}
+                onFile={onAtrKmzFile}
                 theme={theme}
                 d={d}
               />
-            ) : (
+            ) : projectPlottedFromLocationsList(projectLocations) ? (
               <ProjectLocationSelect
                 projectId={projectId}
                 locations={projectLocations}
@@ -3059,6 +3144,16 @@ function FlowCompareMapSidebar({
                 theme={theme}
                 d={d}
                 disabled={!projectLocations.length}
+              />
+            ) : (
+              <KmzExactPinsUpload
+                disabled={!projectId}
+                locked={kmzToolbarUploadLocked(atrStudy, "tmc")}
+                busy={kmzBusy}
+                status={kmzStatus}
+                onFile={onKmzFile}
+                theme={theme}
+                d={d}
               />
             )}
           </section>
@@ -3077,7 +3172,7 @@ function FlowCompareMapSidebar({
             <SidebarContextPreview
               stretch={!compactScroll}
               zoomScale={viewportScale}
-              pins={pins}
+              pins={streetPins}
               labels={labels}
               pinDisplayNames={pinDisplayNames}
               previewPinId={previewPinId}
@@ -3169,6 +3264,12 @@ export default function BtFlowCompareMap({
   onGlobalViewLayoutChange = null,
   saveStatus = "",
   skipAutoPinAll = false,
+  atrView = false,
+  onAtrViewChange = null,
+  onAtrDataProjectChange = null,
+  /** ATR study: ask for the ATR KMZ first; a TMC KMZ names the TMC project to load. */
+  atrStudy = false,
+  onTmcDataProjectChange = null,
   theme,
   d,
   shellTheme = null,
@@ -3241,24 +3342,27 @@ export default function BtFlowCompareMap({
   const [locationsError, setLocationsError] = useState("");
   const [kmzBusy, setKmzBusy] = useState(false);
   const [kmzStatus, setKmzStatus] = useState("");
-  /** KMZ map controls are the default; toggle switches to Location list. */
-  const [showKmzPanel, setShowKmzPanel] = useState(true);
-  const [kmzSessionOverride, setKmzSessionOverride] = useState(false);
-  const [showClearKmzConfirm, setShowClearKmzConfirm] = useState(false);
+  /** Overlay KMZ waiting on the "is this the right file?" dialog. */
+  const [pendingOverlayKmz, setPendingOverlayKmz] = useState(null);
+  /** ATR KMZ overlay (ATR/ADT view). Separate from the TMC KMZ above. */
+  const [atrKmzBusy, setAtrKmzBusy] = useState(false);
+  const [atrKmzStatus, setAtrKmzStatus] = useState("");
+  /** ATR study asks for the ATR KMZ once saved locations are known and no ATR pin exists. */
+  const [projectLocationsChecked, setProjectLocationsChecked] = useState(false);
+  const [atrGateDismissed, setAtrGateDismissed] = useState(false);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   /** Baseline coords from saved KMZ payload and/or geocode. */
   const geocodeCoordsByKeyRef = useRef({});
   /** Session KMZ overrides by loc code (001 → {lat,lng}). */
   const kmzByCodeRef = useRef({});
-  /** Location keys auto-pinned from the current KMZ session (removed on Clear KMZ). */
-  const kmzPinnedKeysRef = useRef(new Set());
   const pendingAutoPinAllRef = useRef(false);
   /** Fit once to hydrated pins after the Google Map instance exists. */
   const hydratedFitDoneRef = useRef(false);
   const projectLocationsRef = useRef([]);
   const pinsRef = useRef(pins);
   const skipAutoPinAllRef = useRef(skipAutoPinAll);
+  const fileLocIndexesRef = useRef(fileLocIndexes);
   const selectedLocationKeyRef = useRef(PICK_LOCATION_KEY);
   const fitMapToCoordsRef = useRef(null);
   const fitMapToLatLngBoundsRef = useRef(null);
@@ -3285,6 +3389,7 @@ export default function BtFlowCompareMap({
   // pins effect runs, and must see hydrated pins to skip/fit correctly.
   pinsRef.current = pins;
   skipAutoPinAllRef.current = skipAutoPinAll;
+  fileLocIndexesRef.current = fileLocIndexes;
 
   useEffect(() => {
     projectLocationsRef.current = projectLocations;
@@ -3348,8 +3453,8 @@ export default function BtFlowCompareMap({
 
   /**
    * Corridor dashes follow Google driving routes between nearby pins. Directions
-   * is a separate call from the map display. There is no OpenStreetMap fallback:
-   * if Directions refuses the key, the grid keeps approximate links and says so.
+   * is a separate call from the map display. There is no geometric fallback:
+   * if Directions fails, the grid stays empty until Retry succeeds.
    */
   const roadPinKey = useMemo(() => roadNetworkCacheKey(pins), [pins]);
   const roadPinsRef = useRef(pins);
@@ -3586,7 +3691,7 @@ export default function BtFlowCompareMap({
         locByIndex,
         corridorOverrides,
         labels,
-        pairs: roadCorridors?.ready ? (roadCorridors.pairs || []) : undefined,
+        pairs: roadCorridors?.pairs || [],
       }),
       enriched,
       iterateHeadingByPinId,
@@ -4126,7 +4231,7 @@ export default function BtFlowCompareMap({
         .filter(Boolean),
     );
 
-    projectLocations.forEach((loc) => {
+    projectLocationsRef.current.forEach((loc) => {
       const key = locationRowKey(loc);
       if (!key || !keySet.has(key) || pinned.has(key)) return;
       const coord = resolveCoordForKey(key);
@@ -4169,9 +4274,32 @@ export default function BtFlowCompareMap({
 
   const handleKmzFile = useCallback(async (file) => {
     if (!file || !projectId) return;
+    const overlay = Boolean(atrStudy);
+    const picked = validateKmzPick(file, projectId, { matchProjectId: !overlay });
+    if (picked.error || !picked.file) {
+      setKmzStatus(picked.error || "Could not read TMC KMZ.");
+      return;
+    }
     setKmzBusy(true);
     try {
-      const result = await uploadAndPlotKmz(file, projectId);
+      if (overlay) {
+        projectLocationsGen.current += 1;
+        await plotOverlayTmcKmz(picked.file, {
+          projectId,
+          pins: pinsRef.current,
+          labels,
+          addPin,
+          onRemovePin,
+          setOpenPinIds,
+          onTmcDataProjectChange,
+          setKmzStatus,
+          fitMap: fitMapToCoordsRef.current,
+        });
+        return;
+      }
+
+      const kmzProjectId = projectId;
+      const result = await uploadAndPlotKmz(picked.file, kmzProjectId, { matchProjectId: true });
       if (!result.ok) {
         setKmzStatus(result.error || "Could not upload KMZ.");
         return;
@@ -4179,49 +4307,57 @@ export default function BtFlowCompareMap({
 
       const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
       const locations = mergeProjectLocations(result.locations || [], fileIndexes);
+      if (!hasTmcPinCoords(locations)) {
+        setKmzStatus(
+          "The file uploaded, but no TMC pin coordinates were found. Check that the KMZ has TMC-### placemarks.",
+        );
+        return;
+      }
+      const replacedIds = new Set(kmzStudyPinIds(pinsRef.current, labels, "tmc"));
+      removePinsById([...replacedIds], setOpenPinIds, onRemovePin);
+      const remainingPins = (pinsRef.current || []).filter((pin) => !replacedIds.has(pin.id));
+      const tmcPins = tmcPinsFromKmzLocations(locations, remainingPins, labels);
+
+      // Drop an in-flight locations fetch so it cannot wipe these TMC pins.
+      projectLocationsGen.current += 1;
+      projectLocationsRef.current = locations;
       setProjectLocations(locations);
 
       const coordsByKey = {};
+      kmzByCodeRef.current = {};
+      const matchedKeys = new Set();
       for (const loc of locations) {
+        if (isAtrLocIndex(loc?.loc_index)) continue;
         const rowKey = locationRowKey(loc);
-        if (!rowKey) continue;
+        const code = normalizeLocIndex(loc?.loc_index);
         const lat = Number(loc.lat);
         const lng = Number(loc.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
         const coord = { lat, lng };
-        coordsByKey[rowKey] = coord;
-        const norm = normalizeLocIndex(loc.loc_index);
-        if (norm) coordsByKey[norm] = coord;
+        if (rowKey) {
+          coordsByKey[rowKey] = coord;
+          matchedKeys.add(rowKey);
+        }
+        if (code) {
+          coordsByKey[code] = coord;
+          kmzByCodeRef.current[code] = coord;
+        }
       }
-      geocodeCoordsByKeyRef.current = coordsByKey;
-      kmzByCodeRef.current = {};
-      for (const loc of locations) {
-        const code = normalizeLocIndex(loc?.loc_index);
-        const lat = Number(loc?.lat);
-        const lng = Number(loc?.lng);
-        if (!code || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-        kmzByCodeRef.current[code] = { lat, lng };
-      }
-
-      const matchedKeys = new Set();
-      for (const loc of locations) {
-        const code = normalizeLocIndex(loc?.loc_index);
-        if (!code || !kmzByCodeRef.current[code]) continue;
-        const key = locationRowKey(loc);
-        if (key) matchedKeys.add(key);
-      }
-      kmzPinnedKeysRef.current = matchedKeys;
-      setKmzSessionOverride(true);
+      geocodeCoordsByKeyRef.current = {
+        ...geocodeCoordsByKeyRef.current,
+        ...coordsByKey,
+      };
 
       rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
+      for (const pin of tmcPins) {
+        addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
+      }
       setKmzStatus(
         `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`,
       );
 
       setLocationsError("");
-      setShowKmzPanel(true);
       setSelectedLocationKey(ALL_LOCATIONS_KEY);
-      window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
     } catch (err) {
       setKmzStatus(err?.message || "Could not upload KMZ/KML.");
     } finally {
@@ -4229,46 +4365,108 @@ export default function BtFlowCompareMap({
     }
   }, [
     projectId,
+    atrStudy,
+    onTmcDataProjectChange,
     fileLocIndexes,
+    labels,
+    addPin,
+    onRemovePin,
     rebuildCoordsFromGeocodeAndKmz,
-    autoPinLocationKeys,
   ]);
 
-  const handleKmzClear = useCallback(() => {
-    const keysToRemove = kmzPinnedKeysRef.current;
-    kmzByCodeRef.current = {};
-    kmzPinnedKeysRef.current = new Set();
-    setKmzSessionOverride(false);
-    setKmzStatus("");
-    setShowClearKmzConfirm(false);
-    setSelectedLocationKey(PICK_LOCATION_KEY);
-    rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: false });
-
-    const pinIds = pins
-      .filter((pin) => pin.locationKey && keysToRemove.has(pin.locationKey))
-      .map((pin) => pin.id);
-    if (!pinIds.length) return;
-
-    setOpenPinIds((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const id of pinIds) {
-        if (next.delete(id)) changed = true;
-      }
-      return changed ? next : prev;
-    });
-    for (const id of pinIds) {
-      onRemovePin?.(id);
+  const handleAtrKmzFile = useCallback(async (file) => {
+    if (!file) return;
+    const picked = pickAtrKmz(file, projectId, atrStudy);
+    if (picked.error || !picked.file) {
+      setAtrKmzStatus(picked.error || "Could not read ATR KMZ.");
+      return;
     }
-  }, [pins, rebuildCoordsFromGeocodeAndKmz, onRemovePin]);
+    setAtrKmzBusy(true);
+    try {
+      const placemarks = await parseKmzOrKmlFile(picked.file);
+      const atrPins = atrPinsFromPlacemarks(placemarks);
+      if (!atrPins.length) {
+        setAtrKmzStatus("No point placemarks in that ATR KMZ. TMC pins were left as they are.");
+        return;
+      }
 
-  const requestKmzClear = useCallback(() => {
-    setShowClearKmzConfirm(true);
+      const replacedIds = new Set(kmzStudyPinIds(pins, labels, "atr"));
+      removePinsById([...replacedIds], setOpenPinIds, onRemovePin);
+
+      for (const pin of atrPins) {
+        addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
+      }
+      if (atrStudy) setLocationsError("");
+      const atrProjectId = atrProjectIdFromKmzName(picked.file.name);
+      onAtrDataProjectChange?.(atrProjectId);
+      const countLabel = `${atrPins.length} pin${atrPins.length === 1 ? "" : "s"}`;
+      // Main ATR KMZ is saved. Overlay ATR on a TMC study is map-only.
+      const saveError = atrStudy ? await saveAtrPins(picked.file, projectId) : "";
+      const savedNote = atrStudy
+        ? (saveError ? ` Not saved to the database: ${saveError}` : " Saved to the database.")
+        : " Not saved to the database.";
+      setAtrKmzStatus(
+        atrProjectId || atrStudy
+          ? `ATR pins (${countLabel}). Volume is read from project ${atrProjectId || projectId}.${savedNote}`
+          : `ATR pins (${countLabel}). The file name has no project ID, so ALG volume cannot be loaded.${savedNote}`,
+      );
+
+      const tmcCoords = pins
+        .filter((pin) => !replacedIds.has(pin.id))
+        .map((pin) => ({ lat: pin.lat, lng: pin.lng }))
+        .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng));
+      const fitCoords = [
+        ...tmcCoords,
+        ...atrPins.map((pin) => ({ lat: pin.lat, lng: pin.lng })),
+      ];
+      if (fitCoords.length) fitMapToCoordsRef.current?.(fitCoords);
+    } catch (err) {
+      setAtrKmzStatus(err?.message || "Could not read ATR KMZ/KML.");
+    } finally {
+      setAtrKmzBusy(false);
+    }
+  }, [pins, labels, addPin, onRemovePin, onAtrDataProjectChange, atrStudy, projectId]);
+
+  const requestTmcKmzConfirm = useCallback((file) => {
+    if (!file) return;
+    const picked = validateKmzPick(file, projectId, { matchProjectId: false });
+    if (picked.error || !picked.file) {
+      setKmzStatus(picked.error || "Could not read TMC KMZ.");
+      return;
+    }
+    setPendingOverlayKmz({ variant: "tmc", file: picked.file });
+  }, [projectId]);
+
+  const requestAtrKmzConfirm = useCallback((file) => {
+    if (!file) return;
+    const picked = pickAtrKmz(file, projectId, false);
+    if (picked.error || !picked.file) {
+      setAtrKmzStatus(picked.error || "Could not read ATR KMZ.");
+      return;
+    }
+    setPendingOverlayKmz({ variant: "atr", file: picked.file });
+  }, [projectId]);
+
+  const dismissOverlayKmzConfirm = useCallback(() => {
+    setPendingOverlayKmz(null);
   }, []);
 
-  const dismissKmzClearConfirm = useCallback(() => {
-    setShowClearKmzConfirm(false);
-  }, []);
+  const confirmOverlayKmz = useCallback(() => {
+    const pending = pendingOverlayKmz;
+    setPendingOverlayKmz(null);
+    if (!pending?.file) return;
+    if (pending.variant === "atr") {
+      void handleAtrKmzFile(pending.file);
+      return;
+    }
+    void handleKmzFile(pending.file);
+  }, [pendingOverlayKmz, handleAtrKmzFile, handleKmzFile]);
+
+  const showAtrKmzGate = atrStudy
+    && projectLocationsChecked
+    && !atrGateDismissed
+    && !hasAtrPinCoords(projectLocations)
+    && !pins.some((pin) => pinIsAtrStation(pin, labels));
 
   useEffect(() => {
     const pid = String(projectId || "").trim();
@@ -4280,12 +4478,11 @@ export default function BtFlowCompareMap({
     locationCoordsByKeyRef.current = {};
     geocodeCoordsByKeyRef.current = {};
     kmzByCodeRef.current = {};
-    kmzPinnedKeysRef.current = new Set();
     pendingAutoPinAllRef.current = false;
-    setShowKmzPanel(true);
-    setKmzSessionOverride(false);
     setKmzStatus("");
-    const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
+    setAtrKmzStatus("");
+    setPendingOverlayKmz(null);
+    const fileIndexes = Array.isArray(fileLocIndexesRef.current) ? fileLocIndexesRef.current : [];
 
     (async () => {
       try {
@@ -4296,6 +4493,7 @@ export default function BtFlowCompareMap({
         const apiLocations = Array.isArray(payload?.locations) ? payload.locations : [];
         const locations = mergeProjectLocations(apiLocations, fileIndexes);
         setProjectLocations(locations);
+        setProjectLocationsChecked(true);
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           geocodeCoordsByKeyRef.current = {};
@@ -4391,7 +4589,6 @@ export default function BtFlowCompareMap({
           // rows that were just geocoded (loc.lat/lng may still be empty, so
           // hasKmzPinCoords alone is not enough and left the map empty).
           if (hasKmzPinCoords(locations)) {
-            setShowKmzPanel(true);
             setKmzStatus("Saved KMZ pin coordinates loaded for this project.");
           }
           setSelectedLocationKey(ALL_LOCATIONS_KEY);
@@ -4407,6 +4604,7 @@ export default function BtFlowCompareMap({
           pendingFitCoordsRef.current = null;
           pendingAutoPinAllRef.current = false;
           setProjectLocations([]);
+          setProjectLocationsChecked(true);
           setSelectedLocationKey(PICK_LOCATION_KEY);
           const detail = err?.response?.data?.detail || err?.message || "Failed to load project locations.";
           setLocationsError(
@@ -4421,9 +4619,19 @@ export default function BtFlowCompareMap({
     return () => {
       cancelled = true;
     };
-    // fileLocIndexes joined — avoid re-fetch loops from new array identity each render.
+    // File indexes merge in a separate effect so a later TMC file list cannot
+    // re-fetch and wipe pins that a KMZ upload just plotted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, isLoaded, fileLocIndexes.join("|")]);
+  }, [projectId, isLoaded]);
+
+  useEffect(() => {
+    const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
+    if (!fileIndexes.length) return;
+    setProjectLocations((prev) => {
+      if (!prev.length) return prev;
+      return mergeProjectLocations(prev, fileIndexes);
+    });
+  }, [fileLocIndexes.join("|")]);
 
   useEffect(() => {
     if (!pendingAutoPinAllRef.current) return;
@@ -4526,17 +4734,23 @@ export default function BtFlowCompareMap({
     };
   }, [map, pins, badgesOverlayKey, cells, nodeSlots, refreshOverlays]);
 
+  // ATR stations have their own Street View. TMC view lists TMC pins only.
+  const streetPins = useMemo(
+    () => pinsForStreetView(pins, labels, atrView),
+    [pins, labels, atrView],
+  );
+
   // Keep Street preview dropdown pointed at a valid pin (prefer last selection).
   useEffect(() => {
-    if (!pins.length) {
+    if (!streetPins.length) {
       setPreviewPinId("");
       setStreetPreviewExpanded(false);
       setStreetPreviewPose(null);
       return;
     }
-    if (previewPinId && pins.some((p) => p.id === previewPinId)) return;
-    setPreviewPinId(pins[pins.length - 1].id);
-  }, [pins, previewPinId]);
+    if (previewPinId && streetPins.some((p) => p.id === previewPinId)) return;
+    setPreviewPinId(streetPins[streetPins.length - 1].id);
+  }, [streetPins, previewPinId]);
 
   // Changing the preview pin resets saved pose so we load Street View near that pin.
   const handlePreviewPinChange = useCallback((nextId) => {
@@ -4666,7 +4880,7 @@ export default function BtFlowCompareMap({
     );
   }
 
-  const streetPreviewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
+  const streetPreviewPin = streetPins.find((p) => p.id === previewPinId) || streetPins[0] || null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
@@ -4693,11 +4907,14 @@ export default function BtFlowCompareMap({
         onExpandStreetPreview={handleExpandStreetPreview}
         kmzBusy={kmzBusy}
         kmzStatus={kmzStatus}
-        onKmzFile={handleKmzFile}
-        onKmzClear={requestKmzClear}
-        canClearKmz={kmzSessionOverride}
-        showKmzPanel={showKmzPanel}
-        onShowKmzPanelChange={setShowKmzPanel}
+        onKmzFile={requestTmcKmzConfirm}
+        atrKmzBusy={atrKmzBusy}
+        atrKmzStatus={atrKmzStatus}
+        onAtrKmzFile={requestAtrKmzConfirm}
+        atrView={atrView}
+        atrStudy={atrStudy}
+        onAtrViewChange={onAtrViewChange}
+        streetPins={streetPins}
         legsMode={viewMode !== "map"}
         canCloseUndo={closeHistory.canUndo}
         canCloseRedo={closeHistory.canRedo}
@@ -5046,12 +5263,25 @@ export default function BtFlowCompareMap({
       })()}
       </div>
 
-      {showClearKmzConfirm ? (
-        <ClearKmzConfirmModal
-          onConfirm={handleKmzClear}
-          onCancel={dismissKmzClearConfirm}
+      {pendingOverlayKmz ? (
+        <OverlayKmzConfirmModal
+          variant={pendingOverlayKmz.variant}
+          onConfirm={confirmOverlayKmz}
+          onCancel={dismissOverlayKmzConfirm}
           d={d}
           theme={theme}
+        />
+      ) : null}
+
+      {showAtrKmzGate ? (
+        <AtrKmzGateModal
+          busy={atrKmzBusy}
+          status={atrKmzStatus}
+          projectId={projectId}
+          onFile={handleAtrKmzFile}
+          onSkip={() => setAtrGateDismissed(true)}
+          theme={pageTheme}
+          d={pageD}
         />
       ) : null}
 

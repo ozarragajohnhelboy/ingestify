@@ -26,10 +26,12 @@ import {
 import {
   estimateIntersectionApproaches,
   estimateCorridorHeadingDeg,
+  atrPhysicalSides,
+  isAtrLocIndex,
   startSlotValues,
+  throughAxisFromHeadingDeg,
   bearingDeg,
   buildLocationStreetLookup,
-  findCorridorNeighborPairs,
   badgesForPinPair,
   comparisonBadgeBoundLabel,
   comparisonBadgeTooltip,
@@ -43,10 +45,16 @@ import {
   streetNameForCorridorPair,
   streetNameForPinApproach,
   streetsMatch,
+  corridorPairsForGridView,
 } from "../lib/flowCompareCore.js";
 import { remapBoundLabel, remapSlotValuesForOrientation } from "../lib/locationOrientation.js";
 import { corridorStreetSamplePoint, legStreetSamplePoint, reverseGeocodeStreetBatch } from "../lib/reverseGeocodeStreet.js";
-import { locPairKey, occupiedSidesByLocCode, pinLocCode } from "../lib/corridorOverrides.js";
+import {
+  atrThroughAxisFromPairs,
+  locPairKey,
+  occupiedSidesByLocCode,
+  pinLocCode,
+} from "../lib/corridorOverrides.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -98,6 +106,14 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
  * until the closest pair of nodes is at least this far apart.
  */
 const MIN_NODE_GAP_PX = Math.round(NODE_FRAME_PX * 1.35);
+
+/** ATR midblock axis from the corridor dash, else nearest-pin heading. */
+function atrThroughAxisForPin(pin, locCode, corridorPairs, labels, neighbors) {
+  if (!isAtrLocIndex(locCode)) return null;
+  return atrThroughAxisFromPairs(locCode, corridorPairs, labels)
+    || throughAxisFromHeadingDeg(estimateCorridorHeadingDeg(pin, neighbors))
+    || "ns";
+}
 
 /** Stable empty array so LegNode memo deps do not churn. */
 const EMPTY_SIDES = [];
@@ -446,7 +462,7 @@ const CORRIDOR_DASH_HIT_PX = 7;
  * the neighbor in layout space so a stretched bbox cannot leave the dash
  * floating off the road. Skip-hops that cut through another node are dropped.
  * Street labels prefer project location street fields; otherwise reverse-geocode
- * the geographic midpoint (Google Geocoder when available, else OSM Nominatim).
+ * the geographic midpoint with Google Geocoder.
  */
 function NeighborLegConnectors({
   pins,
@@ -487,7 +503,7 @@ function NeighborLegConnectors({
       };
     };
 
-    const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
+    const pairs = corridorPairsForGridView(corridorPairs || [], labels);
     return pairs.map(({ a, b, key, approachA, approachB, street, manual }) => {
       const layout = layoutCorridorLink(
         a.id,
@@ -588,7 +604,7 @@ function NeighborLegConnectors({
       if (pending.length) {
         const batch = await reverseGeocodeStreetBatch(
           pending.map((s) => ({ key: s.key, lat: s.midLat, lng: s.midLng })),
-          { concurrency: 4, googleOnly: mapsReady },
+          { concurrency: 4, googleOnly: true },
         );
         for (const s of pending) {
           const raw = batch[s.key];
@@ -747,6 +763,7 @@ function LegApproachStreetLabels({
   confirmedLegsByPinId = {},
   roadLegsByPinId = null,
   roadSnappedPinIds = null,
+  atrSidesByPinId = null,
   width,
   height,
   viewScale = 1,
@@ -759,7 +776,7 @@ function LegApproachStreetLabels({
 
     /** Sides already covered by a corridor midpoint label. */
     const linked = new Set();
-    const pairs = corridorPairs ?? findCorridorNeighborPairs(list, { locByIndex });
+    const pairs = corridorPairs || [];
     for (const { a, b, approachA, approachB } of pairs) {
       const layout = layoutCorridorLink(
         a.id,
@@ -796,7 +813,9 @@ function LegApproachStreetLabels({
       const confirmed = new Set(confirmedLegsByPinId?.[pin.id] || []);
       const heading = Number(headingByPinId?.[pin.id]) || 0;
       const roadLegs = roadLegsByPinId?.[pin.id] || null;
+      const atrSides = atrSidesByPinId?.[pin.id];
       for (const side of ["north", "south", "east", "west"]) {
+        if (Array.isArray(atrSides) && !atrSides.includes(side)) continue;
         if (withVolume && !withVolume.has(side) && !confirmed.has(side)) continue;
         const linkKey = `${pin.id}:${side}`;
         if (linked.has(linkKey)) continue;
@@ -835,6 +854,7 @@ function LegApproachStreetLabels({
     legsWithVolumeByPinId,
     confirmedLegsByPinId,
     roadLegsByPinId,
+    atrSidesByPinId,
   ]);
 
   const [streetByKey, setStreetByKey] = useState(() => ({}));
@@ -863,7 +883,7 @@ function LegApproachStreetLabels({
       if (pending.length) {
         const batch = await reverseGeocodeStreetBatch(
           pending.map((s) => ({ key: s.key, lat: s.lat, lng: s.lng })),
-          { concurrency: 4, googleOnly: mapsReady },
+          { concurrency: 4, googleOnly: true },
         );
         for (const s of pending) {
           const raw = batch[s.key];
@@ -1006,6 +1026,7 @@ function LegNode({
   northApproach = null,
   onSetNorthApproach = null,
   savedArrows = null,
+  throughAxis = null,
   uiScale = 1,
   left,
   top,
@@ -1030,7 +1051,10 @@ function LegNode({
     [disabled, file, fromMin, toMin],
   );
 
+  const atrAxis = throughAxis === "ew" || throughAxis === "ns" ? throughAxis : null;
+
   const sides = useMemo(() => {
+    if (atrAxis) return atrPhysicalSides(atrAxis);
     const fromTravel = new Set(physicalSidesFromTravel(travelDirections));
     const fromSlots = new Set(physicalSidesFromSlotValues(slotValues));
     const fromShown = new Set(physicalSidesFromSlotValues(
@@ -1039,11 +1063,11 @@ function LegNode({
     return ["north", "south", "east", "west"].filter(
       (s) => fromTravel.has(s) || fromSlots.has(s) || fromShown.has(s),
     );
-  }, [travelDirections, slotValues, northApproach]);
+  }, [atrAxis, travelDirections, slotValues, northApproach]);
 
   const extraLegs = useMemo(
-    () => activeExtraLegs(structureFile, null, null),
-    [structureFile],
+    () => (atrAxis ? [] : activeExtraLegs(structureFile, null, null)),
+    [atrAxis, structureFile],
   );
 
   const geometryTravel = travelDirections;
@@ -1418,7 +1442,7 @@ function LegNode({
           extraLegs={extraLegs}
           angleDeg={angleDeg}
           confirmedSides={confirmedSides}
-          onToggleSide={disabled || connectionEditMode ? null : onToggleSide}
+          onToggleSide={disabled || connectionEditMode || atrAxis ? null : onToggleSide}
           onPickConnectionSide={
             connectionEditMode && onConnectionLegClick
               ? (side) => onConnectionLegClick(pin.id, side)
@@ -1428,9 +1452,10 @@ function LegNode({
           selectedConnectionSide={selectedConnectionSide}
           connectionPickActive={connectionPickActive}
           northApproach={northApproach}
-          onSetNorthApproach={disabled || connectionEditMode ? null : onSetNorthApproach}
+          onSetNorthApproach={disabled || connectionEditMode || atrAxis ? null : onSetNorthApproach}
           layer="roads"
           slotValues={slotValues}
+          throughAxis={atrAxis}
           d={false}
         />
         {rows.length ? (
@@ -1472,6 +1497,7 @@ function LegNode({
             layer="slots"
             slotValues={slotValues}
             northApproach={northApproach}
+            throughAxis={atrAxis}
             d={false}
           />
         </div>
@@ -1491,6 +1517,7 @@ function LegNode({
               sides={sides}
               extraLegs={extraLegs}
               confirmedSides={confirmedSides}
+              throughAxis={atrAxis}
             />
           </div>
         ) : null}
@@ -1812,19 +1839,28 @@ export function BtFlowLegsView({
 
   /**
    * Connection-edit / override pairs win when the parent passes them.
-   * Otherwise OSM road corridors; geometric/locations list only while loading.
+   * Otherwise Google road corridors only. Empty while loading or after a failure.
    */
   const roadReady = Boolean(roadCorridors?.ready);
   const corridorPairs = useMemo(() => {
     if (corridorPairsProp != null) return corridorPairsProp;
-    if (roadReady) return roadCorridors.pairs || [];
-    return findCorridorNeighborPairs(geoPins, { locByIndex });
-  }, [corridorPairsProp, roadReady, roadCorridors, geoPins, locByIndex]);
+    return roadCorridors?.pairs || [];
+  }, [corridorPairsProp, roadCorridors]);
 
   const occupiedByCode = useMemo(
     () => occupiedSidesByLocCode(corridorPairs, labels),
     [corridorPairs, labels],
   );
+
+  const atrSidesByPinId = useMemo(() => {
+    const out = {};
+    for (const pin of geoPins) {
+      const code = String(labels[pin.id] || "").trim();
+      const axis = atrThroughAxisForPin(pin, code, corridorPairs, labels, geoPins);
+      if (axis) out[pin.id] = atrPhysicalSides(axis);
+    }
+    return out;
+  }, [geoPins, labels, corridorPairs]);
 
   useEffect(() => {
     if (connectionEditMode) setFocusedPinId(null);
@@ -2801,6 +2837,7 @@ export function BtFlowLegsView({
               pinLocById={pinLocById}
               legsWithVolumeByPinId={legsWithVolumeByPinId}
               confirmedLegsByPinId={confirmedLegsByPinId}
+              atrSidesByPinId={atrSidesByPinId}
               roadLegsByPinId={roadLegsForGrid}
               roadSnappedPinIds={roadReady ? roadCorridors.snappedPinIds : null}
               width={canvasSize.w}
@@ -2819,6 +2856,13 @@ export function BtFlowLegsView({
               key={pin.id}
               pin={pin}
               locCode={String(labels[pin.id] || "").trim()}
+              throughAxis={atrThroughAxisForPin(
+                pin,
+                String(labels[pin.id] || "").trim(),
+                corridorPairs,
+                labels,
+                geoPins,
+              )}
               displayName={pinDisplayNames?.[pin.id] ?? ""}
               file={pinFileMap?.[pin.id] || null}
               geometryFile={pinGeometryFileMap?.[pin.id] || pinFileMap?.[pin.id] || null}
@@ -3051,15 +3095,15 @@ export function BtFlowLegsView({
   );
 }
 
-/** Tiny note so testers know whether dashes come from real roads or a fallback. */
+/** Tiny note while Google Directions is loading or has failed. */
 function RoadNetworkStatus({ status, ready, d, onRetry }) {
   let text = "";
   let canRetry = false;
   if (status === "loading" && !ready) text = "Loading Google road routes…";
   else if (status === "error" && !ready) {
     text = onRetry
-      ? "Google routes unavailable — links are approximate. Retry"
-      : "Google routes unavailable — links are approximate";
+      ? "Google routes unavailable. Retry"
+      : "Google routes unavailable";
     canRetry = Boolean(onRetry);
   }
   if (!text) return null;

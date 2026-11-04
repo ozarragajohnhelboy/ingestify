@@ -50,14 +50,23 @@ function readInitialFiles(projectId, fallbackFiles, loadAllLocations) {
  * Counts load afterward in batches, the same way Analytics does, so a large
  * project can open before every interval row is in memory.
  */
-export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations = false }) {
+export function BtFlowCompareStandalonePage({
+  projectId,
+  files,
+  loadAllLocations: loadAllLocationsProp = false,
+  atrStudy = false,
+}) {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const d = isDarkMode;
   const theme = useMemo(() => getUploadTheme(d), [d]);
+  // ATR study: BT data belongs to the TMC project named by the TMC KMZ, not to this project.
+  const [tmcProjectId, setTmcProjectId] = useState("");
+  const loadAllLocations = loadAllLocationsProp || Boolean(tmcProjectId);
+  const dataProjectId = tmcProjectId || projectId;
   const fallbackFiles = useMemo(() => (Array.isArray(files) ? files : []), [files]);
   const initialFiles = useMemo(
-    () => readInitialFiles(projectId, fallbackFiles, loadAllLocations),
-    [projectId, fallbackFiles, loadAllLocations],
+    () => readInitialFiles(dataProjectId, fallbackFiles, loadAllLocations),
+    [dataProjectId, fallbackFiles, loadAllLocations],
   );
   const initialHadFilesRef = useRef(initialFiles.length > 0);
   const [catalogFiles, setCatalogFiles] = useState(() =>
@@ -95,11 +104,18 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     setLoadStage((prev) => nextAllFlowLoadStage(prev, next));
   }, []);
 
+  const handleTmcProjectChange = useCallback((next) => {
+    const id = String(next || "").trim();
+    setVehicleClassReady(false);
+    setCountDatesReady(false);
+    setTmcProjectId(id);
+  }, []);
+
   const destinationPrefix = useMemo(() => {
-    const pid = String(projectId || "").trim();
+    const pid = String(dataProjectId || "").trim();
     if (!pid) return "";
     return buildBtDestinationPrefix(parseProjectInput(pid));
-  }, [projectId]);
+  }, [dataProjectId]);
 
   useEffect(() => {
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
@@ -120,6 +136,15 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   }, [loadStage]);
 
   const refreshFiles = useCallback(async ({ showSpinner = false } = {}) => {
+    if (atrStudy && !loadAllLocations) {
+      // ATR study has no BT files until a TMC KMZ names a TMC project.
+      setResolvedFiles([]);
+      setVehicleClassReady(true);
+      setCountDatesReady(true);
+      setError("");
+      setLoadStageMonotonic("layout");
+      return;
+    }
     if (!loadAllLocations) {
       setResolvedFiles(fallbackFiles);
       setVehicleClassReady(true);
@@ -141,8 +166,8 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     if (showSpinner && !overlayDoneRef.current) setLoadStageMonotonic("files");
     setError("");
     try {
-      await fetchProjectLocationsCached(projectId).catch(() => {});
-      const cachedHasSeries = allFlowFilesCacheHasSeries(readBtAllFlowFilesCache(projectId));
+      await fetchProjectLocationsCached(dataProjectId).catch(() => {});
+      const cachedHasSeries = allFlowFilesCacheHasSeries(readBtAllFlowFilesCache(dataProjectId));
       const applyFiles = (nextFiles, { authoritative = false } = {}) => {
         if (!nextFiles?.length) return false;
         const next = keepHydratedSeries(resolvedFilesRef.current, nextFiles);
@@ -160,14 +185,14 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       // A series cache is the previous tab's upload. Leave it on screen for the
       // map, but do not treat it as the file list the banner may read.
       const allFiles = cachedHasSeries
-        ? await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: false })
-        : await loadBtAllFlowFiles(projectId, fallbackFiles, { allowCache: true });
+        ? await loadBtAllFlowFiles(dataProjectId, fallbackFiles, { allowCache: false })
+        : await loadBtAllFlowFiles(dataProjectId, fallbackFiles, { allowCache: true });
       if (catalogGen !== catalogGenRef.current) return;
       if (applyFiles(allFiles, { authoritative: true })) {
         setLoadStageMonotonic("layout");
       } else if (!cachedHasSeries) {
         setError(
-          "No BT files found for this project. Search the project in Data Analytics Explorer, then open All Flow again.",
+          "No data found for this project.",
         );
         setLoadStageMonotonic("ready");
       }
@@ -175,7 +200,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       refreshInFlightRef.current = false;
       if (catalogGen === catalogGenRef.current) setCountDatesReady(true);
     }
-  }, [projectId, loadAllLocations, fallbackFiles, setLoadStageMonotonic]);
+  }, [dataProjectId, atrStudy, loadAllLocations, fallbackFiles, setLoadStageMonotonic]);
 
   useEffect(() => {
     void import("./BtFlowCompare.jsx");
@@ -234,7 +259,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
     };
     const { promise, gen } = startBtCatalogSeriesHydration({
       catalogFiles: files,
-      projectCode: projectId,
+      projectCode: dataProjectId,
       destinationPrefix,
       genRef: hydrateGenRef,
       requestIdPrefix: "all-flow",
@@ -270,7 +295,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
       hydrateGenRef.current += 1;
       if (flushTimer) window.clearTimeout(flushTimer);
     };
-  }, [loadAllLocations, projectId, destinationPrefix, catalogHydrateKey]);
+  }, [loadAllLocations, dataProjectId, destinationPrefix, catalogHydrateKey]);
 
   const handleLayoutReady = useCallback(() => {
     overlayDoneRef.current = true;
@@ -282,7 +307,8 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
   const stageMeta = allFlowLoadStageMeta(loadStage);
   const showProgress = !error && loadStage !== "ready" && !overlayDoneRef.current;
 
-  if (!showProgress && (error || !resolvedFiles.length)) {
+  // ATR study stays open without BT files. A TMC load problem shows in the sidebar instead.
+  if (!atrStudy && !showProgress && (error || !resolvedFiles.length)) {
     return (
       <div className={`flex min-h-screen w-full items-start justify-center px-4 py-10 ${theme.bg}`}>
         <div className={`w-full max-w-lg rounded-xl border px-4 py-3 text-sm ${theme.errBox}`}>
@@ -295,7 +321,7 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
 
   return (
     <div className={`relative min-h-screen ${theme.bg}`}>
-      {resolvedFiles.length ? (
+      {resolvedFiles.length || atrStudy ? (
         <Suspense fallback={null}>
           <BtFlowCompareModal
             open
@@ -308,6 +334,9 @@ export function BtFlowCompareStandalonePage({ projectId, files, loadAllLocations
             onLayoutReady={handleLayoutReady}
             vehicleClassReady={vehicleClassReady}
             countDatesReady={countDatesReady}
+            atrStudy={atrStudy}
+            onTmcDataProjectChange={atrStudy ? handleTmcProjectChange : null}
+            tmcNote={atrStudy ? error : ""}
           />
         </Suspense>
       ) : null}

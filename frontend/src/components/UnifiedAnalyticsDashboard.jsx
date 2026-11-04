@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
+import AnalyticsAlgReport from "./AnalyticsAlgReport.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
@@ -670,6 +671,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
             ) : (
               <p className={`text-sm ${theme.textSub}`}>No Metrocount DB rows found for this project/location.</p>
             )
+          ) : null}
+
+          {activeTab === "trj" && availableTabs.includes("trj") ? (
+            <AnalyticsAlgReport projectId={result.project_id} d={d} theme={theme} />
           ) : null}
 
           {activeTab === "trj" && availableTabs.includes("trj") ? (

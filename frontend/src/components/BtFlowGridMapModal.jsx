@@ -7,7 +7,14 @@ import {
   approachFromArrowId,
   syncLayoutDirection,
 } from "../lib/flowArrowDraw.js";
-import { estimateCorridorHeadingDeg, estimateIntersectionApproaches, startSlotValues } from "../lib/flowCompareCore.js";
+import {
+  atrPhysicalSides,
+  estimateCorridorHeadingDeg,
+  estimateIntersectionApproaches,
+  isAtrLocIndex,
+  startSlotValues,
+  throughAxisFromHeadingDeg,
+} from "../lib/flowCompareCore.js";
 import {
   APPROACH_OPPOSITE,
   AUTO_PLOT_ARROW_TEMPLATES,
@@ -408,7 +415,18 @@ export function BtFlowGridMapModal({
     [file, fromMin, toMin],
   );
 
+  const throughAxis = useMemo(() => {
+    if (!isAtrLocIndex(pinCode)) return null;
+    const lat = Number(pinLat);
+    const lng = Number(pinLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return "ns";
+    return throughAxisFromHeadingDeg(
+      estimateCorridorHeadingDeg({ id: pinId, lat, lng }, neighborPins),
+    ) || "ns";
+  }, [pinCode, pinId, pinLat, pinLng, neighborPins]);
+
   const legSides = useMemo(() => {
+    if (throughAxis) return atrPhysicalSides(throughAxis);
     const fromTravel = new Set(
       physicalSidesFromTravel(locationTravelApproaches(geometryFile || file)),
     );
@@ -416,11 +434,11 @@ export function BtFlowGridMapModal({
     return ["north", "south", "east", "west"].filter(
       (s) => fromTravel.has(s) || fromSlots.has(s),
     );
-  }, [geometryFile, file, slotValues]);
+  }, [throughAxis, geometryFile, file, slotValues]);
 
   const extraLegs = useMemo(
-    () => activeExtraLegs(geometryFile || file, null, null),
-    [geometryFile, file],
+    () => (throughAxis ? [] : activeExtraLegs(geometryFile || file, null, null)),
+    [throughAxis, geometryFile, file],
   );
 
   const corridorHeading = useMemo(() => {
@@ -737,11 +755,12 @@ export function BtFlowGridMapModal({
                 extraLegs={extraLegs}
                 angleDeg={normalizeHeadingDeg(headingOffset)}
                 confirmedSides={confirmedSides}
-                onToggleSide={onToggleSide}
+                onToggleSide={throughAxis ? null : onToggleSide}
                 northApproach={northApproach}
-                onSetNorthApproach={onSetNorthApproach}
+                onSetNorthApproach={throughAxis ? null : onSetNorthApproach}
                 viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 layer="roads"
+                throughAxis={throughAxis}
                 d={false}
               />
               {Object.keys(layoutsById).length ? (
@@ -777,6 +796,7 @@ export function BtFlowGridMapModal({
                 slotValues={slotValues}
                 northApproach={northApproach}
                 viewPad={TRAFFIC_FLOW_VIEW_PAD}
+                throughAxis={throughAxis}
                 d={false}
               />
               </div>

@@ -3,7 +3,7 @@
  * Parses placemarks in the browser — nothing is uploaded to the API/DB.
  */
 
-import { locationRowKey, normalizeLocIndex } from "./flowCompareCore.js";
+import { isAtrLocIndex, locationRowKey, normalizeLocIndex, toAtrLocIndex } from "./flowCompareCore.js";
 
 const ZIP_LOCAL_SIG = 0x04034b50;
 
@@ -246,6 +246,70 @@ export async function parseKmzBytes(buffer) {
  * @param {File|Blob} file
  * @returns {Promise<Array<{ name: string, lat: number, lng: number, code: string }>>}
  */
+/**
+ * Map-controls ATR overlay: every point becomes a001 / a002….
+ * Does not match or move TMC 001.
+ * @param {Array<{ name?: string, lat: number, lng: number, code?: string }>} placemarks
+ */
+export function atrPinsFromPlacemarks(placemarks) {
+  const used = new Set();
+  const pins = [];
+  let seq = 1;
+  const nextAtrCode = () => {
+    let code = `a${String(seq).padStart(3, "0")}`;
+    while (used.has(code)) {
+      seq += 1;
+      code = `a${String(seq).padStart(3, "0")}`;
+    }
+    seq += 1;
+    return code;
+  };
+  for (const pm of Array.isArray(placemarks) ? placemarks : []) {
+    const lat = Number(pm?.lat);
+    const lng = Number(pm?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    let code = toAtrLocIndex(pm?.code)
+      || toAtrLocIndex(extractLocCodeFromPlacemarkLabel(pm?.name));
+    if (!code || used.has(code)) code = nextAtrCode();
+    used.add(code);
+    pins.push({
+      code,
+      lat,
+      lng,
+      name: String(pm?.name || code),
+      locationKey: `atr:${code}`,
+    });
+  }
+  return pins;
+}
+
+/**
+ * Overlay TMC pins from a KMZ without writing them to the database.
+ * ATR a001 placemarks stay out so the overlay does not steal ATR stations.
+ */
+export function tmcPinsFromPlacemarks(placemarks) {
+  const used = new Set();
+  const pins = [];
+  for (const pm of Array.isArray(placemarks) ? placemarks : []) {
+    const lat = Number(pm?.lat);
+    const lng = Number(pm?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const raw = String(pm?.code || "").trim() || extractLocCodeFromPlacemarkLabel(pm?.name);
+    if (isAtrLocIndex(raw)) continue;
+    const code = normalizeLocIndex(raw);
+    if (!code || used.has(code)) continue;
+    used.add(code);
+    pins.push({
+      code,
+      lat,
+      lng,
+      name: String(pm?.name || code),
+      locationKey: code,
+    });
+  }
+  return pins;
+}
+
 export async function parseKmzOrKmlFile(file) {
   if (!file) throw new Error("No file selected.");
   const name = String(file.name || "").toLowerCase();

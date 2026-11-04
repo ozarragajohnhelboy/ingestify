@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BtFlowCompareStandalonePage } from "@/components/BtFlowCompareStandalonePage.jsx";
 import { writeBtAllFlowFilesCache } from "@/lib/btDataVisualLoad.js";
 
@@ -11,12 +11,17 @@ vi.mock("@/lib/btFlowCompareLaunch.js", () => ({
 }));
 
 vi.mock("@/components/BtFlowCompare.jsx", () => ({
-  BtFlowCompareModal: ({ onLayoutReady, result, vehicleClassReady }) => {
+  BtFlowCompareModal: ({ onLayoutReady, result, vehicleClassReady, atrStudy, onTmcDataProjectChange, tmcNote }) => {
     queueMicrotask(() => onLayoutReady?.());
     const count = result?.files?.[0]?.series?.NB?.values?.[0];
     return (
       <div data-testid="all-flow-modal">
         All Flow ready
+        <span data-testid="atr-study">{atrStudy ? "yes" : "no"}</span>
+        <span data-testid="tmc-note">{tmcNote || ""}</span>
+        <button type="button" onClick={() => onTmcDataProjectChange?.("26-770146")}>
+          TMC KMZ uploaded
+        </button>
         <span data-testid="first-count">{count ?? "none"}</span>
         <span data-testid="class-ready">{vehicleClassReady ? "yes" : "no"}</span>
         <span data-testid="file-name">{result?.files?.[0]?.file_name || ""}</span>
@@ -150,6 +155,58 @@ describe("BtFlowCompareStandalonePage", () => {
     expect(screen.getByTestId("file-name").textContent).toMatch(/Cars-001/);
   });
 
+  it("opens an ATR study without loading BT files", async () => {
+    render(
+      <BtFlowCompareStandalonePage projectId="26-770145" files={[]} atrStudy />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("all-flow-modal")).toBeTruthy();
+    });
+    expect(screen.getByTestId("atr-study").textContent).toBe("yes");
+    expect(loadBtAllFlowFiles).not.toHaveBeenCalled();
+    expect(screen.queryByText(/No data found for this project/i)).toBeNull();
+  });
+
+  it("loads the BT files of the TMC project named by the TMC KMZ in an ATR study", async () => {
+    loadBtAllFlowFiles.mockResolvedValue([
+      { file_name: "26-770146 Cars-001.csv", series: { NB: { values: [9] } } },
+    ]);
+    render(
+      <BtFlowCompareStandalonePage projectId="26-770145" files={[]} atrStudy />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("all-flow-modal")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "TMC KMZ uploaded" }));
+
+    await waitFor(() => {
+      expect(loadBtAllFlowFiles).toHaveBeenCalled();
+    });
+    expect(loadBtAllFlowFiles.mock.calls[0][0]).toBe("26-770146");
+    await waitFor(() => {
+      expect(screen.getByTestId("first-count").textContent).toBe("9");
+    });
+  });
+
+  it("keeps an ATR study open and explains it when the TMC project has no BT files", async () => {
+    loadBtAllFlowFiles.mockResolvedValue([]);
+    render(
+      <BtFlowCompareStandalonePage projectId="26-770145" files={[]} atrStudy />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("all-flow-modal")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "TMC KMZ uploaded" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("tmc-note").textContent).toBe("No data found for this project.");
+    });
+    expect(screen.getByTestId("all-flow-modal")).toBeTruthy();
+  });
+
   it("shows an error when the project has no BT files", async () => {
     loadBtAllFlowFiles.mockResolvedValue([]);
     render(
@@ -157,7 +214,7 @@ describe("BtFlowCompareStandalonePage", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/No BT files found/i)).toBeTruthy();
+      expect(screen.getByText("No data found for this project.")).toBeTruthy();
     });
     expect(screen.queryByRole("progressbar")).toBeNull();
   });

@@ -438,6 +438,170 @@ export function normalizeLocIndex(raw) {
   return token;
 }
 
+/** True for ATR identity codes (a001), never TMC 001. */
+export function isAtrLocIndex(raw) {
+  return /^a\d+$/i.test(String(raw || "").trim());
+}
+
+/** Midblock in and out on each end: two boxes north and two south, or two west and two east. */
+export const ATR_NS_SLOTS = ["NL", "NT", "SL", "ST"];
+export const ATR_EW_SLOTS = ["WL", "WT", "EL", "ET"];
+
+/** "north"/"south" → ns, "east"/"west" → ew. Empty when the side is unknown. */
+export function throughAxisFromSide(side) {
+  const token = String(side || "").trim().toLowerCase();
+  if (token === "north" || token === "south") return "ns";
+  if (token === "east" || token === "west") return "ew";
+  return "";
+}
+
+/** Folded heading (0 = north, 90 = east) to the ATR through axis. */
+export function throughAxisFromHeadingDeg(deg) {
+  const n = Number(deg);
+  if (!Number.isFinite(n)) return "ns";
+  const folded = ((n % 180) + 180) % 180;
+  return folded >= 45 && folded < 135 ? "ew" : "ns";
+}
+
+/** The four All Flow in/out slots for an ATR station. Defaults to north–south. */
+export function atrThroughSlots(axis) {
+  return axis === "ew" ? ATR_EW_SLOTS.slice() : ATR_NS_SLOTS.slice();
+}
+
+/** Physical N/S or E/W ends of the one ATR through-street. */
+export function atrPhysicalSides(axis) {
+  return axis === "ew" ? ["east", "west"] : ["north", "south"];
+}
+
+/** Overlay / All Flow ATR station (a001), not TMC 001 and not a grid id like A009. */
+export function pinIsAtrStation(pin, labels = {}) {
+  if (!pin) return false;
+  if (/^atr:/i.test(String(pin.locationKey || ""))) return true;
+  const code = pin.locIndex ?? pin.loc_index ?? labels[pin.id] ?? pin.label ?? "";
+  return isAtrLocIndex(code);
+}
+
+/** 001 / a1 / A001 → a001. Empty when the value has no loc digits. */
+export function toAtrLocIndex(raw) {
+  const token = String(raw || "").trim();
+  if (!token) return "";
+  const prefixed = token.match(/^a(\d+)$/i);
+  if (prefixed) return `a${normalizeLocIndex(prefixed[1])}`;
+  if (/^\d+$/.test(token)) return `a${normalizeLocIndex(token)}`;
+  return "";
+}
+
+export function hasAtrPinCoords(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some((loc) => {
+    if (!isAtrLocIndex(loc?.loc_index)) return false;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng);
+  });
+}
+
+/** True when at least one TMC (non-ATR) location has map coordinates. */
+export function hasTmcPinCoords(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some((loc) => {
+    if (isAtrLocIndex(loc?.loc_index)) return false;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng);
+  });
+}
+
+/**
+ * ATR rows with map coords, keyed for overlay without touching TMC 001.
+ * @param {Array<object>} locations
+ */
+export function atrKmzOverlayFromLocations(locations) {
+  /** @type {Record<string, { lat: number, lng: number }>} */
+  const byCode = {};
+  const matchedKeys = [];
+  const atr = [];
+  for (const loc of Array.isArray(locations) ? locations : []) {
+    if (!isAtrLocIndex(loc?.loc_index)) continue;
+    const code = toAtrLocIndex(loc.loc_index);
+    if (!code) continue;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const coord = { lat, lng };
+    byCode[code] = coord;
+    const key = locationRowKey(loc);
+    if (key) matchedKeys.push(key);
+    atr.push(loc);
+  }
+  return { byCode, matchedKeys, atr };
+}
+
+/**
+ * TMC rows with map coords. ATR a001 pins stay out so a TMC KMZ does not
+ * treat the ATR overlay as TMC stations.
+ */
+export function tmcKmzOverlayFromLocations(locations) {
+  /** @type {Record<string, { lat: number, lng: number }>} */
+  const byCode = {};
+  const matchedKeys = [];
+  const tmc = [];
+  for (const loc of Array.isArray(locations) ? locations : []) {
+    if (isAtrLocIndex(loc?.loc_index)) continue;
+    const code = normalizeLocIndex(loc?.loc_index);
+    if (!code) continue;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const coord = { lat, lng };
+    byCode[code] = coord;
+    const key = locationRowKey(loc);
+    if (key) matchedKeys.push(key);
+    tmc.push(loc);
+  }
+  return { byCode, matchedKeys, tmc };
+}
+
+/**
+ * TMC pins still missing from the map after a KMZ plot. Skips ATR overlay
+ * keys and pins the user already placed by hand.
+ */
+export function tmcPinsFromKmzLocations(locations, existingPins, labels = {}) {
+  const overlay = tmcKmzOverlayFromLocations(locations);
+  const pinned = new Set((existingPins || []).map((pin) => pin.locationKey).filter(Boolean));
+  const manualCodes = new Set(
+    (existingPins || [])
+      .filter((pin) => !pin.locationKey)
+      .map((pin) => normalizeLocIndex(labels[pin.id]))
+      .filter(Boolean),
+  );
+  const pins = [];
+  for (const loc of overlay.tmc) {
+    const key = locationRowKey(loc);
+    const code = normalizeLocIndex(loc.loc_index);
+    if (!key || pinned.has(key) || manualCodes.has(code)) continue;
+    const coord = overlay.byCode[code];
+    if (!coord) continue;
+    pinned.add(key);
+    pins.push({ code, locationKey: key, lat: coord.lat, lng: coord.lng });
+  }
+  return pins;
+}
+
+/**
+ * Pin ids a new KMZ of that study replaces. Read from the pins, not from the session,
+ * so a reopened layout is replaced too. ATR: every ATR station. TMC: every keyed TMC pin.
+ */
+export function kmzStudyPinIds(pins, labels, study) {
+  return (Array.isArray(pins) ? pins : [])
+    .filter((pin) => {
+      if (!pin) return false;
+      if (study === "atr") return pinIsAtrStation(pin, labels);
+      return Boolean(pin.locationKey) && !pinIsAtrStation(pin, labels);
+    })
+    .map((pin) => pin.id);
+}
+
 /**
  * Location index shown on a pin's "Loc …" / flow-grid center label.
  * Prefer the index from the current name (edited to 004, or a file like
@@ -463,6 +627,15 @@ export function hasLocationsListStreetData(locations) {
   return rows.some(
     (loc) => String(loc?.loc_street_ns || "").trim() || String(loc?.loc_street_ew || "").trim(),
   );
+}
+
+/** The All Flow gate uploaded a Locations List, and no KMZ plot replaced it. */
+export function projectPlottedFromLocationsList(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  const sourceOf = (loc) => String(loc?.pin_source || "").trim().toLowerCase();
+  const hasList = rows.some((loc) => sourceOf(loc) === "locations_list");
+  const hasKmz = rows.some((loc) => sourceOf(loc) === "kmz");
+  return hasList && !hasKmz;
 }
 
 /**
@@ -999,6 +1172,13 @@ export function fileMatchesPinName(fileName, pinName) {
   const token = String(pinName || "").trim().toLowerCase();
   if (!token) return false;
   const base = locationLabel(fileName).toLowerCase();
+  if (isAtrLocIndex(token)) {
+    return (
+      base.includes(`-${token}(`)
+      || base.includes(`-${token}-`)
+      || base.endsWith(`-${token}`)
+    );
+  }
   return (
     base.includes(`-${token}(`)
     || base.includes(`-${token}-`)
@@ -1755,6 +1935,7 @@ function neighborPairKey(aId, bId) {
 }
 
 function pinLocNum(pin) {
+  if (pinIsAtrStation(pin)) return null;
   const raw = pin?.locIndex ?? pin?.loc_index ?? pin?.label ?? pin?.locationKey ?? pin?.id;
   const token = String(raw || "").trim();
   const code = normalizeLocIndex(token);
@@ -1885,6 +2066,71 @@ function pinOnCorridorBetween(via, a, b, distAB, maxCrossTrackM = ALIGN_CROSS_TR
   if (dA < 8 || dB < 8) return false;
   if (dA >= distAB || dB >= distAB) return false;
   return true;
+}
+
+/**
+ * 010 west of 011, a005 south of 011: 010–a005 is a T-junction chord, not a
+ * midblock. Drop it so only 011–a005 stays.
+ */
+function atrTmcCornerChord(tmc, atr, pins, labels = {}) {
+  if (!tmc || !atr) return false;
+  for (const other of pins || []) {
+    if (!other || other.id === tmc.id || other.id === atr.id) continue;
+    if (pinIsAtrStation(other, labels)) continue;
+    const dAtrOther = haversineMeters(atr, other);
+    const dAtrTmc = haversineMeters(atr, tmc);
+    if (!(dAtrOther < dAtrTmc - 8)) continue;
+    if (!corridorAxisAligned(atr, other)) continue;
+    const ang = turningAngleDeg(other, tmc, atr);
+    if (ang > 50 && ang < 130) return true;
+  }
+  return false;
+}
+
+function atrAtrSkippedByTmc(a, b, pins, labels = {}) {
+  const distAB = haversineMeters(a, b);
+  if (!(distAB > 8)) return false;
+  for (const tmc of pins || []) {
+    if (!tmc || tmc.id === a.id || tmc.id === b.id) continue;
+    if (pinIsAtrStation(tmc, labels)) continue;
+    const dA = haversineMeters(a, tmc);
+    const dB = haversineMeters(b, tmc);
+    if (dA < 8 || dB < 8) continue;
+    if (dA >= distAB || dB >= distAB) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The ATR is the midblock of a TMC–TMC corridor that is already paired, and it
+ * is already tied to the other end. Then the near end joins it too (007–a006
+ * when 007–012 and 012–a006 exist). A side-street ATR has no such corridor.
+ */
+function atrLiesOnThroughRoad(tmc, atr, pins, labels = {}, pairs = []) {
+  const has = (x, y) => (pairs || []).some((pair) => (
+    neighborPairKey(pair?.a?.id, pair?.b?.id) === neighborPairKey(x.id, y.id)
+  ));
+  for (const other of pins || []) {
+    if (!other || other.id === tmc.id || other.id === atr.id) continue;
+    if (pinIsAtrStation(other, labels)) continue;
+    if (!has(tmc, other) || !has(atr, other)) continue;
+    const dist = haversineMeters(tmc, other);
+    if (!pinOnCorridorBetween(atr, tmc, other, dist)) continue;
+    if (tmcPairThroughAtr(atr, tmc, other)) return true;
+  }
+  return false;
+}
+
+function keepAtrCorridorPair(pair, pins, labels = {}, pairs = []) {
+  const aAtr = pinIsAtrStation(pair?.a, labels);
+  const bAtr = pinIsAtrStation(pair?.b, labels);
+  if (aAtr && bAtr) return !atrAtrSkippedByTmc(pair.a, pair.b, pins, labels);
+  if (aAtr === bAtr) return !tmcTmcMeetsAtAtrCorner(pair.a, pair.b, pins, labels);
+  const tmc = aAtr ? pair.b : pair.a;
+  const atr = aAtr ? pair.a : pair.b;
+  if (atrLiesOnThroughRoad(tmc, atr, pins, labels, pairs)) return true;
+  return !atrTmcCornerChord(tmc, atr, pins, labels);
 }
 
 /** Tight corridor check for street-facing hops — no jog allowance on cross-track. */
@@ -2020,6 +2266,7 @@ function hasPinOnCorridorBetween(pin, other, list, distBetween) {
   if (distPO < 8) return false;
   for (const via of list) {
     if (via.id === pin.id || via.id === other.id) continue;
+    if (pinIsAtrStation(via)) continue;
     if (pinOnStrictCorridorBetween(via, pin, other, distPO)) return true;
   }
   return false;
@@ -2158,12 +2405,15 @@ export function findCorridorNeighborPairs(pins, options = {}) {
 
   // Huge maps: keep proximity + alignment links, skip O(C·degree) via/loc filtering.
   if (list.length > CORRIDOR_FULL_VIA_MAX_PINS) {
-    return addStreetFacingCorridorPairs(
-      filterMutualNearestCardinal(candidates, locOf),
+    return addTmcPairsAcrossAtr(
+      addStreetFacingCorridorPairs(
+        filterMutualNearestCardinal(candidates, locOf),
+        list,
+        locByIndex,
+        locOf,
+        distBetween,
+      ),
       list,
-      locByIndex,
-      locOf,
-      distBetween,
     );
   }
 
@@ -2180,6 +2430,7 @@ export function findCorridorNeighborPairs(pins, options = {}) {
         const n = locOf.get(p.id);
         if (n == null || n <= lo || n >= hi) return false;
         if (p.id === edge.a.id || p.id === edge.b.id) return false;
+        if (pinIsAtrStation(p)) return false;
         if (pinOnCorridorBetween(p, edge.a, edge.b, edge.dist)) return true;
         return isLocCornerChord(edge.a, edge.b, p, locA, locB, n);
       });
@@ -2192,6 +2443,7 @@ export function findCorridorNeighborPairs(pins, options = {}) {
     for (const via of viaPool) {
       if (via.id === edge.a.id || via.id === edge.b.id) continue;
       if (viaSeen.has(via.id)) continue;
+      if (pinIsAtrStation(via)) continue;
       viaSeen.add(via.id);
       const viaLoc = locOf.get(via.id);
       const dViaA = distBetween(via, edge.a);
@@ -2213,13 +2465,137 @@ export function findCorridorNeighborPairs(pins, options = {}) {
     candidates.filter((e) => !drop.has(e.key)),
     locOf,
   );
-  return addStreetFacingCorridorPairs(
-    filtered,
+  return addTmcPairsAcrossAtr(
+    addStreetFacingCorridorPairs(
+      filtered,
+      list,
+      locByIndex,
+      locOf,
+      distBetween,
+    ),
     list,
-    locByIndex,
-    locOf,
-    distBetween,
   );
+}
+
+/**
+ * Keep TMC–TMC even when an ATR sits on that road: 001–002 stays, and
+ * 001–a001 / a001–002 stay as a second line with percentages.
+ */
+function pushCorridorPair(list, seen, a, b) {
+  const key = neighborPairKey(a?.id, b?.id);
+  if (!key || seen.has(key) || String(a.id) === String(b.id)) return;
+  const dist = haversineMeters(a, b);
+  const approachA = bearingToCardinal(bearingDeg(a, b));
+  list.push({
+    a,
+    b,
+    key,
+    dist,
+    approachA,
+    approachB: CARDINAL_OPPOSITE[approachA],
+  });
+  seen.add(key);
+}
+
+function tmcPairThroughAtr(atr, a, b) {
+  const fromAtrA = bearingToCardinal(bearingDeg(atr, a));
+  const fromAtrB = bearingToCardinal(bearingDeg(atr, b));
+  return CARDINAL_OPPOSITE[fromAtrA] === fromAtrB;
+}
+
+/** 009 west of a004 and 018 north of a004: two roads, even when Havana bends. */
+function tmcTmcMeetsAtAtrCorner(a, b, pins, labels = {}) {
+  if (!a || !b || corridorAxisAligned(a, b)) return false;
+  const distAB = haversineMeters(a, b);
+  for (const atr of pins || []) {
+    if (!atr || atr.id === a.id || atr.id === b.id) continue;
+    if (!pinIsAtrStation(atr, labels)) continue;
+    const dA = haversineMeters(atr, a);
+    const dB = haversineMeters(atr, b);
+    if (!(dA < distAB && dB < distAB)) continue;
+    const fromAtrA = bearingToCardinal(bearingDeg(atr, a));
+    const fromAtrB = bearingToCardinal(bearingDeg(atr, b));
+    if (CARDINAL_OPPOSITE[fromAtrA] === fromAtrB) continue;
+    return true;
+  }
+  return false;
+}
+
+function tmcSitsOnCorridorBetween(a, b, pins, labels) {
+  const dist = haversineMeters(a, b);
+  return (pins || []).some((pin) => (
+    pin
+    && pin.id !== a?.id
+    && pin.id !== b?.id
+    && !pinIsAtrStation(pin, labels)
+    && pinOnCorridorBetween(pin, a, b, dist)
+  ));
+}
+
+export function addTmcPairsAcrossAtr(pairs, pins, labels = {}) {
+  const list = Array.isArray(pairs) ? [...pairs] : [];
+  const pinById = new Map((pins || []).map((pin) => [String(pin.id), pin]));
+  const seen = new Set(list.map((pair) => neighborPairKey(pair?.a?.id, pair?.b?.id)));
+  const atrs = (pins || []).filter((pin) => pinIsAtrStation(pin, labels));
+  for (const atr of atrs) {
+    const neighbors = [];
+    for (const pair of list) {
+      if (String(pair?.a?.id) === String(atr.id)) neighbors.push(pair.b);
+      else if (String(pair?.b?.id) === String(atr.id)) neighbors.push(pair.a);
+    }
+    const tmcs = neighbors.filter((pin) => pin && !pinIsAtrStation(pin, labels));
+    for (let i = 0; i < tmcs.length; i += 1) {
+      for (let j = i + 1; j < tmcs.length; j += 1) {
+        const a = pinById.get(String(tmcs[i].id)) || tmcs[i];
+        const b = pinById.get(String(tmcs[j].id)) || tmcs[j];
+        // Opposite through the ATR (010–018 on Havana), or the two TMCs
+        // already share a road (009–010 on 160th while a004 sits north of 010).
+        if (!tmcPairThroughAtr(atr, a, b) && !corridorAxisAligned(a, b)) continue;
+        if (tmcSitsOnCorridorBetween(a, b, pins, labels)) continue;
+        pushCorridorPair(list, seen, a, b);
+      }
+    }
+  }
+  // Consecutive TMC locs (001–002) beat a closer ATR in mutual-nearest.
+  // Put 001–a001 and a001–002 back so both lines remain.
+  for (const pair of [...list]) {
+    const a = pair?.a;
+    const b = pair?.b;
+    if (!a || !b) continue;
+    if (pinIsAtrStation(a, labels) || pinIsAtrStation(b, labels)) continue;
+    const dist = pair.dist ?? haversineMeters(a, b);
+    for (const atr of atrs) {
+      if (!pinOnCorridorBetween(atr, a, b, dist)) continue;
+      const station = pinById.get(String(atr.id)) || atr;
+      pushCorridorPair(list, seen, a, station);
+      pushCorridorPair(list, seen, b, station);
+    }
+  }
+  return list.filter((pair) => keepAtrCorridorPair(pair, pins, labels, list));
+}
+
+/**
+ * Grid View draws one stroke per road. An ATR that already sits on a TMC–TMC
+ * corridor does not get a second dash. Global View keeps both strokes.
+ */
+export function corridorPairsForGridView(pairs, labels = {}) {
+  const list = Array.isArray(pairs) ? pairs : [];
+  const spans = list.filter((pair) => (
+    pair?.a
+    && pair?.b
+    && !pinIsAtrStation(pair.a, labels)
+    && !pinIsAtrStation(pair.b, labels)
+  ));
+  return list.filter((pair) => {
+    const aAtr = pinIsAtrStation(pair?.a, labels);
+    const bAtr = pinIsAtrStation(pair?.b, labels);
+    if (aAtr === bAtr) return true;
+    const atr = aAtr ? pair.a : pair.b;
+    return !spans.some((span) => {
+      const dist = span.dist ?? haversineMeters(span.a, span.b);
+      return pinOnCorridorBetween(atr, span.a, span.b, dist);
+    });
+  });
 }
 
 export function findCardinalNeighborPairs(pins, options = {}) {
@@ -2227,9 +2603,13 @@ export function findCardinalNeighborPairs(pins, options = {}) {
   const vertical = [];
   const seenH = new Set();
   const seenV = new Set();
-  const source = Array.isArray(options.pairs)
-    ? options.pairs
-    : findCorridorNeighborPairs(pins, options);
+  const source = addTmcPairsAcrossAtr(
+    Array.isArray(options.pairs)
+      ? options.pairs
+      : findCorridorNeighborPairs(pins, options),
+    pins,
+    options.labels,
+  );
 
   for (const { a, b, key, approachA } of source) {
     // The leg the corridor leaves decides which slots face each other, so it

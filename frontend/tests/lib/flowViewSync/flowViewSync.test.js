@@ -454,6 +454,39 @@ describe("resolveCorridorPairSides", () => {
     expect(resolved[0].approachA).toBe("east");
   });
 
+  it("keeps the TMC through-road when an ATR already holds that leg", () => {
+    const loc012 = { id: "012", lat: 34.070, lng: -118.02 };
+    const loc007 = { id: "007", lat: 34.085, lng: -118.02 };
+    const atr = { id: "atr-6", locIndex: "a006", locationKey: "atr:a006", lat: 34.071, lng: -118.02 };
+    const kept = resolveCorridorPairSides(
+      [
+        { a: loc012, b: atr, dist: 120, approachA: "north", approachB: "south" },
+        { a: loc012, b: loc007, dist: 1600, approachA: "north", approachB: "south" },
+      ],
+      [loc012, loc007, atr],
+      {},
+    );
+    expect(kept.map((pair) => [pair.a.id, pair.b.id].sort().join("|")).sort()).toEqual([
+      "007|012",
+      "012|atr-6",
+    ]);
+  });
+
+  it("does not keep a turning TMC pair on the leg an ATR holds", () => {
+    const loc012 = { id: "012", lat: 34.070, lng: -118.02 };
+    const loc011 = { id: "011", lat: 34.072, lng: -118.035 };
+    const atr = { id: "atr-6", locIndex: "a006", locationKey: "atr:a006", lat: 34.071, lng: -118.02 };
+    const kept = resolveCorridorPairSides(
+      [
+        { a: loc012, b: atr, dist: 120, approachA: "north", approachB: "south" },
+        { a: loc012, b: loc011, dist: 900, approachA: "north", approachB: "east" },
+      ],
+      [loc012, loc011, atr],
+      {},
+    );
+    expect(kept.map((pair) => [pair.a.id, pair.b.id].sort().join("|"))).toEqual(["012|atr-6"]);
+  });
+
   it("drops a second pair whose leg is already taken", () => {
     const mid = { id: "m", lat: 34.07, lng: -118.02 };
     const east = { id: "e", lat: 34.07, lng: -118.019 };

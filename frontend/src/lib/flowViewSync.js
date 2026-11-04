@@ -1,4 +1,4 @@
-import { bearingDeg, estimateCorridorHeadingDeg } from "./flowCompareCore.js";
+import { bearingDeg, estimateCorridorHeadingDeg, pinIsAtrStation } from "./flowCompareCore.js";
 import { cardinalDeviationDeg, normalizeHeadingDeg } from "./pinDirectionList.js";
 
 /** On-canvas schematic draw size (px) — must match BtFlowLegsView. */
@@ -681,6 +681,40 @@ function legCarriesVolume(pinId, side, legFlowByPinId, legsWithVolumeByPinId) {
   return Boolean(leg && leg.in + leg.out > 0);
 }
 
+function legOwnerKey(pinId, side) {
+  return `${pinId}:${side}`;
+}
+
+function isTmcTmcPair(pair) {
+  return Boolean(pair?.a && pair?.b && !pinIsAtrStation(pair.a) && !pinIsAtrStation(pair.b));
+}
+
+function isAtrTmcPair(pair) {
+  if (!pair?.a || !pair?.b) return false;
+  return pinIsAtrStation(pair.a) !== pinIsAtrStation(pair.b);
+}
+
+function isThroughPair(pair) {
+  return OPPOSITE_SIDE[pair?.approachA] === pair?.approachB;
+}
+
+/** A through TMC may share the leg an ATR already holds. A turn may not. */
+function sideSharedWithAtr(legOwner, pinId, side, pair) {
+  if (!side || !isThroughPair(pair)) return null;
+  const owner = legOwner.get(legOwnerKey(pinId, side));
+  if (!owner || !isThroughPair(owner)) return null;
+  const share = (isAtrTmcPair(owner) && isTmcTmcPair(pair))
+    || (isTmcTmcPair(owner) && isAtrTmcPair(pair));
+  return share ? side : null;
+}
+
+function rememberLegOwner(legOwner, pinId, side, pair) {
+  if (pinId == null || !side) return;
+  const key = legOwnerKey(pinId, side);
+  const prev = legOwner.get(key);
+  if (!prev || isTmcTmcPair(pair)) legOwner.set(key, pair);
+}
+
 /**
  * Fills each corridor pair's `approachA`/`approachB` from schematic space
  * (meter XY plus the pin's tilt), which is what the dash-line connectors draw.
@@ -772,6 +806,7 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
   // A connection the user drew claims its leg first. Shorter automatic links
   // claim next, so the adjacent pin keeps the leg and a same-name hop past it
   // is dropped.
+  const legOwner = new Map();
   const claimOrder = [
     ...list.filter((pair) => pair?.manual),
     ...list.filter((pair) => !pair?.manual).sort(
@@ -795,14 +830,18 @@ export function resolveCorridorPairSides(pairs, pins, headingByPinId = {}, {
       resolved.set(pair, pair);
       continue;
     }
-    const approachA = claim(pair.a.id, wantA);
-    const approachB = claim(pair.b.id, wantB);
+    const claimedA = claim(pair.a.id, wantA);
+    const claimedB = claim(pair.b.id, wantB);
+    const approachA = claimedA || sideSharedWithAtr(legOwner, pair.a.id, wantA[0], pair);
+    const approachB = claimedB || sideSharedWithAtr(legOwner, pair.b.id, wantB[0], pair);
     if (!approachA || !approachB) {
-      release(pair.a.id, approachA);
-      release(pair.b.id, approachB);
+      if (claimedA) release(pair.a.id, claimedA);
+      if (claimedB) release(pair.b.id, claimedB);
       resolved.set(pair, null);
       continue;
     }
+    rememberLegOwner(legOwner, pair.a.id, approachA, pair);
+    rememberLegOwner(legOwner, pair.b.id, approachB, pair);
     resolved.set(
       pair,
       approachA === pair.approachA && approachB === pair.approachB

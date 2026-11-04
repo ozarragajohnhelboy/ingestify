@@ -53,6 +53,24 @@ export async function fetchBtAllFlow(projectId) {
   return data;
 }
 
+/** ATR/ADT through-volumes read from the project's TRJ uploads (one file per a00N). */
+export async function fetchBtAtrFlow(projectId) {
+  const { data } = await api.get("/ops/bt-atr-flow", {
+    params: { project_id: projectId },
+    timeout: 120000,
+  });
+  return data;
+}
+
+/** Finished ALG report of every location in the project (latest saved run per location). */
+export async function fetchProjectAlgReport(projectId) {
+  const { data } = await api.get("/ops/alg-report-saved", {
+    params: { project_id: projectId },
+    timeout: 120000,
+  });
+  return data;
+}
+
 /** Saved All Flow layout from dim_loc.payload (pins / arrows / renames / slot overrides). */
 export async function fetchAllFlowState(projectId, signal) {
   const { data } = await api.get("/ops/all-flow-state", {

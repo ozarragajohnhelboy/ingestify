@@ -5,6 +5,7 @@ import {
   applyGlobalViewEdits,
   assignGlobalViewCode,
   buildGlobalViewLayout,
+  closeSharedAxisGaps,
   buildGlobalViewLinks,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
@@ -30,15 +31,20 @@ import {
   snapshotGlobalViewCellPositions,
   snapshotGlobalViewLayout,
   globalViewEditsFromSavedLinks,
+  seatNewStraightCorridors,
   makeGlobalViewLink,
   makeGlobalViewLinkFromLegs,
   globalViewVacantLegDots,
   hitGlobalViewVacantLeg,
+  atrSchematicTile,
+  atrThroughAxisForSchematicCell,
+  TMC_ATR_LANE_PX,
   corridorOverrideSpecFromGlobalViewLink,
   omitConnectsOnTakenSlots,
   globalViewConnectionPaint,
   globalViewDrawnLinks,
   globalViewFaceLinks,
+  ATR_PACK_GUTTER_PX,
   globalViewGutterX,
   globalViewGutterY,
   globalViewLinkChipBox,
@@ -297,6 +303,16 @@ describe("layoutGlobalViewCells", () => {
 });
 
 describe("buildGlobalViewLayout", () => {
+  it("does not invent geometric neighbors when Google pairs are missing", () => {
+    const west = { id: "w", lat: 34.07, lng: -118.02 };
+    const east = { id: "e", lat: 34.07, lng: -118.0188 };
+    const placed = buildGlobalViewLayout({
+      pins: [west, east],
+      labels: { w: "001", e: "002" },
+    });
+    expect(placed.links).toEqual([]);
+  });
+
   it("keeps every WB/EB link horizontal and every NB/SB link vertical", () => {
     for (const link of layout.links) {
       const a = layout.cells.find((cell) => cell.key === link.aCellKey);
@@ -317,6 +333,197 @@ describe("buildGlobalViewLayout", () => {
       "v:pin-b>pin-d",
     ]);
     expect(layout.links[0].street).toBe("Main St");
+  });
+
+  it("draws TMC–TMC beside ATR on the same corridor, not as an L", () => {
+    const north = { id: "001", lat: 34.08, lng: -118.02 };
+    const atr = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: 34.075, lng: -118.02 };
+    const south = { id: "002", lat: 34.07, lng: -118.02 };
+    const built = buildGlobalViewLayout({
+      pins: [north, atr, south],
+      labels: { "001": "001", "atr-1": "a001", "002": "002" },
+      corridorPairs: [
+        { a: north, b: atr, key: "001|atr-1", approachA: "south", approachB: "north" },
+        { a: atr, b: south, key: "atr-1|002", approachA: "south", approachB: "north" },
+        { a: north, b: south, key: "001|002", approachA: "south", approachB: "north" },
+      ],
+    });
+    const pairCodes = built.links.map((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|")
+    )).sort();
+    expect(pairCodes).toEqual(["001|002", "001|a001", "002|a001"]);
+    const tmcN = built.cells.find((cell) => cell.code === "001");
+    const tmcS = built.cells.find((cell) => cell.code === "002");
+    const atrCell = built.cells.find((cell) => cell.code === "a001");
+    expect(tmcN.col).toBe(tmcS.col);
+    expect(atrCell.col).toBe(tmcN.col);
+    expect(atrCell.row).toBeGreaterThan(Math.min(tmcN.row, tmcS.row));
+    expect(atrCell.row).toBeLessThan(Math.max(tmcN.row, tmcS.row));
+    const drawn = globalViewDrawnLinks(built.links);
+    expect(drawn.map((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|")
+    )).sort()).toEqual(["001|002", "001|a001", "002|a001"]);
+    const tmcLink = drawn.find((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|") === "001|002"
+    ));
+    const atrLink = drawn.find((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|") === "001|a001"
+    ));
+    expect(tmcLink.aligned).toBe(true);
+    expect(new Set([tmcLink.sideA, tmcLink.sideB])).toEqual(new Set(["north", "south"]));
+    const segs = globalViewLinkSegments(built.cells, drawn);
+    const tmcSeg = segs.find((seg) => seg.key === tmcLink.key);
+    const atrSeg = segs.find((seg) => seg.key === atrLink.key);
+    expect(tmcSeg.points).toBeUndefined();
+    expect(atrSeg.points).toBeUndefined();
+    expect(Math.abs(tmcSeg.x1 - atrSeg.x1)).toBe(TMC_ATR_LANE_PX);
+    const axisX = tmcN.col * 320 + 172 / 2;
+    expect((tmcSeg.x1 + atrSeg.x1) / 2).toBeCloseTo(axisX, 5);
+    const atrBox = atrSchematicTile("ns");
+    const boxLeft = axisX - atrBox.width / 2 - TMC_ATR_LANE_PX / 2;
+    const boxRight = boxLeft + atrBox.width;
+    expect(tmcSeg.x1).toBeGreaterThan(boxRight);
+    expect(atrSeg.x1).toBeGreaterThan(boxLeft);
+    expect(atrSeg.x1).toBeLessThan(boxRight);
+    expect(atrBox).toEqual({ width: 96, height: 156 });
+    expect(atrSchematicTile("ew")).toEqual({ width: 172, height: 112 });
+  });
+
+  it("does not draw a T-junction chord from a side-street TMC to an ATR", () => {
+    const west = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const east = { id: "011", locIndex: "011", lat: 34.070, lng: -118.020 };
+    const atr = { id: "atr-5", locIndex: "a005", locationKey: "atr:a005", lat: 34.069, lng: -118.020 };
+    const built = buildGlobalViewLayout({
+      pins: [west, east, atr],
+      labels: { "010": "010", "011": "011", "atr-5": "a005" },
+      corridorPairs: [
+        { a: west, b: east, key: "010|011", approachA: "east", approachB: "west" },
+        { a: east, b: atr, key: "011|atr-5", approachA: "south", approachB: "north" },
+        { a: west, b: atr, key: "010|atr-5", approachA: "south", approachB: "west" },
+      ],
+    });
+    const pairCodes = globalViewDrawnLinks(built.links).map((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|")
+    )).sort();
+    expect(pairCodes).toEqual(["010|011", "011|a005"]);
+  });
+
+  it("opens extra gutter when an ATR sits against a TMC", () => {
+    const cells = [
+      { key: "004", pinId: "004", code: "004", row: 0, col: 0 },
+      { key: "atr", pinId: "atr", code: "a001", row: 1, col: 0 },
+      { key: "015", pinId: "015", code: "015", row: 2, col: 0 },
+    ];
+    expect(globalViewGutterY([], { minGap: 88, cells })).toBe(88 + ATR_PACK_GUTTER_PX);
+    expect(globalViewGutterY([], { minGap: 88 })).toBe(88);
+  });
+
+  it("does not draw a004–a005 when each ATR belongs to its own TMC", () => {
+    const west = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
+    const east = { id: "011", locIndex: "011", lat: 34.070, lng: -118.020 };
+    const a004 = { id: "atr-4", locIndex: "a004", locationKey: "atr:a004", lat: 34.071, lng: -118.030 };
+    const a005 = { id: "atr-5", locIndex: "a005", locationKey: "atr:a005", lat: 34.069, lng: -118.020 };
+    const built = buildGlobalViewLayout({
+      pins: [west, east, a004, a005],
+      labels: { "010": "010", "011": "011", "atr-4": "a004", "atr-5": "a005" },
+      corridorPairs: [
+        { a: west, b: east, key: "010|011", approachA: "east", approachB: "west" },
+        { a: west, b: a004, key: "010|atr-4", approachA: "north", approachB: "south" },
+        { a: east, b: a005, key: "011|atr-5", approachA: "south", approachB: "north" },
+        { a: a004, b: a005, key: "atr-4|atr-5", approachA: "east", approachB: "west" },
+      ],
+    });
+    const pairCodes = globalViewDrawnLinks(built.links).map((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|")
+    )).sort();
+    expect(pairCodes).toEqual(["010|011", "010|a004", "011|a005"]);
+  });
+
+  it("draws 007–a006 and keeps a006 beside 012", () => {
+    const loc007 = { id: "007", locIndex: "007", lat: 40.000383, lng: -104.837322 };
+    const loc006 = { id: "006", locIndex: "006", lat: 40.000400, lng: -104.856000 };
+    const loc012 = { id: "012", locIndex: "012", lat: 39.986951, lng: -104.837384 };
+    const loc011 = { id: "011", locIndex: "011", lat: 39.987241, lng: -104.844851 };
+    const a006 = {
+      id: "atr-6",
+      locIndex: "a006",
+      locationKey: "atr:a006",
+      lat: 39.987807,
+      lng: -104.837376,
+    };
+    const pair = (a, b, approachA, approachB) => ({ a, b, key: `${a.id}|${b.id}`, approachA, approachB });
+    const built = buildGlobalViewLayout({
+      pins: [loc007, loc006, loc012, loc011, a006],
+      labels: { "007": "007", "006": "006", "012": "012", "011": "011", "atr-6": "a006" },
+      corridorPairs: [
+        pair(loc007, loc012, "south", "north"),
+        pair(loc012, a006, "north", "south"),
+        pair(loc006, loc007, "east", "west"),
+        pair(loc011, loc012, "east", "west"),
+      ],
+    });
+    const at = (code) => built.cells.find((cell) => cell.code === code);
+    const drawn = globalViewDrawnLinks(built.links).map((link) => (
+      [built.codeByPinId[link.aCellKey], built.codeByPinId[link.bCellKey]].sort().join("|")
+    ));
+    expect(drawn).toContain("007|a006");
+    expect(drawn).toContain("012|a006");
+    expect(at("012").row - at("a006").row).toBe(1);
+    expect(at("a006").col).toBe(at("012").col);
+    expect(at("007").col).toBe(at("a006").col);
+  });
+
+  it("keeps an ATR beside the near TMC instead of the far TMC on its column", () => {
+    // a004 is 50 m north of 010 and 1.6 km south of 018. Only 018 links to it,
+    // yet it must stay next to 010 rather than slide up under 018.
+    const positions = new Map([
+      ["018", { row: 0, col: 0 }],
+      ["a004", { row: 3, col: 0 }],
+      ["010", { row: 5, col: 0 }],
+    ]);
+    const edges = [{ a: "018", b: "a004", dir: "v" }];
+    const located = new Map([
+      ["018", { x: 0, y: -34.015 }],
+      ["a004", { x: 0, y: -34.0005 }],
+      ["010", { x: 0, y: -34.0 }],
+    ]);
+    located.get("a004").atr = true;
+    closeSharedAxisGaps(positions, edges, located);
+    expect(positions.get("a004")).toEqual({ row: 4, col: 0 });
+
+    const tmc = new Map([["018", { x: 0, y: -34.015 }], ["x", { x: 0, y: -34.0005 }], ["010", { x: 0, y: -34 }]]);
+    const loose = new Map([["018", { row: 0, col: 0 }], ["x", { row: 3, col: 0 }], ["010", { row: 5, col: 0 }]]);
+    closeSharedAxisGaps(loose, [{ a: "018", b: "x", dir: "v" }], tmc);
+    expect(loose.get("x")).toEqual({ row: 1, col: 0 });
+  });
+
+  it("keeps an east TMC on the east-west row at a crossroads ATR", () => {
+    const loc009 = { id: "009", lat: 34.071, lng: -118.045 };
+    const loc010 = { id: "010", lat: 34.070, lng: -118.030 };
+    const loc011 = { id: "011", lat: 34.071, lng: -118.015 };
+    const loc018 = { id: "018", lat: 34.082, lng: -118.030 };
+    const a004 = { id: "atr-4", locIndex: "a004", locationKey: "atr:a004", lat: 34.071, lng: -118.030 };
+    const pair = (a, b, approachA, approachB) => ({
+      a, b, key: `${a.id}|${b.id}`, approachA, approachB,
+    });
+    const built = buildGlobalViewLayout({
+      pins: [loc009, loc010, loc011, loc018, a004],
+      labels: { "009": "009", "010": "010", "011": "011", "018": "018", "atr-4": "a004" },
+      corridorPairs: [
+        pair(loc009, loc010, "east", "west"),
+        pair(loc010, loc011, "east", "west"),
+        pair(loc010, loc018, "north", "south"),
+        pair(loc010, a004, "north", "south"),
+        pair(loc009, a004, "east", "west"),
+        pair(loc011, a004, "west", "east"),
+        pair(loc018, a004, "south", "north"),
+      ],
+    });
+    const at = (code) => built.cells.find((cell) => cell.code === code);
+    expect(at("011").row).toBe(at("009").row);
+    expect(at("011").col).toBeGreaterThan(at("010").col);
+    expect(at("018").col).toBe(at("010").col);
+    expect(at("018").row).toBeLessThan(at("010").row);
   });
 
   it("indexes the loc codes both ways for the editable blocks", () => {
@@ -598,6 +805,61 @@ describe("schematic edits", () => {
     expect(snapshotGlobalViewLayout(restored).links.some((row) => locPair(row) === "001|005")).toBe(true);
   });
 
+  it("draws a same-road pair the saved sheet never stored", () => {
+    const cells = [
+      { key: "p9", pinId: "p9", code: "009", row: 4, col: 0 },
+      { key: "p10", pinId: "p10", code: "010", row: 2, col: 3 },
+      { key: "p11", pinId: "p11", code: "011", row: 2, col: 4 },
+    ];
+    const layout = {
+      cells,
+      codeByPinId: { p9: "009", p10: "010", p11: "011" },
+      pinIdByCode: { "009": "p9", "010": "p10", "011": "p11" },
+      links: [
+        {
+          key: "h-p9-p10",
+          direction: "h",
+          aCellKey: "p9",
+          bCellKey: "p10",
+          sideA: "east",
+          sideB: "west",
+          aligned: false,
+        },
+        {
+          key: "h-p10-p11",
+          direction: "h",
+          aCellKey: "p10",
+          bCellKey: "p11",
+          sideA: "east",
+          sideB: "west",
+          aligned: true,
+        },
+      ],
+    };
+    const saved = [
+      { a: "010", b: "011", fromSide: "east", toSide: "west" },
+    ];
+    const edits = globalViewEditsFromSavedLinks(layout, saved);
+    expect(edits.removedKeys).not.toContain("h-p9-p10");
+    const restored = applyGlobalViewEdits(layout, {
+      cells,
+      removedKeys: edits.removedKeys,
+      added: edits.added,
+    });
+    const seated = seatNewStraightCorridors(restored, saved);
+    const pairCodes = (link) => {
+      const a = seated.cells.find((cell) => cell.key === link.aCellKey)?.code;
+      const b = seated.cells.find((cell) => cell.key === link.bCellKey)?.code;
+      return [a, b].sort().join("|");
+    };
+    expect(globalViewDrawnLinks(seated.links).map(pairCodes)).toContain("009|010");
+    const loc009 = seated.cells.find((cell) => cell.code === "009");
+    const loc010 = seated.cells.find((cell) => cell.code === "010");
+    const loc011 = seated.cells.find((cell) => cell.code === "011");
+    expect(loc009.row).toBe(loc010.row);
+    expect(loc010.row).toBe(loc011.row);
+  });
+
   function locPair(row) {
     return [row.a, row.b].sort().join("|");
   }
@@ -671,6 +933,26 @@ describe("schematic edits", () => {
     ]);
     expect(hitGlobalViewVacantLeg(dots, dots[0].left, dots[0].top, 4)?.key).toBe(dots[0].key);
     expect(hitGlobalViewVacantLeg(dots, -400, -400, 10)).toBeNull();
+  });
+
+  it("keeps ATR vacant dots on the through-street only", () => {
+    const atr = { key: "atr", pinId: "atr", code: "a001", row: 1, col: 0 };
+    const north = { key: "n", pinId: "n", code: "004", row: 0, col: 0 };
+    const cells = [north, atr];
+    const links = [{
+      key: "v-n-atr",
+      direction: "v",
+      aCellKey: "n",
+      bCellKey: "atr",
+      sideA: "south",
+      sideB: "north",
+    }];
+    expect(atrThroughAxisForSchematicCell(atr, links, cells)).toBe("ns");
+    const keys = globalViewVacantLegDots(cells, links)
+      .filter((dot) => dot.cellKey === "atr")
+      .map((dot) => dot.side)
+      .sort();
+    expect(keys).toEqual(["south"]);
   });
 
   it("keeps the chosen legs when the user joins two vacant dots", () => {
@@ -816,6 +1098,60 @@ describe("placeGlobalViewLinkChips", () => {
     const box = boxOf(cell.row, cell.col);
     return point.left >= box.left && point.left <= box.right
       && point.top >= box.top && point.top <= box.bottom;
+  });
+
+  it("moves a TMC–TMC percentage off the ATR–TMC percentage at the same corner", () => {
+    const cells = [
+      { key: "a003", code: "a003", row: 0, col: 0 },
+      { key: "009", code: "009", row: 1, col: 0 },
+      { key: "010", code: "010", row: 1, col: 1 },
+    ];
+    const links = [
+      {
+        key: "v-a003-009",
+        direction: "v",
+        aCellKey: "a003",
+        bCellKey: "009",
+        aCode: "a003",
+        bCode: "009",
+        sideA: "south",
+        sideB: "north",
+        adjacent: true,
+        comparisons: [{ bound: "NB", text: "+5 | +4 | -2%" }],
+      },
+      {
+        key: "h-009-010",
+        direction: "h",
+        aCellKey: "009",
+        bCellKey: "010",
+        aCode: "009",
+        bCode: "010",
+        sideA: "east",
+        sideB: "west",
+        adjacent: true,
+        comparisons: [
+          { bound: "EB", text: "+37 | +4 | -4%" },
+          { bound: "WB", text: "-31 | +1 | 2%" },
+        ],
+      },
+    ];
+    const placed = placeGlobalViewLinkChips(cells, links, tile);
+    const box = (chip) => {
+      const size = globalViewLinkChipBox(chip.link);
+      return {
+        left: chip.left - size.halfW,
+        right: chip.left + size.halfW,
+        top: chip.top - size.halfH,
+        bottom: chip.top + size.halfH,
+      };
+    };
+    const atr = box(placed.find((chip) => chip.key === "v-a003-009"));
+    const tmc = box(placed.find((chip) => chip.key === "h-009-010"));
+    const overlaps = atr.right + 8 > tmc.left && atr.left < tmc.right + 8
+      && atr.bottom + 8 > tmc.top && atr.top < tmc.bottom + 8;
+    expect(overlaps).toBe(false);
+    const gutter = tile.tileW + (tile.pitchX - tile.tileW) / 2;
+    expect(placed.find((chip) => chip.key === "h-009-010").left).toBeGreaterThan(gutter);
   });
 
   it("puts an adjacent pair in the gutter, not on either block", () => {

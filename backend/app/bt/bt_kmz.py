@@ -1,4 +1,4 @@
-"""Parse KMZ/KML placemarks for All Flow pin locations (TMC-first)."""
+"""Parse KMZ/KML placemarks for All Flow pin locations (TMC and ATR)."""
 
 from __future__ import annotations
 
@@ -219,6 +219,20 @@ def parse_kmz_or_kml_bytes(data: bytes, filename: str | None = None) -> list[dic
     return parse_kml_placemarks(kml_bytes.decode("utf-8", errors="replace"))
 
 
+def atr_loc_index(raw: str | None) -> str:
+    """ATR identity: 001 / ATR-001 / a1 → a001. Never collapses to TMC 001."""
+    token = str(raw or "").strip()
+    if not token:
+        return ""
+    prefixed = re.fullmatch(r"a(\d{1,3})$", token, re.IGNORECASE)
+    if prefixed:
+        return f"a{normalize_loc_index(prefixed.group(1))}"
+    code = normalize_loc_index(token)
+    if code.isdigit():
+        return f"a{code}"
+    return ""
+
+
 def tmc_placemarks(placemarks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Keep TMC pins with a resolvable location_index."""
     out: list[dict[str, Any]] = []
@@ -235,5 +249,34 @@ def tmc_placemarks(placemarks: list[dict[str, Any]] | None) -> list[dict[str, An
         row = dict(pm)
         row["location_index"] = code
         row["study_type"] = "TMC"
+        out.append(row)
+    return out
+
+
+def atr_placemarks(
+    placemarks: list[dict[str, Any]] | None,
+    *,
+    force_atr: bool = False,
+) -> list[dict[str, Any]]:
+    """Keep ATR pins as a001 so they never share TMC 001.
+
+    Map-controls overlay passes force_atr=True: this file is ATR-only, so every
+    point with a loc index becomes a001 even without an ATR folder/name.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for pm in placemarks or []:
+        study = str(pm.get("study_type") or "").upper()
+        if not force_atr and study != "ATR":
+            continue
+        code = atr_loc_index(pm.get("location_index"))
+        if not code:
+            continue
+        if code in seen:
+            out = [row for row in out if row.get("location_index") != code]
+        seen.add(code)
+        row = dict(pm)
+        row["location_index"] = code
+        row["study_type"] = "ATR"
         out.append(row)
     return out

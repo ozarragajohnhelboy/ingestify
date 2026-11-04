@@ -9,6 +9,7 @@ import {
   locPairKey,
   locApproachOnPair,
   locApproachSide,
+  atrThroughAxisFromPairs,
   occupiedSidesByLocCode,
   pickFreeConnectionSide,
   freeConnectionSides,
@@ -344,6 +345,13 @@ describe("effectiveCorridorNeighborPairs", () => {
     const keys = pairs.map((p) => locPairKey(p.a.locIndex, p.b.locIndex)).sort();
     expect(keys).toEqual(["001|041"]);
   });
+
+  it("does not fill geometric neighbors when Google pairs are empty", () => {
+    const pairs = effectiveCorridorNeighborPairs([loc001, loc040, loc041], {
+      pairs: [],
+    });
+    expect(pairs).toEqual([]);
+  });
 });
 
 describe("orderPinsByCorridorPairs", () => {
@@ -476,5 +484,31 @@ describe("remembered corridor streets", () => {
     expect(locPairKey(result[0].a.locIndex, result[0].b.locIndex)).toBe("001|041");
     expect(result[0].street).toBeUndefined();
     expect(result[0].manual).toBe(true);
+  });
+});
+
+describe("atrThroughAxisFromPairs", () => {
+  it("reads NS vs EW from the dash that already touches the ATR pin", () => {
+    const atr = pin("atr", "a001", 34.071, -118.02);
+    const south = pin("tmc", "015", 34.07, -118.02);
+    const east = pin("tmc-e", "005", 34.071, -118.0188);
+    expect(atrThroughAxisFromPairs("a001", [{
+      a: atr,
+      b: south,
+      approachA: "south",
+      approachB: "north",
+    }], {})).toBe("ns");
+    expect(atrThroughAxisFromPairs("a001", [{
+      a: atr,
+      b: east,
+      approachA: "east",
+      approachB: "west",
+    }], {})).toBe("ew");
+    expect(atrThroughAxisFromPairs("001", [{
+      a: loc001,
+      b: loc040,
+      approachA: "east",
+      approachB: "west",
+    }], {})).toBe("");
   });
 });

@@ -7,6 +7,8 @@ import { APPROACH_OPPOSITE, formatPinSlotValue, physicalSidesFromSlotValues } fr
 import {
   FLOW_SLOT_ORDER,
   SLOT_COORDS,
+  atrPhysicalSides,
+  atrThroughSlots,
   slotFlowKind,
 } from "../lib/flowCompareCore.js";
 import {
@@ -479,56 +481,106 @@ function ConnectionSideHit({ side, taken, occupied = false, selected = false, hi
   );
 }
 
+/** Pavement that continues through the hub so ATR reads as one street, not a junction. */
+function ThroughHub({ axis }) {
+  const halfW = 26;
+  const yellowGap = 2.2;
+  const laneHalf = 13;
+  if (axis === "ew") {
+    return (
+      <g>
+        <rect x={160} y={200 - halfW} width={80} height={halfW * 2} fill={ROAD.asphalt} />
+        <line x1={160} y1={200 - halfW} x2={240} y2={200 - halfW} stroke={ROAD.edge} strokeWidth="2.25" />
+        <line x1={160} y1={200 + halfW} x2={240} y2={200 + halfW} stroke={ROAD.edge} strokeWidth="2.25" />
+        <line x1={165} y1={200 - yellowGap} x2={235} y2={200 - yellowGap} stroke={ROAD.yellow} strokeWidth="2" />
+        <line x1={165} y1={200 + yellowGap} x2={235} y2={200 + yellowGap} stroke={ROAD.yellow} strokeWidth="2" />
+        <line x1={165} y1={200 - laneHalf} x2={235} y2={200 - laneHalf} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+        <line x1={165} y1={200 + laneHalf} x2={235} y2={200 + laneHalf} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+      </g>
+    );
+  }
+  return (
+    <g>
+      <rect x={200 - halfW} y={160} width={halfW * 2} height={80} fill={ROAD.asphalt} />
+      <line x1={200 - halfW} y1={160} x2={200 - halfW} y2={240} stroke={ROAD.edge} strokeWidth="2.25" />
+      <line x1={200 + halfW} y1={160} x2={200 + halfW} y2={240} stroke={ROAD.edge} strokeWidth="2.25" />
+      <line x1={200 - yellowGap} y1={165} x2={200 - yellowGap} y2={235} stroke={ROAD.yellow} strokeWidth="2" />
+      <line x1={200 + yellowGap} y1={165} x2={200 + yellowGap} y2={235} stroke={ROAD.yellow} strokeWidth="2" />
+      <line x1={200 - laneHalf} y1={165} x2={200 - laneHalf} y2={235} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+      <line x1={200 + laneHalf} y1={165} x2={200 + laneHalf} y2={235} stroke={ROAD.lane} strokeWidth="1.6" strokeDasharray="7 8" />
+    </g>
+  );
+}
+
 /** Same road paint as the live schematic (asphalt, yellow, lane dashes). */
-function SchematicRoadArms({ extraLegs, legOpacity }) {
+function SchematicRoadArms({ extraLegs, legOpacity, throughAxis = null }) {
+  const drawSides = throughAxis ? atrPhysicalSides(throughAxis) : ALL_LEG_SIDES;
   return (
     <>
-      {ALL_LEG_SIDES.map((side) => (
+      {drawSides.map((side) => (
         <g key={`arm-${side}`} opacity={legOpacity(side)}>
           <LaneArm approach={side} />
         </g>
       ))}
-      {(extraLegs || []).map((leg) => {
-        const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
-        const tip = LEG_TIP[side];
-        if (!tip) return null;
-        const fill = ROAD.asphalt;
-        const off = 46;
-        if (side === "north" || side === "south") {
-          return (
-            <rect
-              key={`extra-${leg.id}`}
-              x={200 - off - 7}
-              y={Math.min(200, tip.y)}
-              width={14}
-              height={Math.abs(tip.y - 200)}
-              fill={fill}
-              opacity="0.6"
-            />
-          );
-        }
-        return (
+      {throughAxis ? (
+        <>
+          <ThroughHub axis={throughAxis} />
           <rect
-            key={`extra-${leg.id}`}
-            x={Math.min(200, tip.x)}
-            y={200 - off - 7}
-            width={Math.abs(tip.x - 200)}
-            height={14}
-            fill={fill}
-            opacity="0.6"
+            x="160"
+            y="160"
+            width="80"
+            height="80"
+            rx="18"
+            fill={ROAD.asphalt}
+            stroke={ROAD.edge}
+            strokeWidth="2.25"
           />
-        );
-      })}
-      <rect
-        x="160"
-        y="160"
-        width="80"
-        height="80"
-        rx="18"
-        fill={ROAD.asphalt}
-        stroke={ROAD.edge}
-        strokeWidth="2.25"
-      />
+        </>
+      ) : (
+        <>
+          {(extraLegs || []).map((leg) => {
+            const side = APPROACH_OPPOSITE[leg.approach] || leg.approach;
+            const tip = LEG_TIP[side];
+            if (!tip) return null;
+            const fill = ROAD.asphalt;
+            const off = 46;
+            if (side === "north" || side === "south") {
+              return (
+                <rect
+                  key={`extra-${leg.id}`}
+                  x={200 - off - 7}
+                  y={Math.min(200, tip.y)}
+                  width={14}
+                  height={Math.abs(tip.y - 200)}
+                  fill={fill}
+                  opacity="0.6"
+                />
+              );
+            }
+            return (
+              <rect
+                key={`extra-${leg.id}`}
+                x={Math.min(200, tip.x)}
+                y={200 - off - 7}
+                width={Math.abs(tip.x - 200)}
+                height={14}
+                fill={fill}
+                opacity="0.6"
+              />
+            );
+          })}
+          <rect
+            x="160"
+            y="160"
+            width="80"
+            height="80"
+            rx="18"
+            fill={ROAD.asphalt}
+            stroke={ROAD.edge}
+            strokeWidth="2.25"
+          />
+        </>
+      )}
     </>
   );
 }
@@ -537,13 +589,15 @@ function SchematicRoadArms({ extraLegs, legOpacity }) {
  * Copy of the live road design for close-view rotate preview (no labels).
  * Drawn north-up; the parent CSS-rotates and fades it while the live schematic stays put.
  */
-export function LegRotateShadow({ sides, extraLegs, confirmedSides = [] }) {
+export function LegRotateShadow({ sides, extraLegs, confirmedSides = [], throughAxis = null }) {
   const withVolume = new Set(sides || []);
   const confirmed = new Set(confirmedSides || []);
   const knownLegs = withVolume.size > 0 || confirmed.size > 0;
-  const legOpacity = (side) => (
-    withVolume.has(side) || confirmed.has(side) || !knownLegs ? 1 : UNCONFIRMED_LEG_OPACITY
-  );
+  const throughSet = throughAxis ? new Set(atrPhysicalSides(throughAxis)) : null;
+  const legOpacity = (side) => {
+    if (throughSet) return throughSet.has(side) ? 1 : 0;
+    return withVolume.has(side) || confirmed.has(side) || !knownLegs ? 1 : UNCONFIRMED_LEG_OPACITY;
+  };
   return (
     <svg
       viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
@@ -551,7 +605,7 @@ export function LegRotateShadow({ sides, extraLegs, confirmedSides = [] }) {
       aria-hidden
       data-testid="leg-rotate-shadow"
     >
-      <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} />
+      <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} throughAxis={throughAxis} />
     </svg>
   );
 }
@@ -569,6 +623,7 @@ export function LegRotateShadow({ sides, extraLegs, confirmedSides = [] }) {
  * @param {string} [northApproach] — physical approach currently labeled North
  * @param {Function} [onSetNorthApproach] — (physicalNorth) => void; enables badge editing
  * @param {number} [viewPad] — extra SVG units around the 400 box (Traffic Flow panel)
+ * @param {"ns"|"ew"|null} [throughAxis] — ATR midblock: one through-street, not 4 legs
  */
 export function IntersectionSchematic({
   locCode,
@@ -586,32 +641,48 @@ export function IntersectionSchematic({
   northApproach = null,
   onSetNorthApproach = null,
   viewPad = 0,
+  throughAxis = null,
   d,
 }) {
   const [editSide, setEditSide] = useState(null);
   const spin = `rotate(${angleDeg || 0} 200 200)`;
   const drawRoads = layer === "full" || layer === "roads";
   const drawSlots = layer === "full" || layer === "slots";
+  const atrAxis = throughAxis === "ew" || throughAxis === "ns" ? throughAxis : null;
+  const drawSides = atrAxis ? atrPhysicalSides(atrAxis) : ALL_LEG_SIDES;
+  const slotKeys = atrAxis ? atrThroughSlots(atrAxis) : FLOW_SLOT_ORDER;
 
   // Draw all four legs. A leg with no volume in the CSV is shaded until the
   // user confirms it exists, so a 3-leg reading is a choice and not a guess.
+  // ATR is one through-street: never invent the unused axis as unconfirmed legs.
   const displaySlots = remapSlotValuesForOrientation(slotValues, northApproach);
   const withVolume = new Set(sides || []);
   const withCounts = new Set(physicalSidesFromSlotValues(displaySlots || slotValues));
   const confirmed = new Set(confirmedSides || []);
-  const knownLegs = withVolume.size > 0 || withCounts.size > 0 || confirmed.size > 0;
+  const throughSet = atrAxis ? new Set(drawSides) : null;
+  const knownLegs = Boolean(throughSet)
+    || withVolume.size > 0
+    || withCounts.size > 0
+    || confirmed.size > 0;
   const armActive = (side) => (
-    !knownLegs || withVolume.has(side) || withCounts.has(side) || confirmed.has(side)
+    throughSet
+      ? throughSet.has(side)
+      : (!knownLegs || withVolume.has(side) || withCounts.has(side) || confirmed.has(side))
   );
-  const zeroSides = ALL_LEG_SIDES.filter((s) => !withVolume.has(s) && !withCounts.has(s));
-  const legCount = ALL_LEG_SIDES.filter((s) => (
-    withVolume.has(s) || withCounts.has(s) || confirmed.has(s)
-  )).length;
-  const legOpacity = (side) => (
-    withVolume.has(side) || withCounts.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY
-  );
+  const zeroSides = throughSet
+    ? []
+    : ALL_LEG_SIDES.filter((s) => !withVolume.has(s) && !withCounts.has(s));
+  const legCount = throughSet
+    ? 1
+    : ALL_LEG_SIDES.filter((s) => (
+      withVolume.has(s) || withCounts.has(s) || confirmed.has(s)
+    )).length;
+  const legOpacity = (side) => {
+    if (throughSet) return throughSet.has(side) ? 1 : 0;
+    return withVolume.has(side) || withCounts.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY;
+  };
   const showSlots = drawSlots && displaySlots && typeof displaySlots === "object";
-  const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads;
+  const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads && !throughSet;
 
   useEffect(() => {
     if (!canEditCardinals || !editSide) return undefined;
@@ -629,14 +700,16 @@ export function IntersectionSchematic({
       viewBox={`${-pad} ${-pad} ${SVG_SIZE + pad * 2} ${SVG_SIZE + pad * 2}`}
       className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
       aria-hidden={(!onToggleSide && !onPickConnectionSide && !canEditCardinals) || layer === "slots"}
+      data-station={atrAxis ? "atr" : "tmc"}
+      data-through-axis={atrAxis || undefined}
     >
       <g transform={spin}>
         {drawRoads ? (
           <>
-            <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} />
+            <SchematicRoadArms extraLegs={extraLegs} legOpacity={legOpacity} throughAxis={atrAxis} />
 
             {/* Letters follow the arm. Rotate does not rewrite them. */}
-            {ALL_LEG_SIDES.map((side) => (
+            {drawSides.map((side) => (
               <g key={`tip-${side}`} opacity={legOpacity(side)}>
                 <LegTipLabel
                   side={side}
@@ -656,7 +729,7 @@ export function IntersectionSchematic({
             ))}
 
             {onPickConnectionSide
-              ? ALL_LEG_SIDES.map((side) => (
+              ? drawSides.map((side) => (
                 <ConnectionSideHit
                   key={`connect-${side}`}
                   side={side}
@@ -685,7 +758,7 @@ export function IntersectionSchematic({
         ) : null}
 
         {showSlots
-          ? FLOW_SLOT_ORDER.map((slotKey) => (
+          ? slotKeys.map((slotKey) => (
             <AllFlowSlotCell
               key={`slot-${slotKey}`}
               slotKey={slotKey}

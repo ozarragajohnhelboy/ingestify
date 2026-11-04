@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  atrPinsFromPlacemarks,
   extractLocCodeFromPlacemarkLabel,
+  tmcPinsFromPlacemarks,
   matchKmzPlacemarksToLocations,
   mergeKmzOverridesIntoCoords,
   parseKmlPlacemarkPoints,
@@ -114,6 +116,31 @@ describe("mergeKmzOverridesIntoCoords", () => {
     expect(merged["uuid-1"]).toEqual({ lat: 29.1, lng: -95.1 });
     expect(merged["001"]).toEqual({ lat: 29.1, lng: -95.1 });
     expect(merged["uuid-2"]).toEqual({ lat: 0, lng: 0 });
+  });
+});
+
+describe("atrPinsFromPlacemarks", () => {
+  it("overlays ATR as a001 without using TMC 001", () => {
+    const pins = atrPinsFromPlacemarks([
+      { name: "001", lat: 29.9697, lng: -95.2832, code: "001" },
+      { name: "Main St", lat: 29.97, lng: -95.28 },
+    ]);
+    expect(pins.map((p) => p.code)).toEqual(["a001", "a002"]);
+    expect(pins[0].locationKey).toBe("atr:a001");
+    expect(pins[0].lat).toBe(29.9697);
+    expect(pins.some((p) => p.code === "001")).toBe(false);
+  });
+});
+
+describe("tmcPinsFromPlacemarks", () => {
+  it("plots TMC 001 from the KMZ and skips ATR a001", () => {
+    const pins = tmcPinsFromPlacemarks([
+      { name: "TMC-001", lat: 29.96, lng: -95.28, code: "001" },
+      { name: "a001", lat: 29.97, lng: -95.29, code: "a001" },
+      { name: "Main St", lat: 29.98, lng: -95.27 },
+    ]);
+    expect(pins.map((pin) => pin.code)).toEqual(["001"]);
+    expect(pins[0].locationKey).toBe("001");
   });
 });
 

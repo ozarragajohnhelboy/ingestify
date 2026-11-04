@@ -2,11 +2,17 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
+import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: ({ sidebarFilters }) => (
-    <div data-testid="flow-compare-map">{sidebarFilters}</div>
+  default: ({ sidebarFilters, atrView, onAtrViewChange }) => (
+    <div data-testid="flow-compare-map">
+      <button type="button" onClick={() => onAtrViewChange?.(!atrView)}>
+        ATR/ADT view
+      </button>
+      {sidebarFilters}
+    </div>
   ),
   FlowCompareHelp: () => null,
 }));
@@ -14,6 +20,7 @@ vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
 vi.mock("@/api/ops.js", () => ({
   fetchAllFlowState: vi.fn(() => Promise.resolve({ state: null })),
   saveAllFlowState: vi.fn(() => Promise.resolve({ ok: true })),
+  fetchBtAtrFlow: vi.fn(() => Promise.resolve({ ok: true, files: [] })),
 }));
 
 vi.mock("@/lib/visualViewportBox.js", () => ({
@@ -139,5 +146,187 @@ describe("BtFlowCompareModal collection dates", () => {
 
     expect(await screen.findByText("Choose a date of collection")).toBeTruthy();
     expect(screen.queryByText("Loading dates…")).toBeNull();
+  });
+});
+
+describe("BtFlowCompareModal ATR/ADT view", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const carsFile = {
+    file_name: "26-010051 Cars-001.csv",
+    object_name: "Flowed/CSV/26-010051 Cars-001.csv",
+    movements: ["NL"],
+    intervals: ["5/13/2026 7:00"],
+    series: { NL: { values: [1] } },
+  };
+
+  it("shows only the Volume checkbox in the ATR/ADT view and the TMC types in the TMC view", async () => {
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+      />,
+    );
+
+    expect(await screen.findByRole("checkbox", { name: "Cars" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Volume" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+
+    expect(await screen.findByRole("checkbox", { name: "Volume" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
+    expect(screen.getByText("Period")).toBeTruthy();
+    expect(screen.getByText("From")).toBeTruthy();
+    expect(screen.getByText("To")).toBeTruthy();
+    expect(await screen.findByText(/Upload the ATR KMZ/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    expect(await screen.findByRole("checkbox", { name: "Cars" })).toBeTruthy();
+  });
+
+  it("keeps the ATR Volume checkbox off until the ATR KMZ names a project", async () => {
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+      />,
+    );
+
+    await screen.findByRole("checkbox", { name: "Cars" });
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    const volume = await screen.findByRole("checkbox", { name: "Volume" });
+    expect(volume.disabled).toBe(true);
+  });
+});
+
+describe("BtFlowCompareModal ATR study", () => {
+  afterEach(() => {
+    cleanup();
+    vi.mocked(fetchBtAtrFlow).mockClear();
+  });
+
+  const alg = {
+    file_name: "26-770145 Volume-a001",
+    object_name: "26-770145/a001/trj-volume",
+    loc_index: "a001",
+    source: "alg_report",
+    movements: ["NT", "ST"],
+    intervals: ["5/5/2026 7:00", "5/5/2026 7:15"],
+    series: { NT: { values: [4, 6] }, ST: { values: [1, 2] } },
+  };
+
+  it("opens in the ATR view and reads the ALG volume of the open project without BT files", async () => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        atrStudy
+      />,
+    );
+
+    const volume = await screen.findByRole("checkbox", { name: "Volume" });
+    expect(volume.disabled).toBe(false);
+    expect(screen.queryByText(/No locations found for Flow Compare/i)).toBeNull();
+    await waitFor(() => expect(fetchBtAtrFlow).toHaveBeenCalledWith("26-770145"));
+    // From and To list the ALG counts' times, since there is no TMC data to take them from.
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+  });
+
+  it("locks the TMC tools until a TMC KMZ brings in BT data", async () => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        atrStudy
+      />,
+    );
+
+    await screen.findByRole("checkbox", { name: "Volume" });
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+
+    expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Volume" })).toBeNull();
+    expect(screen.getByText("Period").closest("fieldset").disabled).toBe(true);
+  });
+
+  it("keeps the ALG times after switching to the TMC tools", async () => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        atrStudy
+      />,
+    );
+
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    const timesBefore = screen.getAllByRole("option").map((option) => option.textContent);
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(timesBefore);
+    expect(fetchBtAtrFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows why the TMC data did not load", async () => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        atrStudy
+        tmcNote="No data found for this project."
+      />,
+    );
+
+    await screen.findByRole("checkbox", { name: "Volume" });
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    expect(await screen.findByText("No data found for this project.")).toBeTruthy();
+  });
+
+  it("loads the saved TMC project again when All Flow is reopened", async () => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: "001", loc_index: "001", code: "001", lat: 29.9, lng: -95.1 }],
+        ui: { tmc_data_project_id: "26-450017", atr_data_project_id: "26-770145" },
+      },
+    });
+    const onTmcDataProjectChange = vi.fn();
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        atrStudy
+        onTmcDataProjectChange={onTmcDataProjectChange}
+      />,
+    );
+
+    await waitFor(() => expect(onTmcDataProjectChange).toHaveBeenCalledWith("26-450017"));
   });
 });

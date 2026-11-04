@@ -16,6 +16,7 @@ import {
   bearingDeg,
   haversineMeters,
   normalizeStreetKey,
+  pinIsAtrStation,
   streetNameForPinApproach,
   streetsMatch,
 } from "./flowCompareCore.js";
@@ -183,6 +184,21 @@ function outwardBearing(path, fromStart, sampleM = LEG_SAMPLE_M) {
   return bearingAlong(path, fromStart, sampleM);
 }
 
+/** A drive leaving farther than a right angle from the other pin went the wrong way first. */
+const BACKWARD_EXIT_DEG = 100;
+
+/**
+ * Bearing the road leaves `from` toward `toward`. On a divided road the drive
+ * can pass the pin, U-turn, and come back, so it arrives from the far side. That
+ * says nothing about which way the road runs, so the straight bearing is used.
+ */
+function exitBearing(path, fromStart, from, toward) {
+  const along = outwardBearing(path, fromStart);
+  if (along == null) return null;
+  const straight = bearingDeg(from, toward);
+  return angleDelta(along, straight) >= BACKWARD_EXIT_DEG ? straight : along;
+}
+
 /** Closest point on the path: meters off the road, and meters along it. */
 function pathHit(point, path) {
   if (!path || path.length < 2) return { dist: Infinity, along: 0, total: 0 };
@@ -267,6 +283,43 @@ export function googleCorridorCandidates(pins, {
 }
 
 /**
+ * TMC pins pick their neighbors as if no ATR were plotted, so an ATR never
+ * takes a TMC's nearest slot on a side. ATR hops to TMCs are asked after.
+ * ATR–ATR is not a corridor while a TMC is on the project. An ATR-only project
+ * has no TMC to link through, so its stations pair with each other.
+ */
+export function corridorCandidateWaves(pins, { maxM = GOOGLE_CANDIDATE_MAX_M, perSide = 4 } = {}) {
+  const list = geoPins(pins);
+  const tmcs = list.filter((pin) => !pinIsAtrStation(pin));
+  if (!tmcs.length) return googleCorridorCandidates(list, { maxM, perSide });
+  const waves = googleCorridorCandidates(tmcs, { maxM, perSide });
+  if (tmcs.length === list.length) return waves;
+  const seen = new Set(waves.flat().map((cand) => cand.key));
+  const atrHops = googleCorridorCandidates(list, { maxM, perSide })
+    .flat()
+    .filter((cand) => !seen.has(cand.key) && pinIsAtrStation(cand.a) !== pinIsAtrStation(cand.b))
+    .sort((x, y) => x.straightM - y.straightM);
+  if (atrHops.length) waves.push(atrHops);
+  return waves;
+}
+
+/** A drive this close to the straight line is still the same road when the name changes. */
+const STRAIGHT_ROAD_RATIO = 1.35;
+
+function listedStreetKeys(pin, locByIndex) {
+  return ["north", "east"]
+    .map((side) => normalizeStreetKey(streetNameForPinApproach(pin, side, locByIndex)))
+    .filter(Boolean);
+}
+
+function pinsShareListedStreet(a, b, locByIndex) {
+  if (!locByIndex) return false;
+  const aKeys = new Set(listedStreetKeys(a, locByIndex));
+  if (!aKeys.size) return false;
+  return listedStreetKeys(b, locByIndex).some((key) => aKeys.has(key));
+}
+
+/**
  * Pins the locations list puts on the same street, even when closer pins in
  * that direction are on other roads. Rankin Rd can run well past the nearest
  * four neighbors.
@@ -274,20 +327,16 @@ export function googleCorridorCandidates(pins, {
 export function streetSharedCorridorCandidates(pins, locByIndex, maxM = GOOGLE_SAME_ROAD_MAX_M) {
   if (!locByIndex) return [];
   const list = geoPins(pins);
-  const keysOf = (pin) => ["north", "east"]
-    .map((side) => normalizeStreetKey(streetNameForPinApproach(pin, side, locByIndex)))
-    .filter(Boolean);
   const out = [];
   const seen = new Set();
   for (let i = 0; i < list.length; i += 1) {
     const a = list[i];
-    const aKeys = new Set(keysOf(a));
-    if (!aKeys.size) continue;
+    if (!listedStreetKeys(a, locByIndex).length) continue;
     for (let j = i + 1; j < list.length; j += 1) {
       const b = list[j];
       const dist = haversineMeters(a, b);
       if (!(dist > 0) || dist > maxM) continue;
-      if (!keysOf(b).some((key) => aKeys.has(key))) continue;
+      if (!pinsShareListedStreet(a, b, locByIndex)) continue;
       const key = pairKey(a.id, b.id);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -315,22 +364,35 @@ export function judgeGoogleRoute(a, b, route, others, {
   maxPathM = CORRIDOR_MAX_PATH_M,
   sameRoadMaxM = GOOGLE_SAME_ROAD_MAX_M,
   passM = GOOGLE_PASS_M,
+  locByIndex = null,
 } = {}) {
   const path = route?.path;
   const distanceM = Number(route?.distanceM);
   if (!a || !b || !path || path.length < 2 || !Number.isFinite(distanceM)) return null;
   const straight = haversineMeters(a, b);
   if (!(straight > 0)) return null;
-  const pathCap = route.sameRoad ? sameRoadMaxM : maxPathM;
+  // E 160th Ave stays one road when Directions renames part of it Highway 7.
+  // A turn is longer than the straight line, so it keeps the short cap.
+  const straightRoad = distanceM <= straight * STRAIGHT_ROAD_RATIO;
+  const listedSame = pinsShareListedStreet(a, b, locByIndex)
+    && distanceM <= straight * 1.6;
+  const pathCap = (route.sameRoad || straightRoad || listedSame) ? sameRoadMaxM : maxPathM;
   if (distanceM > pathCap) return null;
   const ratioCap = route.sameRoad ? GOOGLE_SAME_ROAD_DETOUR_RATIO : maxDetourRatio;
   if (distanceM > straight * ratioCap) return null;
   // Valley Blvd to a pin south of I-10 is a freeway hop. Rankin Rd can still
   // use a parkway in the middle when the drive stays on Rankin.
   if (routeHopsFreeway(route)) return null;
+  // ATR stations sit midblock. A drive that turns onto another street is not a corridor.
+  if (pinIsAtrStation(a) && pinIsAtrStation(b) && !(route.sameRoad || straightRoad || listedSame)) {
+    return null;
+  }
 
+  // An ATR on the road does not cut a TMC–TMC link; both lines are drawn.
+  const tmcPair = !pinIsAtrStation(a) && !pinIsAtrStation(b);
   for (const other of others || []) {
     if (!other || other.id === a.id || other.id === b.id) continue;
+    if (tmcPair && pinIsAtrStation(other)) continue;
     if (haversineMeters(other, a) < END_IGNORE_M || haversineMeters(other, b) < END_IGNORE_M) continue;
     const hit = pathHit(other, path);
     // Beside the road, or only near an endpoint, is not "between" the two pins.
@@ -339,8 +401,8 @@ export function judgeGoogleRoute(a, b, route, others, {
     }
   }
 
-  const leaveBearing = outwardBearing(path, true);
-  const arriveBearing = outwardBearing(path, false);
+  const leaveBearing = exitBearing(path, true, a, b);
+  const arriveBearing = exitBearing(path, false, b, a);
   if (leaveBearing == null || arriveBearing == null) return null;
   return {
     key: pairKey(a.id, b.id),
@@ -432,9 +494,12 @@ export function corridorsFromGoogleRoutes(pins, routes, {
   // Shorter drives first so the next intersection keeps the facing leg.
   const ranked = [...usable].sort((x, y) => x.dist - y.dist);
   for (const route of ranked) {
+    // An ATR in the way does not cut a TMC link, but it does cut an ATR–ATR one.
+    const atrPair = pinIsAtrStation(route.a) && pinIsAtrStation(route.b);
     const skipped = list.some((other) => (
       other.id !== route.a.id
       && other.id !== route.b.id
+      && (atrPair || !pinIsAtrStation(other))
       && pinLiesBetween(route.a, route.b, other)
     ));
     if (skipped) continue;
@@ -678,6 +743,7 @@ export function pairsFromFacingStreets(pins, streetsByPinId, headingByPinId = {}
       if (!nearest) continue;
       const blocked = geo.some((c) => {
         if (c.id === a.id || c.id === nearest.b.id) return false;
+        if (pinIsAtrStation(c)) return false;
         return pinLiesBetween(a, nearest.b, c);
       });
       if (blocked) continue;
@@ -940,9 +1006,12 @@ export async function loadGoogleRoadCorridors(pins, options = {}) {
     concurrency = 4,
   } = options;
   const list = geoPins(pins);
-  const waves = googleCorridorCandidates(list, { maxM, perSide });
+  const waves = corridorCandidateWaves(list, { maxM, perSide });
   const seen = new Set(waves.flat().map((cand) => cand.key));
-  const shared = streetSharedCorridorCandidates(list, locByIndex).filter((cand) => !seen.has(cand.key));
+  const atrOnly = !list.some((pin) => !pinIsAtrStation(pin));
+  const shared = streetSharedCorridorCandidates(list, locByIndex).filter((cand) => (
+    !seen.has(cand.key) && (atrOnly || !(pinIsAtrStation(cand.a) && pinIsAtrStation(cand.b)))
+  ));
   if (shared.length) waves.push(shared);
   const found = [];
   const errors = [];
@@ -965,7 +1034,7 @@ export async function loadGoogleRoadCorridors(pins, options = {}) {
             if (err?.code !== "TIMEOUT") throw err;
             raw = await routeBetween(cand.a, cand.b);
           }
-          const judged = raw ? judgeGoogleRoute(cand.a, cand.b, raw, list) : null;
+          const judged = raw ? judgeGoogleRoute(cand.a, cand.b, raw, list, { locByIndex }) : null;
           if (judged) {
             found.push(judged);
             if (onPartial) onPartial(found.slice());
