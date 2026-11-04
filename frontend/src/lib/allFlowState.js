@@ -3,7 +3,7 @@
  * Stable keys are loc_index / locationKey — not ephemeral React pin UUIDs.
  */
 
-import { isAtrLocIndex, newMapPinId, normalizeLocIndex } from "./flowCompareCore.js";
+import { isAtrLocIndex, newMapPinId, normalizeLocIndex, pinIsAtrStation } from "./flowCompareCore.js";
 
 export const ALL_FLOW_STATE_VERSION = 1;
 
@@ -84,6 +84,20 @@ export function sanitizeGridArrow(arrow) {
 }
 
 /**
+ * A pin from the other study that was dropped on top as a reference: a TMC pin in an ATR study,
+ * an ATR pin in a TMC study. It is never saved. `atrStudy` undefined keeps every pin.
+ */
+export function isOverlayPin(pin, labels = {}, atrStudy) {
+  if (atrStudy === undefined || atrStudy === null) return false;
+  return pinIsAtrStation(pin, labels) !== Boolean(atrStudy);
+}
+
+function savedRowIsOverlay(row, atrStudy) {
+  const code = row?.code || row?.loc_index || row?.pin_key;
+  return isOverlayPin({ locationKey: row?.location_key, locIndex: code }, {}, atrStudy);
+}
+
+/**
  * Build the payload body for PUT /ops/all-flow-state.
  */
 export function buildAllFlowStatePayload({
@@ -95,6 +109,7 @@ export function buildAllFlowStatePayload({
   pinGridArrowsById = {},
   iterateAdjByPairKey = {},
   ui = null,
+  atrStudy,
 } = {}) {
   const pinRows = [];
   const cellsByKey = {};
@@ -103,6 +118,7 @@ export function buildAllFlowStatePayload({
 
   for (const pin of pins) {
     if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) continue;
+    if (isOverlayPin(pin, labels, atrStudy)) continue;
     const pinKey = pinPersistenceKey(pin, labels, pinDisplayNames);
     if (!pinKey) continue;
     const code = normalizeLocIndex(labels?.[pin.id]) || pinKey;
@@ -145,14 +161,14 @@ export function buildAllFlowStatePayload({
 }
 
 /**
- * Projects the saved KMZ uploads pointed at.
- * tmc: ATR study only (the TMC KMZ named the BT project). atr: where the ATR volume is read.
+ * Projects the saved layout points at. Only the open study's own project is kept:
+ * atr = where the ATR volume is read (ATR study). The overlay KMZ's project is never saved or restored.
  */
 export function savedKmzDataProjects(ui, atrStudy = false) {
   const clean = (value) => String(value || "").trim();
   return {
-    tmc: atrStudy ? clean(ui?.tmc_data_project_id) : "",
-    atr: clean(ui?.atr_data_project_id),
+    tmc: "",
+    atr: atrStudy ? clean(ui?.atr_data_project_id) : "",
   };
 }
 
@@ -160,7 +176,7 @@ export function savedKmzDataProjects(ui, atrStudy = false) {
  * Hydrate React state from a saved All Flow snapshot.
  * Returns null when the snapshot has nothing useful.
  */
-export function hydrateAllFlowState(state) {
+export function hydrateAllFlowState(state, atrStudy) {
   if (!state || typeof state !== "object") return null;
   const savedPins = Array.isArray(state.pins) ? state.pins : [];
   if (!savedPins.length) return null;
@@ -178,6 +194,7 @@ export function hydrateAllFlowState(state) {
     const lat = Number(row.lat);
     const lng = Number(row.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (savedRowIsOverlay(row, atrStudy)) continue;
     const pinKey = normalizeLocIndex(row.pin_key || row.loc_index || row.code) || String(row.pin_key || "").trim();
     if (!pinKey) continue;
 

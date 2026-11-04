@@ -8,6 +8,8 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { BtCsvExportControl } from "./BtCsvExportControl.jsx";
 import { fetchBtAtrFlow, saveAllFlowState } from "../api/ops.js";
+import AtrClassFlowType from "./AtrClassFlowType.jsx";
+import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
 import {
   ATR_VOLUME_TYPE,
   atrFileForPin,
@@ -737,6 +739,9 @@ export function BtFlowCompareModal({
   const types = useMemo(() => collectFlowCompareTypes(scopedFiles), [scopedFiles]);
 
   const [atrVolumeOn, setAtrVolumeOn] = useState(true);
+  const [atrClassGroups, setAtrClassGroups] = useState([]);
+  const atrClassKeys = useMemo(() => atrClassKeysForFiles(atrFiles), [atrFiles]);
+  const atrClasses = useMemo(() => activeAtrClasses(atrClassGroups), [atrClassGroups]);
   const [atrLoadError, setAtrLoadError] = useState("");
   const scopedAtrFiles = useMemo(
     () => atrFilesForCountDays(atrFiles, selectedUploadDays, dayScope),
@@ -912,14 +917,17 @@ export function BtFlowCompareModal({
 
   const fileForPinName = useCallback((name) => {
     if (isAtrLocIndex(name)) {
-      return atrFileForPin(name, scopedAtrFiles, { volumeOn: atrVolumeOn });
+      return atrFileForPin(name, scopedAtrFiles, {
+        volumeOn: atrVolumeOn,
+        classes: atrVolumeOn ? [] : atrClasses,
+      });
     }
     // ATR counts only set the time scope here. They are not TMC files.
     if (atrIsTimeBasis) return null;
     const pool = flowFilesForPin(filesByLocRef.current, name, scopedFiles);
     const matches = resolveFilesForPin(name, selectedTypes, pool);
     return mergeFlowFiles(matches);
-  }, [scopedFiles, selectedTypes, scopedAtrFiles, atrVolumeOn, atrIsTimeBasis]);
+  }, [scopedFiles, selectedTypes, scopedAtrFiles, atrVolumeOn, atrClasses, atrIsTimeBasis]);
 
   const toggleNodeSelection = useCallback((key, on) => {
     setSelectedKeys((prev) => {
@@ -1256,7 +1264,7 @@ export function BtFlowCompareModal({
       try {
         const res = await fetchAllFlowStateCached(projectId, ac.signal);
         if (cancelled) return;
-        const hydrated = hydrateAllFlowState(res?.state);
+        const hydrated = hydrateAllFlowState(res?.state, atrStudy);
         if (!hydrated) {
           setHydratedFromDb(false);
           setLayoutReady(true);
@@ -1311,6 +1319,12 @@ export function BtFlowCompareModal({
           else if (hydrated.ui.selected_types.length && !types.length) {
             setSelectedTypes(hydrated.ui.selected_types);
           }
+        }
+        if (typeof hydrated.ui?.atr_volume_on === "boolean") {
+          setAtrVolumeOn(hydrated.ui.atr_volume_on);
+        }
+        if (Array.isArray(hydrated.ui?.atr_class_groups)) {
+          setAtrClassGroups(sanitizeAtrClassGroups(hydrated.ui.atr_class_groups));
         }
         if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
           setFromMin(hydrated.ui.from_min);
@@ -1538,6 +1552,11 @@ export function BtFlowCompareModal({
   const handleAtrVolumeToggle = useCallback((on) => {
     skipApplyPinDataRef.current = false;
     setAtrVolumeOn(Boolean(on));
+  }, []);
+
+  const handleAtrClassGroupsChange = useCallback((next) => {
+    skipApplyPinDataRef.current = false;
+    setAtrClassGroups(next);
   }, []);
 
   const handleFlowTypeSelection = useCallback((next) => {
@@ -2161,6 +2180,8 @@ export function BtFlowCompareModal({
     iterateAdjByPairKey,
     ui: {
       selected_types: selectedTypes,
+      atr_volume_on: atrVolumeOn,
+      atr_class_groups: sanitizeAtrClassGroups(atrClassGroups),
       from_min: fromMin,
       to_min: toMin,
       active_periods: activePeriods,
@@ -2196,9 +2217,10 @@ export function BtFlowCompareModal({
       ),
       corridor_overrides: sanitizeCorridorOverrides(savedCorridorOverrides),
       global_view_layout: sanitizeGlobalViewLayout(globalViewCellPositions),
-      tmc_data_project_id: tmcDataProjectId || undefined,
-      atr_data_project_id: atrDataProjectId || undefined,
+      // The overlay KMZ's project is never saved. Only the study's own ATR project is.
+      atr_data_project_id: (atrStudy && atrDataProjectId) || undefined,
     },
+    atrStudy: Boolean(atrStudy),
   };
 
   const persistAllFlowNow = useCallback(async ({ keepalive = false } = {}) => {
@@ -2220,6 +2242,7 @@ export function BtFlowCompareModal({
       pinGridArrowsById: snap.pinGridArrowsById,
       iterateAdjByPairKey: snap.iterateAdjByPairKey,
       ui: snap.ui,
+      atrStudy: snap.atrStudy,
     });
     writeBtAllFlowStateCache(pid, payload);
     if (keepalive) {
@@ -2252,10 +2275,11 @@ export function BtFlowCompareModal({
       if (saved === false) saved = await persistAllFlowNow();
       if (saved === false) return;
       onClose?.();
+      if (isPage) window.close();
     } finally {
       closingAllFlowRef.current = false;
     }
-  }, [onClose, persistAllFlowNow]);
+  }, [isPage, onClose, persistAllFlowNow]);
 
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
@@ -2286,6 +2310,8 @@ export function BtFlowCompareModal({
     savedCorridorOverrides,
     globalViewCellPositions,
     selectedTypes,
+    atrVolumeOn,
+    atrClassGroups,
     selectedKeys,
     fromMin,
     toMin,
@@ -2469,8 +2495,28 @@ export function BtFlowCompareModal({
 
       <div className="flex flex-col gap-1.5">
         <span className={labelCls}>
-          Flow Type{!atrView && selectedTypes.length > 1 ? "s (added together)" : ""}
+          Flow Type{atrView && atrClassKeys.length
+            ? (atrClassGroups.filter((group) => group.on).length > 1 ? "s (added together)" : "")
+            : (!atrView && selectedTypes.length > 1 ? "s (added together)" : "")}
         </span>
+        {atrView && atrClassKeys.length ? (
+          <>
+            {atrStatusNote ? (
+              <span className={`text-xs ${theme.textSub}`}>{atrStatusNote}</span>
+            ) : null}
+            <AtrClassFlowType
+              classKeys={atrClassKeys}
+              groups={atrClassGroups}
+              onChange={handleAtrClassGroupsChange}
+              volumeOn={atrVolumeOn}
+              onVolumeChange={handleAtrVolumeToggle}
+              disabled={atrVolumeLocked}
+              d={d}
+              theme={theme}
+              selectCls={selectCls}
+            />
+          </>
+        ) : (
         <div
           className={`grid grid-cols-2 gap-1.5 ${
             flowTypeChoices.length >= 4
@@ -2514,6 +2560,7 @@ export function BtFlowCompareModal({
             <span className={`col-span-2 text-xs ${theme.textSub}`}>{tmcLockNote}</span>
           ) : null}
         </div>
+        )}
       </div>
     </fieldset>
   );
@@ -2612,12 +2659,18 @@ export function BtFlowCompareModal({
             d={d}
           />
           <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
-          {isPage ? null : (
-            <button type="button" onClick={() => { void handleCloseAllFlow(); }}
-              className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
-              Close
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => { void handleCloseAllFlow(); }}
+            className={`inline-flex items-center justify-center rounded-lg border px-2.5 py-1.5 shadow-sm transition-all hover:shadow ${btnGhost}`}
+            aria-label={isPage ? "Close tab" : "Close"}
+            title={isPage ? "Close tab" : "Close"}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
       </div>
 

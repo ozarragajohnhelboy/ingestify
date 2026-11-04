@@ -254,6 +254,19 @@ export function inspectCountDayScope(files, extraLabels) {
   return { days, showPicker: days.length >= 2, dateByDay, keyByDay };
 }
 
+/** class_series is { movement: { class: { values } } }, so it slices one level deeper than series. */
+function sliceClassSeries(classSeries, keep) {
+  const next = {};
+  for (const [movement, byClass] of Object.entries(classSeries)) {
+    next[movement] = {};
+    for (const [key, spec] of Object.entries(byClass || {})) {
+      const values = Array.isArray(spec?.values) ? spec.values : [];
+      next[movement][key] = { ...spec, values: keep.map((index) => values[index]) };
+    }
+  }
+  return next;
+}
+
 function sliceFileToCountDays(file, allowKeys) {
   const intervals = Array.isArray(file?.intervals) ? file.intervals : [];
   const keys = intervals.map((label) => intervalCountDayKey(label));
@@ -273,6 +286,9 @@ function sliceFileToCountDays(file, allowKeys) {
       series[movement] = { ...spec, values: keep.map((index) => values[index]) };
     }
     next.series = series;
+  }
+  if (file.class_series && typeof file.class_series === "object") {
+    next.class_series = sliceClassSeries(file.class_series, keep);
   }
   if (Array.isArray(file.nonstandard_time)) {
     next.nonstandard_time = keep.map((index) => file.nonstandard_time[index]);

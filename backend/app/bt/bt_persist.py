@@ -1142,6 +1142,55 @@ def plot_locations_list(
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": str(exc)}
 
 
+def _atr_pin_payload_patch(pin: dict[str, Any], filename: str) -> dict[str, Any] | None:
+    """Coordinates for an ATR pin. Keeps the row's own location_index and source_file."""
+    lat = pin.get("lat")
+    lng = pin.get("lng")
+    if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+        return None
+    return {
+        "lat": float(lat),
+        "lng": float(lng),
+        "source": "kmz",
+        "study_type": "ATR",
+        "atr_code": str(pin.get("location_index") or "").strip(),
+        "kmz_name": pin.get("name") or "",
+        "kmz_source_file": filename,
+    }
+
+
+def _plot_atr_pins_on_existing_locations(
+    conn: Any,
+    *,
+    proj_id: str,
+    pins: list[dict[str, Any]],
+    filename: str,
+) -> int:
+    """Write ATR KMZ coordinates onto the project's own 001/002 rows (never creates a001).
+
+    A pin whose number was not uploaded for this project is skipped.
+    """
+    updated = 0
+    for pin in pins:
+        patch = _atr_pin_payload_patch(pin, filename)
+        index = parse_location_index(str(pin.get("location_index") or ""))
+        if not patch or not index:
+            continue
+        loc_id = _find_loc_id_by_index(conn, proj_id, index)
+        if not loc_id:
+            continue
+        modified = ", modified_at = NOW()" if _dim_loc_has("modified_at") else ""
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments are code-defined constants; values use bound params.
+                "UPDATE dim_loc SET payload = COALESCE(payload, '{}'::jsonb) || CAST(:payload AS jsonb)"
+                f"{modified} WHERE loc_id = CAST(:loc_id AS uuid)"
+            ),
+            {"payload": json_dumps_db(patch), "loc_id": loc_id},
+        )
+        updated += 1
+    return updated
+
+
 def plot_kmz_locations(
     file_bytes: bytes,
     filename: str,
@@ -1153,7 +1202,8 @@ def plot_kmz_locations(
 ) -> dict:
     """Plot KMZ/KML placemarks to dim_loc (loc_index + lat/lng in payload).
 
-    TMC (default) writes 001. ATR writes a001 and never updates TMC 001.
+    TMC (default) writes 001. ATR puts its coordinates on the project's own 001 rows
+    (flagged study_type ATR) and never creates an a001 row.
     """
     engine = get_engine()
     if engine is None:
@@ -1203,7 +1253,14 @@ def plot_kmz_locations(
         with engine.begin() as conn:
             proj_id = _ensure_project(conn, project_code, created_by=created_by)
             dim_loc_rows = 0
-            for pin in pins:
+            if study == "ATR":
+                pins_to_plot: list[dict[str, Any]] = []
+                dim_loc_rows = _plot_atr_pins_on_existing_locations(
+                    conn, proj_id=proj_id, pins=pins, filename=filename
+                )
+            else:
+                pins_to_plot = pins
+            for pin in pins_to_plot:
                 location_index = str(pin.get("location_index") or "").strip()
                 lat = pin.get("lat")
                 lng = pin.get("lng")
@@ -1237,7 +1294,11 @@ def plot_kmz_locations(
                 "plotted": False,
                 "table": "dim_loc",
                 "rows_inserted": 0,
-                "skipped_reason": f"No plottable {study_label} placemarks",
+                "skipped_reason": (
+                    "No ATR pin matches a Location ID uploaded for this project"
+                    if study == "ATR"
+                    else f"No plottable {study_label} placemarks"
+                ),
             }
 
         logger.info(

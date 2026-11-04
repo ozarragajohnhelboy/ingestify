@@ -1,13 +1,22 @@
 import * as XLSX from "xlsx";
 import { parseDeliverableIdsFromFileName } from "./uploadClassification.js";
+import { algClass15MinuteBucket } from "./algClassReportData.js";
+import { ALG_DIRECTION_PAIRS } from "./algReportBatch.js";
+
+function snappedAlgDateTime(date, hour, minute) {
+  const bucket = algClass15MinuteBucket(
+    `${date}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+  );
+  if (!bucket) return null;
+  return { date: bucket.slice(0, 10), dateTime: bucket.slice(0, 16) };
+}
 
 function excelCellDateTime(value, date1904) {
   if (typeof value === "number" && Number.isFinite(value)) {
     const parsed = XLSX.SSF.parse_date_code(value, { date1904 });
     if (!parsed?.y || !parsed?.m || !parsed?.d) return null;
     const date = `${parsed.y}-${String(parsed.m).padStart(2, "0")}-${String(parsed.d).padStart(2, "0")}`;
-    const time = `${String(parsed.H || 0).padStart(2, "0")}:${String(parsed.M || 0).padStart(2, "0")}`;
-    return { date, dateTime: `${date}T${time}` };
+    return snappedAlgDateTime(date, parsed.H || 0, parsed.M || 0);
   }
 
   const text = String(value ?? "").trim();
@@ -15,7 +24,7 @@ function excelCellDateTime(value, date1904) {
   if (isoMatch) {
     const [, year, month, day, hour = "0", minute = "0"] = isoMatch;
     const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    return { date, dateTime: `${date}T${String(hour).padStart(2, "0")}:${minute}` };
+    return snappedAlgDateTime(date, hour, minute);
   }
 
   const usMatch = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?)?/i);
@@ -26,13 +35,12 @@ function excelCellDateTime(value, date1904) {
     if (meridiem?.toUpperCase() === "AM" && hour === 12) hour = 0;
     if (meridiem?.toUpperCase() === "PM" && hour < 12) hour += 12;
     const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    return { date, dateTime: `${date}T${String(hour).padStart(2, "0")}:${minute}` };
+    return snappedAlgDateTime(date, hour, minute);
   }
 
   if (value instanceof Date && Number.isFinite(value.getTime())) {
     const date = `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-    const time = `${String(value.getHours()).padStart(2, "0")}:${String(value.getMinutes()).padStart(2, "0")}`;
-    return { date, dateTime: `${date}T${time}` };
+    return snappedAlgDateTime(date, value.getHours(), value.getMinutes());
   }
 
   return null;
@@ -147,6 +155,123 @@ async function readAlgWorkbook(file) {
   return XLSX.read(buffer, { type: "array", cellDates: false });
 }
 
+function algClassKeyFromHeader(value) {
+  const normalized = String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  const match = normalized.match(/^FHWA(\d{1,2})$/);
+  if (!match) return "";
+  const number = Number(match[1]);
+  return number >= 1 && number <= 13 ? `FHWA${number}` : "";
+}
+
+function algClassManualCountColumns(rows, sheet, timeHeaderRow) {
+  let foundManualGroup = false;
+  for (let groupRow = Math.max(0, timeHeaderRow - 5); groupRow < timeHeaderRow; groupRow += 1) {
+    for (let groupColumn = 0; groupColumn < rows[groupRow].length; groupColumn += 1) {
+      if (String(rows[groupRow][groupColumn] ?? "").trim().toUpperCase() !== "MANUAL COUNTS") continue;
+      foundManualGroup = true;
+      const merge = (sheet["!merges"] || []).find(
+        (range) => range.s.r === groupRow && groupColumn >= range.s.c && groupColumn <= range.e.c,
+      );
+      const startColumn = merge?.s.c ?? groupColumn;
+      const endColumn = merge?.e.c ?? rows[groupRow].length - 1;
+      const columnsByClass = new Map();
+      for (let headerRow = groupRow + 1; headerRow <= timeHeaderRow; headerRow += 1) {
+        for (let column = startColumn; column <= endColumn; column += 1) {
+          const classKey = algClassKeyFromHeader(rows[headerRow]?.[column]);
+          if (classKey && !columnsByClass.has(classKey)) columnsByClass.set(classKey, column);
+        }
+      }
+      return [...columnsByClass.entries()].map(([classKey, column]) => ({ classKey, column }));
+    }
+  }
+
+  if (foundManualGroup) return [];
+  for (let headerRow = timeHeaderRow; headerRow >= Math.max(0, timeHeaderRow - 5); headerRow -= 1) {
+    const columns = [];
+    for (let column = 0; column < rows[headerRow].length; column += 1) {
+      const classKey = algClassKeyFromHeader(rows[headerRow][column]);
+      if (classKey) columns.push({ classKey, column });
+    }
+    if (columns.length) return columns;
+  }
+  return [];
+}
+
+/**
+ * One Class sheet: its name is the movement, and each TIME row has manual FHWA1-FHWA13 counts.
+ * Returns null for a sheet with no FHWA columns, such as the Totals sheet.
+ */
+function readAlgClassSheet(workbook, sheetName, date1904) {
+  const sheet = workbook.Sheets[sheetName];
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null, blankrows: true });
+  const dates = new Set();
+  const intervals = new Set();
+  const manualCounts = {};
+  let foundClassColumns = false;
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const timeColumn = rows[rowIndex].findIndex(
+      (value) => String(value ?? "").trim().toUpperCase() === "TIME",
+    );
+    if (timeColumn < 0) continue;
+    const classColumns = algClassManualCountColumns(rows, sheet, rowIndex);
+    if (!classColumns.length) continue;
+    foundClassColumns = true;
+    for (let dataIndex = rowIndex + 1; dataIndex < rows.length; dataIndex += 1) {
+      const time = excelCellDateTime(rows[dataIndex][timeColumn], date1904);
+      if (!time) continue;
+      dates.add(time.date);
+      intervals.add(time.dateTime);
+      const counts = {};
+      for (const { classKey, column } of classColumns) {
+        counts[classKey] = countValue(rows[dataIndex][column], "");
+      }
+      manualCounts[time.dateTime] = counts;
+    }
+  }
+
+  if (!foundClassColumns) return null;
+  return { sheetName, dates: [...dates].sort(), intervals: [...intervals].sort(), manualCounts };
+}
+
+function readAlgClassSheets(workbook, date1904) {
+  return workbook.SheetNames
+    .filter((sheetName) => String(sheetName).trim().toLowerCase() !== "totals")
+    .map((sheetName) => readAlgClassSheet(workbook, sheetName, date1904))
+    .filter(Boolean);
+}
+
+function isWholeManualCount(value) {
+  if (value === "" || value == null) return true;
+  return typeof value === "number" ? Number.isInteger(value) && value >= 0 : /^\d+$/.test(String(value).trim());
+}
+
+function algClassSheetCountError(sheet) {
+  for (const [time, counts] of Object.entries(sheet.manualCounts)) {
+    const bad = Object.entries(counts).find(([, value]) => !isWholeManualCount(value));
+    if (bad) {
+      return `The "${sheet.sheetName}" sheet has a manual count that is not a whole number (${bad[0]} at ${time.replace("T", " ")}).`;
+    }
+  }
+  return "";
+}
+
+/** The first problem with the file's Class sheets, or "". Each Class sheet is named by a movement of the Totals sheet. */
+function algClassSheetsError(classSheets, unreadableSheets, movements) {
+  const known = new Set([...movements, ...ALG_DIRECTION_PAIRS.flat()].map((movement) => String(movement).trim().toUpperCase()));
+  const unreadable = unreadableSheets.find((name) => known.has(String(name).trim().toUpperCase()));
+  if (unreadable) return `The "${unreadable}" sheet does not match the ALG report Class template.`;
+  for (const sheet of classSheets) {
+    if (!sheet.dates.length) return `No valid dates were found in the "TIME" column of the "${sheet.sheetName}" sheet.`;
+    if (!known.has(sheet.sheetName.trim().toUpperCase())) {
+      return `The "${sheet.sheetName}" sheet is not a movement of the report (${[...known].join(", ")}).`;
+    }
+    const countError = algClassSheetCountError(sheet);
+    if (countError) return countError;
+  }
+  return "";
+}
+
 export async function readAlgReportFile(file) {
   const kindError = algReportFileKindError(file);
   if (kindError) throw new Error(kindError);
@@ -160,6 +285,8 @@ export async function readAlgReportFile(file) {
     throw new Error("This file is corrupted or could not be read.");
   }
   const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
+  const classSheets = readAlgClassSheets(workbook, date1904);
+  const classSheetNames = new Set(classSheets.map((sheet) => sheet.sheetName));
   const dates = new Set();
   const algorithmCounts = {};
   const manualCounts = {};
@@ -169,6 +296,7 @@ export async function readAlgReportFile(file) {
   let foundManualCountColumns = false;
   let projectId = "";
   let notes = "";
+  const unreadableSheets = [];
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
@@ -180,6 +308,9 @@ export async function readAlgReportFile(file) {
     });
     projectId = projectId || sheetProjectId(rows);
     notes = [notes, sheetNotes(rows)].filter(Boolean).join(" ");
+    if (classSheetNames.has(sheetName)) continue;
+    let sheetHasTime = false;
+    let sheetHasVolume = false;
 
     for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
       const timeColumn = rows[rowIndex].findIndex(
@@ -188,9 +319,11 @@ export async function readAlgReportFile(file) {
       if (timeColumn < 0) continue;
 
       foundTimeColumn = true;
+      sheetHasTime = true;
       const algorithmColumns = countColumns(rows, sheet, rowIndex, "ALGORITHM COUNTS");
       const manualColumns = countColumns(rows, sheet, rowIndex, "MANUAL COUNTS");
       if (!algorithmColumns || !manualColumns) continue;
+      sheetHasVolume = true;
       foundAlgorithmCountColumns = true;
       foundManualCountColumns = true;
       for (const { movement } of [...algorithmColumns, ...manualColumns]) rememberMovement(movements, movement);
@@ -210,11 +343,22 @@ export async function readAlgReportFile(file) {
         manualCounts[time.dateTime] = manualForTime;
       }
     }
+    if (sheetHasTime && !sheetHasVolume) unreadableSheets.push(sheetName);
   }
 
   if (!foundTimeColumn || !foundAlgorithmCountColumns || !foundManualCountColumns || !dates.size) {
     throw new Error("This file does not match the ALG report template.");
   }
+  const classError = algClassSheetsError(classSheets, unreadableSheets, movements);
+  if (classError) throw new Error(classError);
 
-  return { dates: [...dates].sort(), movements, algorithmCounts, manualCounts, sheetProjectId: projectId, notes };
+  return {
+    dates: [...dates].sort(),
+    movements,
+    algorithmCounts,
+    manualCounts,
+    sheetProjectId: projectId,
+    notes,
+    classSheets,
+  };
 }

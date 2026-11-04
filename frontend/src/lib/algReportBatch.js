@@ -1,5 +1,6 @@
 import { parseDeliverableIdsFromFileName } from "./uploadClassification.js";
 import { locationIdsFromText } from "./trjLocationIds.js";
+import { acceptedClassVolume, algClass15MinuteBucket, algClassPendingCount } from "./algClassReportData.js";
 
 export function locationIdFromAlgFileName(fileName) {
   return parseDeliverableIdsFromFileName(fileName).locationId || "";
@@ -146,7 +147,20 @@ export function algPairFromKey(key) {
 /** Directions to read from the TRJ data so a pair can be shown without another request. */
 export function trjMovementsForReport(report) {
   const own = Array.isArray(report?.movements) ? report.movements : [];
-  return [...new Set([...ALG_DIRECTION_PAIRS.flat(), ...own])];
+  const classMovements = algClassSheetsOf(report).map((sheet) => String(sheet.sheetName).trim().toUpperCase());
+  return [...new Set([...ALG_DIRECTION_PAIRS.flat(), ...own, ...classMovements])];
+}
+
+/** The report's dates plus the dates listed on its Class sheets. */
+export function trjDatesForReport(report) {
+  const own = Array.isArray(report?.dates) ? report.dates : [];
+  const classDates = algClassSheetsOf(report).flatMap((sheet) => sheet.dates || []);
+  return [...new Set([...own, ...classDates])].sort();
+}
+
+/** The Class sheets of an ALG report file. Each sheet is named by its movement. */
+export function algClassSheetsOf(report) {
+  return (Array.isArray(report?.classSheets) ? report.classSheets : []).filter((sheet) => sheet?.sheetName);
 }
 
 function pairVolume(intervals, pair) {
@@ -229,6 +243,7 @@ export function algLocationFromTrj(report, trjIntervals) {
     algorithm_movements: sourcePair,
     source_pair: sourcePair,
     source_intervals: Array.isArray(trjIntervals) ? trjIntervals : [],
+    class_sheets: algClassSheetsOf(report),
     direction_pairs: ALG_DIRECTION_PAIRS,
     intervals: [],
   }, sourcePair);
@@ -254,9 +269,15 @@ export function hasManualCount(manual) {
     && Object.values(manual).some((value) => value !== null && value !== undefined && value !== "");
 }
 
+function algVolumeTimeKey(value) {
+  const bucket = algClass15MinuteBucket(value);
+  return bucket ? bucket.slice(0, 16) : "";
+}
+
 /** "2026-05-05T07:00:00" -> "05/05/2026 7:00", the TIME column text. */
 export function formatAlgIntervalStart(value) {
-  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const key = algVolumeTimeKey(value) || String(value || "");
+  const match = key.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!match) return String(value || "");
   const [, year, month, day, hour, minute] = match;
   return `${month}/${day}/${year} ${Number(hour)}:${minute}`;
@@ -266,19 +287,31 @@ export function formatAlgIntervalStart(value) {
 export function savedManualCounts(location) {
   const manualByTime = {};
   for (const interval of Array.isArray(location?.intervals) ? location.intervals : []) {
-    const key = String(interval?.interval_start || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/)?.[1] || "";
+    const key = algVolumeTimeKey(interval?.interval_start);
     if (key) manualByTime[key] = interval.manual_counts || {};
   }
   return manualByTime;
 }
 
+/** Accept or Reject every volume row of this location that has a manual count. */
+export function volumeDecisionsForAll(location, manuals, decision) {
+  const next = {};
+  const locationId = location?.location_id || "";
+  for (const row of rowsForAlgLocation(location?.intervals, manuals)) {
+    if (hasManualCount(row.manual)) next[reviewStorageKey(locationId, row.key)] = decision;
+  }
+  return next;
+}
+
 export function rowsForAlgLocation(intervals, manualCounts) {
   const rowsByTime = new Map();
   for (const interval of Array.isArray(intervals) ? intervals : []) {
-    const key = String(interval?.interval_start || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/)?.[1] || "";
+    const key = algVolumeTimeKey(interval?.interval_start);
     if (key) rowsByTime.set(key, { key, interval, manual: null });
   }
-  for (const [key, manual] of Object.entries(manualCounts || {})) {
+  for (const [rawKey, manual] of Object.entries(manualCounts || {})) {
+    const key = algVolumeTimeKey(rawKey);
+    if (!key) continue;
     const row = rowsByTime.get(key) || { key, interval: null, manual: null };
     row.manual = manual;
     rowsByTime.set(key, row);
@@ -287,6 +320,7 @@ export function rowsForAlgLocation(intervals, manualCounts) {
 }
 
 function locationNeedsReview(location, manualsByLocation, decisions) {
+  if (location?.class_sheets?.length) return algClassPendingCount(location, decisions) > 0;
   const locationId = location?.location_id || "";
   const rows = rowsForAlgLocation(location?.intervals, manualsByLocation?.[locationId]);
   return rows.some(
@@ -348,11 +382,27 @@ function wholeCount(value) {
   return numeric;
 }
 
+function algSaveIntervalStart(row) {
+  const stamp = row.interval?.interval_start || row.key;
+  return algClass15MinuteBucket(stamp)
+    || (typeof stamp === "string" && stamp.includes("T") ? stamp : `${row.key}:00`);
+}
+
+function algSaveMovementCount(classReview, classTotal, original, decision, manualValue) {
+  if (classReview) return classTotal !== undefined ? classTotal : original;
+  return decision === "accepted" && manualValue !== null ? manualValue : original;
+}
+
 /** The count the algorithm gave, even after a manual count was accepted. */
 export function originalAlgorithmCount(interval, movement) {
   return interval?.original_algorithm_counts?.[movement]
     ?? interval?.movement_counts?.[movement]
     ?? 0;
+}
+
+/** The count a manual count is compared with: the volume shown when the file has Class sheets, else the TRJ count. */
+export function algCompareCount(interval, movement, classReview) {
+  return classReview ? interval?.movement_counts?.[movement] ?? 0 : originalAlgorithmCount(interval, movement);
 }
 
 /** Manual minus Algorithm, like the report's Difference column. Blank when there is no manual count. */
@@ -381,14 +431,16 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
   const manualMovements = algManualMovements(location);
   const rows = rowsForAlgLocation(location?.intervals, manualCounts);
   const intervals = [];
+  // With Class sheets, the volume follows the class review, not a volume decision.
+  const classReview = Boolean(location?.class_sheets?.length);
   for (const row of rows) {
-    const decision = decisions?.[reviewStorageKey(locationId, row.key)] || null;
+    const decision = classReview ? null : decisions?.[reviewStorageKey(locationId, row.key)] || null;
     const movementCounts = {};
     const originalAlgorithmCounts = {};
     const manual = {};
     for (let index = 0; index < algorithmMovements.length; index += 1) {
       const movement = algorithmMovements[index];
-      const original = wholeCount(row.interval?.movement_counts?.[movement] ?? 0);
+      const original = wholeCount(originalAlgorithmCount(row.interval, movement));
       const manualValue = wholeCount(row.manual?.[manualMovements[index] ?? movement]);
       if (original == null) {
         return { error: `The original ${movement} count at ${row.key} is invalid.` };
@@ -398,10 +450,19 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
       }
       originalAlgorithmCounts[movement] = original;
       manual[movement] = manualValue;
-      movementCounts[movement] = decision === "accepted" && manualValue !== null ? manualValue : original;
+      const classTotal = classReview
+        ? acceptedClassVolume(location, decisions, movement, row.interval?.interval_start || row.key)
+        : undefined;
+      movementCounts[movement] = algSaveMovementCount(
+        classReview,
+        classTotal,
+        original,
+        decision,
+        manualValue,
+      );
     }
     intervals.push({
-      interval_start: row.interval?.interval_start || `${row.key}:00`,
+      interval_start: algSaveIntervalStart(row),
       movement_counts: movementCounts,
       original_algorithm_counts: originalAlgorithmCounts,
       manual_counts: manual,

@@ -22,6 +22,24 @@ export function locationExistsInOptions(options, locationId) {
   );
 }
 
+/**
+ * Location choices for Analytics: only the IDs typed at upload.
+ * ATR station codes (a001) come from the All Flow ATR KMZ and are not upload locations.
+ */
+export function analyticsLocationOptions(locations) {
+  return (Array.isArray(locations) ? locations : []).filter(
+    (loc) => !/^a\d+$/i.test(String(loc?.loc_index || "").trim())
+  );
+}
+
+/** "001", or "001 — Main St & 1st Ave" when the location has a real address. The "Loc 001" placeholder is dropped. */
+export function locationOptionLabel(loc) {
+  const index = String(loc?.loc_index || "").trim();
+  const address = String(loc?.address_label || "").trim();
+  if (!address || address.toLowerCase() === `loc ${index}`.toLowerCase()) return index;
+  return `${index} — ${address}`;
+}
+
 export function mergeTrjValidationWithAnalytics(validation, analytics) {
   const payload = validation && typeof validation === "object" ? { ...validation } : {};
   const analyticsPayload = analytics && typeof analytics === "object" ? analytics : {};

@@ -236,9 +236,11 @@ export async function fetchDataVisual(payload, requestId) {
  * @returns {Promise<{ groups: { type_code: string; label: string; file_count: number; object_names: string[] }[]; request_id: string }>}
  */
 export async function fetchCsvExportGroups(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(120000, 30000 + fileCount * 50);
   const { data } = await api.post("/upload/csv-export-groups", payload, {
     headers: correlationHeaders(requestId),
-    timeout: 60000,
+    timeout: timeoutMs,
   });
   return data;
 }
@@ -252,10 +254,12 @@ export async function fetchCsvExportGroups(payload, requestId) {
  */
 export async function exportBtCsvBundle(payload, requestId, options = {}) {
   const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 120000 + fileCount * 500);
   const response = await api.post("/upload/csv-export", payload, {
     headers: correlationHeaders(requestId),
     responseType: "blob",
-    timeout: 300000,
+    timeout: timeoutMs,
     onDownloadProgress: (event) => {
       const loaded = Number(event?.loaded || 0);
       const total = Number(event?.total || 0);

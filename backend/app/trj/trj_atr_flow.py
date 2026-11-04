@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 
 from app.db import get_engine
+from app.trj.alg_class_atr import attach_class_series, saved_class_rows
 
 ATR_BUCKET_MINUTES = 15
 ALG_PAYLOAD_PREFIX = '{"source":"alg_report",%'
@@ -39,6 +40,11 @@ def _bucket_start(value: Any) -> datetime | None:
         return None
     floored = moment.minute - moment.minute % ATR_BUCKET_MINUTES
     return moment.replace(minute=floored, second=0, microsecond=0, tzinfo=None)
+
+
+def _bucket_label(value: Any) -> str | None:
+    bucket = _bucket_start(value)
+    return _interval_label(bucket) if bucket else None
 
 
 def _through_totals_by_bucket(rows: list[dict[str, Any]]) -> dict[datetime, dict[str, int]]:
@@ -161,6 +167,7 @@ def fetch_project_atr_files(project_code: str) -> list[dict[str, Any]]:
         raise RuntimeError("Database is not configured.")
     with engine.connect() as conn:
         rows = _saved_alg_rows(conn, project_code)
+        class_rows = saved_class_rows(conn, project_code)
     latest = _latest_run_by_loc(rows)
     files: list[dict[str, Any]] = []
     for atr_code, stored_id in atr_zones_to_codes(list(latest)):
@@ -173,5 +180,8 @@ def fetch_project_atr_files(project_code: str) -> list[dict[str, Any]]:
             created_at=created_at,
         )
         if built:
+            attach_class_series(
+                built, class_rows, loc_index=stored_id, trans_id=trans_id, label_for=_bucket_label
+            )
             files.append(built)
     return files

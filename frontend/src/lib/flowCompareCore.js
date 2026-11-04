@@ -491,6 +491,25 @@ export function toAtrLocIndex(raw) {
   return "";
 }
 
+/**
+ * An ATR KMZ pin is stored on the project's own 001 row (pin_study ATR). All Flow still names that
+ * station a001, so the row is renamed here. An older separate a001 row for the same station is dropped.
+ */
+export function withAtrLocIdentity(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  const converted = new Set();
+  const renamed = rows.map((loc) => {
+    const onOwnRow = String(loc?.pin_study || "").toUpperCase() === "ATR" && !isAtrLocIndex(loc?.loc_index);
+    const code = onOwnRow ? toAtrLocIndex(loc.loc_index) : "";
+    if (!code) return loc;
+    converted.add(code);
+    return { ...loc, loc_index: code };
+  });
+  return renamed.filter(
+    (loc, i) => !(isAtrLocIndex(rows[i]?.loc_index) && converted.has(toAtrLocIndex(rows[i].loc_index))),
+  );
+}
+
 export function hasAtrPinCoords(locations) {
   const rows = Array.isArray(locations) ? locations : [];
   return rows.some((loc) => {
@@ -937,8 +956,8 @@ export function buildGeocodeQuery(loc) {
   else if (ns || ew) street = ns || ew;
   const parts = [street, city, county].filter(Boolean);
   if (parts.length) return parts.join(", ");
-  const locIndex = String(loc?.loc_index || "").trim();
-  return locIndex ? `Loc ${locIndex}` : "";
+  // "Loc 001" is not an address. ATR KMZ pins already have coordinates; do not send this to Google.
+  return "";
 }
 
 /** Full location token for display, e.g. 26-450017-001 */

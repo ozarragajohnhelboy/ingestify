@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { locationIndexesMatch } from "../lib/trjAnalyticsRows.js";
+import { locationIndexesMatch, locationOptionLabel } from "../lib/trjAnalyticsRows.js";
 
 function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSelectLocationOption }) {
   const [open, setOpen] = useState(false);
@@ -28,7 +28,7 @@ function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSele
       >
         <span className={`truncate ${selected ? "" : theme.textSub}`}>
           {selected
-            ? `${selected.loc_index}${selected.address_label ? ` — ${selected.address_label}` : ""}`
+            ? locationOptionLabel(selected)
             : `${locationOptions.length} location${locationOptions.length === 1 ? "" : "s"} found — select one…`}
         </span>
         <svg
@@ -59,7 +59,7 @@ function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSele
                     : (d ? "text-slate-100 hover:bg-[#122a45]" : "text-slate-900 hover:bg-slate-50")
                 }`}
               >
-                {loc.loc_index}{loc.address_label ? ` — ${loc.address_label}` : ""}
+                {locationOptionLabel(loc)}
               </button>
             </li>
           ))}

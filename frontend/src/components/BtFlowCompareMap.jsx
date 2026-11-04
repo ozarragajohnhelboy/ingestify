@@ -1169,7 +1169,7 @@ function PinMarker({
 const PIN_LEGEND_ITEMS = [
   { color: "#2563eb", label: "Has data" },
   { color: "#eab308", label: "No matching data" },
-  { color: ATR_PIN_FILL, label: "ATR station" },
+  { color: ATR_PIN_FILL, label: "ATR station (has data)" },
   { color: "#d97706", label: "Selected (Iterate)" },
   { color: "#9ca3af", label: "Out of data radius" },
 ];
@@ -4244,9 +4244,16 @@ export default function BtFlowCompareMap({
   }, [pins, labels, projectLocations, resolveCoordForKey, locationCodeForKey, addPin]);
 
   const autoPinAllLocations = useCallback(() => {
-    const keys = projectLocations.map((loc) => locationRowKey(loc)).filter(Boolean);
+    const keys = projectLocations
+      .filter((loc) => {
+        const atrRow = isAtrLocIndex(loc?.loc_index)
+          || String(loc?.pin_study || "").toUpperCase() === "ATR";
+        return atrStudy ? atrRow : !atrRow;
+      })
+      .map((loc) => locationRowKey(loc))
+      .filter(Boolean);
     autoPinLocationKeys(keys);
-  }, [projectLocations, autoPinLocationKeys]);
+  }, [atrStudy, projectLocations, autoPinLocationKeys]);
 
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
@@ -4568,15 +4575,29 @@ export default function BtFlowCompareMap({
         const scopeCoords = locations
           .map((loc) => merged[locationRowKey(loc)])
           .filter(Boolean);
-        if (!scopeCoords.length) {
-          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
-          setSelectedLocationKey(PICK_LOCATION_KEY);
-          return;
-        }
         // Only skip KMZ/list auto-pin when hydrated pins are actually present.
         const savedPinCoords = (pinsRef.current || [])
           .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
           .map((p) => ({ lat: p.lat, lng: p.lng }));
+        if (!scopeCoords.length) {
+          // ATR stations come from the KMZ, not the Locations List. A "Loc 001"
+          // placeholder is not an address — do not ask Google, and do not
+          // replace plotted KMZ pins with that error.
+          if (savedPinCoords.length) {
+            setSelectedLocationKey(ALL_LOCATIONS_KEY);
+            pendingAutoPinAllRef.current = false;
+            pendingFitCoordsRef.current = savedPinCoords;
+            fitMapToCoordsRef.current?.(savedPinCoords);
+            return;
+          }
+          if (atrStudy) {
+            setSelectedLocationKey(PICK_LOCATION_KEY);
+            return;
+          }
+          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
+          setSelectedLocationKey(PICK_LOCATION_KEY);
+          return;
+        }
         const skipAuto = Boolean(skipAutoPinAllRef.current && savedPinCoords.length);
         if (skipAuto) {
           setSelectedLocationKey(ALL_LOCATIONS_KEY);

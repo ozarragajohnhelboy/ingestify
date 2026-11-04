@@ -20,6 +20,8 @@ import {
   detectedAlgDirectionPair,
   remapAlgLocation,
   resolveAlgReportLocations,
+  rowsForAlgLocation,
+  volumeDecisionsForAll,
   reviewProgress,
   reviewStorageKey,
   savedManualCounts,
@@ -78,6 +80,53 @@ describe("alg report files", () => {
     expect(report.algorithmCounts["2026-10-15T00:00"]).toEqual({ NT: 0, ST: 1 });
     expect(report.manualCounts["2026-10-15T00:00"]).toEqual({ NT: "", ST: "" });
     expect(report.manualCounts["2026-10-15T00:15"]).toEqual({ NT: 2, ST: 0 });
+  });
+
+  it("snaps Excel times that drifted off the 15-minute grid", async () => {
+    const file = excelFile("26-770145-006.xlsx", [
+      [null, "ALGORITHM COUNTS", null, "MANUAL COUNTS", null],
+      [null, "NT", "ST", "NT", "ST"],
+      ["TIME", null, null, null, null],
+      ["10/15/2026 0:29", 1, 0, 2, 0],
+      [46310.0208333333, 3, 0, 4, 0],
+      ["10/15/2026 0:44", 5, 0, 6, 0],
+      ["10/15/2026 0:59", 7, 0, 8, 0],
+    ]);
+
+    const report = await readAlgReportFile(file);
+
+    expect(Object.keys(report.algorithmCounts)).toEqual([
+      "2026-10-15T00:30",
+      "2026-10-15T00:45",
+      "2026-10-15T01:00",
+    ]);
+    expect(report.algorithmCounts["2026-10-15T00:30"]).toEqual({ NT: 3, ST: 0 });
+    expect(report.manualCounts["2026-10-15T00:45"]).toEqual({ NT: 6, ST: 0 });
+    expect(report.manualCounts["2026-10-15T01:00"]).toEqual({ NT: 8, ST: 0 });
+  });
+
+  it("joins a drifted Excel minute onto the TRJ 15-minute interval", () => {
+    const rows = rowsForAlgLocation(
+      [{ interval_start: "2026-10-15T00:30:00", movement_counts: { ET: 7 } }],
+      { "2026-10-15T00:29": { ET: 8 } },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].key).toBe("2026-10-15T00:30");
+    expect(rows[0].interval.movement_counts.ET).toBe(7);
+    expect(rows[0].manual.ET).toBe(8);
+  });
+
+  it("accepts or rejects every volume row that has a manual count", () => {
+    const location = {
+      location_id: "006",
+      intervals: [
+        { interval_start: "2026-10-15T00:30:00", movement_counts: { NT: 1 } },
+        { interval_start: "2026-10-15T00:45:00", movement_counts: { NT: 2 } },
+      ],
+    };
+    const manuals = { "2026-10-15T00:30": { NT: 3 } };
+    expect(volumeDecisionsForAll(location, manuals, "accepted")).toEqual({ "006::2026-10-15T00:30": "accepted" });
+    expect(volumeDecisionsForAll(location, manuals, "rejected")).toEqual({ "006::2026-10-15T00:30": "rejected" });
   });
 
   it("requires one file for each location ID typed in the TRJ upload", () => {

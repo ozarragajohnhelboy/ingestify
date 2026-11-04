@@ -305,12 +305,15 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(await screen.findByText("No data found for this project.")).toBeTruthy();
   });
 
-  it("loads the saved TMC project again when All Flow is reopened", async () => {
+  it("does not bring back the TMC overlay or its project when All Flow is reopened", async () => {
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
     vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
       state: {
         version: 1,
-        pins: [{ pin_key: "001", loc_index: "001", code: "001", lat: 29.9, lng: -95.1 }],
+        pins: [
+          { pin_key: "001", loc_index: "001", code: "001", lat: 29.9, lng: -95.1 },
+          { pin_key: "atr:a001", loc_index: "a001", code: "a001", location_key: "atr:a001", lat: 29.91, lng: -95.1 },
+        ],
         ui: { tmc_data_project_id: "26-450017", atr_data_project_id: "26-770145" },
       },
     });
@@ -327,6 +330,61 @@ describe("BtFlowCompareModal ATR study", () => {
       />,
     );
 
-    await waitFor(() => expect(onTmcDataProjectChange).toHaveBeenCalledWith("26-450017"));
+    await screen.findByRole("checkbox", { name: "Volume" });
+    await waitFor(() => expect(fetchAllFlowState).toHaveBeenCalled());
+    expect(onTmcDataProjectChange).not.toHaveBeenCalledWith("26-450017");
+  });
+});
+
+describe("BtFlowCompareModal close control", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const carsFile = {
+    file_name: "26-010051 Cars-001.csv",
+    object_name: "Flowed/CSV/26-010051 Cars-001.csv",
+    movements: ["NL"],
+    intervals: ["5/13/2026 7:00"],
+    series: { NL: { values: [1] } },
+  };
+
+  it("closes the standalone All Flow tab from the X button", async () => {
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    closeSpy.mockRestore();
+  });
+
+  it("calls onClose from the X button next to How to use", async () => {
+    const onClose = vi.fn();
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={onClose}
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });

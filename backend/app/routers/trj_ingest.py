@@ -195,6 +195,7 @@ class AlgReportRequest(BaseModel):
     dates: list[str] = Field(..., min_length=1)
     movements: list[str] = Field(..., min_length=1, max_length=24)
     run_trans_id: str | None = None
+    include_class_counts: bool = False
 
 
 class TrjExportRequest(BaseModel):
@@ -267,6 +268,7 @@ class TrjAnalyticsRowsResponse(BaseModel):
 class AlgReportInterval(BaseModel):
     interval_start: Any | None = None
     movement_counts: dict[str, int] = Field(default_factory=dict)
+    class_counts: dict[str, dict[str, int]] | None = None
 
 
 class AlgReportResponse(BaseModel):
@@ -285,11 +287,21 @@ class AlgReportSaveInterval(BaseModel):
     review_decision: str | None = None
 
 
+class AlgClassSaveInterval(BaseModel):
+    interval_start: datetime
+    movement: str = Field(..., min_length=1)
+    original_class_counts: dict[str, int] = Field(..., min_length=1)
+    manual_class_counts: dict[str, int | None] = Field(default_factory=dict)
+    class_counts: dict[str, int] = Field(..., min_length=1)
+    review_decision: str | None = None
+
+
 class AlgReportSaveRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
     run_trans_id: str = Field(..., min_length=1)
     intervals: list[AlgReportSaveInterval] = Field(..., min_length=1)
+    class_intervals: list[AlgClassSaveInterval] | None = None
 
 
 class AlgReportSavedRequest(BaseModel):
@@ -567,6 +579,7 @@ def fetch_alg_report_endpoint(
             dates=dates,
             movements=movements,
             run_trans_id=body.run_trans_id,
+            include_class_counts=body.include_class_counts,
         )
     except Exception as exc:
         logger.exception("ALG report data fetch failed")
@@ -595,6 +608,11 @@ def save_alg_report_endpoint(
             run_trans_id=run_trans_id,
             intervals=[item.model_dump() for item in body.intervals],
             created_by=resolve_request_created_by(request),
+            class_intervals=(
+                None
+                if body.class_intervals is None
+                else [item.model_dump() for item in body.class_intervals]
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
