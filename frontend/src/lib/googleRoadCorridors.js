@@ -482,6 +482,15 @@ export function corridorsFromGoogleRoutes(pins, routes, {
       headingByPinId[pin.id] = normalizeHeadingDeg(stored);
       continue;
     }
+    if (pinIsAtrStation(pin)) {
+      const route = usable.find((item) => item.a.id === pin.id || item.b.id === pin.id);
+      if (route) {
+        const other = route.a.id === pin.id ? route.b : route.a;
+        const card = cardinalOf(bearingDeg(pin, other));
+        headingByPinId[pin.id] = card === "east" || card === "west" ? 90 : 0;
+        continue;
+      }
+    }
     const exits = exitsByPin.get(pin.id) || [];
     const nsKey = locByIndex ? normalizeStreetKey(streetNameForPinApproach(pin, "north", locByIndex)) : "";
     const ewKey = locByIndex ? normalizeStreetKey(streetNameForPinApproach(pin, "east", locByIndex)) : "";
@@ -503,18 +512,24 @@ export function corridorsFromGoogleRoutes(pins, routes, {
       && pinLiesBetween(route.a, route.b, other)
     ));
     if (skipped) continue;
-    const approachA = route.approachA || corridorLegToward(route.a, route.b, {
-      heading: headingByPinId[route.a.id],
-      routeBearing: route.leaveBearing,
-      liveLegs: legsWithVolumeByPinId?.get?.(route.a.id),
-      locByIndex,
-    });
-    const approachB = route.approachB || corridorLegToward(route.b, route.a, {
-      heading: headingByPinId[route.b.id],
-      routeBearing: route.arriveBearing,
-      liveLegs: legsWithVolumeByPinId?.get?.(route.b.id),
-      locByIndex,
-    });
+    // ATR midblock: the map bearing is the through street (N/S or E/W). The
+    // drive's first meters can sit on a cross street and would rotate the grid.
+    const approachA = atrPair
+      ? cardinalOf(bearingDeg(route.a, route.b))
+      : route.approachA || corridorLegToward(route.a, route.b, {
+        heading: headingByPinId[route.a.id],
+        routeBearing: route.leaveBearing,
+        liveLegs: legsWithVolumeByPinId?.get?.(route.a.id),
+        locByIndex,
+      });
+    const approachB = atrPair
+      ? cardinalOf(bearingDeg(route.b, route.a))
+      : route.approachB || corridorLegToward(route.b, route.a, {
+        heading: headingByPinId[route.b.id],
+        routeBearing: route.arriveBearing,
+        liveLegs: legsWithVolumeByPinId?.get?.(route.b.id),
+        locByIndex,
+      });
     const street = legStreetForCorridor(route.street, route.a, approachA, route.b, approachB, locByIndex);
     pairs.push({
       key: route.key || pairKey(route.a.id, route.b.id),

@@ -14,6 +14,14 @@ from sqlalchemy import text as _sa_text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import get_engine
+from app.trj.alg_class_counts import ClassCounts, add_class_counts
+from app.trj.alg_class_save import (
+    CLASS_PAYLOAD_PREFIX,
+    check_class_volume,
+    class_rows_for_save,
+    fetch_saved_class_intervals,
+    normalize_class_intervals,
+)
 from app.bt.bt_parse import floor_to_15_min
 from app.bt.bt_trans_object import sql_coalesce_speed
 from app.services.location_index import sql_location_index_equals, sql_path_contains_project_location
@@ -957,6 +965,7 @@ def fetch_alg_report_intervals(
     dates: list[str],
     movements: list[str],
     run_trans_id: str | None = None,
+    include_class_counts: bool = False,
 ) -> dict[str, Any]:
     """Build ALG's 15-minute movement counts independently from TRJ chart data."""
     engine = get_engine()
@@ -977,6 +986,7 @@ def fetch_alg_report_intervals(
         raise ValueError("At least one ALG report movement is required.")
 
     interval_counts: dict[datetime, dict[str, int]] = {}
+    class_counts: ClassCounts = {}
     with engine.connect() as conn:
         run = _trj_run_by_trans_id(conn, run_trans_id=run_trans_id) if run_trans_id else None
         if not run:
@@ -1061,6 +1071,14 @@ def fetch_alg_report_intervals(
                 {code: 0 for code in requested_movements},
             )
             counts[str(movement or "").strip().upper()] += int(count_value or 0)
+            if include_class_counts:
+                add_class_counts(
+                    class_counts,
+                    interval_start,
+                    str(movement or "").strip().upper(),
+                    type_tokens,
+                    int(count_value or 0),
+                )
 
         if not interval_counts:
             return {
@@ -1083,12 +1101,13 @@ def fetch_alg_report_intervals(
                     interval_start,
                     {code: 0 for code in requested_movements},
                 )
-                intervals.append(
-                    {
-                        "interval_start": interval_start.isoformat(),
-                        "movement_counts": counts,
-                    }
-                )
+                interval = {
+                    "interval_start": interval_start.isoformat(),
+                    "movement_counts": counts,
+                }
+                if include_class_counts:
+                    interval["class_counts"] = class_counts.get(interval_start, {})
+                intervals.append(interval)
                 interval_start += _INTERVAL_STEP
 
     return {
@@ -1158,11 +1177,17 @@ def save_alg_report_intervals(
     run_trans_id: str,
     intervals: list[dict[str, Any]],
     created_by: str | None,
+    class_intervals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Replace the finished ALG report for the given TRJ run and location."""
+    """Replace the finished ALG report for the given TRJ run and location.
+
+    With class_intervals, the volume follows the class review: accepted class rows set their
+    movement's volume, so the volume rows are checked against the class rows, not a volume decision.
+    """
     engine = get_engine()
     if engine is None:
         raise RuntimeError("Database is not configured.")
+    class_review = class_intervals is not None
 
     normalized_intervals: list[dict[str, Any]] = []
     seen_intervals: set[datetime] = set()
@@ -1211,7 +1236,7 @@ def save_alg_report_intervals(
         if set(movement_counts) != set(original_algorithm_counts):
             raise ValueError("Original and saved algorithm movements must match.")
         has_manual_counts = any(value is not None for value in manual_counts.values())
-        if has_manual_counts and review_decision not in {"accepted", "rejected"}:
+        if has_manual_counts and not class_review and review_decision not in {"accepted", "rejected"}:
             raise ValueError("Rows with manual counts must be accepted or rejected before saving.")
         for movement in movement_counts:
             original_count = original_algorithm_counts[movement]
@@ -1221,7 +1246,7 @@ def save_alg_report_intervals(
                 if review_decision == "accepted" and manual_count is not None
                 else original_count
             )
-            if movement_counts[movement] != expected_count:
+            if not class_review and movement_counts[movement] != expected_count:
                 raise ValueError(f"Saved {movement} count does not match its review decision.")
         normalized_intervals.append(
             {
@@ -1235,6 +1260,9 @@ def save_alg_report_intervals(
 
     if not normalized_intervals:
         raise ValueError("At least one ALG report interval is required.")
+    normalized_class_intervals = normalize_class_intervals(class_intervals or [])
+    if class_review:
+        check_class_volume(normalized_intervals, normalized_class_intervals)
 
     payload_prefix = '{"source":"alg_report",'
     parent_rows: list[dict[str, Any]] = []
@@ -1345,9 +1373,23 @@ def save_alg_report_intervals(
                         "entry_name": entry_name,
                         "exit_name": exit_name,
                         "movement": movement,
+                        "vehicle_type_id": None,
                         "count_value": count_value,
                     }
                 )
+
+        class_parent_rows, class_object_rows = class_rows_for_save(
+            conn,
+            normalized_class_intervals,
+            trans_id=actual_run_trans_id,
+            loc_id=loc_id,
+            created_by=created_by,
+            entry_exit_for=lambda movement: entry_exit_by_movement.get(
+                movement, trj_fallback_pairs.get(movement, (None, None))
+            ),
+        )
+        parent_rows.extend(class_parent_rows)
+        object_rows.extend(class_object_rows)
 
         conn.execute(
             text(
@@ -1355,13 +1397,18 @@ def save_alg_report_intervals(
                 DELETE FROM tbl_deliv_job_trans
                 WHERE trans_id = CAST(:trans_id AS uuid)
                   AND loc_id = CAST(:loc_id AS uuid)
-                  AND (payload LIKE :payload_prefix OR payload = 'alg_report:v1')
+                  AND (
+                    payload LIKE :payload_prefix
+                    OR payload LIKE :class_prefix
+                    OR payload = 'alg_report:v1'
+                  )
                 """
             ),
             {
                 "trans_id": actual_run_trans_id,
                 "loc_id": loc_id,
                 "payload_prefix": f"{payload_prefix}%",
+                "class_prefix": f"{CLASS_PAYLOAD_PREFIX}%",
             },
         )
         conn.execute(
@@ -1379,9 +1426,9 @@ def save_alg_report_intervals(
             text(
                 """
                 INSERT INTO tbl_deliv_object
-                    (trans_obj_id, job_txn_id, entry_name, exit_name, movement, count_value)
+                    (trans_obj_id, job_txn_id, entry_name, exit_name, movement, vehicle_type_id, count_value)
                 VALUES
-                    (:trans_obj_id, :job_txn_id, :entry_name, :exit_name, :movement, :count_value)
+                    (:trans_obj_id, :job_txn_id, :entry_name, :exit_name, :movement, :vehicle_type_id, :count_value)
                 """
             ),
             object_rows,
@@ -1470,6 +1517,7 @@ def fetch_saved_alg_report_intervals(
                 "payload_prefix": '{"source":"alg_report",%',
             },
         ).fetchall()
+        class_intervals = fetch_saved_class_intervals(conn, trans_id=actual_run_trans_id, loc_id=loc_id)
 
     intervals_by_time: dict[str, dict[str, Any]] = {}
     movements: set[str] = set()
@@ -1505,6 +1553,7 @@ def fetch_saved_alg_report_intervals(
         "loc_id": loc_id,
         "intervals": intervals,
         "movements": sorted(movements),
+        "class_intervals": class_intervals,
     }
 
 

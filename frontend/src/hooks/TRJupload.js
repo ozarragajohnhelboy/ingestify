@@ -21,7 +21,7 @@ import {
   isTrjIdInput,
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
-import { algResultFromTrj, trjMovementsForReport } from "../lib/algReportBatch.js";
+import { algClassSheetsOf, algResultFromTrj, trjDatesForReport, trjMovementsForReport } from "../lib/algReportBatch.js";
 import { cloudFolderCountsFromDetect } from "../lib/trjLocationIds.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
@@ -1040,9 +1040,10 @@ export function useTrjUpload({
           {
             project_id: projectId.trim(),
             location_id: report.locationId,
-            dates: report.dates,
+            dates: trjDatesForReport(report),
             movements: trjMovementsForReport(report),
             run_trans_id: runTransId,
+            include_class_counts: algClassSheetsOf(report).length > 0,
           },
           requestId,
         );
@@ -1117,7 +1118,12 @@ export function useTrjUpload({
     }
   };
 
-  const runAlgReportSave = async ({ runTransId, intervals, locationId: locationIdOverride } = {}) => {
+  const runAlgReportSave = async ({
+    runTransId,
+    intervals,
+    classIntervals,
+    locationId: locationIdOverride,
+  } = {}) => {
     const selectedRunTransId = runTransId || algReportResult?.run_trans_id;
     const selectedLocationId = String(locationIdOverride || locationId || "").trim();
     if (!projectId.trim() || !selectedLocationId) {
@@ -1143,6 +1149,7 @@ export function useTrjUpload({
           location_id: selectedLocationId,
           run_trans_id: selectedRunTransId,
           intervals,
+          ...(Array.isArray(classIntervals) ? { class_intervals: classIntervals } : {}),
         },
         requestId,
       );

@@ -97,6 +97,36 @@ describe("google road corridors", () => {
     expect(judgeGoogleRoute(a1, a2, straightRoute(a1, a2, { distanceScale: 1.5 }), [a1, a2])).toBeNull();
   });
 
+  it("does not join two ATR stations on different streets, even on a short bent drive", () => {
+    const a1 = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: 34.066, lng: -118.03 };
+    const a2 = { id: "atr-2", locIndex: "a002", locationKey: "atr:a002", lat: 34.070, lng: -118.0255 };
+    // North along one street, then east along another: a corner, not a midblock link.
+    const corner = { lat: 34.070, lng: -118.03 };
+    const bent = {
+      distanceM: haversineMeters(a1, corner) + haversineMeters(corner, a2),
+      path: [a1, corner, a2].map(({ lat, lng }) => ({ lat, lng })),
+      street: "Peck Rd",
+    };
+    expect(judgeGoogleRoute(a1, a2, bent, [a1, a2])).toBeNull();
+    expect(judgeGoogleRoute(a1, a2, straightRoute(a1, a2), [a1, a2])).not.toBeNull();
+  });
+
+  it("names ATR–ATR approaches from the map, not the drive's first meters", () => {
+    const south = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: 34.066, lng: -118.03 };
+    const north = { id: "atr-3", locIndex: "a003", locationKey: "atr:a003", lat: 34.074, lng: -118.03 };
+    const corridors = corridorsFromGoogleRoutes([south, north], [{
+      key: "atr-1|atr-3",
+      aId: "atr-1",
+      bId: "atr-3",
+      dist: 900,
+      leaveBearing: 90,
+      arriveBearing: 270,
+      street: "Yosemite St",
+    }]);
+    expect(corridors.pairs[0].approachA).toBe("north");
+    expect(corridors.pairs[0].approachB).toBe("south");
+  });
+
   it("keeps a TMC–TMC drive that passes an ATR, but not one that passes a TMC", () => {
     const atr = { id: "atr-1", locIndex: "a001", locationKey: "atr:a001", lat: B.lat, lng: B.lng };
     expect(judgeGoogleRoute(A, C, straightRoute(A, C), [A, atr, C])).not.toBeNull();
@@ -148,6 +178,33 @@ describe("google road corridors", () => {
       expect(layout.links).toHaveLength(2);
       expect(new Set(layout.cells.map((cell) => cell.col)).size).toBe(1);
       expect(layout.rowCount).toBe(3);
+    });
+
+    it("keeps N/S and E/W approaches on an ATR C-shape, not the drive heading", () => {
+      const a001 = atr("atr-1", "a001", 39.99, -104.96);
+      const a002 = atr("atr-2", "a002", 39.99, -104.94);
+      const a003 = atr("atr-3", "a003", 39.98, -104.96);
+      const a004 = atr("atr-4", "a004", 39.98, -104.94);
+      const corridors = corridorsFromGoogleRoutes([a001, a002, a003, a004], [
+        { key: "atr-1|atr-3", aId: "atr-1", bId: "atr-3", dist: 1000, leaveBearing: 90, arriveBearing: 270, street: "Yosemite" },
+        { key: "atr-3|atr-4", aId: "atr-3", bId: "atr-4", dist: 1200, leaveBearing: 0, arriveBearing: 180, street: "E 160th" },
+        { key: "atr-4|atr-2", aId: "atr-4", bId: "atr-2", dist: 1000, leaveBearing: 90, arriveBearing: 270, street: "Lima" },
+      ]);
+      const byKey = Object.fromEntries(corridors.pairs.map((pair) => [pair.key, pair]));
+      expect(byKey["atr-1|atr-3"].approachA).toBe("south");
+      expect(byKey["atr-1|atr-3"].approachB).toBe("north");
+      expect(byKey["atr-3|atr-4"].approachA).toBe("east");
+      expect(byKey["atr-3|atr-4"].approachB).toBe("west");
+      expect(byKey["atr-4|atr-2"].approachA).toBe("north");
+      expect(byKey["atr-4|atr-2"].approachB).toBe("south");
+      const layout = buildGlobalViewLayout({
+        pins: [a001, a002, a003, a004],
+        labels: { "atr-1": "a001", "atr-2": "a002", "atr-3": "a003", "atr-4": "a004" },
+        corridorPairs: corridors.pairs,
+      });
+      expect(layout.links).toHaveLength(3);
+      expect(layout.links.filter((link) => link.direction === "v")).toHaveLength(2);
+      expect(layout.links.filter((link) => link.direction === "h")).toHaveLength(1);
     });
 
     it("still never pairs ATR to ATR once a TMC is on the project", async () => {

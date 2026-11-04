@@ -20,6 +20,7 @@ import {
   hasLocationsListStreetData,
   projectPlottedFromLocationsList,
   hasAtrPinCoords,
+  withAtrLocIdentity,
   hasKmzPinCoords,
   hasTmcPinCoords,
   isAtrLocIndex,
@@ -170,6 +171,17 @@ describe("flowCompareCore", () => {
     expect(tmcOverlay.matchedKeys).toEqual(["tmc"]);
     expect(tmcOverlay.byCode["001"]).toEqual({ lat: 29.9655, lng: -95.284 });
     expect(tmcOverlay.byCode.a001).toBeUndefined();
+  });
+
+  it("names an ATR pin on the project's own 001 row a001, and drops an older a001 duplicate", () => {
+    const own = { loc_id: "r1", loc_index: "001", lat: 29.97, lng: -95.28, pin_study: "ATR" };
+    const plain = { loc_id: "r2", loc_index: "002", lat: 29.9, lng: -95.2, pin_study: "TMC" };
+    const legacy = { loc_id: "r3", loc_index: "a001", lat: 29.97, lng: -95.28, pin_study: "ATR" };
+    expect(withAtrLocIdentity([own, plain]).map((loc) => loc.loc_index)).toEqual(["a001", "002"]);
+    expect(withAtrLocIdentity([own, plain, legacy])).toEqual([{ ...own, loc_index: "a001" }, plain]);
+    expect(withAtrLocIdentity([legacy])).toEqual([legacy]);
+    expect(withAtrLocIdentity(null)).toEqual([]);
+    expect(hasAtrPinCoords(withAtrLocIdentity([own]))).toBe(true);
   });
 
   it("plots TMC KMZ pins that are not already on the map and skips ATR overlay pins", () => {
@@ -403,6 +415,8 @@ describe("flowCompareCore", () => {
       loc_city: "Houston",
       loc_county: "Harris County",
     })).toBe("Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County");
+    expect(buildGeocodeQuery({ loc_index: "001" })).toBe("");
+    expect(buildGeocodeQuery({ loc_index: "a001", address_label: "Loc a001" })).toBe("");
   });
 
   it("picks NS/EW street names for grid corridor labels from the locations list", () => {

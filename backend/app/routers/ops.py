@@ -935,6 +935,7 @@ class ProjectLocationRow(BaseModel):
     lat: float | None = None
     lng: float | None = None
     pin_source: str | None = None
+    pin_study: str | None = None
 
 
 class ProjectLocationsResponse(BaseModel):
@@ -1037,7 +1038,8 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
                   l.loc_street_ew,
                   l.payload->>'lat' AS pin_lat,
                   l.payload->>'lng' AS pin_lng,
-                  l.payload->>'source' AS pin_source
+                  l.payload->>'source' AS pin_source,
+                  l.payload->>'study_type' AS pin_study
                 FROM dim_loc l
                 WHERE l.proj_id = :proj_id
                   AND (
@@ -1061,6 +1063,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
         pin_lat,
         pin_lng,
         pin_source,
+        pin_study,
     ) in rows:
         index_text = str(loc_index or "").strip()
         loc_id_text = str(loc_id or "").strip()
@@ -1089,6 +1092,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
                 lat=lat,
                 lng=lng,
                 pin_source=source_text,
+                pin_study=str(pin_study or "").strip().upper() or None,
             )
         )
 

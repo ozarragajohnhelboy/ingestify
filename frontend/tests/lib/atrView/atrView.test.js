@@ -27,9 +27,9 @@ describe("atrView", () => {
     expect(atrProjectIdFromKmzName("ATR stations.kml")).toBe("");
   });
 
-  it("paints ATR map pins red", () => {
+  it("paints an ATR map pin red only when it has data, yellow when it has none", () => {
     expect(mapPinFillColor({ atr: true, matched: true })).toBe(ATR_PIN_FILL);
-    expect(mapPinFillColor({ atr: true, matched: false })).toBe(ATR_PIN_FILL);
+    expect(mapPinFillColor({ atr: true, matched: false })).toBe("#eab308");
     expect(mapPinFillColor({ atr: false, matched: true })).toBe("#2563eb");
     expect(mapPinFillColor({ inScope: false, atr: true })).toBe("#9ca3af");
   });

@@ -10,6 +10,7 @@ import { fetchTrjAnalyticsRows, validateTrjJobTransData } from "../api/upload.js
 import { DELIVERABLE_ANALYTICS_EXPLORER_ENABLED } from "../lib/featureFlags.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import {
+  analyticsLocationOptions,
   buildTrjAnalyticsRows,
   locationExistsInOptions,
   mergeTrjValidationWithAnalytics,
@@ -467,7 +468,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
       try {
         const payload = await fetchProjectLocations(pid, controller.signal);
         if (controller.signal.aborted) return;
-        const options = Array.isArray(payload?.locations) ? payload.locations : [];
+        const options = analyticsLocationOptions(payload?.locations);
         if (!options.length) {
           setError(`No location IDs were found for ${pidLabel}.`);
           setLocationOptions([]);
@@ -498,7 +499,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
       try {
         const payload = await fetchProjectLocations(pid, controller.signal);
         if (controller.signal.aborted) return;
-        options = Array.isArray(payload?.locations) ? payload.locations : [];
+        options = analyticsLocationOptions(payload?.locations);
         if (options.length) setLocationOptions(options);
         setLocationOptionsProjectId(pid);
       } finally {

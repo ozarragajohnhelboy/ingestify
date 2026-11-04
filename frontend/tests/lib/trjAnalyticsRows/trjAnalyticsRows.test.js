@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  analyticsLocationOptions,
   buildTrjAnalyticsRows,
   locationExistsInOptions,
   locationIndexesMatch,
+  locationOptionLabel,
   mergeTrjValidationWithAnalytics,
 } from "@/lib/trjAnalyticsRows.js";
 
@@ -137,5 +139,25 @@ describe("buildTrjAnalyticsRows", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].fileName).toBe("All TRJ files");
     expect(rows[0].rows).toEqual([{ count_value: 4 }]);
+  });
+});
+
+describe("analytics location choices", () => {
+  const locations = [
+    { loc_index: "001", address_label: "Loc 001" },
+    { loc_index: "002", address_label: "Main St & 1st Ave, Austin" },
+    { loc_index: "a001", address_label: "Loc a001" },
+    { loc_index: "A002", address_label: "Loc A002" },
+  ];
+
+  it("lists only the uploaded IDs, not the ATR station codes", () => {
+    expect(analyticsLocationOptions(locations).map((loc) => loc.loc_index)).toEqual(["001", "002"]);
+    expect(analyticsLocationOptions(null)).toEqual([]);
+  });
+
+  it("labels a location 001, and adds the address only when it is a real one", () => {
+    expect(locationOptionLabel(locations[0])).toBe("001");
+    expect(locationOptionLabel(locations[1])).toBe("002 — Main St & 1st Ave, Austin");
+    expect(locationOptionLabel({ loc_index: "003" })).toBe("003");
   });
 });

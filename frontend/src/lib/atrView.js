@@ -7,6 +7,7 @@ import {
   mergeFlowFiles,
   pinIsAtrStation,
 } from "./flowCompareCore.js";
+import { atrFileForClasses } from "./atrClassGroups.js";
 import { extractProjectCodeFromFileName } from "./uploadClassification.js";
 import { filterFilesByCountDays } from "./uploadDayScope.js";
 
@@ -24,7 +25,8 @@ const ATR_PIN_CHECKED = "#b91c1c";
 
 export function mapPinFillColor({ inScope = true, checked = false, matched = false, atr = false } = {}) {
   if (!inScope) return "#9ca3af";
-  if (atr) return checked ? ATR_PIN_CHECKED : ATR_PIN_FILL;
+  // An ATR station is red only while it has data. Without data it stays like any other empty pin.
+  if (atr && matched) return checked ? ATR_PIN_CHECKED : ATR_PIN_FILL;
   if (checked) return "#d97706";
   return matched ? "#2563eb" : "#eab308";
 }
@@ -39,12 +41,14 @@ export function resolveAtrFilesForPin(name, files) {
 }
 
 /**
- * Volume file for an ATR pin. Volume off hides the counts; switching to the
- * TMC tools does not — ATR pins keep the finished ALG volume.
+ * Volume file for an ATR pin. Volume is the finished ALG total and is not mixed with class groups.
+ * Class groups show the sum of those FHWA classes. Neither side is on → no counts.
  */
-export function atrFileForPin(name, files, { volumeOn }) {
-  if (!volumeOn) return null;
-  return mergeFlowFiles(resolveAtrFilesForPin(name, files));
+export function atrFileForPin(name, files, { volumeOn, classes = [] }) {
+  const matched = resolveAtrFilesForPin(name, files);
+  if (volumeOn) return mergeFlowFiles(matched);
+  if (!classes.length) return null;
+  return mergeFlowFiles(matched.map((file) => atrFileForClasses(file, classes)).filter(Boolean));
 }
 
 /** Keep only the count days the TMC picker has selected. */

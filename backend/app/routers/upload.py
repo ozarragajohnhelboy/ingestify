@@ -56,6 +56,10 @@ router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+# Same ceiling as analytics explorer / All Flow file lists. A parent project
+# folder with many loc / type / day CSVs routinely exceeds a few hundred files.
+_CSV_EXPORT_MAX_ITEMS = 5000
+
 # Rate limits (SlowAPI) — disabled when settings.rate_limit_disabled=True
 _RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
 _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
@@ -375,7 +379,10 @@ class RemoveOrphansResponse(BaseModel):
 
 class CsvExportGroupsRequest(BaseModel):
     object_names: list[str] = Field(
-        ..., min_length=1, max_length=500, description="Uploaded CSV paths to group by vehicle type"
+        ...,
+        min_length=1,
+        max_length=_CSV_EXPORT_MAX_ITEMS,
+        description="Uploaded CSV paths to group by vehicle type",
     )
 
 
@@ -394,7 +401,10 @@ class CsvExportGroupsResponse(BaseModel):
 class CsvExportRequest(BaseModel):
     destination_prefix: str = Field(..., description="GCS prefix used for upload")
     object_names: list[str] = Field(
-        ..., min_length=1, max_length=500, description="Uploaded CSV paths eligible for export"
+        ...,
+        min_length=1,
+        max_length=_CSV_EXPORT_MAX_ITEMS,
+        description="Uploaded CSV paths eligible for export",
     )
     type_codes: list[str] = Field(
         ..., min_length=1, description="Vehicle type codes to include, e.g. BT-BIKES"

@@ -3,6 +3,7 @@ import {
   readBtProjectLocationsCache,
   writeBtProjectLocationsCache,
 } from "../lib/btDataVisualLoad.js";
+import { withAtrLocIdentity } from "../lib/flowCompareCore.js";
 
 export async function fetchAppInfo() {
   const { data } = await api.get("/ops/app-info");
@@ -26,7 +27,11 @@ export async function fetchProjectLocations(projectId, signal) {
   return data;
 }
 
-/** Cache-first project locations (localStorage) for instant All Flow map / street preview. */
+function withAtrIdentity(payload) {
+  return payload ? { ...payload, locations: withAtrLocIdentity(payload.locations) } : payload;
+}
+
+/** Cache-first project locations (localStorage) for instant All Flow map / street preview. ATR pins come back as a001. */
 export async function fetchProjectLocationsCached(projectId, signal) {
   const pid = String(projectId || "").trim();
   if (!pid) return { project_id: "", locations: [] };
@@ -37,11 +42,11 @@ export async function fetchProjectLocationsCached(projectId, signal) {
         if (fresh?.locations?.length) writeBtProjectLocationsCache(pid, fresh);
       })
       .catch(() => {});
-    return cached;
+    return withAtrIdentity(cached);
   }
   const data = await fetchProjectLocations(pid, signal);
   if (data?.locations?.length) writeBtProjectLocationsCache(pid, data);
-  return data;
+  return withAtrIdentity(data);
 }
 
 /** Project-wide BT files for All Flow (all location indexes), not explorer-filtered. */

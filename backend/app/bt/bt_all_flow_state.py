@@ -48,6 +48,14 @@ def _norm_index(raw: Any) -> str:
     return token
 
 
+def _atr_row_index(loc_index: str) -> str:
+    """a001 -> 001: the project's own row that the ATR KMZ pin sits on. Empty for any other index."""
+    token = str(loc_index or "").strip()
+    if len(token) > 1 and token[0] in "aA" and token[1:].isdigit():
+        return str(int(token[1:])).zfill(3)
+    return ""
+
+
 def _float_or_none(raw: Any) -> float | None:
     try:
         value = float(raw)
@@ -190,6 +198,8 @@ def load_all_flow_state(conn: Any, *, proj_id: str) -> dict[str, Any] | None:
 
         pin = sliced["pin"]
         pin_key = pin["pin_key"]
+        if any(p["pin_key"] == pin_key for p in pins):
+            continue  # an older a001 row and the ATR-flagged 001 row carry the same pin
         pins.append(pin)
         if "cells" in sliced:
             cells_by_key[pin_key] = sliced["cells"]
@@ -340,12 +350,17 @@ def upsert_all_flow_state(
                   AND (
                     LOWER(BTRIM(COALESCE(loc_index, ''))) = LOWER(:loc_index)
                     OR LOWER(BTRIM(COALESCE(payload->>'location_index', ''))) = LOWER(:loc_index)
+                    OR (
+                      payload->>'study_type' = 'ATR'
+                      AND BTRIM(COALESCE(loc_index, '')) = NULLIF(:atr_row_index, '')
+                    )
                   )
                 """
             ),
             {
                 "pid": proj_id,
                 "loc_index": loc_index,
+                "atr_row_index": _atr_row_index(loc_index),
                 "payload": json_dumps_db(patch),
             },
         )

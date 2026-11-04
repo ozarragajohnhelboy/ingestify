@@ -12,7 +12,7 @@ import { fetchAllFlowState, fetchBtAllFlow, fetchProjectLocations } from "../api
 import { fetchUploadLimits, settleBulkPlotItems } from "../api/upload.js";
 import { executeResumableUpload, newRequestId } from "./executeResumableUpload.js";
 import { startUploadConnectivityWatch } from "./connectivityProbe.js";
-import { hasAtrPinCoords, hasTmcPinCoords } from "./flowCompareCore.js";
+import { hasAtrPinCoords, hasTmcPinCoords, withAtrLocIdentity } from "./flowCompareCore.js";
 import { attachCountDates } from "./uploadDayScope.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 import {
@@ -243,7 +243,7 @@ export async function uploadAndPlotKmz(file, projectId, options = {}) {
       stopConnectivityWatch();
     }
     const payload = await fetchProjectLocations(projectId);
-    const locations = Array.isArray(payload?.locations) ? payload.locations : [];
+    const locations = withAtrLocIdentity(payload?.locations);
     if (atrPlot && !hasAtrPinCoords(locations)) {
       return {
         ok: false,

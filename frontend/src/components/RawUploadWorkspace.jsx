@@ -9,6 +9,16 @@ import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AlgReportModal from "./AlgReportModal.jsx";
 import AlgDirectionPicker from "./AlgDirectionPicker.jsx";
+import AlgClassReport from "./AlgClassReport.jsx";
+import {
+  algClassDecisionKey,
+  applyAlgClassToVolume,
+  classDecisionsForAll,
+  savedAlgClassState,
+  withSavedAlgClassSheets,
+} from "../lib/algClassReportData.js";
+import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
+import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
 import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
 import {
   algAlgorithmMovements,
@@ -20,7 +30,8 @@ import {
   formatAlgIntervalStart,
   intervalsForAlgSave,
   nextAlgLocationId,
-  originalAlgorithmCount,
+  volumeDecisionsForAll,
+  algCompareCount,
   remapAlgLocation,
   reviewProgress,
   reviewProgressMessage,
@@ -283,6 +294,47 @@ function BtProjectQueueExtensionSummary({ byExtension, className }) {
   );
 }
 
+function TrjLocationZoneButtons({ d, loading, notFound, canRemove, onAdd, onRemove }) {
+  const addCls = loading || notFound
+    ? d
+      ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+      : "cursor-not-allowed border-slate-200 text-slate-400"
+    : d
+      ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
+      : "border-blue-300 text-blue-700 hover:bg-blue-50";
+  const removeCls = loading || !canRemove
+    ? d
+      ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+      : "cursor-not-allowed border-slate-200 text-slate-400"
+    : d
+      ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
+      : "border-red-300 text-red-600 hover:bg-red-50";
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={onAdd}
+        disabled={loading || notFound}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none transition-colors ${addCls}`}
+        aria-label="Add location ID"
+        title="Add location ID"
+      >
+        +
+      </button>
+      <button
+        type="button"
+        onClick={onRemove}
+        disabled={loading || !canRemove}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none transition-colors ${removeCls}`}
+        aria-label="Remove last location ID"
+        title="Remove last location ID"
+      >
+        −
+      </button>
+    </div>
+  );
+}
+
 function BackToUploadButton({ onClick, label = "Back to Upload" }) {
   return (
     <button
@@ -410,14 +462,18 @@ export default function RawUploadWorkspace({
   const [algReviewDecisions, setAlgReviewDecisions] = useState({});
   const [algReviewMessage, setAlgReviewMessage] = useState("");
   const [algDirectionPairs, setAlgDirectionPairs] = useState({});
+  const [algReportTab, setAlgReportTab] = useState("volume");
   const activeAlgReportResult = algReportViewingSaved
     ? u.algReportSavedResult
     : u.algReportResult;
   const algLocations = useMemo(
-    () => algLocationList(activeAlgReportResult).map(
-      (location) => remapAlgLocation(location, algDirectionPairs[location.location_id]),
-    ),
-    [activeAlgReportResult, algDirectionPairs],
+    () => algLocationList(activeAlgReportResult).map((location) => {
+      const shown = remapAlgLocation(location, algDirectionPairs[location.location_id]);
+      return algReportViewingSaved
+        ? withSavedAlgClassSheets(shown)
+        : applyAlgClassToVolume(shown, algReviewDecisions);
+    }),
+    [activeAlgReportResult, algDirectionPairs, algReportViewingSaved, algReviewDecisions],
   );
   const selectedAlgLocation = algLocations.find((location) => location.location_id === selectedAlgLocationId)
     || algLocations[0]
@@ -433,6 +489,8 @@ export default function RawUploadWorkspace({
   const algManualCounts = selectedAlgLocation
     ? algManualByLocation[selectedAlgLocation.location_id] || {}
     : {};
+  const algHasClassSheets = Boolean(selectedAlgLocation?.class_sheets?.length);
+  const algClassTabActive = algHasClassSheets && algReportTab === "class";
   const algReportIntervals = selectedAlgLocation?.intervals || [];
   const algReportRows = useMemo(
     () => rowsForAlgLocation(algReportIntervals, algManualCounts),
@@ -517,9 +575,11 @@ export default function RawUploadWorkspace({
           decisions[reviewStorageKey(location.location_id, key)] = interval.review_decision;
         }
       }
+      Object.assign(decisions, savedAlgClassState(location).decisions);
     }
     setAlgReportActionOpen(false);
     setAlgReportViewingSaved(true);
+    setAlgReportTab("volume");
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions(decisions);
@@ -537,6 +597,7 @@ export default function RawUploadWorkspace({
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions({});
+    setAlgReportTab("volume");
     setAlgDirectionPairs({});
     setSelectedAlgLocationId(reports?.[0]?.locationId || "");
     setAlgReviewMessage("");
@@ -549,12 +610,11 @@ export default function RawUploadWorkspace({
     setAlgDirectionPairs((pairs) => ({ ...pairs, [locationId]: pair }));
   };
 
-  const handleAlgReviewDecision = (rowKey, decision) => {
+  const applyAlgReviewPatch = (patch) => {
     if (algReportViewingSaved || algDirectionLocked || !selectedAlgLocation) return;
-    const nextDecisions = {
-      ...algReviewDecisions,
-      [reviewStorageKey(selectedAlgLocation.location_id, rowKey)]: decision,
-    };
+    const keys = Object.keys(patch || {});
+    if (!keys.length) return;
+    const nextDecisions = { ...algReviewDecisions, ...patch };
     setAlgReviewDecisions(nextDecisions);
     const progress = reviewProgress(algLocations, algManualByLocation, nextDecisions);
     setAlgReviewMessage(reviewProgressMessage(progress));
@@ -566,7 +626,34 @@ export default function RawUploadWorkspace({
     );
     if (nextLocationId && nextLocationId !== selectedAlgLocation.location_id) {
       setSelectedAlgLocationId(nextLocationId);
+      const nextLocation = algLocations.find((location) => location.location_id === nextLocationId);
+      if (!nextLocation?.class_sheets?.length) setAlgReportTab("volume");
     }
+  };
+
+  const handleAlgReviewDecision = (rowKey, decision) => {
+    if (!selectedAlgLocation) return;
+    applyAlgReviewPatch({ [reviewStorageKey(selectedAlgLocation.location_id, rowKey)]: decision });
+  };
+
+  /** A class decision sets that movement's volume, and Finish waits until every class row is decided. */
+  const handleAlgClassDecision = (sheetName, row, decision) => {
+    if (!selectedAlgLocation) return;
+    applyAlgReviewPatch({
+      [algClassDecisionKey(selectedAlgLocation.location_id, sheetName, row.key)]: decision,
+    });
+  };
+
+  const handleAlgVolumeDecideAll = (decision) => {
+    applyAlgReviewPatch(volumeDecisionsForAll(
+      selectedAlgLocation,
+      algManualByLocation[selectedAlgLocation?.location_id],
+      decision,
+    ));
+  };
+
+  const handleAlgClassDecideAll = (decision) => {
+    applyAlgReviewPatch(classDecisionsForAll(selectedAlgLocation, decision));
   };
 
   const handleAlgReportFinish = async () => {
@@ -590,14 +677,18 @@ export default function RawUploadWorkspace({
         algManualByLocation[location.location_id],
         algReviewDecisions,
       );
-      if (built.error) {
-        setAlgReviewMessage(built.error);
+      const classBuilt = location.class_sheets?.length
+        ? classIntervalsForAlgSave(location, algReviewDecisions)
+        : {};
+      if (built.error || classBuilt.error) {
+        setAlgReviewMessage(built.error || classBuilt.error);
         return;
       }
       const saved = await u.onSaveAlgReport?.({
         locationId: location.location_id,
         runTransId: u.algReportResult?.run_trans_id,
         intervals: built.intervals,
+        classIntervals: classBuilt.classIntervals,
       });
       if (!saved) return;
     }
@@ -693,7 +784,43 @@ export default function RawUploadWorkspace({
                   inputCls={u.inputCls}
                 />
               ) : null}
-              {algReportRows.length ? (
+              {algHasClassSheets ? (
+                <SegmentedTabs
+                  d={u.d}
+                  className="mb-4 max-w-xs"
+                  activeId={algClassTabActive ? "class" : "volume"}
+                  onChange={setAlgReportTab}
+                  tabs={[
+                    { id: "volume", label: "Volume" },
+                    { id: "class", label: "Class" },
+                  ]}
+                />
+              ) : null}
+              {algClassTabActive ? (
+                <div className={algDirectionLocked ? "opacity-60" : ""}>
+                <AlgClassReport
+                  location={selectedAlgLocation}
+                  decisions={algReviewDecisions}
+                  onDecide={handleAlgClassDecision}
+                  onDecideAll={handleAlgClassDecideAll}
+                  readOnly={algReportViewingSaved || algDirectionLocked}
+                  d={u.d}
+                  theme={u.theme}
+                  border={algTableBorder}
+                />
+                </div>
+              ) : algReportRows.length ? (
+            <div>
+              {!algHasClassSheets && !algReportViewingSaved ? (
+                <div className="mb-2 flex justify-end">
+                  <AlgReviewAllButtons
+                    disabled={algDirectionLocked}
+                    onAcceptAll={() => handleAlgVolumeDecideAll("accepted")}
+                    onRejectAll={() => handleAlgVolumeDecideAll("rejected")}
+                    d={u.d}
+                  />
+                </div>
+              ) : null}
             <div className={`max-h-[700px] overflow-auto rounded-lg border ${algDirectionLocked ? "opacity-60" : ""}`}>
               <table className={`w-max min-w-full border-collapse border ${algTableBorder} text-sm ${u.theme.text}`}>
                 <thead className={`sticky top-0 ${u.theme.cardInner}`}>
@@ -713,9 +840,11 @@ export default function RawUploadWorkspace({
                     <th colSpan={manualMovements.length} className={`border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                       Percentage
                     </th>
-                    <th rowSpan={2} className={`min-w-[8.5rem] border-b border-l ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                      Action
-                    </th>
+                    {!algHasClassSheets ? (
+                      <th rowSpan={2} className={`min-w-[8.5rem] border-b border-l ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                        Action
+                      </th>
+                    ) : null}
                   </tr>
                   <tr>
                     {algorithmMovements.map((movement, index) => (
@@ -745,11 +874,13 @@ export default function RawUploadWorkspace({
                     <tr
                       key={row.key}
                       className={`transition-colors ${
-                        hasAlgManualCount(row.manual) && !algReviewDecisions[selectedReviewKey(row.key)]
-                          ? u.d
+                        algHasClassSheets
+                          || !hasAlgManualCount(row.manual)
+                          || algReviewDecisions[selectedReviewKey(row.key)]
+                          ? ""
+                          : u.d
                             ? "bg-amber-300/15"
                             : "bg-yellow-100"
-                          : ""
                       }`}
                     >
                       <td className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center font-mono text-xs`}>
@@ -783,7 +914,7 @@ export default function RawUploadWorkspace({
                         </td>
                       ))}
                       {manualMovements.map((movement, index) => {
-                        const algorithmValue = originalAlgorithmCount(row.interval, algorithmMovements[index]);
+                        const algorithmValue = algCompareCount(row.interval, algorithmMovements[index], algHasClassSheets);
                         const difference = algDifference(row.manual?.[movement], algorithmValue);
                         return (
                           <td
@@ -799,7 +930,7 @@ export default function RawUploadWorkspace({
                       {manualMovements.map((movement, index) => {
                         const percent = algPercentage(
                           row.manual?.[movement],
-                          originalAlgorithmCount(row.interval, algorithmMovements[index]),
+                          algCompareCount(row.interval, algorithmMovements[index], algHasClassSheets),
                         );
                         return (
                           <td
@@ -812,6 +943,7 @@ export default function RawUploadWorkspace({
                           </td>
                         );
                       })}
+                      {!algHasClassSheets ? (
                       <td className={`border-b border-l ${algTableBorder} px-2 py-1.5`}>
                         {hasAlgManualCount(row.manual) ? (
                           <div className="flex items-center justify-center gap-2">
@@ -848,10 +980,12 @@ export default function RawUploadWorkspace({
                           </div>
                         ) : null}
                       </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
             </div>
               ) : (
                 <p className={`text-sm ${u.theme.textSub}`}>No ALG report time rows are available for this location.</p>
@@ -1202,9 +1336,9 @@ export default function RawUploadWorkspace({
               </p>
             )}
             {!u.isDeliverableUpload ? (
-            <div className="grid items-start gap-4 sm:grid-cols-2">
+            <div className={u.isTrjUpload ? "flex flex-col gap-4" : "grid items-start gap-4 sm:grid-cols-2"}>
               {!u.isMetrocountUpload && (
-              <div>
+              <div className={u.isTrjUpload ? "w-full max-w-sm" : ""}>
                 <label className={u.labelCls}>
                   Project ID <span className="text-red-400">*</span>
                 </label>
@@ -1248,75 +1382,60 @@ export default function RawUploadWorkspace({
               </div>
               )}
               {u.isTrjUpload && (
-                <div>
-                  <label className={u.labelCls}>
-                    Location / Custom ID <span className="text-red-400">*</span>
-                  </label>
-                  <div className="space-y-3">
+                <div className="w-full">
+                  {u.locationIds.length > 1 ? (
+                    <label className={u.labelCls}>
+                      Location / Custom ID <span className="text-red-400">*</span>
+                    </label>
+                  ) : (
+                    <div className="mb-1 flex items-center justify-between gap-2 sm:max-w-[calc(50%-0.5rem)]">
+                      <label className={u.labelCls}>
+                        Location / Custom ID <span className="text-red-400">*</span>
+                      </label>
+                      <TrjLocationZoneButtons
+                        d={u.d}
+                        loading={u.loading}
+                        notFound={u.locationIdsNotFound}
+                        canRemove={u.locationIds.length > 1}
+                        onAdd={u.onAddTrjZone}
+                        onRemove={u.onRemoveTrjZone}
+                      />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {u.locationIds.map((value, zoneIndex) => {
                       const isMultiZone = u.locationIds.length > 1;
                       const valid = isTrjIdInput(value);
-                      const showZoneControls = zoneIndex === 0;
                       return (
                         <div key={`trj-zone-${zoneIndex}`}>
                           {isMultiZone ? (
-                            <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
-                              Location ID {zoneIndex + 1}
-                            </label>
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <label className={`text-xs font-semibold ${u.theme.textMuted}`}>
+                                Location ID {zoneIndex + 1}
+                              </label>
+                              {zoneIndex === 0 ? (
+                                <TrjLocationZoneButtons
+                                  d={u.d}
+                                  loading={u.loading}
+                                  notFound={u.locationIdsNotFound}
+                                  canRemove={u.locationIds.length > 1}
+                                  onAdd={u.onAddTrjZone}
+                                  onRemove={u.onRemoveTrjZone}
+                                />
+                              ) : null}
+                            </div>
                           ) : null}
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={value}
-                              onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
-                              placeholder="e.g. 001"
-                              className={`min-w-0 flex-1 ${u.inputCls} ${
-                                u.loading || u.locationIdsNotFound ? "cursor-not-allowed opacity-60" : ""
-                              }`}
-                              autoComplete="off"
-                              disabled={u.loading || u.locationIdsNotFound}
-                            />
-                            {showZoneControls ? (
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={u.onAddTrjZone}
-                                  disabled={u.loading || u.locationIdsNotFound}
-                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
-                                    u.loading || u.locationIdsNotFound
-                                      ? u.d
-                                        ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-                                        : "cursor-not-allowed border-slate-200 text-slate-400"
-                                      : u.d
-                                        ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
-                                        : "border-blue-300 text-blue-700 hover:bg-blue-50"
-                                  }`}
-                                  aria-label="Add location ID"
-                                  title="Add location ID"
-                                >
-                                  +
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={u.onRemoveTrjZone}
-                                  disabled={u.loading || u.locationIds.length <= 1}
-                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
-                                    u.loading || u.locationIds.length <= 1
-                                      ? u.d
-                                        ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-                                        : "cursor-not-allowed border-slate-200 text-slate-400"
-                                      : u.d
-                                        ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
-                                        : "border-red-300 text-red-600 hover:bg-red-50"
-                                  }`}
-                                  aria-label="Remove last location ID"
-                                  title="Remove last location ID"
-                                >
-                                  −
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
+                          <input
+                            type="text"
+                            value={value}
+                            onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
+                            placeholder="e.g. 001"
+                            className={`min-w-0 w-full ${u.inputCls} ${
+                              u.loading || u.locationIdsNotFound ? "cursor-not-allowed opacity-60" : ""
+                            }`}
+                            autoComplete="off"
+                            disabled={u.loading || u.locationIdsNotFound}
+                          />
                           {value.trim() && !valid ? (
                             <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                               Use letters, numbers, and hyphens only.
