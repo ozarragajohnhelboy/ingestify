@@ -20,6 +20,8 @@ export function MapLatLngOverlay({
   const container = useMemo(() => {
     const el = document.createElement("div");
     el.style.position = "absolute";
+    // Empty overlay chrome must not swallow clicks for pins underneath.
+    el.style.pointerEvents = "none";
     return el;
   }, []);
   const [ready, setReady] = useState(false);

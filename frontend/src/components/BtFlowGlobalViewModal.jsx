@@ -28,7 +28,7 @@ import {
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
-import { keepAtrFilesInPinMap } from "../lib/atrView.js";
+import { ATR_VOLUME_TYPE, keepAtrFilesInPinMap } from "../lib/atrView.js";
 import { inspectCountDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -39,12 +39,15 @@ import {
   atrLaneNudge,
   atrSchematicTile,
   atrThroughAxisForSchematicCell,
+  globalViewLinkHoverTitle,
+  globalViewLinksAreDualCorridorMates,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
   corridorOverrideSpecFromGlobalViewLink,
   globalViewEditsFromSavedLinks,
   seatNewStraightCorridors,
   sanitizeGlobalViewLayout,
+  savedSchematicShouldApply,
   snapshotGlobalViewLayout,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
@@ -513,12 +516,16 @@ function linkPairLabel(link) {
   return `${locHeading(link.aCode)} ↔ ${locHeading(link.bCode)}`;
 }
 
-function LinkChips({ links, d, onUnconnect }) {
+function LinkChips({ links, d, onUnconnect, hoverTitle = "" }) {
   return links.map((link) => (
     <div
       key={link.key}
       data-link-chips="true"
-      title={onUnconnect ? "Click to unconnect" : undefined}
+      title={
+        hoverTitle
+          ? (onUnconnect ? `${hoverTitle}. Click to unconnect` : hoverTitle)
+          : (onUnconnect ? "Click to unconnect" : undefined)
+      }
       className={`flex flex-col items-center gap-0.5 rounded-md px-1 py-0.5 ${
         d ? "bg-[#0e1829]" : "bg-[#eef2f8]"
       } ${onUnconnect ? "cursor-pointer" : ""}`}
@@ -1024,6 +1031,7 @@ export function BtFlowGlobalViewModal({
   flowTypes = [],
   onFlowTypeSelection = null,
   corridorPairs = null,
+  atrAxisByPinId = null,
   corridorOverrides = null,
   onCorridorOverridesChange = null,
   savedSchematicLayout = null,
@@ -1187,16 +1195,18 @@ export function BtFlowGlobalViewModal({
         labels,
         corridorPairs,
         cellPositions: schematicCells ? null : savedSchematicLayout,
+        atrAxisByPinId,
       })
       : { cells: [], links: [], codeByPinId: {}, pinIdByCode: {}, rowCount: 0, colCount: 0 }),
-    [open, pins, labels, corridorPairs, schematicCells, savedSchematicLayout],
+    [open, pins, labels, corridorPairs, schematicCells, savedSchematicLayout, atrAxisByPinId],
   );
   const sessionCells = useMemo(() => {
     if (schematicCells) return schematicCells;
     if (!open) return null;
+    if (!savedSchematicShouldApply(savedSchematicLayout, layout)) return null;
     const placed = applyGlobalViewCellPositions(layout.cells, savedSchematicLayout);
     return placed === layout.cells ? null : placed;
-  }, [open, schematicCells, layout.cells, savedSchematicLayout]);
+  }, [open, schematicCells, layout, savedSchematicLayout]);
   const editedLayout = useMemo(() => {
     const next = applyGlobalViewEdits(layout, {
       cells: sessionCells,
@@ -1205,6 +1215,7 @@ export function BtFlowGlobalViewModal({
     });
     if (schematicCells) return next;
     const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
+    if (!savedSchematicShouldApply(saved, layout)) return next;
     return seatNewStraightCorridors(next, saved.links);
   }, [layout, sessionCells, removedLinkKeys, addedPairs, schematicCells, savedSchematicLayout]);
   const schematicCellsRef = useRef(schematicCells);
@@ -1227,6 +1238,7 @@ export function BtFlowGlobalViewModal({
     const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
     restoredLinksRef.current = true;
     if (!saved.links.length) return;
+    if (!savedSchematicShouldApply(saved, layout)) return;
     const edits = globalViewEditsFromSavedLinks(layout, saved.links);
     setAddedPairs(edits.added);
     setRemovedLinkKeys(edits.removedKeys);
@@ -1248,7 +1260,7 @@ export function BtFlowGlobalViewModal({
   const viewPinFileMap = useMemo(() => {
     if (!dayScope.showPicker || !files.length) return pinFileMap;
     const built = buildGlobalViewPinFileMap(pins, labels, files, {
-      selectedTypes,
+      selectedTypes: (selectedTypes || []).filter((type) => type !== ATR_VOLUME_TYPE),
       selectedDays: dayPick,
       showPicker: true,
       countDayScope: dayScope,
@@ -1803,6 +1815,9 @@ export function BtFlowGlobalViewModal({
         [row.aCellKey, row.sideA],
         [row.bCellKey, row.sideB],
       ];
+      if (globalViewLinksAreDualCorridorMates(link, row, layoutNow?.cells, layoutNow?.links)) {
+        return false;
+      }
       return legs.some(([key, side]) => (
         (key === link.aCellKey && side === link.sideA)
         || (key === link.bCellKey && side === link.sideB)
@@ -2298,14 +2313,22 @@ export function BtFlowGlobalViewModal({
                         strokeLinecap: "round",
                         strokeLinejoin: "round",
                       };
+                      const hoverTitle = globalViewLinkHoverTitle(
+                        drawnLinks.find((link) => link.key === line.key),
+                        displayCells,
+                        drawnLinks,
+                      );
+                      const hit = hoverTitle ? { pointerEvents: "stroke" } : {};
                       return (
                         <g key={line.key}>
+                          {hoverTitle ? <title>{hoverTitle}</title> : null}
                           {pts ? (
                             <polyline
                               points={pts}
                               stroke={paint.casing}
                               strokeWidth={paint.casingWidth}
                               {...stroke}
+                              {...hit}
                             />
                           ) : (
                             <line
@@ -2316,6 +2339,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.casing}
                               strokeWidth={paint.casingWidth}
                               strokeLinecap="round"
+                              {...hit}
                             />
                           )}
                           {pts ? (
@@ -2324,6 +2348,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.core}
                               strokeWidth={paint.coreWidth}
                               {...stroke}
+                              {...hit}
                             />
                           ) : (
                             <line
@@ -2334,6 +2359,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.core}
                               strokeWidth={paint.coreWidth}
                               strokeLinecap="round"
+                              {...hit}
                             />
                           )}
                         </g>
@@ -2424,6 +2450,7 @@ export function BtFlowGlobalViewModal({
                         <LinkChips
                           links={[placed.link]}
                           d={d}
+                          hoverTitle={globalViewLinkHoverTitle(placed.link, displayCells, drawnLinks)}
                           onUnconnect={editing ? (_event, link) => unconnectLink(link) : undefined}
                         />
                       </div>

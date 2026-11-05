@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { pickAtrKmz } from "../lib/btFlowCompareLaunch.js";
 
 function applyDroppedFile(event, busy, onPick) {
   event.preventDefault();
@@ -17,6 +18,7 @@ export function AtrKmzGateModal({
   projectId = "",
   onFile,
   onSkip,
+  onPick,
   theme,
   d,
 }) {
@@ -24,6 +26,8 @@ export function AtrKmzGateModal({
   const dragDepthRef = useRef(0);
   const [file, setFile] = useState(null);
   const [dragging, setDragging] = useState(false);
+  /** null = show the parent upload result. A string (maybe empty) is this pick. */
+  const [pickError, setPickError] = useState(null);
   const project = String(projectId || "").trim();
   const btnGhost = d
     ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
@@ -39,7 +43,10 @@ export function AtrKmzGateModal({
   const pickFile = useCallback((picked) => {
     if (!picked || busy) return;
     setFile(picked);
-  }, [busy]);
+    const result = pickAtrKmz(picked, projectId, true);
+    setPickError(result.error || "");
+    onPick?.(picked);
+  }, [busy, projectId, onPick]);
 
   const onDragEnter = useCallback((event) => {
     event.preventDefault();
@@ -65,6 +72,8 @@ export function AtrKmzGateModal({
     setDragging(false);
     applyDroppedFile(event, busy, pickFile);
   }, [busy, pickFile]);
+
+  const notice = pickError == null ? status : pickError;
 
   return (
     <div
@@ -123,7 +132,9 @@ export function AtrKmzGateModal({
             }}
           />
         </div>
-        {status ? <p className={`text-xs leading-snug ${theme.textSub}`}>{status}</p> : null}
+        {notice ? (
+          <p role="status" className={`text-xs leading-snug ${theme.textSub}`}>{notice}</p>
+        ) : null}
         <div className="flex gap-3">
           <button
             type="button"
@@ -135,10 +146,13 @@ export function AtrKmzGateModal({
           </button>
           <button
             type="button"
-            onClick={() => file && onFile?.(file)}
-            disabled={busy || !file}
+            onClick={() => {
+              if (!file || pickError) return;
+              onFile?.(file);
+            }}
+            disabled={busy || !file || Boolean(pickError)}
             className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-              busy || !file ? theme.btnDisabled : theme.btn
+              busy || !file || pickError ? theme.btnDisabled : theme.btn
             }`}
           >
             {busy ? "Uploading…" : "Upload ATR KMZ"}

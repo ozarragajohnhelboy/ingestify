@@ -13,6 +13,8 @@ import {
   pickAtrKmz,
   kmzToolbarUploadLocked,
   overlayKmzConfirmCopy,
+  kmzStatusIsMultiProjectIdFlag,
+  kmzToolbarStatusClass,
 } from "@/lib/btFlowCompareLaunch.js";
 
 const fetchUploadLimits = vi.fn();
@@ -109,12 +111,33 @@ describe("validateKmzPick", () => {
     expect(validateKmzPick(kml, "26-450017").file).toBe(kml);
   });
 
+  it("rejects a KMZ whose name has two project IDs, even when one matches", () => {
+    const kmz = fakeFile("26-450017 26-999999 TMC Google Map.kmz");
+    const result = validateKmzPick(kmz, "26-450017");
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("multiple_project_ids");
+    expect(result.error).toMatch(/more than one project ID/i);
+    expect(result.projectIds).toEqual(["26-450017", "26-999999"]);
+    const atr = pickAtrKmz(fakeFile("26-770145 26-240035 ATR Google Map.kmz"), "26-240035", true);
+    expect(atr.file).toBeNull();
+    expect(atr.errorKind).toBe("multiple_project_ids");
+    expect(atr.error).toMatch(/26-770145/);
+    expect(atr.error).toMatch(/26-240035/);
+  });
+
   it("skips project-id rules for an overlay KMZ", () => {
     const other = fakeFile("26-999999 TMC Google Map.kmz");
     expect(validateKmzPick(other, "26-450017", { matchProjectId: false }).file).toBe(other);
     const unnamed = fakeFile("TMC Google Map.kmz");
     expect(validateKmzPick(unnamed, "26-450017", { matchProjectId: false }).file).toBe(unnamed);
     expect(validateKmzPick(fakeFile("notes.xlsx"), "26-450017", { matchProjectId: false }).errorKind).toBe("not_kmz");
+    const dual = validateKmzPick(
+      fakeFile("26-450017 26-999999 TMC Google Map.kmz"),
+      "26-111111",
+      { matchProjectId: false },
+    );
+    expect(dual.file).toBeNull();
+    expect(dual.errorKind).toBe("multiple_project_ids");
   });
 });
 
@@ -132,6 +155,23 @@ describe("overlayKmzConfirmCopy", () => {
     expect(overlayKmzConfirmCopy("tmc").title).toMatch(/TMC KMZ/i);
     expect(overlayKmzConfirmCopy("atr").title).toMatch(/ATR KMZ/i);
     expect(overlayKmzConfirmCopy("tmc").action).toMatch(/upload/i);
+  });
+
+  it("rejects an overlay KMZ whose name has two project IDs", () => {
+    const tmc = validateKmzPick(
+      fakeFile("26-770145 26-450017 TMC Google Map.kmz"),
+      "26-770145",
+      { matchProjectId: false },
+    );
+    expect(tmc.file).toBeNull();
+    expect(tmc.errorKind).toBe("multiple_project_ids");
+    expect(tmc.error).toMatch(/more than one project ID/i);
+    expect(kmzStatusIsMultiProjectIdFlag(tmc.error)).toBe(true);
+    const atr = pickAtrKmz(fakeFile("26-450017 26-770145 ATR Google Map.kmz"), "26-450017", false);
+    expect(atr.file).toBeNull();
+    expect(atr.errorKind).toBe("multiple_project_ids");
+    expect(kmzToolbarStatusClass(tmc.error, true)).toMatch(/amber/);
+    expect(kmzToolbarStatusClass("TMC pins (3 pins).", true)).toMatch(/emerald/);
   });
 });
 

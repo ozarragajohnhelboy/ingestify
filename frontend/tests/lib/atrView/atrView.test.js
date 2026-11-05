@@ -3,11 +3,16 @@ import {
   atrProjectIdFromKmzName,
   ATR_PIN_FILL,
   ATR_VOLUME_TYPE,
+  applyGlobalViewFlowTypeSelection,
   atrFileForPin,
   mapPinFillColor,
   atrFilesForCountDays,
+  globalViewFlowTypes,
+  globalViewSelectedFlowTypes,
   keepAtrFilesInPinMap,
   atrViewToggleLabel,
+  atrViewToggleLabelClass,
+  atrViewToggleTrackClass,
   flowTypeIsSelected,
   flowTypeSelectHint,
   pinsForStreetView,
@@ -36,9 +41,26 @@ describe("atrView", () => {
     expect(mapPinFillColor({ inScope: false, atr: true })).toBe("#9ca3af");
   });
 
+  it("turns a selected ATR pin yellow in iterate mode, same as TMC", () => {
+    expect(mapPinFillColor({ atr: true, matched: true, checked: true })).toBe("#d97706");
+    expect(mapPinFillColor({ atr: false, matched: true, checked: true })).toBe("#d97706");
+  });
+
+  it("prefers the current project when a KMZ name has two project IDs", () => {
+    expect(atrProjectIdFromKmzName("26-240035 26-770145 ATR Google Map.kmz", "26-770145")).toBe("26-770145");
+    expect(atrProjectIdFromKmzName("26-240035 26-770145 ATR Google Map.kmz")).toBe("26-240035");
+  });
+
   it("names the view switch ATR/ADT or TMC", () => {
     expect(atrViewToggleLabel(true)).toBe("ATR/ADT view");
     expect(atrViewToggleLabel(false)).toBe("TMC view");
+  });
+
+  it("paints the ATR/ADT switch red and the TMC switch yellow", () => {
+    expect(atrViewToggleTrackClass(true, true)).toMatch(/bg-red-600/);
+    expect(atrViewToggleTrackClass(false, true)).toMatch(/bg-yellow-500/);
+    expect(atrViewToggleLabelClass(true, true)).toMatch(/text-red/);
+    expect(atrViewToggleLabelClass(false, true)).toMatch(/text-yellow/);
   });
 
   it("names the one ATR flow type Volume", () => {
@@ -122,5 +144,81 @@ describe("atrView", () => {
     const labels = { p1: "001", p2: "002", p3: "a001" };
     expect(pinsForStreetView(pins, labels, false).map((p) => p.id)).toEqual(["p1", "p2"]);
     expect(pinsForStreetView(pins, labels, true).map((p) => p.id)).toEqual(["p3"]);
+  });
+
+  it("puts Volume in the Global View header for an ATR volume study, and TMC types beside it when both exist", () => {
+    expect(globalViewFlowTypes({ atrStudy: true })).toEqual(["Volume"]);
+    expect(globalViewFlowTypes({
+      atrStudy: true,
+      hasTmc: true,
+      tmcTypes: ["Bikes", "Cars", "HT"],
+    })).toEqual(["Volume", "Bikes", "Cars", "HT"]);
+    expect(globalViewFlowTypes({
+      hasTmc: true,
+      tmcTypes: ["Bikes", "Cars"],
+    })).toEqual(["Bikes", "Cars"]);
+  });
+
+  it("puts declared class groups in the Global View header, sharing TMC buttons when both exist", () => {
+    const groups = [
+      { label: "Cars", classes: ["FHWA2"], on: true },
+      { label: "Duals", classes: ["FHWA5"], on: false },
+    ];
+    expect(globalViewFlowTypes({
+      atrStudy: true,
+      atrClassKeys: ["FHWA2", "FHWA5"],
+      atrClassGroups: groups,
+    })).toEqual(["Cars", "Duals"]);
+    expect(globalViewFlowTypes({
+      atrStudy: true,
+      hasTmc: true,
+      tmcTypes: ["Bikes", "Cars", "HT"],
+      atrClassKeys: ["FHWA2", "FHWA5"],
+      atrClassGroups: groups,
+    })).toEqual(["Bikes", "Cars", "HT", "Duals"]);
+  });
+
+  it("checks Volume, TMC types, and declared groups independently in the Global View header", () => {
+    expect(globalViewSelectedFlowTypes({
+      flowTypes: ["Volume", "Bikes", "Cars"],
+      tmcSelected: ["Cars"],
+      atrVolumeOn: true,
+    })).toEqual(["Volume", "Cars"]);
+    expect(globalViewSelectedFlowTypes({
+      flowTypes: ["Bikes", "Cars", "Duals"],
+      tmcSelected: ["Bikes", "Cars"],
+      atrClassGroups: [
+        { label: "Cars", classes: ["FHWA2"], on: true },
+        { label: "Duals", classes: ["FHWA5"], on: false },
+      ],
+    })).toEqual(["Bikes", "Cars"]);
+  });
+
+  it("applies a Global View checkbox change to Volume, TMC types, and declared class groups", () => {
+    const groups = [
+      { label: "Cars", classes: ["FHWA2"], on: true },
+      { label: "Duals", classes: ["FHWA5"], on: false },
+    ];
+    expect(applyGlobalViewFlowTypeSelection(["Volume", "Cars"], {
+      tmcTypes: ["Bikes", "Cars", "HT"],
+      atrStudy: true,
+    })).toEqual({
+      volumeOn: true,
+      selectedTypes: ["Cars"],
+      groups: undefined,
+    });
+    expect(applyGlobalViewFlowTypeSelection(["Cars", "Duals"], {
+      tmcTypes: ["Bikes", "Cars", "HT"],
+      atrStudy: true,
+      atrClassKeys: ["FHWA2", "FHWA5"],
+      atrClassGroups: groups,
+    })).toEqual({
+      volumeOn: undefined,
+      selectedTypes: ["Cars"],
+      groups: [
+        { label: "Cars", classes: ["FHWA2"], on: true },
+        { label: "Duals", classes: ["FHWA5"], on: true },
+      ],
+    });
   });
 });

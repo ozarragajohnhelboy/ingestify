@@ -2,6 +2,7 @@ import {
   buildBtDestinationPrefix,
   dbPlotType,
   extractProjectCodeFromFileName,
+  extractProjectCodesFromFileName,
   getExtension,
   isBtKmzPath,
   isKmzFile,
@@ -62,10 +63,26 @@ export function validateLocationsListPick(picked, expectedProjectId) {
   return { file: picked };
 }
 
+function rejectKmzWithMultipleProjectIds(fileName, expectedProjectId = "") {
+  const projectIds = extractProjectCodesFromFileName(fileName);
+  if (projectIds.length < 2) return null;
+  const expected = String(expectedProjectId || "").trim();
+  const error = expected
+    ? `This KMZ name has more than one project ID (${projectIds.join(", ")}). The current project is ${expected}.`
+    : `This KMZ name has more than one project ID (${projectIds.join(", ")}).`;
+  return {
+    file: null,
+    error,
+    errorKind: "multiple_project_ids",
+    projectIds,
+    expectedProjectId: expected || undefined,
+  };
+}
+
 /**
  * Validate a picked/dropped KMZ/KML for the All Flow pin-source upload modal.
  * Returns { file } on success or { error, errorKind } on failure.
- * errorKind: "project_mismatch" | "missing_project" | "not_kmz"
+ * errorKind: "project_mismatch" | "missing_project" | "multiple_project_ids" | "not_kmz"
  * Pass matchProjectId: false for an overlay KMZ (confirm-only, any project ID).
  */
 export function validateKmzPick(picked, expectedProjectId, options = {}) {
@@ -78,14 +95,16 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
       errorKind: "not_kmz",
     };
   }
+  const multiId = rejectKmzWithMultipleProjectIds(picked.name, expectedProjectId);
+  if (multiId) return multiId;
   if (options.matchProjectId === false) {
     return { file: picked };
   }
   const expected = String(expectedProjectId || "").trim().toLowerCase();
-  const fileProject = extractProjectCodeFromFileName(picked.name);
+  const projectIds = extractProjectCodesFromFileName(picked.name);
   const exampleName = options.exampleFileName
     || `${expectedProjectId} TMC Google Map.kmz`;
-  if (!fileProject) {
+  if (!projectIds.length) {
     return {
       file: null,
       error: `The KMZ file name must include project ID "${expectedProjectId}" (example: ${exampleName}).`,
@@ -94,6 +113,7 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
       expectedProjectId,
     };
   }
+  const fileProject = projectIds.find((code) => code.toLowerCase() === expected) || projectIds[0];
   if (fileProject.toLowerCase() !== expected) {
     return {
       file: null,
@@ -109,7 +129,7 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
 /**
  * ATR Map-controls pick: KMZ/KML only. Do not reuse TMC filename / project-id rules.
  */
-export function validateAtrKmzPick(picked) {
+export function validateAtrKmzPick(picked, expectedProjectId = "") {
   if (!picked) return { file: null };
   const ext = getExtension(picked.name);
   if (!isKmzFile(picked.name, ext)) {
@@ -119,7 +139,7 @@ export function validateAtrKmzPick(picked) {
       errorKind: "not_kmz",
     };
   }
-  return { file: picked };
+  return rejectKmzWithMultipleProjectIds(picked.name, expectedProjectId) || { file: picked };
 }
 
 /**
@@ -127,7 +147,7 @@ export function validateAtrKmzPick(picked) {
  * file name carries that project ID. Outside an ATR study any KMZ/KML is accepted.
  */
 export function pickAtrKmz(picked, projectId, atrStudy) {
-  if (!atrStudy) return validateAtrKmzPick(picked);
+  if (!atrStudy) return validateAtrKmzPick(picked, projectId);
   return validateKmzPick(picked, projectId, {
     exampleFileName: `${projectId} ATR Google Map.kmz`,
   });
@@ -155,6 +175,17 @@ export function overlayKmzConfirmCopy(variant) {
     body: "This plots TMC pins so you can compare ATR with TMC. Check that this is the right KMZ.",
     action: "Yes, upload",
   };
+}
+
+export function kmzStatusIsMultiProjectIdFlag(status) {
+  return /more than one project ID/i.test(String(status || ""));
+}
+
+export function kmzToolbarStatusClass(status, dark) {
+  if (kmzStatusIsMultiProjectIdFlag(status)) {
+    return dark ? "text-amber-300" : "text-amber-800";
+  }
+  return dark ? "text-emerald-300/90" : "text-emerald-800";
 }
 
 /**

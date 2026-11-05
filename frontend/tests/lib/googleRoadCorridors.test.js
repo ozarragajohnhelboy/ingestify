@@ -11,6 +11,7 @@ import {
   judgeGoogleRoute,
   loadGoogleRoadCorridors,
   pairsFromFacingStreets,
+  pathTurnsSharply,
   routeIsSameRoad,
   streetFromDirectionsInstructions,
   streetSharedCorridorCandidates,
@@ -180,7 +181,7 @@ describe("google road corridors", () => {
       expect(layout.rowCount).toBe(3);
     });
 
-    it("keeps N/S and E/W approaches on an ATR C-shape, not the drive heading", () => {
+    it("keeps each ATR on one road: a C-shape keeps the N/S links and drops the E/W hop", () => {
       const a001 = atr("atr-1", "a001", 39.99, -104.96);
       const a002 = atr("atr-2", "a002", 39.99, -104.94);
       const a003 = atr("atr-3", "a003", 39.98, -104.96);
@@ -193,8 +194,9 @@ describe("google road corridors", () => {
       const byKey = Object.fromEntries(corridors.pairs.map((pair) => [pair.key, pair]));
       expect(byKey["atr-1|atr-3"].approachA).toBe("south");
       expect(byKey["atr-1|atr-3"].approachB).toBe("north");
-      expect(byKey["atr-3|atr-4"].approachA).toBe("east");
-      expect(byKey["atr-3|atr-4"].approachB).toBe("west");
+      expect(byKey["atr-3|atr-4"]).toBeUndefined();
+      expect(corridors.headingByPinId["atr-3"]).toBe(0);
+      expect(corridors.headingByPinId["atr-4"]).toBe(0);
       expect(byKey["atr-4|atr-2"].approachA).toBe("north");
       expect(byKey["atr-4|atr-2"].approachB).toBe("south");
       const layout = buildGlobalViewLayout({
@@ -202,9 +204,49 @@ describe("google road corridors", () => {
         labels: { "atr-1": "a001", "atr-2": "a002", "atr-3": "a003", "atr-4": "a004" },
         corridorPairs: corridors.pairs,
       });
-      expect(layout.links).toHaveLength(3);
+      expect(layout.links).toHaveLength(2);
       expect(layout.links.filter((link) => link.direction === "v")).toHaveLength(2);
-      expect(layout.links.filter((link) => link.direction === "h")).toHaveLength(1);
+    });
+
+    it("keeps a corner drive between two ATRs as the road axis of each, never as a link", () => {
+      const south = atr("atr-1", "a001", 34.066, -118.03);
+      const east = atr("atr-2", "a002", 34.0732, -118.0285);
+      // 800 m north along a001's street, then 130 m east: a corner onto a002's street.
+      const corner = { lat: 34.0732, lng: -118.03 };
+      const bent = {
+        distanceM: haversineMeters(south, corner) + haversineMeters(corner, east),
+        path: [south, corner, east].map(({ lat, lng }) => ({ lat, lng })),
+        street: "Peck Rd",
+      };
+      const judged = judgeGoogleRoute(south, east, bent, [south, east]);
+      expect(judged.exitOnly).toBe(true);
+      const corridors = corridorsFromGoogleRoutes([south, east], [judged]);
+      expect(corridors.pairs).toEqual([]);
+      // a001 runs north-south. a002 was reached from the west, so its road runs east-west.
+      expect(corridors.atrRoadAxisByPinId["atr-1"]).toBe("ns");
+      expect(corridors.atrRoadAxisByPinId["atr-2"]).toBe("ew");
+      expect(corridors.snappedPinIds.has("atr-1")).toBe(true);
+      const layout = buildGlobalViewLayout({
+        pins: [south, east],
+        labels: { "atr-1": "a001", "atr-2": "a002" },
+        corridorPairs: corridors.pairs,
+        atrAxisByPinId: corridors.atrRoadAxisByPinId,
+      });
+      expect(layout.links).toEqual([]);
+      const byPin = Object.fromEntries(layout.cells.map((cell) => [cell.pinId, cell.atrAxis]));
+      expect(byPin).toEqual({ "atr-1": "ns", "atr-2": "ew" });
+    });
+
+    it("lets a gentle curve between two ATRs stay one road", () => {
+      const from = atr("atr-1", "a001", 34.066, -118.03);
+      const to = atr("atr-2", "a002", 34.074, -118.0292);
+      const curve = {
+        distanceM: haversineMeters(from, to) * 1.02,
+        path: [from, { lat: 34.070, lng: -118.0299 }, to].map(({ lat, lng }) => ({ lat, lng })),
+        street: "Lima St",
+      };
+      expect(pathTurnsSharply(curve.path)).toBe(false);
+      expect(judgeGoogleRoute(from, to, curve, [from, to]).exitOnly).toBeUndefined();
     });
 
     it("still never pairs ATR to ATR once a TMC is on the project", async () => {

@@ -478,13 +478,51 @@ describe("BtFlowGlobalViewModal", () => {
     expect(next.removed).toContain("001|002");
   });
 
+  it("unconnects one ATR midblock dash and leaves the other ATR and TMC lines", () => {
+    const north = { id: "015", lat: 34.08, lng: -118.02 };
+    const atr = { id: "atr-3", locIndex: "a003", locationKey: "atr:a003", lat: 34.075, lng: -118.02 };
+    const south = { id: "016", lat: 34.07, lng: -118.02 };
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      pins: [north, atr, south],
+      labels: { "015": "015", "atr-3": "a003", "016": "016" },
+      cells: {},
+      nodeSlots: {},
+      corridorPairs: [
+        { a: north, b: atr, key: "015|atr-3", approachA: "south", approachB: "north" },
+        { a: atr, b: south, key: "atr-3|016", approachA: "south", approachB: "north" },
+        { a: north, b: south, key: "015|016", approachA: "south", approachB: "north" },
+      ],
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    const pairText = (left, right) => (text) => (
+      text === `Loc ${left} ↔ Loc ${right}` || text === `Loc ${right} ↔ Loc ${left}`
+    );
+    expect(screen.getByText(pairText("015", "a003"))).toBeTruthy();
+    expect(screen.getByText(pairText("016", "a003"))).toBeTruthy();
+    expect(screen.getByText(pairText("015", "016"))).toBeTruthy();
+    fireEvent.click(screen.getByText(pairText("015", "a003")));
+    expect(screen.queryByText(pairText("015", "a003"))).toBeNull();
+    expect(screen.getByText(pairText("016", "a003"))).toBeTruthy();
+    expect(screen.getByText(pairText("015", "016"))).toBeTruthy();
+    expect(onCorridorOverridesChange.mock.calls[0][0].removed).toEqual(["015|a003"]);
+  });
+
   it("shows an autosave chip in the modal", () => {
     renderModal({ saveStatus: "saving" });
     expect(screen.getByTestId("global-view-save-status").textContent).toBe("Saving…");
   });
 
   it("opens locations on their saved schematic slots", () => {
-    renderModal({ savedSchematicLayout: { "001": { row: 3, col: 0 } } });
+    renderModal({
+      savedSchematicLayout: {
+        "001": { row: 3, col: 0 },
+        "002": { row: 0, col: 1 },
+        "003": { row: 0, col: 2 },
+      },
+    });
     const block = screen.getByRole("textbox", { name: "Location on this block, Loc 001" })
       .closest("[data-schematic-block]");
     expect(block.getAttribute("data-row")).toBe("3");
@@ -841,6 +879,17 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/None/i);
     fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
     expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/All/i);
+  });
+
+  it("can show Volume next to TMC types in the header", () => {
+    renderModal({
+      flowTypes: ["Volume", "Cars", "HT"],
+      selectedTypes: ["Volume", "Cars"],
+      onFlowTypeSelection: vi.fn(),
+    });
+    expect(screen.getByRole("checkbox", { name: "Volume" }).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "HT" }).checked).toBe(false);
   });
 
   it("uses the same Flow Type selection as All Flow", () => {

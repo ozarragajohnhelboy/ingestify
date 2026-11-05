@@ -2145,7 +2145,7 @@ function keepAtrCorridorPair(pair, pins, labels = {}, pairs = []) {
   const aAtr = pinIsAtrStation(pair?.a, labels);
   const bAtr = pinIsAtrStation(pair?.b, labels);
   if (aAtr && bAtr) return !atrAtrSkippedByTmc(pair.a, pair.b, pins, labels);
-  if (aAtr === bAtr) return !tmcTmcMeetsAtAtrCorner(pair.a, pair.b, pins, labels);
+  if (aAtr === bAtr) return !tmcTmcMeetsAtAtrCorner(pair.a, pair.b, pins, labels, pairs);
   const tmc = aAtr ? pair.b : pair.a;
   const atr = aAtr ? pair.a : pair.b;
   if (atrLiesOnThroughRoad(tmc, atr, pins, labels, pairs)) return true;
@@ -2522,8 +2522,38 @@ function tmcPairThroughAtr(atr, a, b) {
   return CARDINAL_OPPOSITE[fromAtrA] === fromAtrB;
 }
 
-/** 009 west of a004 and 018 north of a004: two roads, even when Havana bends. */
-function tmcTmcMeetsAtAtrCorner(a, b, pins, labels = {}) {
+function tmcListedWithAtr(tmc, atr, pairs) {
+  if (tmc?.id == null || atr?.id == null) return false;
+  const tmcId = String(tmc.id);
+  const atrId = String(atr.id);
+  return (pairs || []).some((pair) => {
+    const aId = pair?.a?.id;
+    const bId = pair?.b?.id;
+    if (aId == null || bId == null) return false;
+    const ids = [String(aId), String(bId)];
+    return ids.includes(tmcId) && ids.includes(atrId);
+  });
+}
+
+function atrHasListedTmc(atr, pairs) {
+  if (atr?.id == null) return false;
+  const atrId = String(atr.id);
+  return (pairs || []).some((pair) => (
+    String(pair?.a?.id) === atrId || String(pair?.b?.id) === atrId
+  ));
+}
+
+function tmcMeetsAtr(tmc, atr, pairs) {
+  if (tmcListedWithAtr(tmc, atr, pairs)) return true;
+  if (atrHasListedTmc(atr, pairs)) return false;
+  return corridorAxisAligned(tmc, atr);
+}
+
+/**
+ * Two TMCs on different roads of the same ATR (west + north of a station).
+ * An ATR on a side street of only one TMC does not cancel the other TMC–TMC.
+ */
+function tmcTmcMeetsAtAtrCorner(a, b, pins, labels = {}, pairs = []) {
   if (!a || !b || corridorAxisAligned(a, b)) return false;
   const distAB = haversineMeters(a, b);
   for (const atr of pins || []) {
@@ -2532,6 +2562,7 @@ function tmcTmcMeetsAtAtrCorner(a, b, pins, labels = {}) {
     const dA = haversineMeters(atr, a);
     const dB = haversineMeters(atr, b);
     if (!(dA < distAB && dB < distAB)) continue;
+    if (!tmcMeetsAtr(a, atr, pairs) || !tmcMeetsAtr(b, atr, pairs)) continue;
     const fromAtrA = bearingToCardinal(bearingDeg(atr, a));
     const fromAtrB = bearingToCardinal(bearingDeg(atr, b));
     if (CARDINAL_OPPOSITE[fromAtrA] === fromAtrB) continue;

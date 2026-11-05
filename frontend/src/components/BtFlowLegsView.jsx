@@ -108,10 +108,11 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
  */
 const MIN_NODE_GAP_PX = Math.round(NODE_FRAME_PX * 1.35);
 
-/** ATR midblock axis from the corridor dash, else nearest-pin heading. */
-function atrThroughAxisForPin(pin, locCode, corridorPairs, labels, neighbors) {
+/** ATR midblock axis from the corridor dash, else its own road, else nearest-pin heading. */
+function atrThroughAxisForPin(pin, locCode, corridorPairs, labels, neighbors, roadAxisByPinId = null) {
   if (!isAtrLocIndex(locCode)) return null;
   return atrThroughAxisFromPairs(locCode, corridorPairs, labels)
+    || roadAxisByPinId?.[pin.id]
     || throughAxisFromHeadingDeg(estimateCorridorHeadingDeg(pin, neighbors))
     || "ns";
 }
@@ -1858,11 +1859,11 @@ export function BtFlowLegsView({
     const out = {};
     for (const pin of geoPins) {
       const code = String(labels[pin.id] || "").trim();
-      const axis = atrThroughAxisForPin(pin, code, corridorPairs, labels, geoPins);
+      const axis = atrThroughAxisForPin(pin, code, corridorPairs, labels, geoPins, roadCorridors?.atrRoadAxisByPinId);
       if (axis) out[pin.id] = atrPhysicalSides(axis);
     }
     return out;
-  }, [geoPins, labels, corridorPairs]);
+  }, [geoPins, labels, corridorPairs, roadCorridors]);
 
   useEffect(() => {
     if (connectionEditMode) setFocusedPinId(null);
@@ -2864,6 +2865,7 @@ export function BtFlowLegsView({
                 corridorPairs,
                 labels,
                 geoPins,
+                roadCorridors?.atrRoadAxisByPinId,
               )}
               displayName={pinDisplayNames?.[pin.id] ?? ""}
               file={pinFileMap?.[pin.id] || null}

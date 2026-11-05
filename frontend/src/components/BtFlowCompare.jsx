@@ -12,9 +12,12 @@ import AtrClassFlowType from "./AtrClassFlowType.jsx";
 import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
 import {
   ATR_VOLUME_TYPE,
+  applyGlobalViewFlowTypeSelection,
   atrFileForPin,
   atrFilesForCountDays,
   flowTypeIsSelected,
+  globalViewFlowTypes,
+  globalViewSelectedFlowTypes,
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
@@ -1569,6 +1572,44 @@ export function BtFlowCompareModal({
     setNodeKeys([]);
   }, []);
 
+  const hasTmc = Boolean(tmcFiles.length);
+  const globalViewTypes = useMemo(() => globalViewFlowTypes({
+    tmcTypes: hasTmc ? types : [],
+    atrStudy,
+    hasTmc,
+    atrClassKeys,
+    atrClassGroups,
+  }), [hasTmc, types, atrStudy, atrClassKeys, atrClassGroups]);
+  const globalViewSelected = useMemo(() => globalViewSelectedFlowTypes({
+    flowTypes: globalViewTypes,
+    tmcSelected: selectedTypes,
+    atrVolumeOn,
+    atrClassGroups,
+  }), [globalViewTypes, selectedTypes, atrVolumeOn, atrClassGroups]);
+  const handleGlobalViewFlowTypeSelection = useCallback((next) => {
+    const applied = applyGlobalViewFlowTypeSelection(next, {
+      tmcTypes: types,
+      atrStudy,
+      atrClassKeys,
+      atrClassGroups,
+    });
+    if (applied.volumeOn !== undefined) handleAtrVolumeToggle(applied.volumeOn);
+    if (applied.groups) {
+      handleAtrClassGroupsChange(applied.groups);
+      if (applied.groups.some((group) => group.on)) handleAtrVolumeToggle(false);
+    }
+    if (hasTmc) handleFlowTypeSelection(applied.selectedTypes);
+  }, [
+    types,
+    atrStudy,
+    atrClassKeys,
+    atrClassGroups,
+    hasTmc,
+    handleAtrVolumeToggle,
+    handleAtrClassGroupsChange,
+    handleFlowTypeSelection,
+  ]);
+
   const handleUploadDaysChange = useCallback((next) => {
     skipApplyPinDataRef.current = false;
     setSelectedUploadDays(Array.isArray(next) ? next : []);
@@ -2757,9 +2798,9 @@ export function BtFlowCompareModal({
             pinGeometryFileMap={pinGeometryFileMap}
             pinBalanceFileMap={pinBalanceFileMap}
             files={files}
-            selectedTypes={selectedTypes}
-            flowTypes={types}
-            onFlowTypeSelection={handleFlowTypeSelection}
+            selectedTypes={globalViewSelected}
+            flowTypes={globalViewTypes}
+            onFlowTypeSelection={handleGlobalViewFlowTypeSelection}
             flowTypeSelected={flowTypeIsSelected({
               atrView,
               volumeOn: atrVolumeOn,

@@ -6,7 +6,16 @@ import {
   locationIdsFromText,
   localTrjFolderPaths,
   sameLocationIds,
+  TRJ_ALG_LOCATION_MATCH_NOTE,
 } from "../../../src/lib/trjLocationIds.js";
+
+describe("ALG location match reminder", () => {
+  it("tells the user to match location IDs to the ALG report for Spotcheck and All Flow", () => {
+    expect(TRJ_ALG_LOCATION_MATCH_NOTE).toBe(
+      "Ensure location IDs with the location IDs of ALG report (for Spotcheck / All Flow).",
+    );
+  });
+});
 
 describe("location IDs in text", () => {
   it("reads 3-digit and 6-digit numbers", () => {

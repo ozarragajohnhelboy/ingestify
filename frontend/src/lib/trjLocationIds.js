@@ -78,6 +78,10 @@ export function cloudTrjFolderPaths(prefixes, folderCounts) {
   return unique([...(Array.isArray(prefixes) ? prefixes : []), ...children].filter(Boolean));
 }
 
+/** Shown after TRJ folder names fill location/custom IDs, before Process. */
+export const TRJ_ALG_LOCATION_MATCH_NOTE =
+  "Ensure location IDs with the location IDs of ALG report (for Spotcheck / All Flow).";
+
 export function sameLocationIds(left, right) {
   const clean = (values) => (Array.isArray(values) ? values : []).map((value) => String(value ?? "").trim());
   const a = clean(left);
