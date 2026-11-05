@@ -68,6 +68,45 @@ describe("AlgClassReport", () => {
     expect(screen.getByText("10/15/2026 6:30").closest("tr").className).not.toContain("bg-yellow-100");
   });
 
+  it("filters to rows with manual counts and restores every row when unchecked", () => {
+    renderReport();
+    const checkbox = screen.getByRole("checkbox", { name: "Show rows with manual counts only" });
+    expect(screen.getByText("10/15/2026 6:45")).toBeTruthy();
+
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(screen.getByText("10/15/2026 6:30")).toBeTruthy();
+    expect(screen.getByLabelText("Accept manual counts for 10/15/2026 6:30")).toBeTruthy();
+    expect(screen.queryByText("10/15/2026 6:45")).toBeNull();
+
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect(screen.getByText("10/15/2026 6:45")).toBeTruthy();
+  });
+
+  it("hides the filter and shows every row in saved-report view", () => {
+    const view = renderReport();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show rows with manual counts only" }));
+    expect(screen.queryByText("10/15/2026 6:45")).toBeNull();
+
+    view.rerender(
+      <AlgClassReport
+        location={location}
+        decisions={{}}
+        onDecide={vi.fn()}
+        readOnly
+        showManualCountsFilter={false}
+        d={false}
+        theme={theme}
+        border=""
+      />,
+    );
+
+    expect(screen.queryByRole("checkbox", { name: "Show rows with manual counts only" })).toBeNull();
+    expect(screen.getByText("10/15/2026 6:30")).toBeTruthy();
+    expect(screen.getByText("10/15/2026 6:45")).toBeTruthy();
+  });
+
   it("accepts or rejects every class row with a manual count", () => {
     const onDecideAll = vi.fn();
     renderReport({ onDecideAll });

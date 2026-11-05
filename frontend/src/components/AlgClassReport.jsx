@@ -7,6 +7,7 @@ import {
 } from "../lib/algClassReportData.js";
 import { algDifference, algPercentage, hasManualCount } from "../lib/algReportBatch.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
+import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 
 const COLUMN_GROUPS = ["Algorithm Counts", "Manual Counts"];
 
@@ -138,10 +139,25 @@ function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d
   );
 }
 
-function ClassSections({ sections, location, heightCls, ...tableProps }) {
+function ClassSections({ sections, location, heightCls, showManualCountsOnly, showManualCountsFilter, ...tableProps }) {
+  const visibleSections = showManualCountsFilter && showManualCountsOnly
+    ? sections.map((section) => ({
+      ...section,
+      rows: section.rows.filter((row) => hasManualCount(row.manualCounts)),
+    })).filter((section) => section.rows.length > 0)
+    : sections;
+
+  if (showManualCountsFilter && showManualCountsOnly && !visibleSections.length) {
+    return (
+      <p className={`py-6 text-center text-sm ${tableProps.theme.textSub}`}>
+        No class rows with manual counts to show.
+      </p>
+    );
+  }
+
   return (
     <div className="space-y-5">
-      {sections.map((section) => (
+      {visibleSections.map((section) => (
         <section key={section.sheetName} aria-label={`${section.sheetName} class report`}>
           <h3 className={`mb-1.5 text-xs font-bold uppercase tracking-wider ${tableProps.theme.text}`}>{section.sheetName}</h3>
           {section.rows.length ? (
@@ -173,14 +189,32 @@ function MaximizeButton({ label, onClick, d }) {
   );
 }
 
-function ClassToolbar({ sections, readOnly, onDecideAll, maximizeLabel, onMaximize, d, leading }) {
+function ClassToolbar({
+  sections,
+  readOnly,
+  onDecideAll,
+  maximizeLabel,
+  onMaximize,
+  d,
+  leading,
+  showManualCountsOnly,
+  onShowManualCountsOnlyChange,
+  showManualCountsFilter,
+}) {
   const canDecideAll = Boolean(onDecideAll)
     && !readOnly
     && sections.some((section) => section.rows.some((row) => hasManualCount(row.manualCounts)));
   return (
     <div className="mb-2 flex items-center justify-between gap-3">
       {leading}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {showManualCountsFilter ? (
+          <AlgManualCountsCheckbox
+            checked={showManualCountsOnly}
+            onChange={onShowManualCountsOnlyChange}
+            d={d}
+          />
+        ) : null}
         {canDecideAll ? (
           <AlgReviewAllButtons
             disabled={readOnly}
@@ -196,8 +230,19 @@ function ClassToolbar({ sections, readOnly, onDecideAll, maximizeLabel, onMaximi
 }
 
 /** Class tab of the ALG report: one table per Class sheet (movement) of the selected location. */
-export default function AlgClassReport({ location, decisions, onDecide, onDecideAll, readOnly = false, d, theme, border }) {
+export default function AlgClassReport({
+  location,
+  decisions,
+  onDecide,
+  onDecideAll,
+  readOnly = false,
+  showManualCountsFilter = true,
+  d,
+  theme,
+  border,
+}) {
   const [maximized, setMaximized] = useState(false);
+  const [showManualCountsOnly, setShowManualCountsOnly] = useState(false);
   const sections = useMemo(() => algClassSections(location), [location]);
 
   useEffect(() => {
@@ -212,12 +257,26 @@ export default function AlgClassReport({ location, decisions, onDecide, onDecide
   if (!sections.length) {
     return <p className={`py-8 text-center text-sm ${theme.textSub}`}>No Class sheets were found in this ALG report file.</p>;
   }
-  const shared = { sections, location, decisions, onDecide, readOnly, d, theme, border };
+  const shared = {
+    sections,
+    location,
+    decisions,
+    onDecide,
+    readOnly,
+    d,
+    theme,
+    border,
+    showManualCountsOnly,
+    showManualCountsFilter,
+  };
   const toolbar = {
     sections,
     readOnly,
     onDecideAll,
     d,
+    showManualCountsOnly,
+    onShowManualCountsOnlyChange: setShowManualCountsOnly,
+    showManualCountsFilter,
   };
   if (!maximized) {
     return (
