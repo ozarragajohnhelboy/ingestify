@@ -14,6 +14,7 @@ import {
   ATR_VOLUME_TYPE,
   atrFileForPin,
   atrFilesForCountDays,
+  flowTypeIsSelected,
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
@@ -2759,7 +2760,12 @@ export function BtFlowCompareModal({
             selectedTypes={selectedTypes}
             flowTypes={types}
             onFlowTypeSelection={handleFlowTypeSelection}
-            flowTypeSelected={selectedTypes.length > 0}
+            flowTypeSelected={flowTypeIsSelected({
+              atrView,
+              volumeOn: atrVolumeOn,
+              classes: atrClasses,
+              selectedTypes,
+            })}
             fromMin={fromMin}
             toMin={toMin}
             pinGridArrowsById={pinGridArrowsById}
