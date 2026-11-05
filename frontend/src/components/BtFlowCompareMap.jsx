@@ -5098,6 +5098,7 @@ export default function BtFlowCompareMap({
             pinFileMap={pinFileMap}
             pinGeometryFileMap={pinGeometryFileMap}
             flowTypeSelected={flowTypeSelected}
+            atrView={atrView}
             fromMin={fromMin}
             toMin={toMin}
             pinGridArrowsById={pinGridArrowsById}

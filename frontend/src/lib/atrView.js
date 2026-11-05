@@ -19,6 +19,26 @@ export function atrProjectIdFromKmzName(fileName) {
 /** The only Flow Type an ATR has. */
 export const ATR_VOLUME_TYPE = "Volume";
 
+/**
+ * Grid View volumes and tools follow the Flow Type of the current view.
+ * ATR uses Volume or declared classes. TMC uses Bikes, Cars, HT, and the rest.
+ */
+export function flowTypeIsSelected({
+  atrView = false,
+  volumeOn = false,
+  classes = [],
+  selectedTypes = [],
+} = {}) {
+  if (atrView) return Boolean(volumeOn) || Boolean(classes?.length);
+  return Boolean(selectedTypes?.length);
+}
+
+export function flowTypeSelectHint(atrView) {
+  return atrView
+    ? "Legs stay visible — check Volume or a declared class in Filters to enable volumes and tools."
+    : "Legs stay visible — check Bikes, Cars, or HT in Filters to enable volumes and tools.";
+}
+
 /** Map teardrop for an ATR station, distinct from TMC blue/yellow. */
 export const ATR_PIN_FILL = "#dc2626";
 const ATR_PIN_CHECKED = "#b91c1c";
