@@ -9,7 +9,9 @@ function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme,
     ? "Wrong project ID"
     : errorKind === "missing_project"
       ? "Project ID missing from file name"
-      : "Invalid KMZ file";
+      : errorKind === "multiple_project_ids"
+        ? "Too many project IDs"
+        : "Invalid KMZ file";
 
   return (
     <div
@@ -79,6 +81,7 @@ export function KmzUploadPanel({
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [warning, setWarning] = useState("");
   const [plotted, setPlotted] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
@@ -91,9 +94,11 @@ export function KmzUploadPanel({
       if (result.error) {
         setFile(null);
         setError(result);
+        setWarning("");
         return;
       }
       setError(null);
+      setWarning(result.warning || "");
       setFile(result.file);
     },
     [projectId],
@@ -246,6 +251,9 @@ export function KmzUploadPanel({
             theme={theme}
             d={d}
           />
+          {warning ? (
+            <p role="status" className={`text-xs leading-snug ${theme.textSub}`}>{warning}</p>
+          ) : null}
 
           <button
             type="button"

@@ -62,4 +62,39 @@ describe("AtrKmzGateModal", () => {
     expect(screen.getByRole("button", { name: /Uploading/ }).disabled).toBe(true);
     expect(screen.getByText("No point placemarks.")).toBeTruthy();
   });
+
+  it("clears a previous invalid notice when a valid KMZ is chosen", () => {
+    const onPick = vi.fn();
+    const { container } = renderGate({
+      status: 'That file is not a KMZ/KML map (expected ".kmz" or ".kml").',
+      onPick,
+    });
+    expect(screen.getByText(/not a KMZ\/KML map/i)).toBeTruthy();
+    fireEvent.change(container.querySelector("input[type=file]"), { target: { files: [kmz] } });
+    expect(onPick).toHaveBeenCalledWith(kmz);
+    expect(screen.queryByText(/not a KMZ\/KML map/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Upload ATR KMZ" }).disabled).toBe(false);
+  });
+
+  it("shows only the current file's error after a new pick", () => {
+    const { container } = renderGate({
+      status: 'That file is not a KMZ/KML map (expected ".kmz" or ".kml").',
+    });
+    fireEvent.change(container.querySelector("input[type=file]"), {
+      target: { files: [new File(["x"], "notes.txt")] },
+    });
+    expect(screen.getByRole("status").textContent).toMatch(/not a KMZ\/KML map/i);
+    expect(screen.getByRole("button", { name: "Upload ATR KMZ" }).disabled).toBe(true);
+    fireEvent.change(container.querySelector("input[type=file]"), { target: { files: [kmz] } });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("26-770145 ATR Google Map.kmz")).toBeTruthy();
+  });
+
+  it("rejects a KMZ name with two project IDs and blocks upload", () => {
+    const dual = new File(["<kml/>"], "26-770145 26-240035 ATR Google Map.kmz");
+    const { container } = renderGate();
+    fireEvent.change(container.querySelector("input[type=file]"), { target: { files: [dual] } });
+    expect(screen.getByRole("status").textContent).toMatch(/more than one project ID/i);
+    expect(screen.getByRole("button", { name: "Upload ATR KMZ" }).disabled).toBe(true);
+  });
 });

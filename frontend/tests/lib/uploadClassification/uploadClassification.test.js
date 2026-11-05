@@ -25,6 +25,8 @@ import {
   extractMalformedProjectIdToken,
   extractProjectCodeFromTrjFolder,
   extractProjectCodeFromPath,
+  extractProjectCodeFromFileName,
+  extractProjectCodesFromFileName,
   filterBtPlottableCsvUploads,
   findCsvFilesWithMalformedProjectId,
   findFilesWithoutProjectCode,
@@ -276,6 +278,20 @@ describe("findFilesWithProjectCodeMismatch", () => {
     const mismatched = findFilesWithProjectCodeMismatch(items, "26-450017");
     expect(mismatched).toHaveLength(1);
     expect(mismatched[0].fileProjectCode).toBe("25-140415");
+  });
+});
+
+describe("extractProjectCodesFromFileName", () => {
+  it("returns every YY-NNNNNN in the file name", () => {
+    expect(extractProjectCodesFromFileName("26-240035 26-240036 ATR Google Map.kmz")).toEqual([
+      "26-240035",
+      "26-240036",
+    ]);
+    expect(extractProjectCodeFromFileName("26-240035 26-240036 ATR Google Map.kmz")).toBe("26-240035");
+  });
+
+  it("still returns one id when the name has only one", () => {
+    expect(extractProjectCodesFromFileName("26-450017 TMC Google Map.kmz")).toEqual(["26-450017"]);
   });
 });
 

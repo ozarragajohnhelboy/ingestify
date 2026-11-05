@@ -1026,6 +1026,26 @@ describe("flowCompareCore", () => {
     expect(keys).not.toContain("009|018");
   });
 
+  it("keeps a TMC–TMC corridor when an ATR sits on a side street of only one end", () => {
+    const west = { id: "032", locIndex: "032", lat: 34.068, lng: -118.040 };
+    const east = { id: "033", locIndex: "033", lat: 34.072, lng: -118.030 };
+    const south = { id: "040", locIndex: "040", lat: 34.060, lng: -118.030 };
+    const atr = {
+      id: "atr-9",
+      locIndex: "a009",
+      locationKey: "atr:a009",
+      lat: 34.066,
+      lng: -118.030,
+    };
+    const hop = (a, b) => ({ a, b, dist: haversineMeters(a, b) });
+    const kept = addTmcPairsAcrossAtr(
+      [hop(west, east), hop(east, south), hop(east, atr), hop(atr, south)],
+      [west, east, south, atr],
+    );
+    const keys = kept.map((e) => [e.a.id, e.b.id].sort().join("|"));
+    expect(keys).toContain("032|033");
+  });
+
   it("joins 009 to 010 on 160th when a004 sits just north of 010", () => {
     const loc009 = { id: "009", locIndex: "009", lat: 34.070, lng: -118.045 };
     const loc010 = { id: "010", locIndex: "010", lat: 34.070, lng: -118.030 };
