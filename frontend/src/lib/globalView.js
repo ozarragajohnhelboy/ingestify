@@ -736,6 +736,58 @@ export function closeSharedAxisGaps(positions, edges, located) {
  * space between them carries no meaning and packing them tightly is what keeps
  * a scattered project from spreading into a mostly blank sheet.
  */
+/**
+ * Unconnected locations still have a map latitude. Park a one-cell cluster on
+ * the schematic row of the already-placed pin it sits next to, east or west
+ * from longitude. This is not a second map: only the row is taken from lat/lng,
+ * and only when the pin is as close in latitude as typical neighbors. A cluster
+ * in another town stays on its own shelf.
+ */
+function parkLoneClustersOnLatitude(positions, loneBoxes, located) {
+  const band = nearestNeighborSpan(located);
+  if (!(band > 0) || !positions.size) return;
+  const loneIds = new Set(loneBoxes.map((box) => [...box.positions.keys()][0]));
+  const parked = new Set();
+  const taken = new Set([...positions.values()].map((spot) => `${spot.row}|${spot.col}`));
+  const westToEast = [...loneBoxes].sort((a, b) => a.anchorX - b.anchorX);
+  for (const box of westToEast) {
+    const id = [...box.positions.keys()][0];
+    const geo = located.get(id);
+    if (!geo) continue;
+    let best = null;
+    for (const [otherId, spot] of positions) {
+      if (otherId === id) continue;
+      // Other unconnected pins still sit on the packed shelf. Snap to a
+      // corridor pin, or to a lone already moved onto that latitude row.
+      if (loneIds.has(otherId) && !parked.has(otherId)) continue;
+      const other = located.get(otherId);
+      if (!other) continue;
+      const dLat = Math.abs(other.y - geo.y);
+      if (dLat > band) continue;
+      const dist = Math.hypot(other.x - geo.x, other.y - geo.y);
+      if (!best || dist < best.dist) best = { spot, geo: other, dist };
+    }
+    if (!best) continue;
+    const prev = positions.get(id);
+    if (prev) taken.delete(`${prev.row}|${prev.col}`);
+    const row = best.spot.row;
+    const east = geo.x >= best.geo.x;
+    let col = best.spot.col + (east ? 1 : -1);
+    while (taken.has(`${row}|${col}`)) col += east ? 1 : -1;
+    positions.set(id, { row, col });
+    taken.add(`${row}|${col}`);
+    parked.add(id);
+  }
+}
+
+function dropEmptyLatticeRows(positions) {
+  const rows = [...new Set([...positions.values()].map((spot) => spot.row))].sort((a, b) => a - b);
+  if (rows.length < 2) return;
+  const compact = new Map(rows.map((row, index) => [row, rows[0] + index]));
+  if (rows.every((row, index) => compact.get(row) === row)) return;
+  for (const spot of positions.values()) spot.row = compact.get(spot.row);
+}
+
 function packClusters(boxes, gutter = 1) {
   const widest = Math.max(...boxes.map((box) => box.width));
   const area = boxes.reduce((sum, box) => sum + box.width * box.height, 0);
@@ -868,6 +920,9 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
         positions.set(id, { row: box.row + spot.row, col: box.col + spot.col });
       }
     }
+    const lones = boxes.filter((box) => box.positions.size === 1);
+    parkLoneClustersOnLatitude(positions, lones, located);
+    dropEmptyLatticeRows(positions);
   }
 
   // Locations with no map coordinates park under the sheet instead of stacking.
@@ -1557,6 +1612,7 @@ export function globalViewLinkConnectionRole(link, cells = [], links = []) {
   }
   if (aAtr === bAtr) return "";
   const atr = aAtr ? a : b;
+  const tmc = aAtr ? b : a;
   const spansAtr = (links || []).some((row) => {
     if (!row || row.key === link.key) return false;
     const ra = byKey.get(row.aCellKey);
@@ -1564,7 +1620,17 @@ export function globalViewLinkConnectionRole(link, cells = [], links = []) {
     if (!ra || !rb || cellLooksAtr(ra, row.aCode) || cellLooksAtr(rb, row.bCode)) return false;
     return atrBetweenTmcCells(ra, rb, cells, links)?.key === atr.key;
   });
-  return spansAtr ? "atr" : "";
+  if (spansAtr) return "atr";
+  // The TMC–TMC stroke may already be gone. The ATR is still between two TMCs,
+  // so this remaining dash is still the ATR midblock and the vacant TMC dots
+  // must stay so that line can be put back.
+  const otherTmc = (cells || []).some((cell) => (
+    cell
+    && cell.key !== tmc.key
+    && !isAtrLocIndex(cell.code)
+    && atrBetweenTmcCells(tmc, cell, cells, links)?.key === atr.key
+  ));
+  return otherTmc ? "atr" : "";
 }
 
 export function globalViewLinkHoverTitle(link, cells = [], links = []) {
@@ -1612,8 +1678,9 @@ const VACANT_LEG_OUTSET = 10;
 
 /**
  * ATR midblock axis on the schematic: follow the occupied legs, else the road
- * it sits on (`cell.atrAxis`), else a dash on this cell, else the neighbor
- * on the same row (EW) or column (NS). Defaults to north–south.
+ * it sits on (`cell.atrAxis`), else a dash on this cell. Defaults to north–south.
+ * Sharing a packed row with another location is not a corridor — latitude
+ * parking can seat two ATRs on one row while each still runs north–south.
  */
 export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
   if (!cell) return "ns";
@@ -1626,18 +1693,6 @@ export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
     if (link.direction === "h") return "ew";
     if (link.direction === "v") return "ns";
   }
-  const others = Array.isArray(cells) ? cells : [];
-  const ns = others.some((other) => (
-    other?.key !== cell.key
-    && other?.col === cell.col
-    && Math.abs((other?.row ?? 0) - (cell.row ?? 0)) === 1
-  ));
-  const ew = others.some((other) => (
-    other?.key !== cell.key
-    && other?.row === cell.row
-    && Math.abs((other?.col ?? 0) - (cell.col ?? 0)) === 1
-  ));
-  if (ew && !ns) return "ew";
   return "ns";
 }
 
