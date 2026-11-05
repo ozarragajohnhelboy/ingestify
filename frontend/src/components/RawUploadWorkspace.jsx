@@ -9,6 +9,7 @@ import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AlgReportModal from "./AlgReportModal.jsx";
 import AlgClassReport from "./AlgClassReport.jsx";
+import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 import {
   algClassDecisionKey,
   applyAlgClassToVolume,
@@ -605,6 +606,7 @@ export default function RawUploadWorkspace({
   const [algReviewMessage, setAlgReviewMessage] = useState("");
   const [algDirectionPairs, setAlgDirectionPairs] = useState(readAlgDirectionPairs);
   const [algReportTab, setAlgReportTab] = useState("volume");
+  const [algVolumeManualCountsOnly, setAlgVolumeManualCountsOnly] = useState(false);
   const activeAlgReportResult = algReportViewingSaved
     ? u.algReportSavedResult
     : u.algReportResult;
@@ -641,6 +643,12 @@ export default function RawUploadWorkspace({
   const algReportRows = useMemo(
     () => rowsForAlgLocation(algReportIntervals, algManualCounts),
     [algReportIntervals, algManualCounts],
+  );
+  const algVisibleReportRows = useMemo(
+    () => !algReportViewingSaved && !algHasClassSheets && algVolumeManualCountsOnly
+      ? algReportRows.filter((row) => hasAlgManualCount(row.manual))
+      : algReportRows,
+    [algHasClassSheets, algReportRows, algReportViewingSaved, algVolumeManualCountsOnly],
   );
   const algReviewState = useMemo(
     () => reviewProgress(algLocations, algManualByLocation, algReviewDecisions),
@@ -725,6 +733,7 @@ export default function RawUploadWorkspace({
     }
     setAlgReportActionOpen(false);
     setAlgReportViewingSaved(true);
+    setAlgVolumeManualCountsOnly(false);
     setAlgReportTab("volume");
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
@@ -751,6 +760,7 @@ export default function RawUploadWorkspace({
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions({});
     setAlgReportTab("volume");
+    setAlgVolumeManualCountsOnly(false);
     setSelectedAlgLocationId(reports?.[0]?.locationId || "");
     setAlgReviewMessage("");
     u.onLoadAlgReports?.(reports);
@@ -978,6 +988,7 @@ export default function RawUploadWorkspace({
                   onDecide={handleAlgClassDecision}
                   onDecideAll={handleAlgClassDecideAll}
                   readOnly={algReportViewingSaved || algDirectionLocked}
+                  showManualCountsFilter={!algReportViewingSaved}
                   d={u.d}
                   theme={u.theme}
                   border={algTableBorder}
@@ -986,7 +997,12 @@ export default function RawUploadWorkspace({
               ) : algReportRows.length ? (
             <div>
               {!algHasClassSheets && !algReportViewingSaved ? (
-                <div className="mb-2 flex justify-end">
+                <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+                  <AlgManualCountsCheckbox
+                    checked={algVolumeManualCountsOnly}
+                    onChange={setAlgVolumeManualCountsOnly}
+                    d={u.d}
+                  />
                   <AlgReviewAllButtons
                     disabled={algDirectionLocked}
                     onAcceptAll={() => handleAlgVolumeDecideAll("accepted")}
@@ -1044,7 +1060,7 @@ export default function RawUploadWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {algReportRows.map((row) => (
+                  {algVisibleReportRows.length ? algVisibleReportRows.map((row) => (
                     <tr
                       key={row.key}
                       className={`transition-colors ${
@@ -1156,7 +1172,16 @@ export default function RawUploadWorkspace({
                       </td>
                       ) : null}
                     </tr>
-                  ))}
+                  )) : (
+                    <tr>
+                      <td
+                        colSpan={1 + algorithmMovements.length + (manualMovements.length * 3) + (algHasClassSheets ? 0 : 1)}
+                        className={`px-3 py-6 text-center text-sm ${u.theme.textSub}`}
+                      >
+                        No volume rows with manual counts to show.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
