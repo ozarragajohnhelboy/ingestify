@@ -27,7 +27,9 @@ import {
   estimateIntersectionApproaches,
   estimateCorridorHeadingDeg,
   atrPhysicalSides,
+  atrThroughAxisFromFile,
   isAtrLocIndex,
+  pinIsAtrStation,
   startSlotValues,
   throughAxisFromHeadingDeg,
   bearingDeg,
@@ -91,6 +93,7 @@ import {
   NODE_FRAME_PX,
   NODE_PX,
   projectPinsToMeterXY,
+  atrHeadingOnTmcCorridor,
   connectionHeadingTurns,
   screenToWorld,
   wheelDeltaPixels,
@@ -108,13 +111,31 @@ import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
  */
 const MIN_NODE_GAP_PX = Math.round(NODE_FRAME_PX * 1.35);
 
-/** ATR midblock axis from the corridor dash, else its own road, else nearest-pin heading. */
-function atrThroughAxisForPin(pin, locCode, corridorPairs, labels, neighbors, roadAxisByPinId = null) {
+/**
+ * ATR midblock axis from the report it counted, else the corridor dash, else
+ * its own road, else nearest-pin heading. The counted movements are which
+ * road it sits on; a dash to a pin on another street must not flip that.
+ */
+function atrThroughAxisForPin(pin, locCode, corridorPairs, labels, neighbors, roadAxisByPinId = null, file = null) {
   if (!isAtrLocIndex(locCode)) return null;
-  return atrThroughAxisFromPairs(locCode, corridorPairs, labels)
+  return atrThroughAxisFromFile(file)
+    || atrThroughAxisFromPairs(locCode, corridorPairs, labels)
     || roadAxisByPinId?.[pin.id]
     || throughAxisFromHeadingDeg(estimateCorridorHeadingDeg(pin, neighbors))
     || "ns";
+}
+
+/**
+ * Older builds saved a neighbor-lean or a 90° east–west heading as this ATR's
+ * tilt just from opening its close view. That is not a manual rotate, and it
+ * would keep the ATR's own N/S or E/W arms lying on the wrong axis.
+ */
+function storedAtrTiltIsAutoGuess(pin, stored, neighbors, labels) {
+  if (!pinIsAtrStation(pin, labels)) return false;
+  const n = normalizeHeadingDeg(stored);
+  if (Math.abs(n) < 1 || Math.abs(Math.abs(n) - 90) < 1) return true;
+  const lean = cardinalDeviationDeg(estimateCorridorHeadingDeg(pin, neighbors));
+  return Math.abs(n - normalizeHeadingDeg(lean)) < 1;
 }
 
 /** Stable empty array so LegNode memo deps do not churn. */
@@ -1454,7 +1475,7 @@ function LegNode({
           selectedConnectionSide={selectedConnectionSide}
           connectionPickActive={connectionPickActive}
           northApproach={northApproach}
-          onSetNorthApproach={disabled || connectionEditMode || atrAxis ? null : onSetNorthApproach}
+          onSetNorthApproach={disabled || connectionEditMode ? null : onSetNorthApproach}
           layer="roads"
           slotValues={slotValues}
           throughAxis={atrAxis}
@@ -1855,15 +1876,31 @@ export function BtFlowLegsView({
     [corridorPairs, labels],
   );
 
-  const atrSidesByPinId = useMemo(() => {
+  const atrAxisByPinId = useMemo(() => {
     const out = {};
     for (const pin of geoPins) {
       const code = String(labels[pin.id] || "").trim();
-      const axis = atrThroughAxisForPin(pin, code, corridorPairs, labels, geoPins, roadCorridors?.atrRoadAxisByPinId);
-      if (axis) out[pin.id] = atrPhysicalSides(axis);
+      const axis = atrThroughAxisForPin(
+        pin,
+        code,
+        corridorPairs,
+        labels,
+        geoPins,
+        roadCorridors?.atrRoadAxisByPinId,
+        pinGeometryFileMap?.[pin.id] || pinFileMap?.[pin.id],
+      );
+      if (axis) out[pin.id] = axis;
     }
     return out;
-  }, [geoPins, labels, corridorPairs, roadCorridors]);
+  }, [geoPins, labels, corridorPairs, roadCorridors, pinFileMap, pinGeometryFileMap]);
+
+  const atrSidesByPinId = useMemo(() => {
+    const out = {};
+    for (const [id, axis] of Object.entries(atrAxisByPinId)) {
+      out[id] = atrPhysicalSides(axis);
+    }
+    return out;
+  }, [atrAxisByPinId]);
 
   useEffect(() => {
     if (connectionEditMode) setFocusedPinId(null);
@@ -2447,24 +2484,43 @@ export function BtFlowLegsView({
     const manual = new Set();
     for (const pin of geoPins) {
       const stored = gridHeadingOffsetByPinId?.[pin.id];
-      if (stored != null && Number.isFinite(Number(stored))) {
+      if (
+        stored != null
+        && Number.isFinite(Number(stored))
+        && !storedAtrTiltIsAutoGuess(pin, stored, geoPins, labels)
+      ) {
         // Free schematic tilt from Ctrl+drag / ±5° (not folded to ±45).
         out[pin.id] = normalizeHeadingDeg(stored);
         manual.add(pin.id);
+      } else if (pinIsAtrStation(pin, labels)) {
+        // An ATR draws its own N/S or E/W arms. A TMC partner on the same
+        // through-street can tilt it onto that dash; a dash on the other axis
+        // must not lay the counted road on its side.
+        out[pin.id] = 0;
       } else if (roadReady && roadCorridors.snappedPinIds?.has(pin.id)) {
         out[pin.id] = Number(roadCorridors.headingByPinId?.[pin.id]) || 0;
       } else {
         out[pin.id] = cardinalDeviationDeg(estimateCorridorHeadingDeg(pin, geoPins));
       }
     }
+    const skipAtr = new Set(manual);
+    for (const pin of geoPins) {
+      if (pinIsAtrStation(pin, labels)) skipAtr.add(pin.id);
+    }
     // The road fixes the tilt only up to a quarter turn. The connection legs
     // pick which quarter, so each connected leg points at its neighbor.
-    const turned = connectionHeadingTurns(corridorPairs, geoPins, out, { skipPinIds: manual });
+    // An ATR's counted through-street is already N/S or E/W; a 90° snap from
+    // a dash on the other axis would lay that road on its side.
+    const turned = connectionHeadingTurns(corridorPairs, geoPins, out, { skipPinIds: skipAtr });
+    const atrOnLine = atrHeadingOnTmcCorridor(corridorPairs, geoPins, labels, {
+      skipPinIds: manual,
+      atrAxisByPinId,
+    });
     return {
-      effectiveHeadingByPinId: { ...out, ...turned },
+      effectiveHeadingByPinId: { ...out, ...turned, ...atrOnLine },
       turnedPinIds: new Set(Object.keys(turned)),
     };
-  }, [geoPins, gridHeadingOffsetByPinId, roadReady, roadCorridors, corridorPairs]);
+  }, [geoPins, gridHeadingOffsetByPinId, roadReady, roadCorridors, corridorPairs, labels, atrAxisByPinId]);
 
   // Road legs are keyed by the tilt they were read at, so a turned pin drops
   // them and its free legs geocode their street again.
@@ -2859,14 +2915,7 @@ export function BtFlowLegsView({
               key={pin.id}
               pin={pin}
               locCode={String(labels[pin.id] || "").trim()}
-              throughAxis={atrThroughAxisForPin(
-                pin,
-                String(labels[pin.id] || "").trim(),
-                corridorPairs,
-                labels,
-                geoPins,
-                roadCorridors?.atrRoadAxisByPinId,
-              )}
+              throughAxis={atrAxisByPinId[pin.id] || null}
               displayName={pinDisplayNames?.[pin.id] ?? ""}
               file={pinFileMap?.[pin.id] || null}
               geometryFile={pinGeometryFileMap?.[pin.id] || pinFileMap?.[pin.id] || null}

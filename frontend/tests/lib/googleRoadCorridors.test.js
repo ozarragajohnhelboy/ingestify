@@ -73,6 +73,29 @@ describe("google road corridors", () => {
     expect(corridors.pairs[0].street).toBe("Valley Boulevard");
   });
 
+  it("does not let ATR report axes rewrite a TMC–TMC corridor", () => {
+    const tmcWest = { id: "001", locIndex: "001", lat: 34.07, lng: -118.05 };
+    const tmcEast = { id: "002", locIndex: "002", lat: 34.07, lng: -118.03 };
+    const route = {
+      key: "001|002",
+      aId: "001",
+      bId: "002",
+      dist: 1800,
+      leaveBearing: 90,
+      arriveBearing: 270,
+      street: "Valley Blvd",
+    };
+    const atrDataAxisByPinId = { "001": "ns", "002": "ns" };
+    const unaware = corridorsFromGoogleRoutes([tmcWest, tmcEast], [route]);
+    const withNoise = corridorsFromGoogleRoutes([tmcWest, tmcEast], [route], { atrDataAxisByPinId });
+    expect(withNoise.pairs).toHaveLength(1);
+    expect(withNoise.pairs[0].approachA).toBe(unaware.pairs[0].approachA);
+    expect(withNoise.pairs[0].approachB).toBe(unaware.pairs[0].approachB);
+    expect(withNoise.headingByPinId["001"]).toBe(unaware.headingByPinId["001"]);
+    expect(withNoise.headingByPinId["002"]).toBe(unaware.headingByPinId["002"]);
+    expect(withNoise.atrRoadAxisByPinId["001"]).toBeUndefined();
+  });
+
   it("keeps a direct drive and names the departure sides", () => {
     const judged = judgeGoogleRoute(A, B, straightRoute(A, B), [A, B, EAST]);
     expect(judged).toMatchObject({
@@ -235,6 +258,30 @@ describe("google road corridors", () => {
       expect(layout.links).toEqual([]);
       const byPin = Object.fromEntries(layout.cells.map((cell) => [cell.pinId, cell.atrAxis]));
       expect(byPin).toEqual({ "atr-1": "ns", "atr-2": "ew" });
+    });
+
+    it("trusts the axis the ATR report was written for over a straight drive between them", () => {
+      const cases = [
+        // Two ATRs side by side along an east–west highway, each counted on a north–south road.
+        { from: atr("atr-1", "a004", 34.066, -118.03), to: atr("atr-2", "a005", 34.066, -118.02), dataAxis: "ns", linkAxis: "ew" },
+        // Two ATRs one above the other, each counted on an east–west road (another project).
+        { from: atr("atr-3", "a010", 40.0, -100.0), to: atr("atr-4", "a011", 40.01, -100.0), dataAxis: "ew", linkAxis: "ns" },
+      ];
+      for (const { from, to, dataAxis, linkAxis } of cases) {
+        const route = judgeGoogleRoute(from, to, straightRoute(from, to), [from, to]);
+        const unaware = corridorsFromGoogleRoutes([from, to], [route]);
+        expect(unaware.pairs).toHaveLength(1);
+        const dataAxisByPinId = { [from.id]: dataAxis, [to.id]: dataAxis };
+        const aware = corridorsFromGoogleRoutes([from, to], [route], { atrDataAxisByPinId: dataAxisByPinId });
+        expect(aware.pairs).toEqual([]);
+        expect(aware.atrRoadAxisByPinId).toEqual(dataAxisByPinId);
+        expect(aware.headingByPinId[from.id]).toBe(dataAxis === "ew" ? 90 : 0);
+        // The same drive stays a link when the report agrees with it.
+        const agreeing = corridorsFromGoogleRoutes([from, to], [route], {
+          atrDataAxisByPinId: { [from.id]: linkAxis, [to.id]: linkAxis },
+        });
+        expect(agreeing.pairs).toHaveLength(1);
+      }
     });
 
     it("lets a gentle curve between two ATRs stay one road", () => {

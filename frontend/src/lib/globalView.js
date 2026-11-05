@@ -758,6 +758,31 @@ function packClusters(boxes, gutter = 1) {
 }
 
 /**
+ * Reading order for the clusters: rows run north to south, and clusters that
+ * sit side by side on the map share a row and read west to east. Sorting on
+ * latitude alone let a few meters of difference put the eastern cluster first.
+ * A row is a run of clusters whose centers are within half the tallest cluster
+ * (or the typical gap between clusters) of the row's average latitude.
+ */
+function clustersInReadingOrder(boxes) {
+  if (boxes.length < 2) return boxes;
+  const centers = new Map(boxes.map((box, i) => [i, { x: box.anchorX, y: box.anchorY }]));
+  const tolerance = Math.max(...boxes.map((box) => box.spanY || 0), nearestNeighborSpan(centers)) / 2;
+  const rows = [];
+  const northFirst = [...boxes].sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
+  for (const box of northFirst) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(box.anchorY - row.meanY) <= tolerance) {
+      row.boxes.push(box);
+      row.meanY = row.boxes.reduce((sum, item) => sum + item.anchorY, 0) / row.boxes.length;
+    } else {
+      rows.push({ boxes: [box], meanY: box.anchorY });
+    }
+  }
+  return rows.flatMap((row) => row.boxes.sort((a, b) => a.anchorX - b.anchorX));
+}
+
+/**
  * Places every location on the schematic lattice.
  *
  * Locations joined by corridors are laid out together on one upright lattice
@@ -829,15 +854,16 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
       // sheet still resembles the map even though the gaps are squeezed out.
       anchorY: points.reduce((sum, point) => sum + point.y, 0) / (points.length || 1),
       anchorX: points.reduce((sum, point) => sum + point.x, 0) / (points.length || 1),
+      spanY: points.length ? Math.max(...points.map((p) => p.y)) - Math.min(...points.map((p) => p.y)) : 0,
     };
   }).filter((box) => box.width > 0);
 
   const positions = new Map();
   let parkRow = 0;
   if (boxes.length) {
-    boxes.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
-    parkRow = packClusters(boxes) + 2;
-    for (const box of boxes) {
+    const ordered = clustersInReadingOrder(boxes);
+    parkRow = packClusters(ordered) + 2;
+    for (const box of ordered) {
       for (const [id, spot] of box.positions) {
         positions.set(id, { row: box.row + spot.row, col: box.col + spot.col });
       }

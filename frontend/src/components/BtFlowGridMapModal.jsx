@@ -9,6 +9,7 @@ import {
 } from "../lib/flowArrowDraw.js";
 import {
   atrPhysicalSides,
+  atrThroughAxisFromFile,
   estimateCorridorHeadingDeg,
   estimateIntersectionApproaches,
   isAtrLocIndex,
@@ -168,7 +169,8 @@ export function BtFlowGridMapModal({
       return;
     }
     let next = 0;
-    if (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
+    // An ATR draws its own N/S or E/W arms, so it never leans toward a neighbor.
+    if (!isAtrLocIndex(pinCode) && Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng))) {
       next = cardinalDeviationDeg(
         estimateCorridorHeadingDeg(
           { id: pinId, lat: Number(pinLat), lng: Number(pinLng) },
@@ -417,13 +419,15 @@ export function BtFlowGridMapModal({
 
   const throughAxis = useMemo(() => {
     if (!isAtrLocIndex(pinCode)) return null;
+    const fromFile = atrThroughAxisFromFile(geometryFile || file);
+    if (fromFile) return fromFile;
     const lat = Number(pinLat);
     const lng = Number(pinLng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return "ns";
     return throughAxisFromHeadingDeg(
       estimateCorridorHeadingDeg({ id: pinId, lat, lng }, neighborPins),
     ) || "ns";
-  }, [pinCode, pinId, pinLat, pinLng, neighborPins]);
+  }, [pinCode, pinId, pinLat, pinLng, neighborPins, geometryFile, file]);
 
   const legSides = useMemo(() => {
     if (throughAxis) return atrPhysicalSides(throughAxis);
@@ -757,7 +761,7 @@ export function BtFlowGridMapModal({
                 confirmedSides={confirmedSides}
                 onToggleSide={throughAxis ? null : onToggleSide}
                 northApproach={northApproach}
-                onSetNorthApproach={throughAxis ? null : onSetNorthApproach}
+                onSetNorthApproach={onSetNorthApproach}
                 viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 layer="roads"
                 throughAxis={throughAxis}

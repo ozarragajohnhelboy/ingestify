@@ -682,7 +682,7 @@ export function IntersectionSchematic({
     return withVolume.has(side) || withCounts.has(side) || confirmed.has(side) ? 1 : UNCONFIRMED_LEG_OPACITY;
   };
   const showSlots = drawSlots && displaySlots && typeof displaySlots === "object";
-  const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads && !throughSet;
+  const canEditCardinals = typeof onSetNorthApproach === "function" && drawRoads;
 
   useEffect(() => {
     if (!canEditCardinals || !editSide) return undefined;

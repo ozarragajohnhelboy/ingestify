@@ -283,6 +283,56 @@ describe("layoutGlobalViewCells", () => {
     expect(byId.p3.row).toBeGreaterThanOrEqual(byId.p2.row);
   });
 
+  it("reads separate corridors west to east when a few meters of latitude say otherwise", () => {
+    // Two N/S pairs side by side, then two lone ATRs. The eastern pair and the
+    // eastern lone ATR each sit a few meters further north than their western
+    // neighbor, which used to put them first.
+    const build = (west, east) => ({
+      pins: [
+        { id: "w-top", lat: 40.0, lng: west },
+        { id: "w-bot", lat: 39.99, lng: west },
+        { id: "e-top", lat: 40.0004, lng: east },
+        { id: "e-bot", lat: 39.9904, lng: east },
+        { id: "lone-w", lat: 39.9898, lng: east + 0.03 },
+        { id: "lone-e", lat: 39.9902, lng: east + 0.05 },
+      ],
+      labels: {
+        "w-top": "a001", "w-bot": "a003", "e-top": "a002", "e-bot": "a004", "lone-w": "a005", "lone-e": "a006",
+      },
+    });
+    for (const [west, east] of [[-104.8, -104.75], [-97.5, -97.4]]) {
+      const { pins: list, labels: names } = build(west, east);
+      const at = (placed, id) => placed.find((cell) => cell.pinId === id);
+      const placed = layoutGlobalViewCells(
+        list,
+        names,
+        [],
+        [
+          { north: list[0], south: list[1] },
+          { north: list[2], south: list[3] },
+        ],
+      );
+      expect(at(placed, "w-top").col).toBeLessThan(at(placed, "e-top").col);
+      expect(at(placed, "w-top").row).toBe(at(placed, "e-top").row);
+      expect(at(placed, "lone-w").col).toBeLessThan(at(placed, "lone-e").col);
+    }
+  });
+
+  it("keeps a cluster far to the south after the northern row", () => {
+    const north = [
+      { id: "n1", lat: 40.0, lng: -100.0 },
+      { id: "n2", lat: 40.0001, lng: -99.9 },
+    ];
+    const south = { id: "s1", lat: 39.5, lng: -99.95 };
+    const placed = layoutGlobalViewCells([south, ...north], {}, []);
+    const spot = (id) => {
+      const cell = placed.find((entry) => entry.pinId === id);
+      return cell.row * GLOBAL_VIEW_GRID_SIZE + cell.col;
+    };
+    expect(spot("n1")).toBeLessThan(spot("n2"));
+    expect(spot("n2")).toBeLessThan(spot("s1"));
+  });
+
   it("keeps every slot unique inside the 30-column sheet", () => {
     const pins = Array.from({ length: 40 }, (_, i) => ({ id: `s${i}`, lat: 34 - i * 0.01, lng: -118 }));
     const placed = layoutGlobalViewCells(pins, {}, []);

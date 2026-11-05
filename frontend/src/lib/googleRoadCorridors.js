@@ -533,6 +533,7 @@ export function corridorsFromGoogleRoutes(pins, routes, {
   headingOverrides = {},
   locByIndex = null,
   legsWithVolumeByPinId = null,
+  atrDataAxisByPinId = null,
 } = {}) {
   const list = geoPins(pins);
   const empty = {
@@ -572,6 +573,14 @@ export function corridorsFromGoogleRoutes(pins, routes, {
       continue;
     }
     if (pinIsAtrStation(pin)) {
+      // The ATR report says which road it counted. That beats any map guess,
+      // so pairing, layout, and drawing all start from the same axis.
+      const dataAxis = atrDataAxisByPinId?.[pin.id];
+      if (dataAxis === "ns" || dataAxis === "ew") {
+        headingByPinId[pin.id] = dataAxis === "ew" ? 90 : 0;
+        atrRoadAxisByPinId[pin.id] = dataAxis;
+        continue;
+      }
       const route = nearestRouteAt(pin, pairRoutes);
       if (route) {
         const other = route.a.id === pin.id ? route.b : route.a;

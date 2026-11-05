@@ -22,6 +22,7 @@ import {
   pinsWithCenterInWorldBounds,
   projectPinsToMeterXY,
   corridorPairsForIterate,
+  atrHeadingOnTmcCorridor,
   connectionHeadingTurns,
   resolveCorridorPairSides,
   resolveSchematicHeadings,
@@ -650,11 +651,99 @@ describe("resolveCorridorPairSides", () => {
     expect(turned.p2).toBeUndefined();
   });
 
+  it("still turns the TMC on a mixed sheet when the ATR is skipped", () => {
+    const tmcA = { id: "tmc-a", lat: 29.31, lng: -97.965 };
+    const tmcB = { id: "tmc-b", lat: 29.308, lng: -97.964 };
+    const atr = { id: "atr-a", lat: 34.07, lng: -118.03 };
+    const tmcC = { id: "tmc-c", lat: 34.07, lng: -118.02 };
+    const skipAtr = new Set(["atr-a"]);
+    const tmcPair = { a: tmcA, b: tmcB, approachA: "east", approachB: "west" };
+    const mixedPair = { a: atr, b: tmcC, approachA: "east", approachB: "west" };
+    const turned = connectionHeadingTurns(
+      [tmcPair, mixedPair],
+      [tmcA, tmcB, atr, tmcC],
+      { "tmc-a": -20, "tmc-b": 0, "atr-a": 0, "tmc-c": 0 },
+      { skipPinIds: skipAtr },
+    );
+    expect(turned["tmc-a"]).toBe(70);
+    expect(turned["atr-a"]).toBeUndefined();
+    expect(turned["tmc-c"]).toBeUndefined();
+  });
+
   it("does not turn a leg that cannot face its neighbor after a quarter turn", () => {
     const pA = { id: "pa", lat: 34.0, lng: -117.002 };
     const pB = { id: "pb", lat: 34.0, lng: -117.0 };
     const backwards = { a: pA, b: pB, key: "pa|pb", approachA: "west", approachB: "east", dist: 180 };
     expect(connectionHeadingTurns([backwards], [pA, pB], {})).toEqual({});
+  });
+
+  it("tilts an ATR so its through-street lies on the line to the TMC it connects to", () => {
+    const labels = { atr1: "a001", tmc1: "001", atr2: "a002", tmc2: "002", atr3: "a003" };
+    // North–south road: the ATR sits a few meters west of the TMC's axis.
+    const tmcN = { id: "tmc1", lat: 34.0, lng: -117.0 };
+    const atrS = { id: "atr1", lat: 33.99, lng: -117.0005 };
+    const north = atrHeadingOnTmcCorridor(
+      [{ a: tmcN, b: atrS, approachA: "south", approachB: "north" }],
+      [tmcN, atrS],
+      labels,
+    );
+    expect(north.atr1).toBeGreaterThan(0);
+    expect(north.atr1).toBeLessThan(5);
+    expect(north.tmc1).toBeUndefined();
+
+    // East–west road on another project: the TMC sits a few meters north of the ATR's axis.
+    const tmcW = { id: "tmc2", lat: 40.0005, lng: -100.02 };
+    const atrE = { id: "atr2", lat: 40.0, lng: -100.0 };
+    const west = atrHeadingOnTmcCorridor(
+      [{ a: atrE, b: tmcW, approachA: "west", approachB: "east" }],
+      [tmcW, atrE],
+      labels,
+    );
+    expect(west.atr2).toBeGreaterThan(0);
+    expect(west.atr2).toBeLessThan(5);
+  });
+
+  it("leaves ATR–ATR links, TMC–TMC links, and manually tilted ATRs alone", () => {
+    const labels = { atr1: "a001", atr3: "a003", tmc1: "001", tmc2: "002" };
+    const atr1 = { id: "atr1", lat: 34.0, lng: -117.0 };
+    const atr3 = { id: "atr3", lat: 33.99, lng: -117.0005 };
+    const tmc1 = { id: "tmc1", lat: 34.0, lng: -117.01 };
+    const tmc2 = { id: "tmc2", lat: 33.99, lng: -117.0105 };
+    expect(atrHeadingOnTmcCorridor(
+      [
+        { a: atr1, b: atr3, approachA: "south", approachB: "north" },
+        { a: tmc1, b: tmc2, approachA: "south", approachB: "north" },
+      ],
+      [atr1, atr3, tmc1, tmc2],
+      labels,
+    )).toEqual({});
+    expect(atrHeadingOnTmcCorridor(
+      [{ a: tmc1, b: atr3, approachA: "south", approachB: "north" }],
+      [tmc1, atr3],
+      labels,
+      { skipPinIds: new Set(["atr3"]) },
+    )).toEqual({});
+  });
+
+  it("does not lay a north–south ATR on its side to face an east–west dash", () => {
+    const labels = { atr1: "a005", tmc1: "001", atr2: "a010", tmc2: "002" };
+    const atrNs = { id: "atr1", lat: 40.0, lng: -104.8 };
+    const tmcE = { id: "tmc1", lat: 40.0, lng: -104.79 };
+    expect(atrHeadingOnTmcCorridor(
+      [{ a: atrNs, b: tmcE, approachA: "east", approachB: "west" }],
+      [atrNs, tmcE],
+      labels,
+      { atrAxisByPinId: { atr1: "ns" } },
+    )).toEqual({});
+
+    const atrEw = { id: "atr2", lat: 34.07, lng: -118.03 };
+    const tmcS = { id: "tmc2", lat: 34.06, lng: -118.03 };
+    expect(atrHeadingOnTmcCorridor(
+      [{ a: atrEw, b: tmcS, approachA: "south", approachB: "north" }],
+      [atrEw, tmcS],
+      labels,
+      { atrAxisByPinId: { atr2: "ew" } },
+    )).toEqual({});
   });
 
   it("leaves RTOR and Totals out of the leg balance", () => {
