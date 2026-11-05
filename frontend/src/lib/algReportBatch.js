@@ -187,6 +187,28 @@ export function detectedAlgDirectionPair(intervals, fallback) {
   return best;
 }
 
+function algReportDirectionSignature(report) {
+  const source = JSON.stringify({
+    fileName: report?.fileName || "",
+    locationId: report?.locationId || "",
+    dates: report?.dates || [],
+    movements: report?.movements || [],
+    algorithmCounts: report?.algorithmCounts || {},
+    manualCounts: report?.manualCounts || {},
+    classSheets: (report?.classSheets || []).map((sheet) => ({
+      sheetName: sheet?.sheetName || "",
+      dates: sheet?.dates || [],
+      manualCounts: sheet?.manualCounts || {},
+    })),
+  });
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 export function algManualMovements(location) {
   if (Array.isArray(location?.manual_movements) && location.manual_movements.length) {
     return location.manual_movements;
@@ -203,31 +225,67 @@ export function algAlgorithmMovements(location) {
 
 /** When Algorithm Counts headers and Manual Counts headers differ, the view stays locked. */
 export function algDirectionMismatchMessage(location) {
-  const shown = algAlgorithmMovements(location);
-  const report = algManualMovements(location);
-  if (!shown.length || !report.length) return "";
-  if (algPairKey(shown) === algPairKey(report)) return "";
-  return "Direction does not match. Change it first.";
+  if (!location?.direction_required || location?.direction_selected) return "";
+  return "TRJ and ALG Report directions do not match. Choose the direction to use before reviewing.";
 }
 
-/** Relabel Algorithm Counts to a pair. The TRJ numbers stay in the same columns. */
+/** Remap both TRJ and ALG manual values by their original column position to the chosen pair. */
 export function remapAlgLocation(location, displayPair) {
   if (!Array.isArray(location?.source_intervals) || !location.source_pair?.length) return location;
   const sourcePair = location.source_pair;
+  const sourceManualPair = location.source_manual_movements || location.manual_movements || [];
+  const directionRequired = location.direction_required
+    ?? (sourceManualPair.length > 0 && algPairKey(sourcePair) !== algPairKey(sourceManualPair));
   const pair = Array.isArray(displayPair) && displayPair.length === sourcePair.length
     ? displayPair
-    : location.algorithm_movements || sourcePair;
+    : null;
+  const algorithmPair = pair || sourcePair;
+  const manualPair = pair || sourceManualPair;
+  const classSheets = pair
+    ? (location.class_sheets || []).map((sheet) => {
+      const sourceMovement = String(sheet?.sheetName || "").trim().toUpperCase();
+      const index = sourceManualPair.findIndex(
+        (movement) => String(movement || "").trim().toUpperCase() === sourceMovement,
+      );
+      return index >= 0 && pair[index]
+        ? { ...sheet, sheetName: pair[index] }
+        : sheet;
+    })
+    : location.class_sheets;
   return {
     ...location,
-    algorithm_movements: pair,
-    movements: pair,
-    intervals: location.source_intervals.map((interval) => ({
-      interval_start: interval.interval_start,
-      movement_counts: Object.fromEntries(
-        pair.map((movement, index) => [movement, interval.movement_counts?.[sourcePair[index]] ?? 0]),
-      ),
-    })),
+    source_manual_movements: sourceManualPair,
+    direction_required: directionRequired,
+    direction_selected: Boolean(pair) || !directionRequired,
+    algorithm_movements: algorithmPair,
+    manual_movements: manualPair,
+    class_sheets: classSheets,
+    movements: algorithmPair,
+    intervals: pair
+      ? location.source_intervals.map((interval) => ({
+        ...interval,
+        movement_counts: Object.fromEntries(
+          pair.map((movement, index) => [movement, interval.movement_counts?.[sourcePair[index]] ?? 0]),
+        ),
+      }))
+      : location.source_intervals,
   };
+}
+
+/** Remap the workbook's manual columns by position when the user chooses a display direction. */
+export function remapAlgManualCounts(manualCounts, location) {
+  const sourcePair = location?.source_manual_movements || [];
+  const displayPair = algManualMovements(location);
+  if (!sourcePair.length || !displayPair.length || algPairKey(sourcePair) === algPairKey(displayPair)) {
+    return manualCounts || {};
+  }
+  return Object.fromEntries(Object.entries(manualCounts || {}).map(([time, counts]) => [
+    time,
+    Object.fromEntries(displayPair.map((movement, index) => [
+      movement,
+      counts?.[sourcePair[index]] ?? "",
+    ])),
+  ]));
 }
 
 /** One ALG location built from the TRJ counts of its matched dim_loc. */
@@ -236,17 +294,21 @@ export function algLocationFromTrj(report, trjIntervals) {
   const fallback = ALG_DIRECTION_PAIRS.find((pair) => algPairKey(pair) === algPairKey(manualMovements))
     || ALG_DIRECTION_PAIRS[0];
   const sourcePair = detectedAlgDirectionPair(trjIntervals, fallback);
+  const directionMatches = algPairKey(sourcePair) === algPairKey(manualMovements);
   return remapAlgLocation({
     location_id: report.locationId,
     movements: sourcePair,
     manual_movements: manualMovements,
+    source_manual_movements: manualMovements,
     algorithm_movements: sourcePair,
     source_pair: sourcePair,
     source_intervals: Array.isArray(trjIntervals) ? trjIntervals : [],
+    direction_report_signature: algReportDirectionSignature(report),
     class_sheets: algClassSheetsOf(report),
     direction_pairs: ALG_DIRECTION_PAIRS,
+    direction_required: !directionMatches,
     intervals: [],
-  }, sourcePair);
+  }, directionMatches ? sourcePair : null);
 }
 
 /** The view shows Algorithm Counts read from the TRJ data saved for each location. */

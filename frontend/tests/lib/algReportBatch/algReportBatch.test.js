@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { readAlgReportFile } from "../../../src/lib/algReportFile.js";
+import { algClassSections } from "../../../src/lib/algClassReportData.js";
 import {
   algAlgorithmMovements,
   algDirectionMismatchMessage,
@@ -260,7 +261,9 @@ describe("alg report files", () => {
     expect(algAlgorithmMovements(location)).toEqual(["ET", "WT"]);
     expect(algManualMovements(location)).toEqual(["NT", "ST"]);
     expect(location.intervals[0].movement_counts).toEqual({ ET: 12, WT: 8 });
-    expect(algDirectionMismatchMessage(location)).toBe("Direction does not match. Change it first.");
+    expect(algDirectionMismatchMessage(location)).toBe(
+      "TRJ and ALG Report directions do not match. Choose the direction to use before reviewing.",
+    );
     expect(algDirectionMismatchMessage(remapAlgLocation(location, ["NT", "ST"]))).toBe("");
     expect(algDirectionMismatchMessage({
       source_pair: ["NT", "ST"],
@@ -276,7 +279,7 @@ describe("alg report files", () => {
     expect(algAlgorithmMovements(location)).toEqual(["NT", "ST"]);
     expect(algDirectionMismatchMessage(location)).toBe("");
     expect(algDirectionMismatchMessage(remapAlgLocation(location, ["ET", "WT"]))).toBe(
-      "Direction does not match. Change it first.",
+      "TRJ and ALG Report directions do not match. Choose the direction to use before reviewing.",
     );
   });
 
@@ -292,6 +295,33 @@ describe("alg report files", () => {
     expect(relabeled.intervals[0].movement_counts).toEqual({ NT: 12, ST: 8 });
     expect(relabeled.source_intervals).toBe(location.source_intervals);
     expect(remapAlgLocation({ location_id: "001", intervals: [] }, ["ET", "WT"]).intervals).toEqual([]);
+  });
+
+  it("relabels Class sheet movements to the selected direction pair", () => {
+    const [location] = algResultFromTrj([{
+      locationId: "001",
+      movements: ["NT", "ST"],
+      classSheets: [
+        { sheetName: "NT", intervals: ["2026-10-15T08:00:00"], manualCounts: { "2026-10-15T08:00:00": { FHWA1: 3 } } },
+        { sheetName: "ST", intervals: ["2026-10-15T08:00:00"], manualCounts: { "2026-10-15T08:00:00": { FHWA1: 4 } } },
+      ],
+    }], "run-1", {
+      "001": [{
+        interval_start: "2026-10-15T08:00:00",
+        movement_counts: { ET: 12, WT: 8, NT: 0, ST: 0 },
+        class_counts: {
+          ET: { FHWA1: 12 },
+          WT: { FHWA1: 8 },
+        },
+      }],
+    }).locations;
+
+    const remapped = remapAlgLocation(location, ["ET", "WT"]);
+    expect(remapped.class_sheets.map((sheet) => sheet.sheetName)).toEqual(["ET", "WT"]);
+    expect(remapped.class_sheets[0].manualCounts).toEqual(location.class_sheets[0].manualCounts);
+    expect(remapped.class_sheets[1].manualCounts).toEqual(location.class_sheets[1].manualCounts);
+    expect(algClassSections(remapped).map((section) => [section.sheetName, section.rows[0].counts.FHWA1]))
+      .toEqual([["ET", 12], ["WT", 8]]);
   });
 
   it("saves algorithm counts under the displayed pair and reads manual counts from the report pair", () => {
