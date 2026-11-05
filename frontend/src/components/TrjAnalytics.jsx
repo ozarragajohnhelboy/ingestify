@@ -42,6 +42,7 @@ import {
   weekdayFromIso,
 } from "../lib/analyticsDateFilter.js";
 import { parseIntervalMinutes } from "../lib/analyticsIntervalFilter.js";
+import { computeTrjPeakInterval, trjPeakCardLabel } from "../lib/trjPeakStats.js";
 import { usePreserveScrollAction } from "../lib/preserveWindowScroll.js";
 import {
   buildDailyPeakLegendPeaks,
@@ -1833,7 +1834,7 @@ export default function TrjAnalytics({
     }
     const entries = [...perTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     const avg = entries.length ? Math.round(total / entries.length) : 0;
-    const peak = entries.length ? entries.reduce((m, e) => (e[1] > m[1] ? e : m), entries[0]) : null;
+    const peak = computeTrjPeakInterval(rows, intervalMinutes);
     const first = entries[0]?.[0];
     const last = entries.at(-1)?.[0];
     if (timeMode === "raw") {
@@ -1843,7 +1844,11 @@ export default function TrjAnalytics({
             ? fmtIntervalDate(first, true)
             : `${fmtIntervalDate(first, true)} to ${fmtIntervalDate(last, true)}`
           : "-";
-      const peakLabel = peak ? fmtIntervalLabel(peak[0], true) : "-";
+      const peakLabel = peak
+        ? intervalMinutes >= 1440
+          ? fmtIntervalDate(peak[0], true)
+          : fmtIntervalLabel(peak[0], true)
+        : "-";
       return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
     }
     const fmt = (ts, opts) => (ts ? new Date(ts).toLocaleDateString("en-US", opts) : "—");
@@ -1854,10 +1859,12 @@ export default function TrjAnalytics({
           : `${fmt(first, { month: "short", day: "numeric" })} – ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
     const peakLabel = peak
-      ? new Date(peak[0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })
+      ? intervalMinutes >= 1440
+        ? fmtIntervalDate(peak[0], true)
+        : new Date(peak[0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })
       : "—";
     return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
-  }, [rows, timeMode]);
+  }, [rows, timeMode, intervalMinutes]);
 
   // ── Time Series ────────────────────────────────────────────────────
   const timeData = useMemo(() => {
@@ -4163,7 +4170,7 @@ export default function TrjAnalytics({
             <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
             <StatCard label="Avg / Hour" value={stats.avg.toLocaleString()} d={d} />
             <StatCard
-              label="Peak Hour"
+              label={trjPeakCardLabel(intervalMinutes)}
               value={stats.peakLabel}
               sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined}
               d={d}
