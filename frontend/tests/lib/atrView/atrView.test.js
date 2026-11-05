@@ -8,6 +8,8 @@ import {
   atrFilesForCountDays,
   keepAtrFilesInPinMap,
   atrViewToggleLabel,
+  flowTypeIsSelected,
+  flowTypeSelectHint,
   pinsForStreetView,
   resolveAtrFilesForPin,
 } from "../../../src/lib/atrView.js";
@@ -41,6 +43,16 @@ describe("atrView", () => {
 
   it("names the one ATR flow type Volume", () => {
     expect(ATR_VOLUME_TYPE).toBe("Volume");
+  });
+
+  it("treats ATR Volume or a declared class as a selected flow type, not TMC Bikes/Cars/HT", () => {
+    expect(flowTypeIsSelected({ atrView: true, volumeOn: true, selectedTypes: [] })).toBe(true);
+    expect(flowTypeIsSelected({ atrView: true, volumeOn: false, classes: ["FHWA1"], selectedTypes: [] })).toBe(true);
+    expect(flowTypeIsSelected({ atrView: true, volumeOn: false, classes: [], selectedTypes: [] })).toBe(false);
+    expect(flowTypeIsSelected({ atrView: false, volumeOn: true, selectedTypes: [] })).toBe(false);
+    expect(flowTypeIsSelected({ atrView: false, selectedTypes: ["Cars"] })).toBe(true);
+    expect(flowTypeSelectHint(true)).toMatch(/Volume or a declared class/);
+    expect(flowTypeSelectHint(false)).toMatch(/Bikes, Cars, or HT/);
   });
 
   it("matches an ATR pin to its own TRJ file and nothing else", () => {

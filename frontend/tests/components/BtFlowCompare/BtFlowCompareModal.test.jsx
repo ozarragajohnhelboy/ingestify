@@ -6,8 +6,8 @@ import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: ({ sidebarFilters, atrView, onAtrViewChange }) => (
-    <div data-testid="flow-compare-map">
+  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected }) => (
+    <div data-testid="flow-compare-map" data-flow-type-selected={flowTypeSelected ? "yes" : "no"}>
       <button type="button" onClick={() => onAtrViewChange?.(!atrView)}>
         ATR/ADT view
       </button>
@@ -238,6 +238,7 @@ describe("BtFlowCompareModal ATR study", () => {
 
     const volume = await screen.findByRole("checkbox", { name: "Volume" });
     expect(volume.disabled).toBe(false);
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-flow-type-selected")).toBe("yes");
     expect(screen.queryByText(/No locations found for Flow Compare/i)).toBeNull();
     await waitFor(() => expect(fetchBtAtrFlow).toHaveBeenCalledWith("26-770145"));
     // From and To list the ALG counts' times, since there is no TMC data to take them from.
@@ -258,9 +259,11 @@ describe("BtFlowCompareModal ATR study", () => {
     );
 
     await screen.findByRole("checkbox", { name: "Volume" });
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-flow-type-selected")).toBe("yes");
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
 
     expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-flow-type-selected")).toBe("no");
     expect(screen.queryByRole("checkbox", { name: "Volume" })).toBeNull();
     expect(screen.getByText("Period").closest("fieldset").disabled).toBe(true);
   });
