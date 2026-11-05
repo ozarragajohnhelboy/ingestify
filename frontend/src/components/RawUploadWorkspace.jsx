@@ -8,7 +8,6 @@ import { buildMcFileDataQuality } from "./mcAnalytics/useMcAnalyticsData.js";
 import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AlgReportModal from "./AlgReportModal.jsx";
-import AlgDirectionPicker from "./AlgDirectionPicker.jsx";
 import AlgClassReport from "./AlgClassReport.jsx";
 import {
   algClassDecisionKey,
@@ -33,6 +32,7 @@ import {
   volumeDecisionsForAll,
   algCompareCount,
   remapAlgLocation,
+  remapAlgManualCounts,
   reviewProgress,
   reviewProgressMessage,
   reviewStorageKey,
@@ -80,6 +80,46 @@ import { BtPreUploadValidationLoading, BtPreUploadValidationPanel } from "./BtPr
 import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvalidFiles.js";
 
 const BT_FILE_LIST_PREVIEW = 100;
+const ALG_DIRECTION_SESSION_KEY = "ingestify:alg-report-directions:v1";
+
+function readAlgDirectionPairs() {
+  try {
+    const saved = sessionStorage.getItem(ALG_DIRECTION_SESSION_KEY);
+    const parsed = saved ? JSON.parse(saved) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const restored = { ...parsed };
+    let migrated = false;
+    for (const [key, pair] of Object.entries(parsed)) {
+      try {
+        const previousKey = JSON.parse(key);
+        if (!Array.isArray(previousKey) || previousKey.length < 5) continue;
+        const stableKey = JSON.stringify([previousKey[0], previousKey[2], previousKey[4]]);
+        if (!(stableKey in restored)) restored[stableKey] = pair;
+        migrated = true;
+      } catch {
+        // Ignore entries that are not keys from a previous version.
+      }
+    }
+    if (migrated) {
+      try {
+        sessionStorage.setItem(ALG_DIRECTION_SESSION_KEY, JSON.stringify(restored));
+      } catch {
+        // The migrated in-memory values still work for this page load.
+      }
+    }
+    return restored;
+  } catch {
+    return {};
+  }
+}
+
+function algDirectionSelectionKey(projectId, location) {
+  return JSON.stringify([
+    String(projectId || "").trim().toUpperCase(),
+    String(location?.location_id || ""),
+    String(location?.direction_report_signature || ""),
+  ]);
+}
 
 function algReportDateTimeKey(value) {
   const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
@@ -169,6 +209,107 @@ function AlgReportActionModal({
             {viewError}
           </p>
         ) : null}
+      </section>
+    </div>
+  );
+}
+
+function AlgDirectionMismatchModal({ location, d, theme, onChoose, onCancel }) {
+  const [selectedPair, setSelectedPair] = useState(null);
+  const algorithmMovements = algAlgorithmMovements(location);
+  const manualMovements = algManualMovements(location);
+  const directionPairs = location?.direction_pairs || [];
+
+  return (
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center overflow-y-auto p-4"
+      style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(3px)" }}
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="alg-direction-mismatch-title"
+        className={`w-full max-w-lg rounded-2xl border p-5 shadow-2xl sm:p-6 ${theme.card}`}
+      >
+        <h2
+          id="alg-direction-mismatch-title"
+          className={`flex items-center gap-2 text-lg font-bold ${d ? "text-rose-300" : "text-rose-700"}`}
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            fill="none"
+            className="h-5 w-5 shrink-0"
+          >
+            <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.8" />
+            <path d="M10 5.5v5.2M10 13.8v.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+          Direction mismatch
+        </h2>
+        <p className={`mt-2 text-sm ${theme.textSub}`}>
+          Algorithm Counts and Manual Counts use different movements. Choose which movement to use for this report.
+        </p>
+
+        <dl className="mt-4 grid grid-cols-[9rem_auto] items-center gap-x-3 gap-y-1 text-sm leading-5">
+          <dt className={theme.textMuted}>Algorithm Counts</dt>
+          <dd className={`font-semibold ${theme.text}`}>{algorithmMovements.join(" / ") || "—"}</dd>
+          <dt className={theme.textMuted}>Manual Counts</dt>
+          <dd className={`font-semibold ${theme.text}`}>{manualMovements.join(" / ") || "—"}</dd>
+        </dl>
+
+        <fieldset className="mt-5">
+          <legend className={`mb-3 text-sm font-semibold ${theme.text}`}>
+            Select the direction to use
+          </legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {directionPairs.map((pair) => (
+              <label
+                key={pair.join("/")}
+                className={`flex cursor-pointer items-center gap-3 rounded-xl border p-4 transition-colors ${
+                  d
+                    ? "border-slate-700 hover:border-blue-500/60 hover:bg-blue-500/10"
+                    : "border-slate-300 hover:border-blue-400 hover:bg-blue-50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name={`alg-direction-${location?.location_id || "report"}`}
+                  value={pair.join("/")}
+                  checked={selectedPair?.join("/") === pair.join("/")}
+                  onChange={() => setSelectedPair(pair)}
+                  className="h-4 w-4 accent-blue-600"
+                />
+                <span className={`font-semibold ${theme.text}`}>{pair.join(" / ")}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`rounded-lg border px-5 py-2 text-sm font-semibold transition-colors ${
+              d
+                ? "border-slate-600 text-slate-200 hover:bg-slate-800"
+                : "border-slate-300 text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!selectedPair}
+            onClick={() => selectedPair && onChoose(selectedPair)}
+            className={`rounded-lg border px-5 py-2 text-sm font-semibold text-white transition-colors ${
+              d
+                ? "border-blue-500/60 bg-blue-600 hover:bg-blue-500"
+                : "border-blue-600 bg-blue-600 hover:bg-blue-700"
+            } disabled:cursor-not-allowed disabled:opacity-50`}
+          >
+            Save
+          </button>
+        </div>
       </section>
     </div>
   );
@@ -462,19 +603,20 @@ export default function RawUploadWorkspace({
   const [selectedAlgLocationId, setSelectedAlgLocationId] = useState("");
   const [algReviewDecisions, setAlgReviewDecisions] = useState({});
   const [algReviewMessage, setAlgReviewMessage] = useState("");
-  const [algDirectionPairs, setAlgDirectionPairs] = useState({});
+  const [algDirectionPairs, setAlgDirectionPairs] = useState(readAlgDirectionPairs);
   const [algReportTab, setAlgReportTab] = useState("volume");
   const activeAlgReportResult = algReportViewingSaved
     ? u.algReportSavedResult
     : u.algReportResult;
   const algLocations = useMemo(
     () => algLocationList(activeAlgReportResult).map((location) => {
-      const shown = remapAlgLocation(location, algDirectionPairs[location.location_id]);
+      const directionKey = algDirectionSelectionKey(u.projectId, location);
+      const shown = remapAlgLocation(location, algDirectionPairs[directionKey]);
       return algReportViewingSaved
         ? withSavedAlgClassSheets(shown)
         : applyAlgClassToVolume(shown, algReviewDecisions);
     }),
-    [activeAlgReportResult, algDirectionPairs, algReportViewingSaved, algReviewDecisions],
+    [activeAlgReportResult, algDirectionPairs, algReportViewingSaved, algReviewDecisions, u.projectId],
   );
   const selectedAlgLocation = algLocations.find((location) => location.location_id === selectedAlgLocationId)
     || algLocations[0]
@@ -488,7 +630,10 @@ export default function RawUploadWorkspace({
     !algReportViewingSaved && algLocations.some((location) => algDirectionMismatchMessage(location)),
   );
   const algManualCounts = selectedAlgLocation
-    ? algManualByLocation[selectedAlgLocation.location_id] || {}
+    ? remapAlgManualCounts(
+      algManualByLocation[selectedAlgLocation.location_id] || {},
+      selectedAlgLocation,
+    )
     : {};
   const algHasClassSheets = Boolean(selectedAlgLocation?.class_sheets?.length);
   const algClassTabActive = algHasClassSheets && algReportTab === "class";
@@ -593,13 +738,19 @@ export default function RawUploadWorkspace({
     for (const report of reports || []) {
       manuals[report.locationId] = report.manualCounts || {};
     }
+    // A newly selected upload must confirm its direction, even if the same workbook was used before.
+    setAlgDirectionPairs({});
+    try {
+      sessionStorage.removeItem(ALG_DIRECTION_SESSION_KEY);
+    } catch {
+      // The modal still starts unselected when session storage is unavailable.
+    }
     setAlgReportModalOpen(false);
     setAlgReportViewingSaved(false);
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions({});
     setAlgReportTab("volume");
-    setAlgDirectionPairs({});
     setSelectedAlgLocationId(reports?.[0]?.locationId || "");
     setAlgReviewMessage("");
     u.onLoadAlgReports?.(reports);
@@ -608,7 +759,30 @@ export default function RawUploadWorkspace({
   const handleAlgDirectionChange = (pair) => {
     const locationId = selectedAlgLocation?.location_id;
     if (!locationId) return;
-    setAlgDirectionPairs((pairs) => ({ ...pairs, [locationId]: pair }));
+    const directionKey = algDirectionSelectionKey(u.projectId, selectedAlgLocation);
+    const nextDirections = { ...algDirectionPairs, [directionKey]: pair };
+    setAlgDirectionPairs(nextDirections);
+    try {
+      sessionStorage.setItem(ALG_DIRECTION_SESSION_KEY, JSON.stringify(nextDirections));
+    } catch {
+      // Keep the current selection for this render if storage is unavailable.
+    }
+    setAlgReviewDecisions((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith(`${locationId}::`) && !key.startsWith(`${locationId}|`)),
+    ));
+    setAlgReviewMessage("");
+  };
+
+  const handleAlgDirectionCancel = () => {
+    const currentIndex = algLocations.findIndex(
+      (location) => location.location_id === selectedAlgLocation?.location_id,
+    );
+    if (currentIndex <= 0) {
+      setAlgReportPageOpen(false);
+      return;
+    }
+    setSelectedAlgLocationId(algLocations[currentIndex - 1].location_id);
+    setAlgReviewMessage("");
   };
 
   const applyAlgReviewPatch = (patch) => {
@@ -663,7 +837,7 @@ export default function RawUploadWorkspace({
       return;
     }
     if (algDirectionsLocked) {
-      setAlgReviewMessage("Direction does not match. Change it first.");
+      setAlgReviewMessage("TRJ and ALG Report directions do not match. Choose the direction to use before reviewing.");
       return;
     }
     if (!algReviewState.complete) {
@@ -675,7 +849,7 @@ export default function RawUploadWorkspace({
     for (const location of algLocations) {
       const built = intervalsForAlgSave(
         location,
-        algManualByLocation[location.location_id],
+        remapAlgManualCounts(algManualByLocation[location.location_id], location),
         algReviewDecisions,
       );
       const classBuilt = location.class_sheets?.length
@@ -750,6 +924,15 @@ export default function RawUploadWorkspace({
             onFilesSelected={handleAlgReportFilesSelected}
           />
         ) : null}
+        {!algReportViewingSaved && !isAlgReportLoading && algDirectionLocked ? (
+          <AlgDirectionMismatchModal
+            location={selectedAlgLocation}
+            d={u.d}
+            theme={u.theme}
+            onChoose={handleAlgDirectionChange}
+            onCancel={handleAlgDirectionCancel}
+          />
+        ) : null}
         <div className={`mt-5 rounded-xl border p-4 ${u.theme.cardInner}`} aria-live="polite">
           {isAlgReportLoading ? null : activeAlgReportError ? (
             <div className="mt-3 space-y-1" role="alert">
@@ -775,16 +958,6 @@ export default function RawUploadWorkspace({
                   ))}
                 </select>
               </label>
-              {!algReportViewingSaved && selectedAlgLocation?.source_intervals ? (
-                <AlgDirectionPicker
-                  location={selectedAlgLocation}
-                  pair={algDirectionPairs[selectedAlgLocation.location_id]}
-                  onChange={handleAlgDirectionChange}
-                  d={u.d}
-                  theme={u.theme}
-                  inputCls={u.inputCls}
-                />
-              ) : null}
               {algHasClassSheets ? (
                 <SegmentedTabs
                   d={u.d}
