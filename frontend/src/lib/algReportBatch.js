@@ -261,14 +261,12 @@ export function remapAlgLocation(location, displayPair) {
     manual_movements: manualPair,
     class_sheets: classSheets,
     movements: algorithmPair,
-    intervals: pair
-      ? location.source_intervals.map((interval) => ({
-        ...interval,
-        movement_counts: Object.fromEntries(
-          pair.map((movement, index) => [movement, interval.movement_counts?.[sourcePair[index]] ?? 0]),
-        ),
-      }))
-      : location.source_intervals,
+    intervals: location.source_intervals.map((interval) => ({
+      ...interval,
+      movement_counts: Object.fromEntries(
+        algorithmPair.map((movement, index) => [movement, interval.movement_counts?.[sourcePair[index]] ?? 0]),
+      ),
+    })),
   };
 }
 

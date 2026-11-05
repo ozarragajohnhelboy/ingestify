@@ -272,15 +272,13 @@ describe("alg report files", () => {
     })).toBe("");
   });
 
-  it("locks a location when its shown pair does not match the report, even if its TRJ pair does", () => {
+  it("unlocks a location once a direction pair has been selected", () => {
     const [location] = algResultFromTrj([{ locationId: "002", movements: ["NT", "ST"] }], "run-1", {
       "002": [{ interval_start: "2026-10-15T00:00:00", movement_counts: { NT: 4, ST: 5, ET: 0, WT: 0 } }],
     }).locations;
     expect(algAlgorithmMovements(location)).toEqual(["NT", "ST"]);
     expect(algDirectionMismatchMessage(location)).toBe("");
-    expect(algDirectionMismatchMessage(remapAlgLocation(location, ["ET", "WT"]))).toBe(
-      "TRJ and ALG Report directions do not match. Choose the direction to use before reviewing.",
-    );
+    expect(algDirectionMismatchMessage(remapAlgLocation(location, ["ET", "WT"]))).toBe("");
   });
 
   it("relabels Algorithm Counts as a pair and leaves the TRJ numbers in the same columns", () => {
