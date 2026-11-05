@@ -28,7 +28,7 @@ import {
   withRemovedPair,
 } from "../lib/corridorOverrides.js";
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
-import { keepAtrFilesInPinMap } from "../lib/atrView.js";
+import { ATR_VOLUME_TYPE, keepAtrFilesInPinMap } from "../lib/atrView.js";
 import { inspectCountDayScope } from "../lib/uploadDayScope.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
@@ -45,6 +45,7 @@ import {
   globalViewEditsFromSavedLinks,
   seatNewStraightCorridors,
   sanitizeGlobalViewLayout,
+  savedSchematicShouldApply,
   snapshotGlobalViewLayout,
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
@@ -1024,6 +1025,7 @@ export function BtFlowGlobalViewModal({
   flowTypes = [],
   onFlowTypeSelection = null,
   corridorPairs = null,
+  atrAxisByPinId = null,
   corridorOverrides = null,
   onCorridorOverridesChange = null,
   savedSchematicLayout = null,
@@ -1187,16 +1189,18 @@ export function BtFlowGlobalViewModal({
         labels,
         corridorPairs,
         cellPositions: schematicCells ? null : savedSchematicLayout,
+        atrAxisByPinId,
       })
       : { cells: [], links: [], codeByPinId: {}, pinIdByCode: {}, rowCount: 0, colCount: 0 }),
-    [open, pins, labels, corridorPairs, schematicCells, savedSchematicLayout],
+    [open, pins, labels, corridorPairs, schematicCells, savedSchematicLayout, atrAxisByPinId],
   );
   const sessionCells = useMemo(() => {
     if (schematicCells) return schematicCells;
     if (!open) return null;
+    if (!savedSchematicShouldApply(savedSchematicLayout, layout)) return null;
     const placed = applyGlobalViewCellPositions(layout.cells, savedSchematicLayout);
     return placed === layout.cells ? null : placed;
-  }, [open, schematicCells, layout.cells, savedSchematicLayout]);
+  }, [open, schematicCells, layout, savedSchematicLayout]);
   const editedLayout = useMemo(() => {
     const next = applyGlobalViewEdits(layout, {
       cells: sessionCells,
@@ -1205,6 +1209,7 @@ export function BtFlowGlobalViewModal({
     });
     if (schematicCells) return next;
     const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
+    if (!savedSchematicShouldApply(saved, layout)) return next;
     return seatNewStraightCorridors(next, saved.links);
   }, [layout, sessionCells, removedLinkKeys, addedPairs, schematicCells, savedSchematicLayout]);
   const schematicCellsRef = useRef(schematicCells);
@@ -1227,6 +1232,7 @@ export function BtFlowGlobalViewModal({
     const saved = sanitizeGlobalViewLayout(savedSchematicLayout);
     restoredLinksRef.current = true;
     if (!saved.links.length) return;
+    if (!savedSchematicShouldApply(saved, layout)) return;
     const edits = globalViewEditsFromSavedLinks(layout, saved.links);
     setAddedPairs(edits.added);
     setRemovedLinkKeys(edits.removedKeys);
@@ -1248,7 +1254,7 @@ export function BtFlowGlobalViewModal({
   const viewPinFileMap = useMemo(() => {
     if (!dayScope.showPicker || !files.length) return pinFileMap;
     const built = buildGlobalViewPinFileMap(pins, labels, files, {
-      selectedTypes,
+      selectedTypes: (selectedTypes || []).filter((type) => type !== ATR_VOLUME_TYPE),
       selectedDays: dayPick,
       showPicker: true,
       countDayScope: dayScope,

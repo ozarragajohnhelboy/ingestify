@@ -484,7 +484,13 @@ describe("BtFlowGlobalViewModal", () => {
   });
 
   it("opens locations on their saved schematic slots", () => {
-    renderModal({ savedSchematicLayout: { "001": { row: 3, col: 0 } } });
+    renderModal({
+      savedSchematicLayout: {
+        "001": { row: 3, col: 0 },
+        "002": { row: 0, col: 1 },
+        "003": { row: 0, col: 2 },
+      },
+    });
     const block = screen.getByRole("textbox", { name: "Location on this block, Loc 001" })
       .closest("[data-schematic-block]");
     expect(block.getAttribute("data-row")).toBe("3");
@@ -841,6 +847,17 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/None/i);
     fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
     expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/All/i);
+  });
+
+  it("can show Volume next to TMC types in the header", () => {
+    renderModal({
+      flowTypes: ["Volume", "Cars", "HT"],
+      selectedTypes: ["Volume", "Cars"],
+      onFlowTypeSelection: vi.fn(),
+    });
+    expect(screen.getByRole("checkbox", { name: "Volume" }).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "HT" }).checked).toBe(false);
   });
 
   it("uses the same Flow Type selection as All Flow", () => {

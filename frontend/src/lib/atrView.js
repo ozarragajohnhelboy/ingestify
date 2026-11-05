@@ -88,3 +88,73 @@ export function keepAtrFilesInPinMap(built, pins, labels, atrPinFileMap, selecte
   }
   return map;
 }
+
+function uniqueLabels(list) {
+  const out = [];
+  const seen = new Set();
+  for (const item of list || []) {
+    const label = String(item || "").trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    out.push(label);
+  }
+  return out;
+}
+
+/**
+ * Checkboxes at the top of Global View.
+ * ATR volume: Volume. ATR volume + TMC: Volume then TMC types.
+ * ATR class: declared groups. ATR class + TMC: TMC types, then extra declared labels.
+ */
+export function globalViewFlowTypes({
+  tmcTypes = [],
+  atrStudy = false,
+  hasTmc = false,
+  atrClassKeys = [],
+  atrClassGroups = [],
+} = {}) {
+  const tmc = hasTmc ? uniqueLabels(tmcTypes) : [];
+  const declared = uniqueLabels((atrClassGroups || []).map((group) => group.label));
+  const classStudy = Boolean(atrStudy && (atrClassKeys || []).length);
+  if (!atrStudy) return tmc;
+  if (classStudy) return hasTmc ? uniqueLabels([...tmc, ...declared]) : declared;
+  return hasTmc ? uniqueLabels([ATR_VOLUME_TYPE, ...tmc]) : [ATR_VOLUME_TYPE];
+}
+
+/** Which of those Global View checkboxes are on. */
+export function globalViewSelectedFlowTypes({
+  flowTypes = [],
+  tmcSelected = [],
+  atrVolumeOn = false,
+  atrClassGroups = [],
+} = {}) {
+  const selected = new Set();
+  if (atrVolumeOn) selected.add(ATR_VOLUME_TYPE);
+  for (const type of tmcSelected || []) selected.add(type);
+  for (const group of atrClassGroups || []) {
+    if (group?.on) selected.add(group.label);
+  }
+  return (flowTypes || []).filter((type) => selected.has(type));
+}
+
+/**
+ * Split a Global View checkbox change into Volume, TMC types, and declared class groups.
+ * Volume is only written for an ATR volume study. Class studies leave Volume alone.
+ */
+export function applyGlobalViewFlowTypeSelection(next, {
+  tmcTypes = [],
+  atrStudy = false,
+  atrClassKeys = [],
+  atrClassGroups = [],
+} = {}) {
+  const list = uniqueLabels(next);
+  const classStudy = Boolean(atrStudy && (atrClassKeys || []).length);
+  const tmcSet = new Set(tmcTypes || []);
+  return {
+    volumeOn: classStudy || !atrStudy ? undefined : list.includes(ATR_VOLUME_TYPE),
+    selectedTypes: list.filter((type) => type !== ATR_VOLUME_TYPE && tmcSet.has(type)),
+    groups: classStudy
+      ? (atrClassGroups || []).map((group) => ({ ...group, on: list.includes(group.label) }))
+      : undefined,
+  };
+}

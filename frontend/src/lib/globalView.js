@@ -156,9 +156,9 @@ function connectionBends(sideA, sideB) {
   return OPPOSITE_SIDE[sideA] !== sideB;
 }
 
-/** User-chosen legs, or a turn: draw from those N/S/E/W dots, not a chord. */
+/** User-chosen legs, a turn, or a TMC–TMC that has to go around a packed block. */
 function linkRoutesByLegs(link) {
-  return Boolean(link?.manual) || connectionBends(link?.sideA, link?.sideB);
+  return Boolean(link?.manual) || Boolean(link?.detour) || connectionBends(link?.sideA, link?.sideB);
 }
 
 function medianPositive(values) {
@@ -860,6 +860,14 @@ export function layoutGlobalViewCells(pins = [], labels = {}, horizontal = [], v
   });
 }
 
+/** An ATR with no corridor still sits on a road. Keep that axis on its cell. */
+function withAtrRoadAxis(cells, axisByPinId) {
+  if (!axisByPinId) return cells;
+  return cells.map((cell) => (
+    axisByPinId[cell.pinId] ? { ...cell, atrAxis: axisByPinId[cell.pinId] } : cell
+  ));
+}
+
 /**
  * Blocks packed into corridor rows, plus the corridor links between them.
  * Links follow the Google Directions pairs the grid passed in. Missing pairs
@@ -870,6 +878,7 @@ export function buildGlobalViewLayout({
   labels = {},
   corridorPairs = null,
   cellPositions = null,
+  atrAxisByPinId = null,
 } = {}) {
   const list = (pins || []).filter((pin) => pin?.id != null);
   const { horizontal, vertical } = findCardinalNeighborPairs(
@@ -877,12 +886,11 @@ export function buildGlobalViewLayout({
     { pairs: Array.isArray(corridorPairs) ? corridorPairs : [], labels },
   );
   const savedPositions = sanitizeGlobalViewCellPositions(cellPositions);
-  const hasSavedPositions = Object.keys(savedPositions).length > 0;
-  const cells = applyGlobalViewCellPositions(
+  const autoCells = withAtrRoadAxis(
     layoutGlobalViewCells(list, labels, horizontal, vertical),
-    savedPositions,
+    atrAxisByPinId,
   );
-  const cellKeys = new Set(cells.map((cell) => cell.key));
+  const cellKeys = new Set(autoCells.map((cell) => cell.key));
   const codeByPinId = {};
   const pinIdByCode = {};
   for (const pin of list) {
@@ -899,7 +907,7 @@ export function buildGlobalViewLayout({
     if (!pair?.manual || pair?.a?.id == null || pair?.b?.id == null) continue;
     manualKeys.add(pairKeyOf(pair.a.id, pair.b.id));
   }
-  const cellByKey = new Map(cells.map((cell) => [cell.key, cell]));
+  const cellByKey = new Map(autoCells.map((cell) => [cell.key, cell]));
   const links = [];
   const seen = new Set();
   const addLink = (aPin, bPin, direction) => {
@@ -928,7 +936,7 @@ export function buildGlobalViewLayout({
       // that would pass through another location does not. ATR is a parallel
       // half-rect on this corridor, not a TMC hop that kills the TMC–TMC line.
       aligned: cellsShareAxis(direction, cellA, cellB)
-        && !cellSitsBetween(direction, cellA, cellB, cells),
+        && !cellSitsBetween(direction, cellA, cellB, autoCells),
       street: streets.get(pairKeyOf(a, b)) || "",
       ...(manualKeys.has(pairKeyOf(a, b)) ? { manual: true } : {}),
     });
@@ -936,30 +944,32 @@ export function buildGlobalViewLayout({
   for (const { west, east } of horizontal) addLink(west, east, "h");
   for (const { north, south } of vertical) addLink(north, south, "v");
 
-  // Turn pairs often land on the same row/column (classified as h/v). Nudge the
-  // far block onto a diagonal so the line stays a clean one-elbow L. Saved
-  // schematic slots already encode that angle — do not reshuffle them.
-  const nudgedCells = hasSavedPositions ? cells : nudgeTurnConnectedCells(cells, links);
-  const nudgedByKey = new Map(nudgedCells.map((cell) => [cell.key, cell]));
-  const nudgedLinks = links.map((link) => {
-    const cellA = nudgedByKey.get(link.aCellKey);
-    const cellB = nudgedByKey.get(link.bCellKey);
+  const finish = (cells, nudge) => {
+    const nextCells = nudge ? nudgeTurnConnectedCells(cells, links) : cells;
+    const byKey = new Map(nextCells.map((cell) => [cell.key, cell]));
+    const nextLinks = links.map((link) => {
+      const cellA = byKey.get(link.aCellKey);
+      const cellB = byKey.get(link.bCellKey);
+      return { ...link, ...schematicLinkFit(link, cellA, cellB, nextCells, links) };
+    });
     return {
-      ...link,
-      adjacent: schematicLinkAdjacent(link.direction, cellA, cellB, link.sideA, link.sideB),
-      aligned: cellsShareAxis(link.direction, cellA, cellB)
-        && !cellSitsBetween(link.direction, cellA, cellB, nudgedCells),
+      cells: nextCells,
+      links: nextLinks,
+      codeByPinId,
+      pinIdByCode,
+      rowCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.row)) + 1 : 0,
+      colCount: nextCells.length ? Math.max(...nextCells.map((cell) => cell.col)) + 1 : 0,
     };
-  });
-
-  return {
-    cells: nudgedCells,
-    links: nudgedLinks,
-    codeByPinId,
-    pinIdByCode,
-    rowCount: nudgedCells.length ? Math.max(...nudgedCells.map((cell) => cell.row)) + 1 : 0,
-    colCount: nudgedCells.length ? Math.max(...nudgedCells.map((cell) => cell.col)) + 1 : 0,
   };
+
+  const autoLayout = finish(autoCells, true);
+  // A save from an ATR-only sheet, or an older mixed sheet that hid a TMC–TMC
+  // corridor, must not skip the auto lattice after refresh / re-add.
+  if (!savedSchematicShouldApply(cellPositions, autoLayout)) return autoLayout;
+  return finish(withAtrRoadAxis(
+    applyGlobalViewCellPositions(autoCells, savedPositions),
+    atrAxisByPinId,
+  ), false);
 }
 
 function pairEndsKey(a, b) {
@@ -1029,9 +1039,21 @@ function findFreeSchematicCell(taken, preferRow, preferCol) {
   return { row: preferRow, col: preferCol + GLOBAL_VIEW_GRID_SIZE };
 }
 
+/** A TMC already on a straight TMC–TMC corridor must not be pulled onto a diagonal. */
+function tmcOnStraightTmcCorridor(cell, links, byKey) {
+  if (!cell || isAtrLocIndex(cell.code)) return false;
+  return (links || []).some((link) => {
+    if (connectionBends(link.sideA, link.sideB)) return false;
+    if (link.aCellKey !== cell.key && link.bCellKey !== cell.key) return false;
+    const other = byKey.get(link.aCellKey === cell.key ? link.bCellKey : link.aCellKey);
+    return Boolean(other && !isAtrLocIndex(other.code));
+  });
+}
+
 /**
  * Slide turn-connected blocks onto a diagonal so the schematic can draw a
  * single L (linear legs) instead of weaving around a same-axis neighbor.
+ * Move the ATR. A TMC already on a straight TMC–TMC corridor stays there.
  */
 function nudgeTurnConnectedCells(cells, links) {
   if (!cells?.length || !links?.length) return cells || [];
@@ -1045,13 +1067,20 @@ function nudgeTurnConnectedCells(cells, links) {
     if (!a || !b) continue;
     if (a.row !== b.row && a.col !== b.col) continue;
     const { dRow, dCol } = turnPartnerDelta(link.sideA, link.sideB);
-    const preferRow = a.row + dRow;
-    const preferCol = a.col + dCol;
-    taken.delete(`${b.row}|${b.col}`);
+    let moving = b;
+    let preferRow = a.row + dRow;
+    let preferCol = a.col + dCol;
+    if (tmcOnStraightTmcCorridor(b, links, byKey)) {
+      if (tmcOnStraightTmcCorridor(a, links, byKey)) continue;
+      moving = a;
+      preferRow = b.row - dRow;
+      preferCol = b.col - dCol;
+    }
+    taken.delete(`${moving.row}|${moving.col}`);
     const spot = findFreeSchematicCell(taken, preferRow, preferCol);
-    b.row = spot.row;
-    b.col = spot.col;
-    taken.add(`${b.row}|${b.col}`);
+    moving.row = spot.row;
+    moving.col = spot.col;
+    taken.add(`${moving.row}|${moving.col}`);
   }
   return normalizeSchematicCells(list);
 }
@@ -1060,6 +1089,58 @@ function cellsShareAxis(direction, a, b) {
   if (!a || !b) return false;
   if (direction === "h") return a.row === b.row;
   return a.col === b.col;
+}
+
+function cellsOnSpan(direction, a, b, cell) {
+  if (!a || !b || !cell || cell.key === a.key || cell.key === b.key) return false;
+  if (direction === "h" && a.row === b.row && cell.row === a.row) {
+    const lo = Math.min(a.col, b.col);
+    const hi = Math.max(a.col, b.col);
+    return cell.col > lo && cell.col < hi;
+  }
+  if (direction === "v" && a.col === b.col && cell.col === a.col) {
+    const lo = Math.min(a.row, b.row);
+    const hi = Math.max(a.row, b.row);
+    return cell.row > lo && cell.row < hi;
+  }
+  return false;
+}
+
+/** True when the in-between TMC is a stop on this same corridor. */
+function tmcHopSitsBetween(direction, a, b, cells, links) {
+  if (!cellsShareAxis(direction, a, b)) return false;
+  return (cells || []).some((cell) => {
+    if (isAtrLocIndex(cell.code) || !cellsOnSpan(direction, a, b, cell)) return false;
+    return (links || []).some((link) => {
+      if (!link || link.direction !== direction) return false;
+      if (connectionBends(link.sideA, link.sideB)) return false;
+      const ends = [link.aCellKey, link.bCellKey];
+      return ends.includes(cell.key) && (ends.includes(a.key) || ends.includes(b.key));
+    });
+  });
+}
+
+/**
+ * ATR packing can seat one TMC under its north partner while the other stays
+ * on a side street, or park a parallel TMC on that row. Keep the TMC–TMC line
+ * and route around. A real hop on the same corridor still stays dropped.
+ */
+function tmcCorridorNeedsDetour(link, a, b, cells, links) {
+  if (!a || !b || isAtrLocIndex(a.code) || isAtrLocIndex(b.code)) return false;
+  if (connectionBends(link?.sideA, link?.sideB)) return false;
+  if (cellsShareAxis(link.direction, a, b) && !cellSitsBetween(link.direction, a, b, cells)) {
+    return false;
+  }
+  return !tmcHopSitsBetween(link.direction, a, b, cells, links);
+}
+
+function schematicLinkFit(link, a, b, cells, links) {
+  return {
+    adjacent: schematicLinkAdjacent(link.direction, a, b, link.sideA, link.sideB),
+    aligned: cellsShareAxis(link.direction, a, b)
+      && !cellSitsBetween(link.direction, a, b, cells),
+    detour: tmcCorridorNeedsDetour(link, a, b, cells, links),
+  };
 }
 
 /** Another location already occupies the row or column between these two. */
@@ -1187,14 +1268,12 @@ function refreshLinkAdjacent(cells, links = []) {
     const sides = link.sideA && link.sideB
       ? { sideA: link.sideA, sideB: link.sideB }
       : (sidesForSchematicPair(...orderSchematicPair(a, b)) || {});
-    return {
+    const next = {
       ...link,
       sideA: sides.sideA || link.sideA,
       sideB: sides.sideB || link.sideB,
-      adjacent: schematicLinkAdjacent(link.direction, a, b, sides.sideA || link.sideA, sides.sideB || link.sideB),
-      aligned: cellsShareAxis(link.direction, a, b)
-        && !cellSitsBetween(link.direction, a, b, cells),
     };
+    return { ...next, ...schematicLinkFit(next, a, b, cells, links) };
   });
 }
 
@@ -1357,7 +1436,8 @@ const VACANT_LEG_SIDES = ["north", "south", "east", "west"];
 const VACANT_LEG_OUTSET = 10;
 
 /**
- * ATR midblock axis on the schematic: follow the dash, else the neighbor
+ * ATR midblock axis on the schematic: follow the dash, else the road it sits on
+ * (`cell.atrAxis`), else the neighbor
  * on the same row (EW) or column (NS). Defaults to north–south.
  */
 export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
@@ -1370,6 +1450,7 @@ export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
     if (link.direction === "h") return "ew";
     if (link.direction === "v") return "ns";
   }
+  if (cell.atrAxis === "ns" || cell.atrAxis === "ew") return cell.atrAxis;
   const others = Array.isArray(cells) ? cells : [];
   const ns = others.some((other) => (
     other?.key !== cell.key
@@ -1577,6 +1658,58 @@ export function sanitizeGlobalViewCellPositions(raw) {
   return out;
 }
 
+/** False when current locs were added after the last save (TMC joined an ATR sheet). */
+export function savedSchematicCoversCells(saved, cells = []) {
+  const map = sanitizeGlobalViewCellPositions(saved);
+  if (!Object.keys(map).length) return false;
+  return (cells || []).every((cell) => {
+    const code = normalizeLocIndex(cell?.code);
+    return !code || Boolean(map[code]);
+  });
+}
+
+function drawnTmcPairKeys(layout = {}) {
+  const codes = layout.codeByPinId || {};
+  const byKey = new Map((layout.cells || []).map((cell) => [cell.key, cell]));
+  return new Set(
+    globalViewDrawnLinks(layout.links).map((link) => {
+      const a = normalizeLocIndex(codes[link?.aCellKey] || byKey.get(link?.aCellKey)?.code);
+      const b = normalizeLocIndex(codes[link?.bCellKey] || byKey.get(link?.bCellKey)?.code);
+      if (!a || !b || isAtrLocIndex(a) || isAtrLocIndex(b)) return "";
+      return locPairKey(a, b);
+    }).filter(Boolean),
+  );
+}
+
+/** False when parked slots would hide a TMC–TMC corridor the auto lattice draws. */
+export function savedSchematicKeepsAutoTmcCorridors(autoLayout, saved) {
+  const autoKeys = drawnTmcPairKeys(autoLayout);
+  if (!autoKeys.size) return true;
+  const placed = applyGlobalViewCellPositions(autoLayout.cells, saved);
+  const byKey = new Map(placed.map((cell) => [cell.key, cell]));
+  const links = (autoLayout.links || []).map((link) => ({
+    ...link,
+    ...schematicLinkFit(
+      link,
+      byKey.get(link.aCellKey),
+      byKey.get(link.bCellKey),
+      placed,
+      autoLayout.links,
+    ),
+  }));
+  const placedKeys = drawnTmcPairKeys({ ...autoLayout, cells: placed, links });
+  for (const key of autoKeys) {
+    if (!placedKeys.has(key)) return false;
+  }
+  return true;
+}
+
+/** Apply a save only when it still has every loc and still draws every auto TMC–TMC. */
+export function savedSchematicShouldApply(saved, autoLayout) {
+  return savedSchematicCoversCells(saved, autoLayout?.cells)
+    && savedSchematicKeepsAutoTmcCorridors(autoLayout, saved);
+}
+
 /** Saved N/S/E/W dashes, so an L is not rebuilt as the auto neighbor line. */
 export function sanitizeGlobalViewLinks(raw) {
   const list = Array.isArray(raw)
@@ -1740,6 +1873,7 @@ function pickSeatMove(a, b, direction, cells, links) {
 /**
  * A same-road pair the last save never stored stays on the sheet. A pair whose
  * leg the save already gave to a different dash stays removed (the L wins).
+ * Restore only runs on a save the current loc set can still use.
  */
 export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
   const links = sanitizeGlobalViewLinks(savedLinks);
@@ -1753,12 +1887,21 @@ export function globalViewEditsFromSavedLinks(layout = {}, savedLinks = []) {
     return pinIdByCode[loc] || cellByCode.get(loc)?.key || "";
   };
   const savedEnds = new Set(links.map((row) => locPairKey(row.a, row.b)).filter(Boolean));
+  const savedLocs = new Set();
+  for (const row of links) {
+    if (row?.a) savedLocs.add(row.a);
+    if (row?.b) savedLocs.add(row.b);
+  }
   const savedLegs = savedLegSet(links);
   const removedKeys = [];
   for (const link of layout.links || []) {
     const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
     const ends = spec ? locPairKey(spec.a, spec.b) : "";
     if (!ends || savedEnds.has(ends)) continue;
+    const a = normalizeLocIndex(spec?.a);
+    const b = normalizeLocIndex(spec?.b);
+    // A loc the save never had (TMC added after an ATR sheet) is a new corridor, not an unconnect.
+    if (!a || !b || !savedLocs.has(a) || !savedLocs.has(b)) continue;
     const replaced = savedDashUsesAutoLeg(layout, link, savedLegs);
     const shown = savedSheetCouldDraw(layout, link);
     if (!replaced && !shown) continue;
@@ -2066,7 +2209,6 @@ function slideClearsChip(chip, left, top, clearChip, pointOnTile) {
  * two chips no longer share that corner.
  */
 function separateAtrJunctionChips(chips, at, clearChip, pointOnTile) {
-  const step = 18;
   for (let guard = 0; guard < 12; guard += 1) {
     let moved = false;
     for (const atr of chips) {
@@ -2081,11 +2223,21 @@ function separateAtrJunctionChips(chips, at, clearChip, pointOnTile) {
         const sharedCell = at.get(shared);
         const otherCell = at.get(otherKey);
         if (!sharedCell || !otherCell) continue;
-        const dx = tmc.link.direction === "h" ? (otherCell.col >= sharedCell.col ? step : -step) : 0;
-        const dy = tmc.link.direction === "v" ? (otherCell.row >= sharedCell.row ? step : -step) : 0;
-        const nextLeft = tmc.left + dx;
-        const nextTop = tmc.top + dy;
-        if (!slideClearsChip(tmc, nextLeft, nextTop, clearChip, pointOnTile)) continue;
+        const along = tmc.link.direction === "v";
+        const atrBox = chipHalfSize(atr.link);
+        const tmcBox = chipHalfSize(tmc.link);
+        const stepAlong = (along ? atrBox.halfH + tmcBox.halfH : atrBox.halfW + tmcBox.halfW) + 16;
+        const dx = along ? 0 : (otherCell.col >= sharedCell.col ? stepAlong : -stepAlong);
+        const dy = along ? (otherCell.row >= sharedCell.row ? stepAlong : -stepAlong) : 0;
+        let nextLeft = tmc.left + dx;
+        let nextTop = tmc.top + dy;
+        if (!slideClearsChip(tmc, nextLeft, nextTop, clearChip, pointOnTile)) {
+          const side = along ? TMC_ATR_LANE_PX : 0;
+          const down = along ? 0 : TMC_ATR_LANE_PX;
+          nextLeft = tmc.left + (dx || side);
+          nextTop = tmc.top + (dy || down);
+          if (!slideClearsChip(tmc, nextLeft, nextTop, clearChip, pointOnTile)) continue;
+        }
         tmc.left = nextLeft;
         tmc.top = nextTop;
         moved = true;
@@ -2122,15 +2274,8 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   };
 
   const slotFor = (link, a, b) => {
-    const lane = corridorLaneShift(a, b, cells);
-    if (lane.dx || lane.dy) {
-      const atr = a.col === b.col
-        ? atrCellBetween("v", a, b, cells)
-        : atrCellBetween("h", a, b, cells);
-      if (atr && !isAtrLocIndex(a.code) && !isAtrLocIndex(b.code)) {
-        return { kind: "lane", row: atr.row, col: atr.col };
-      }
-    }
+    // TMC–TMC that runs past an ATR keeps the far-TMC gutter. Parking the
+    // chip on the ATR cell drops it into the packed ATR–TMC gap (a003–009).
     if (link.direction === "v") {
       const col = a.col === b.col ? a.col : Math.min(a.col, b.col);
       const lo = Math.min(a.row, b.row);
@@ -2860,9 +3005,25 @@ function atrPackedAgainstTmc(cells = [], axis) {
 /** Extra schematic gap so ATR percentages do not sit on the TMC box. */
 export const ATR_PACK_GUTTER_PX = 80;
 
+/** Room for a TMC–TMC chip that would otherwise sit in the packed ATR–TMC gap. */
+function spanningTmcChipNeed(links, axis) {
+  let need = 0;
+  for (const link of links || []) {
+    if (isAtrLocIndex(link?.aCode) || isAtrLocIndex(link?.bCode)) continue;
+    if (linkChipAxis(link) !== axis) continue;
+    const a = axis === "v" ? link?.aCell?.row : link?.aCell?.col;
+    const b = axis === "v" ? link?.bCell?.row : link?.bCell?.col;
+    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1) continue;
+    need = Math.max(need, globalViewLinkChipBox(link).height + 20);
+  }
+  return need;
+}
+
 export function globalViewGutterX(links = [], { minGap = 148, tileW = 172, cells = [] } = {}) {
   let gap = minGap;
-  if (atrPackedAgainstTmc(cells, "h")) gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX);
+  if (atrPackedAgainstTmc(cells, "h")) {
+    gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX + spanningTmcChipNeed(links, "h"));
+  }
   for (const link of links || []) {
     const box = globalViewLinkChipBox(link);
     if (linkChipAxis(link) === "h") {
@@ -2885,7 +3046,9 @@ export function globalViewGutterX(links = [], { minGap = 148, tileW = 172, cells
  */
 export function globalViewGutterY(links = [], { minGap = 88, cells = [] } = {}) {
   let gap = minGap;
-  if (atrPackedAgainstTmc(cells, "v")) gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX);
+  if (atrPackedAgainstTmc(cells, "v")) {
+    gap = Math.max(gap, minGap + ATR_PACK_GUTTER_PX + spanningTmcChipNeed(links, "v"));
+  }
   for (const link of links || []) {
     if (linkChipAxis(link) !== "v") continue;
     const aRow = link?.aCell?.row;

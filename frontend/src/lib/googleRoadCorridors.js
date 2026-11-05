@@ -19,6 +19,8 @@ import {
   pinIsAtrStation,
   streetNameForPinApproach,
   streetsMatch,
+  throughAxisFromHeadingDeg,
+  throughAxisFromSide,
 } from "./flowCompareCore.js";
 import { normalizeHeadingDeg } from "./pinDirectionList.js";
 import {
@@ -229,6 +231,50 @@ function pathHit(point, path) {
   return { dist: min, along: bestAlong, total: walked };
 }
 
+/** Points every `stepM` along the path, so a bend is measured over a fixed distance. */
+function resamplePath(path, stepM) {
+  const out = [path[0]];
+  let carried = 0;
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const from = path[i];
+    const to = path[i + 1];
+    const seg = haversineMeters(from, to);
+    if (!(seg > 0)) continue;
+    let at = stepM - carried;
+    while (at <= seg) {
+      const t = at / seg;
+      out.push({ lat: from.lat + (to.lat - from.lat) * t, lng: from.lng + (to.lng - from.lng) * t });
+      at += stepM;
+    }
+    carried = seg - (at - stepM);
+  }
+  const last = path[path.length - 1];
+  if (haversineMeters(out[out.length - 1], last) >= stepM / 4) out.push(last);
+  return out;
+}
+
+/** A road bend this sharp inside `ATR_TURN_SPAN_M` is a corner onto another street, not a curve. */
+const ATR_TURN_DEG = 65;
+const ATR_TURN_STEP_M = 20;
+const ATR_TURN_STEPS = 3;
+/** Short sample for the road an ATR sits on: a longer one reaches the cross street. */
+const ATR_ROAD_SAMPLE_M = 20;
+
+/**
+ * True when the drive turns a corner. A gentle curve (Lima St bending into Havana St) turns only a
+ * few degrees every 20 m. A corner onto another street turns most of a right angle in 60 m.
+ */
+export function pathTurnsSharply(path) {
+  if (!path || path.length < 2) return false;
+  const points = resamplePath(path, ATR_TURN_STEP_M);
+  const headings = [];
+  for (let i = 0; i < points.length - 1; i += 1) headings.push(bearingDeg(points[i], points[i + 1]));
+  for (let i = 0; i + ATR_TURN_STEPS - 1 < headings.length; i += 1) {
+    if (angleDelta(headings[i], headings[i + ATR_TURN_STEPS - 1]) >= ATR_TURN_DEG) return true;
+  }
+  return false;
+}
+
 /**
  * Nearest pins in each compass quadrant, closest first.
  * Each wave is one neighbor per side so a rejected nearest can still try the next.
@@ -401,8 +447,15 @@ export function judgeGoogleRoute(a, b, route, others, {
     }
   }
 
-  const leaveBearing = exitBearing(path, true, a, b);
-  const arriveBearing = exitBearing(path, false, b, a);
+  // Two ATRs sit on one road only when the drive between them never turns a corner. A corner means
+  // each is on its own street, so the drive is kept only to tell which way each road runs.
+  const atrCorner = pinIsAtrStation(a) && pinIsAtrStation(b) && pathTurnsSharply(path);
+  const leaveBearing = atrCorner
+    ? outwardBearing(path, true, ATR_ROAD_SAMPLE_M)
+    : exitBearing(path, true, a, b);
+  const arriveBearing = atrCorner
+    ? outwardBearing(path, false, ATR_ROAD_SAMPLE_M)
+    : exitBearing(path, false, b, a);
   if (leaveBearing == null || arriveBearing == null) return null;
   return {
     key: pairKey(a.id, b.id),
@@ -412,6 +465,7 @@ export function judgeGoogleRoute(a, b, route, others, {
     leaveBearing,
     arriveBearing,
     street: abbreviateStreetName(route.street || ""),
+    ...(atrCorner ? { exitOnly: true } : {}),
   };
 }
 
@@ -438,6 +492,36 @@ function legStreetForCorridor(driven, pinA, approachA, pinB, approachB, locByInd
   if (listedA && (!routeName || !streetsMatch(routeName, listedA))) return listedA;
   if (listedB && (!routeName || !streetsMatch(routeName, listedB))) return listedB;
   return routeName || listedA || listedB || "";
+}
+
+/** The shortest route that touches this pin. */
+function nearestRouteAt(pin, routes) {
+  let best = null;
+  for (const route of routes) {
+    if (route.a.id !== pin.id && route.b.id !== pin.id) continue;
+    if (!best || route.dist < best.dist) best = route;
+  }
+  return best;
+}
+
+/** Axis of the road an ATR sits on, voted by the bearings of the corner drives that left it. */
+function atrRoadAxisFromCorners(pin, cornerRoutes) {
+  const votes = { ns: 0, ew: 0 };
+  for (const route of cornerRoutes) {
+    const bearing = route.a.id === pin.id ? route.leaveBearing : route.b.id === pin.id ? route.arriveBearing : null;
+    if (bearing != null && Number.isFinite(Number(bearing))) votes[throughAxisFromHeadingDeg(bearing)] += 1;
+  }
+  if (!votes.ns && !votes.ew) return "";
+  return votes.ew > votes.ns ? "ew" : "ns";
+}
+
+/** Both ATRs run along the same axis as the link between them. */
+function atrPairOnOwnRoads(route, approachA, approachB, headingByPinId) {
+  const axis = throughAxisFromSide(approachA);
+  if (!axis || axis !== throughAxisFromSide(approachB)) return false;
+  return [route.a, route.b].every((pin) => (
+    throughAxisFromHeadingDeg(headingByPinId[pin.id]) === axis
+  ));
 }
 
 /**
@@ -469,13 +553,18 @@ export function corridorsFromGoogleRoutes(pins, routes, {
     usable.push({ ...route, a, b });
   }
 
+  // A drive that turns a corner between two ATRs is no corridor. It only says which way each road runs.
+  const pairRoutes = usable.filter((route) => !route.exitOnly);
+  const cornerRoutes = usable.filter((route) => route.exitOnly);
   const exitsByPin = new Map();
-  for (const route of usable) {
+  for (const route of pairRoutes) {
     pushExit(exitsByPin, route.a.id, route.leaveBearing, route.street);
     pushExit(exitsByPin, route.b.id, route.arriveBearing, route.street);
   }
 
   const headingByPinId = {};
+  /** ATR with no corridor: the axis of the road it sits on, from the drives that left it. */
+  const atrRoadAxisByPinId = {};
   for (const pin of list) {
     const stored = headingOverrides?.[pin.id];
     if (stored != null && Number.isFinite(Number(stored))) {
@@ -483,11 +572,17 @@ export function corridorsFromGoogleRoutes(pins, routes, {
       continue;
     }
     if (pinIsAtrStation(pin)) {
-      const route = usable.find((item) => item.a.id === pin.id || item.b.id === pin.id);
+      const route = nearestRouteAt(pin, pairRoutes);
       if (route) {
         const other = route.a.id === pin.id ? route.b : route.a;
         const card = cardinalOf(bearingDeg(pin, other));
         headingByPinId[pin.id] = card === "east" || card === "west" ? 90 : 0;
+        continue;
+      }
+      const roadAxis = atrRoadAxisFromCorners(pin, cornerRoutes);
+      if (roadAxis) {
+        headingByPinId[pin.id] = roadAxis === "ew" ? 90 : 0;
+        atrRoadAxisByPinId[pin.id] = roadAxis;
         continue;
       }
     }
@@ -501,7 +596,7 @@ export function corridorsFromGoogleRoutes(pins, routes, {
   const legsByPinId = {};
   const snappedPinIds = new Set();
   // Shorter drives first so the next intersection keeps the facing leg.
-  const ranked = [...usable].sort((x, y) => x.dist - y.dist);
+  const ranked = [...pairRoutes].sort((x, y) => x.dist - y.dist);
   for (const route of ranked) {
     // An ATR in the way does not cut a TMC link, but it does cut an ATR–ATR one.
     const atrPair = pinIsAtrStation(route.a) && pinIsAtrStation(route.b);
@@ -530,6 +625,8 @@ export function corridorsFromGoogleRoutes(pins, routes, {
         liveLegs: legsWithVolumeByPinId?.get?.(route.b.id),
         locByIndex,
       });
+    // An ATR has one road and two legs. A link along another road is not its corridor.
+    if (atrPair && !atrPairOnOwnRoads(route, approachA, approachB, headingByPinId)) continue;
     const street = legStreetForCorridor(route.street, route.a, approachA, route.b, approachB, locByIndex);
     pairs.push({
       key: route.key || pairKey(route.a.id, route.b.id),
@@ -552,7 +649,19 @@ export function corridorsFromGoogleRoutes(pins, routes, {
     }
   }
 
-  return { pairs, legsByPinId, headingByPinId, snappedPinIds, ready: true, source: "google" };
+  for (const pin of list) {
+    if (atrRoadAxisByPinId[pin.id]) snappedPinIds.add(pin.id);
+  }
+
+  return {
+    pairs,
+    legsByPinId,
+    headingByPinId,
+    snappedPinIds,
+    atrRoadAxisByPinId,
+    ready: true,
+    source: "google",
+  };
 }
 
 const SIDE_BEARING = { north: 0, east: 90, south: 180, west: 270 };

@@ -5323,6 +5323,7 @@ export default function BtFlowCompareMap({
           flowTypes={flowTypes}
           onFlowTypeSelection={onFlowTypeSelection}
           corridorPairs={corridorPairs}
+          atrAxisByPinId={roadCorridors?.atrRoadAxisByPinId}
           corridorOverrides={corridorOverrides}
           onCorridorOverridesChange={onGlobalViewCorridorOverridesChange}
           savedSchematicLayout={globalViewCellPositions}
