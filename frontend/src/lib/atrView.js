@@ -8,12 +8,15 @@ import {
   pinIsAtrStation,
 } from "./flowCompareCore.js";
 import { atrFileForClasses } from "./atrClassGroups.js";
-import { extractProjectCodeFromFileName } from "./uploadClassification.js";
+import { extractProjectCodesFromFileName } from "./uploadClassification.js";
 import { filterFilesByCountDays } from "./uploadDayScope.js";
 
 /** Project ID written in the ATR KMZ file name. Empty when the name has none. */
-export function atrProjectIdFromKmzName(fileName) {
-  return extractProjectCodeFromFileName(fileName) || "";
+export function atrProjectIdFromKmzName(fileName, preferredProjectId = "") {
+  const codes = extractProjectCodesFromFileName(fileName);
+  const preferred = String(preferredProjectId || "").trim().toLowerCase();
+  const match = preferred ? codes.find((code) => code.toLowerCase() === preferred) : null;
+  return match || codes[0] || "";
 }
 
 /** The only Flow Type an ATR has. */
@@ -41,13 +44,13 @@ export function flowTypeSelectHint(atrView) {
 
 /** Map teardrop for an ATR station, distinct from TMC blue/yellow. */
 export const ATR_PIN_FILL = "#dc2626";
-const ATR_PIN_CHECKED = "#b91c1c";
+const ITERATE_PIN_FILL = "#d97706";
 
 export function mapPinFillColor({ inScope = true, checked = false, matched = false, atr = false } = {}) {
   if (!inScope) return "#9ca3af";
-  // An ATR station is red only while it has data. Without data it stays like any other empty pin.
-  if (atr && matched) return checked ? ATR_PIN_CHECKED : ATR_PIN_FILL;
-  if (checked) return "#d97706";
+  // Iterate selection is yellow for TMC and ATR. Idle ATR with data stays red.
+  if (checked) return ITERATE_PIN_FILL;
+  if (atr && matched) return ATR_PIN_FILL;
   return matched ? "#2563eb" : "#eab308";
 }
 
@@ -82,6 +85,23 @@ export function atrFilesForCountDays(files, selectedDays, dayScope) {
 /** Sidebar label for the ATR/TMC view switch. */
 export function atrViewToggleLabel(atrView) {
   return atrView ? "ATR/ADT view" : "TMC view";
+}
+
+/** ATR/ADT switch is red; TMC switch is yellow. */
+export function atrViewToggleLabelClass(atrView, dark) {
+  if (atrView) return dark ? "text-red-400" : "text-red-600";
+  return dark ? "text-yellow-300" : "text-yellow-600";
+}
+
+export function atrViewToggleTrackClass(atrView, dark) {
+  if (atrView) {
+    return dark
+      ? "justify-end border-red-400 bg-red-600"
+      : "justify-end border-red-500 bg-red-600";
+  }
+  return dark
+    ? "justify-start border-yellow-400 bg-yellow-500"
+    : "justify-start border-yellow-500 bg-yellow-400";
 }
 
 /** Street View lists ATR stations in the ATR/ADT view and TMC pins everywhere else. */

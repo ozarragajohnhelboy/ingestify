@@ -11,6 +11,8 @@ import {
   globalViewSelectedFlowTypes,
   keepAtrFilesInPinMap,
   atrViewToggleLabel,
+  atrViewToggleLabelClass,
+  atrViewToggleTrackClass,
   flowTypeIsSelected,
   flowTypeSelectHint,
   pinsForStreetView,
@@ -39,9 +41,26 @@ describe("atrView", () => {
     expect(mapPinFillColor({ inScope: false, atr: true })).toBe("#9ca3af");
   });
 
+  it("turns a selected ATR pin yellow in iterate mode, same as TMC", () => {
+    expect(mapPinFillColor({ atr: true, matched: true, checked: true })).toBe("#d97706");
+    expect(mapPinFillColor({ atr: false, matched: true, checked: true })).toBe("#d97706");
+  });
+
+  it("prefers the current project when a KMZ name has two project IDs", () => {
+    expect(atrProjectIdFromKmzName("26-240035 26-770145 ATR Google Map.kmz", "26-770145")).toBe("26-770145");
+    expect(atrProjectIdFromKmzName("26-240035 26-770145 ATR Google Map.kmz")).toBe("26-240035");
+  });
+
   it("names the view switch ATR/ADT or TMC", () => {
     expect(atrViewToggleLabel(true)).toBe("ATR/ADT view");
     expect(atrViewToggleLabel(false)).toBe("TMC view");
+  });
+
+  it("paints the ATR/ADT switch red and the TMC switch yellow", () => {
+    expect(atrViewToggleTrackClass(true, true)).toMatch(/bg-red-600/);
+    expect(atrViewToggleTrackClass(false, true)).toMatch(/bg-yellow-500/);
+    expect(atrViewToggleLabelClass(true, true)).toMatch(/text-red/);
+    expect(atrViewToggleLabelClass(false, true)).toMatch(/text-yellow/);
   });
 
   it("names the one ATR flow type Volume", () => {

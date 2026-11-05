@@ -161,6 +161,24 @@ function linkRoutesByLegs(link) {
   return Boolean(link?.manual) || Boolean(link?.detour) || connectionBends(link?.sideA, link?.sideB);
 }
 
+/** Opposite N/S on one column, or opposite E/W on one row. */
+function schematicFacingPairIsOnAxis(a, b, sideA, sideB) {
+  if (!a || !b || !sideA || !sideB || connectionBends(sideA, sideB)) return false;
+  if (sideA === "north" || sideA === "south") return a.col === b.col;
+  if (sideA === "east" || sideA === "west") return a.row === b.row;
+  return false;
+}
+
+/**
+ * Same-column TMC–ATR (and TMC–TMC) stays a straight corridor so the ATR
+ * stroke sits on the ATR through-axis. Off-axis manual joins still elbow.
+ */
+function linkDrawsAsElbow(link, a, b) {
+  if (link?.detour || connectionBends(link?.sideA, link?.sideB)) return true;
+  if (link?.manual && schematicFacingPairIsOnAxis(a, b, link.sideA, link.sideB)) return false;
+  return Boolean(link?.manual);
+}
+
 function medianPositive(values) {
   const list = values.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
   if (!list.length) return 0;
@@ -1259,6 +1277,18 @@ function schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links = [], cells 
   return { left, top, right: left + size.width, bottom: top + size.height };
 }
 
+/** N/S/E/W on the drawn block, including the ATR tile size and lane nudge. */
+function schematicEdgeAnchor(cell, side, tileW, tileH, pitchX, pitchY, links = [], cells = []) {
+  const box = schematicTileBox(cell, tileW, tileH, pitchX, pitchY, links, cells);
+  const cx = (box.left + box.right) / 2;
+  const cy = (box.top + box.bottom) / 2;
+  if (side === "north") return { x: cx, y: box.top };
+  if (side === "south") return { x: cx, y: box.bottom };
+  if (side === "west") return { x: box.left, y: cy };
+  if (side === "east") return { x: box.right, y: cy };
+  return { x: cx, y: cy };
+}
+
 function refreshLinkAdjacent(cells, links = []) {
   const at = new Map(cells.map((cell) => [cell.key, cell]));
   return (links || []).map((link) => {
@@ -1432,25 +1462,144 @@ function occupiedSchematicSides(links = []) {
   return byCell;
 }
 
+/** Through-street axis from the N/S or E/W dashes already on this block. */
+export function atrSchematicAxisFromOccupiedLegs(cellKey, links = []) {
+  if (!cellKey) return "";
+  const occupied = occupiedSchematicSides(links).get(cellKey);
+  if (!occupied?.size) return "";
+  const ns = occupied.has("north") || occupied.has("south");
+  const ew = occupied.has("east") || occupied.has("west");
+  if (ns && !ew) return "ns";
+  if (ew && !ns) return "ew";
+  return "";
+}
+
+function schematicLinkUsesLeg(link, cellKey, side) {
+  if (!link || !cellKey || !side) return false;
+  return (link.aCellKey === cellKey && link.sideA === side)
+    || (link.bCellKey === cellKey && link.sideB === side);
+}
+
+function cellLooksAtr(cell, code) {
+  return isAtrLocIndex(cell?.code) || isAtrLocIndex(code);
+}
+
+/** Mixed ATR + TMC on the sheet — dual-corridor hover only applies then. */
+export function globalViewSheetHasAtrAndTmc(cells = []) {
+  let atr = false;
+  let tmc = false;
+  for (const cell of cells || []) {
+    if (isAtrLocIndex(cell?.code)) atr = true;
+    else if (cell?.code) tmc = true;
+    if (atr && tmc) return true;
+  }
+  return false;
+}
+
+function atrBetweenTmcCells(tmcA, tmcB, cells, links = []) {
+  if (!tmcA || !tmcB) return null;
+  const onSpan = atrCellBetween("v", tmcA, tmcB, cells) || atrCellBetween("h", tmcA, tmcB, cells);
+  if (onSpan) return onSpan;
+  return (cells || []).find((cell) => {
+    if (!isAtrLocIndex(cell?.code)) return false;
+    let hitA = false;
+    let hitB = false;
+    for (const link of links || []) {
+      const ends = [link.aCellKey, link.bCellKey];
+      if (!ends.includes(cell.key)) continue;
+      if (ends.includes(tmcA.key)) hitA = true;
+      if (ends.includes(tmcB.key)) hitB = true;
+    }
+    return hitA && hitB;
+  }) || null;
+}
+
+/**
+ * When an ATR sits between two TMCs, one stroke is the TMC corridor and the
+ * other is the ATR midblock. Empty when that packed pair is not on the sheet.
+ */
+export function globalViewLinkConnectionRole(link, cells = [], links = []) {
+  if (!link || !globalViewSheetHasAtrAndTmc(cells)) return "";
+  const byKey = new Map((cells || []).map((cell) => [cell.key, cell]));
+  const a = byKey.get(link.aCellKey);
+  const b = byKey.get(link.bCellKey);
+  if (!a || !b) return "";
+  const aAtr = cellLooksAtr(a, link.aCode);
+  const bAtr = cellLooksAtr(b, link.bCode);
+  if (!aAtr && !bAtr) {
+    return atrBetweenTmcCells(a, b, cells, links) ? "tmc" : "";
+  }
+  if (aAtr === bAtr) return "";
+  const atr = aAtr ? a : b;
+  const spansAtr = (links || []).some((row) => {
+    if (!row || row.key === link.key) return false;
+    const ra = byKey.get(row.aCellKey);
+    const rb = byKey.get(row.bCellKey);
+    if (!ra || !rb || cellLooksAtr(ra, row.aCode) || cellLooksAtr(rb, row.bCode)) return false;
+    return atrBetweenTmcCells(ra, rb, cells, links)?.key === atr.key;
+  });
+  return spansAtr ? "atr" : "";
+}
+
+export function globalViewLinkHoverTitle(link, cells = [], links = []) {
+  const role = globalViewLinkConnectionRole(link, cells, links);
+  if (role === "tmc") return "This line is for TMC connection";
+  if (role === "atr") return "This line is for ATR connection";
+  return "";
+}
+
+/** Parallel TMC–TMC and TMC–ATR strokes on the same midblock must both survive edit. */
+export function globalViewLinksAreDualCorridorMates(link, other, cells = [], links = []) {
+  if (!link || !other || link.key === other.key) return false;
+  const role = globalViewLinkConnectionRole(link, cells, links);
+  const otherRole = globalViewLinkConnectionRole(other, cells, links);
+  if (!role || !otherRole || role === otherRole) return false;
+  const ends = new Set([link.aCellKey, link.bCellKey]);
+  return ends.has(other.aCellKey) || ends.has(other.bCellKey);
+}
+
+/**
+ * After one of the two midblock strokes is unconnected, that TMC leg still
+ * looks occupied. Keep a vacant dot so the missing TMC or ATR line can return.
+ */
+export function globalViewDualCorridorAllowsVacantDot(cell, side, cells = [], links = []) {
+  if (!cell?.key || !side || isAtrLocIndex(cell.code)) return false;
+  const onSide = (links || []).filter((link) => schematicLinkUsesLeg(link, cell.key, side));
+  if (!onSide.length) return false;
+  const hasTmc = (links || []).some((link) => (
+    (link.aCellKey === cell.key || link.bCellKey === cell.key)
+    && globalViewLinkConnectionRole(link, cells, links) === "tmc"
+  ));
+  const hasAtr = (links || []).some((link) => (
+    (link.aCellKey === cell.key || link.bCellKey === cell.key)
+    && globalViewLinkConnectionRole(link, cells, links) === "atr"
+  ));
+  const atrOnSide = onSide.some((link) => globalViewLinkConnectionRole(link, cells, links) === "atr");
+  const tmcOnSide = onSide.some((link) => globalViewLinkConnectionRole(link, cells, links) === "tmc");
+  if (atrOnSide && !hasTmc) return true;
+  if (tmcOnSide && !hasAtr) return true;
+  return false;
+}
+
 const VACANT_LEG_SIDES = ["north", "south", "east", "west"];
 const VACANT_LEG_OUTSET = 10;
 
 /**
- * ATR midblock axis on the schematic: follow the dash, else the road it sits on
- * (`cell.atrAxis`), else the neighbor
+ * ATR midblock axis on the schematic: follow the occupied legs, else the road
+ * it sits on (`cell.atrAxis`), else a dash on this cell, else the neighbor
  * on the same row (EW) or column (NS). Defaults to north–south.
  */
 export function atrThroughAxisForSchematicCell(cell, links = [], cells = []) {
   if (!cell) return "ns";
+  const fromLegs = atrSchematicAxisFromOccupiedLegs(cell.key, links);
+  if (fromLegs) return fromLegs;
+  if (cell.atrAxis === "ns" || cell.atrAxis === "ew") return cell.atrAxis;
   for (const link of links || []) {
-    const hit = link?.aCellKey === cell.key
-      || link?.bCellKey === cell.key
-      || (cell.pinId && (link?.aPinId === cell.pinId || link?.bPinId === cell.pinId));
+    const hit = link?.aCellKey === cell.key || link?.bCellKey === cell.key;
     if (!hit) continue;
     if (link.direction === "h") return "ew";
     if (link.direction === "v") return "ns";
   }
-  if (cell.atrAxis === "ns" || cell.atrAxis === "ew") return cell.atrAxis;
   const others = Array.isArray(cells) ? cells : [];
   const ns = others.some((other) => (
     other?.key !== cell.key
@@ -1485,8 +1634,8 @@ export function globalViewVacantLegDots(cells = [], links = [], {
       ? atrPhysicalSides(atrThroughAxisForSchematicCell(cell, links, cells))
       : VACANT_LEG_SIDES;
     for (const side of sides) {
-      if (taken.has(side)) continue;
-      const point = edgeAnchor(cell, side, tileW, tileH, pitchX, pitchY);
+      if (taken.has(side) && !globalViewDualCorridorAllowsVacantDot(cell, side, cells, links)) continue;
+      const point = schematicEdgeAnchor(cell, side, tileW, tileH, pitchX, pitchY, links, cells);
       const n = outwardOf(side);
       out.push({
         key: `${cell.key}:${side}`,
@@ -2340,7 +2489,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       && Math.abs(y - chip.top) < halfH + box.halfH + 8;
   });
   const segmentList = (link) => {
-    if (linkRoutesByLegs(link)) return elbows.get(link.key) || [];
+    if (linkDrawsAsElbow(link, at.get(link.aCellKey), at.get(link.bCellKey))) return elbows.get(link.key) || [];
     const ends = straightLinkEnds(at.get(link.aCellKey), at.get(link.bCellKey), tileW, tileH, pitchX, pitchY, cells);
     return ends ? [{ x: ends.x1, y: ends.y1 }, { x: ends.x2, y: ends.y2 }] : [];
   };
@@ -2375,7 +2524,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
   for (const item of raw) {
     // An elbow is drawn on its own path, so it must not shove the straight
     // percentage off the middle of the line it actually belongs to.
-    if (linkRoutesByLegs(item.link)) {
+    if (linkDrawsAsElbow(item.link, item.cellA, item.cellB)) {
       bends.push(item);
       continue;
     }
@@ -2404,7 +2553,7 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
       // An elbow's gutter is not on the drawn path. Sit on the path so the
       // percentages stay with the line when it turns, and keep the whole chip
       // off every location block — including the two ends of this link.
-      if (linkRoutesByLegs(item.link)) {
+      if (linkDrawsAsElbow(item.link, item.cellA, item.cellB)) {
         const points = elbows.get(item.link.key) || pointsForLegLink(
           item.cellA,
           item.cellB,
@@ -2893,7 +3042,7 @@ function plannedElbowPoints(cells, links, tileW, tileH, pitchX, pitchY) {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
-    if (linkRoutesByLegs(link)) {
+    if (linkDrawsAsElbow(link, a, b)) {
       bends.push(link);
       continue;
     }
@@ -2943,7 +3092,7 @@ export function globalViewLinkSegments(cells = [], links = [], {
     const a = at.get(link.aCellKey);
     const b = at.get(link.bCellKey);
     if (!a || !b) continue;
-    if (linkRoutesByLegs(link)) {
+    if (linkDrawsAsElbow(link, a, b)) {
       const points = elbows.get(link.key) || [];
       if (points.length < 2) continue;
       const first = points[0];

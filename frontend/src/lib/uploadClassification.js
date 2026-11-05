@@ -1110,15 +1110,27 @@ export function buildBtGeneratedUploadPlan(items, options = {}) {
 }
 
 /** @param {string} fileName */
-export function extractProjectCodeFromFileName(fileName) {
+export function extractProjectCodesFromFileName(fileName) {
   const text = String(fileName || "");
+  const seen = new Set();
+  const out = [];
+  const add = (raw) => {
+    const code = String(raw || "").toUpperCase();
+    if (!code || seen.has(code)) return;
+    seen.add(code);
+    out.push(code);
+  };
   // Prefer YY-NNNNNN. Letter suffixes glued on (ALT, SYNCHRO, TRAFFIX, NYS, …)
   // are file/tool variants of the same project — not distinct project IDs.
-  const digitMatch = text.match(/\d{2}-\d{6}(?!\d)/);
-  if (digitMatch) return digitMatch[0].toUpperCase();
+  for (const match of text.matchAll(/\d{2}-\d{6}(?!\d)/g)) add(match[0]);
+  if (out.length) return out;
+  const alphaRe = new RegExp(`\\d{2}-${ALNUM6}${NOT_ALNUM}`, "giu");
+  for (const match of text.matchAll(alphaRe)) add(match[0]);
+  return out;
+}
 
-  const alphaMatch = text.match(new RegExp(`\\d{2}-${ALNUM6}${NOT_ALNUM}`, "iu"));
-  return alphaMatch ? alphaMatch[0].toUpperCase() : null;
+export function extractProjectCodeFromFileName(fileName) {
+  return extractProjectCodesFromFileName(fileName)[0] || null;
 }
 
 /**

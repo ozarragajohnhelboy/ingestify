@@ -39,6 +39,8 @@ import {
   atrLaneNudge,
   atrSchematicTile,
   atrThroughAxisForSchematicCell,
+  globalViewLinkHoverTitle,
+  globalViewLinksAreDualCorridorMates,
   buildGlobalViewLayout,
   buildGlobalViewLinks,
   corridorOverrideSpecFromGlobalViewLink,
@@ -514,12 +516,16 @@ function linkPairLabel(link) {
   return `${locHeading(link.aCode)} ↔ ${locHeading(link.bCode)}`;
 }
 
-function LinkChips({ links, d, onUnconnect }) {
+function LinkChips({ links, d, onUnconnect, hoverTitle = "" }) {
   return links.map((link) => (
     <div
       key={link.key}
       data-link-chips="true"
-      title={onUnconnect ? "Click to unconnect" : undefined}
+      title={
+        hoverTitle
+          ? (onUnconnect ? `${hoverTitle}. Click to unconnect` : hoverTitle)
+          : (onUnconnect ? "Click to unconnect" : undefined)
+      }
       className={`flex flex-col items-center gap-0.5 rounded-md px-1 py-0.5 ${
         d ? "bg-[#0e1829]" : "bg-[#eef2f8]"
       } ${onUnconnect ? "cursor-pointer" : ""}`}
@@ -1809,6 +1815,9 @@ export function BtFlowGlobalViewModal({
         [row.aCellKey, row.sideA],
         [row.bCellKey, row.sideB],
       ];
+      if (globalViewLinksAreDualCorridorMates(link, row, layoutNow?.cells, layoutNow?.links)) {
+        return false;
+      }
       return legs.some(([key, side]) => (
         (key === link.aCellKey && side === link.sideA)
         || (key === link.bCellKey && side === link.sideB)
@@ -2304,14 +2313,22 @@ export function BtFlowGlobalViewModal({
                         strokeLinecap: "round",
                         strokeLinejoin: "round",
                       };
+                      const hoverTitle = globalViewLinkHoverTitle(
+                        drawnLinks.find((link) => link.key === line.key),
+                        displayCells,
+                        drawnLinks,
+                      );
+                      const hit = hoverTitle ? { pointerEvents: "stroke" } : {};
                       return (
                         <g key={line.key}>
+                          {hoverTitle ? <title>{hoverTitle}</title> : null}
                           {pts ? (
                             <polyline
                               points={pts}
                               stroke={paint.casing}
                               strokeWidth={paint.casingWidth}
                               {...stroke}
+                              {...hit}
                             />
                           ) : (
                             <line
@@ -2322,6 +2339,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.casing}
                               strokeWidth={paint.casingWidth}
                               strokeLinecap="round"
+                              {...hit}
                             />
                           )}
                           {pts ? (
@@ -2330,6 +2348,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.core}
                               strokeWidth={paint.coreWidth}
                               {...stroke}
+                              {...hit}
                             />
                           ) : (
                             <line
@@ -2340,6 +2359,7 @@ export function BtFlowGlobalViewModal({
                               stroke={paint.core}
                               strokeWidth={paint.coreWidth}
                               strokeLinecap="round"
+                              {...hit}
                             />
                           )}
                         </g>
@@ -2430,6 +2450,7 @@ export function BtFlowGlobalViewModal({
                         <LinkChips
                           links={[placed.link]}
                           d={d}
+                          hoverTitle={globalViewLinkHoverTitle(placed.link, displayCells, drawnLinks)}
                           onUnconnect={editing ? (_event, link) => unconnectLink(link) : undefined}
                         />
                       </div>

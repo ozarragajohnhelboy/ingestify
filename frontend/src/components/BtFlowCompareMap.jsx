@@ -56,8 +56,17 @@ import {
   parseKmzOrKmlFile,
   tmcPinsFromPlacemarks,
 } from "../lib/kmzPinCoords.js";
-import { ATR_PIN_FILL, atrProjectIdFromKmzName, atrViewToggleLabel, mapPinFillColor, pinsForStreetView } from "../lib/atrView.js";
 import {
+  ATR_PIN_FILL,
+  atrProjectIdFromKmzName,
+  atrViewToggleLabel,
+  atrViewToggleLabelClass,
+  atrViewToggleTrackClass,
+  mapPinFillColor,
+  pinsForStreetView,
+} from "../lib/atrView.js";
+import {
+  kmzToolbarStatusClass,
   kmzToolbarUploadLocked,
   overlayKmzConfirmCopy,
   pickAtrKmz,
@@ -277,12 +286,14 @@ const MAP_OPTIONS = {
 
 const PIN_W = 40;
 const PIN_H = FLOW_PIN_H;
+const PIN_HIT_PAD = 16;
+const PIN_HOST_W = PIN_W + PIN_HIT_PAD * 2;
 const POPUP_W = FLOW_POPUP_W;
 /**
  * Loc chip under the pin — keep it narrower than the overlay so a long name
  * does not steal clicks / hover from a neighboring marker.
  */
-const PIN_LABEL_MAX_W = 96;
+const PIN_LABEL_MAX_W = PIN_HOST_W;
 /**
  * Info box sits to the upper-right of the pin (not centered on it) so the pin
  * stays visible and the caret on the box’s bottom-left still points at it.
@@ -379,9 +390,9 @@ function ensurePinBounceStyles() {
   document.head.appendChild(style);
 }
 
-// Offset: container is POPUP_W wide, centered; pin tip (bottom of SVG) at lat/lng
+// Offset: pin-sized host, centered; pin tip (bottom of SVG) at lat/lng
 function getPinOffset() {
-  return { x: -(POPUP_W / 2), y: -PIN_H };
+  return { x: -(PIN_HOST_W / 2), y: -(PIN_HIT_PAD + PIN_H) };
 }
 
 
@@ -395,7 +406,7 @@ function PinSVG({ fillColor, highlighted = false, ...svgProps }) {
       {...svgProps}
       style={{
         display: "block",
-        pointerEvents: "auto",
+        pointerEvents: "all",
         cursor: "pointer",
         outline: "none",
         transform: highlighted ? "scale(1.12)" : "scale(1)",
@@ -407,6 +418,7 @@ function PinSVG({ fillColor, highlighted = false, ...svgProps }) {
         ...(svgProps.style || {}),
       }}
     >
+      <rect width="28" height="36" fill="transparent" pointerEvents="all" />
       <path
         d="M14 34 C11 28 3 22 3 13 A11 11 0 0 1 25 13 C25 22 17 28 14 34 Z"
         fill={fillColor}
@@ -767,7 +779,6 @@ function PinMarker({
 
   const preventPinFocus = (e) => {
     stopMapClick(e);
-    e.preventDefault();
   };
 
   const handlePinHoverEnter = () => {
@@ -834,8 +845,8 @@ function PinMarker({
       <div
         style={{
           position: "relative",
-          width: POPUP_W,
-          height: PIN_H + 22,
+          width: PIN_HOST_W,
+          height: PIN_HIT_PAD + PIN_H + 22,
           overflow: "visible",
           pointerEvents: "none",
         }}
@@ -847,7 +858,7 @@ function PinMarker({
               position: "absolute",
               bottom: PIN_H + 2,
               // Pin sits at horizontal center; park the box just to its right.
-              left: POPUP_W / 2 + INFO_BOX_SIDE_OFFSET_PX,
+              left: PIN_HOST_W / 2 + INFO_BOX_SIDE_OFFSET_PX,
               width: POPUP_W,
               zIndex: 20,
               pointerEvents: "auto",
@@ -1063,47 +1074,58 @@ function PinMarker({
             left: "50%",
             top: 0,
             transform: "translateX(-50%)",
+            width: PIN_HOST_W,
+            height: PIN_H + PIN_HIT_PAD,
             lineHeight: 0,
-            pointerEvents: "none",
-            animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
+            pointerEvents: "auto",
+            cursor: "pointer",
+          }}
+          onMouseDown={preventPinFocus}
+          onPointerDown={preventPinFocus}
+          onClick={handlePinToggle}
+          onMouseEnter={handlePinHoverEnter}
+          onMouseLeave={handlePinHoverLeave}
+          role="button"
+          tabIndex={-1}
+          aria-expanded={showInfoBox}
+          aria-label={
+            iterateMode
+              ? (checked
+                ? "Deselect pin for Iterate"
+                : "Select pin for Iterate — hover for details")
+              : isInStack
+                ? `Open pin info — ${stackCount} markers overlap`
+                : isOpen
+                  ? "Close pin info"
+                  : "Open pin info"
+          }
+          title={
+            iterateMode
+              ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
+              : isInStack
+                ? `${stackCount} markers overlap`
+                : "Open pin info"
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              handlePinToggle(e);
+            }
           }}
         >
-          <PinSVG
-            fillColor={pinColor}
-            highlighted={showHoverFx}
-            onMouseDown={preventPinFocus}
-            onPointerDown={preventPinFocus}
-            onClick={handlePinToggle}
-            onMouseEnter={handlePinHoverEnter}
-            onMouseLeave={handlePinHoverLeave}
-            role="button"
-            tabIndex={-1}
-            aria-expanded={showInfoBox}
-            aria-label={
-              iterateMode
-                ? (checked
-                  ? "Deselect pin for Iterate"
-                  : "Select pin for Iterate — hover for details")
-                : isInStack
-                  ? `Open pin info — ${stackCount} markers overlap`
-                  : isOpen
-                    ? "Close pin info"
-                    : "Open pin info"
-            }
-            title={
-              iterateMode
-                ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
-                : isInStack
-                  ? `${stackCount} markers overlap`
-                  : "Open pin info"
-            }
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                handlePinToggle(e);
-              }
+          <div
+            style={{
+              position: "absolute",
+              left: "50%",
+              bottom: 0,
+              transform: "translateX(-50%)",
+              lineHeight: 0,
+              pointerEvents: "none",
+              animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
             }}
-          />
+          >
+            <PinSVG fillColor={pinColor} highlighted={showHoverFx} />
+          </div>
         </div>
 
         {showStackHint && !showInfoBox ? (
@@ -1131,7 +1153,7 @@ function PinMarker({
           <div
             style={{
               position: "absolute",
-              top: PIN_H + 4,
+              top: PIN_HIT_PAD + PIN_H + 4,
               left: "50%",
               transform: "translateX(-50%)",
               maxWidth: PIN_LABEL_MAX_W,
@@ -2010,17 +2032,13 @@ const KMZ_COPY = {
     label: "KMZ exact pins",
     upload: "Upload KMZ",
     uploadTitle: "Upload KMZ/KML — saves TMC loc_index pins to the database and plots them on the map",
-    hint: "You will be asked to confirm this is the right TMC KMZ. ATR pins stay.",
     lockedTitle: "TMC KMZ is uploaded when All Flow opens",
-    lockedHint: "TMC KMZ is chosen when All Flow opens. Switch to ATR tools to overlay ATR pins.",
   },
   atr: {
     label: "ATR KMZ",
     upload: "Upload ATR KMZ",
     uploadTitle: "Optional. Overlay ATR pins (a001) on the map. TMC pins stay where they are.",
-    hint: "You will be asked to confirm this is the right ATR KMZ. TMC pins stay.",
     lockedTitle: "ATR KMZ is uploaded when All Flow opens",
-    lockedHint: "ATR KMZ is chosen when All Flow opens. Switch to TMC tools to overlay TMC pins.",
   },
 };
 
@@ -2068,19 +2086,15 @@ function KmzExactPinsUpload({
         {busy ? "Uploading…" : copy.upload}
       </button>
       {status ? (
-        <p className={`text-[10px] leading-snug ${d ? "text-emerald-300/90" : "text-emerald-800"}`}>
+        <p className={`text-[10px] leading-snug ${kmzToolbarStatusClass(status, d)}`}>
           {status}
         </p>
-      ) : (
-        <p className={`text-[10px] leading-snug ${theme.textSub}`}>
-          {locked ? copy.lockedHint : copy.hint}
-        </p>
-      )}
+      ) : null}
     </div>
   );
 }
 
-function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn = "On", titleOff = "Off" }) {
+function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn = "On", titleOff = "Off", trackClass = "" }) {
   return (
     <button
       type="button"
@@ -2090,13 +2104,14 @@ function FiltersSectionToggle({ on, onChange, d, ariaLabel = "Toggle", titleOn =
       title={on ? titleOn : titleOff}
       onClick={() => onChange(!on)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border px-0.5 transition-colors ${
-        on
+        trackClass
+        || (on
           ? d
             ? "justify-end border-violet-400 bg-violet-500"
             : "justify-end border-violet-500 bg-violet-500"
           : d
             ? "justify-start border-[#1e3052] bg-[#0a1525]"
-            : "justify-start border-slate-300 bg-slate-200"
+            : "justify-start border-slate-300 bg-slate-200")
       }`}
     >
       <span
@@ -2200,6 +2215,7 @@ async function plotOverlayTmcKmz(file, {
   onTmcDataProjectChange,
   setKmzStatus,
   fitMap,
+  warning = "",
 }) {
   const kmzProjectId = atrProjectIdFromKmzName(file.name) || projectId;
   const tmcPins = tmcPinsFromPlacemarks(await parseKmzOrKmlFile(file));
@@ -2214,7 +2230,8 @@ async function plotOverlayTmcKmz(file, {
   }
   onTmcDataProjectChange?.(kmzProjectId);
   const countLabel = `${tmcPins.length} pin${tmcPins.length === 1 ? "" : "s"}`;
-  setKmzStatus(`TMC pins (${countLabel}). Not saved to the database.`);
+  const done = `TMC pins (${countLabel}). Not saved to the database.`;
+  setKmzStatus(warning ? `${warning} ${done}` : done);
   const fitCoords = [
     ...(pins || [])
       .filter((pin) => !replacedIds.has(pin.id))
@@ -2960,13 +2977,14 @@ function FlowCompareMapSidebar({
 
   const atrViewToggle = (
     <div className="flex items-center gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${atrViewToggleLabelClass(atrView, d)}`}>
         {atrViewToggleLabel(atrView)}
       </span>
       <FiltersSectionToggle
         on={atrView}
         onChange={(on) => onAtrViewChange?.(on)}
         d={d}
+        trackClass={atrViewToggleTrackClass(atrView, d)}
         ariaLabel="Switch between the TMC view and the ATR/ADT view"
         titleOn="Back to the TMC view"
         titleOff="Show the ATR/ADT view"
@@ -4282,11 +4300,13 @@ export default function BtFlowCompareMap({
   const handleKmzFile = useCallback(async (file) => {
     if (!file || !projectId) return;
     const overlay = Boolean(atrStudy);
+    setKmzStatus("");
     const picked = validateKmzPick(file, projectId, { matchProjectId: !overlay });
     if (picked.error || !picked.file) {
       setKmzStatus(picked.error || "Could not read TMC KMZ.");
       return;
     }
+    if (picked.warning) setKmzStatus(picked.warning);
     setKmzBusy(true);
     try {
       if (overlay) {
@@ -4301,6 +4321,7 @@ export default function BtFlowCompareMap({
           onTmcDataProjectChange,
           setKmzStatus,
           fitMap: fitMapToCoordsRef.current,
+          warning: picked.warning || "",
         });
         return;
       }
@@ -4359,9 +4380,8 @@ export default function BtFlowCompareMap({
       for (const pin of tmcPins) {
         addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
       }
-      setKmzStatus(
-        `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`,
-      );
+      const saved = `KMZ saved to database (${matchedKeys.size} location${matchedKeys.size === 1 ? "" : "s"}).`;
+      setKmzStatus(picked.warning ? `${picked.warning} ${saved}` : saved);
 
       setLocationsError("");
       setSelectedLocationKey(ALL_LOCATIONS_KEY);
@@ -4383,11 +4403,13 @@ export default function BtFlowCompareMap({
 
   const handleAtrKmzFile = useCallback(async (file) => {
     if (!file) return;
+    setAtrKmzStatus("");
     const picked = pickAtrKmz(file, projectId, atrStudy);
     if (picked.error || !picked.file) {
       setAtrKmzStatus(picked.error || "Could not read ATR KMZ.");
       return;
     }
+    if (picked.warning) setAtrKmzStatus(picked.warning);
     setAtrKmzBusy(true);
     try {
       const placemarks = await parseKmzOrKmlFile(picked.file);
@@ -4404,7 +4426,7 @@ export default function BtFlowCompareMap({
         addPin(pin.lat, pin.lng, { code: pin.code, locationKey: pin.locationKey });
       }
       if (atrStudy) setLocationsError("");
-      const atrProjectId = atrProjectIdFromKmzName(picked.file.name);
+      const atrProjectId = atrProjectIdFromKmzName(picked.file.name, projectId);
       onAtrDataProjectChange?.(atrProjectId);
       const countLabel = `${atrPins.length} pin${atrPins.length === 1 ? "" : "s"}`;
       // Main ATR KMZ is saved. Overlay ATR on a TMC study is map-only.
@@ -4412,11 +4434,10 @@ export default function BtFlowCompareMap({
       const savedNote = atrStudy
         ? (saveError ? ` Not saved to the database: ${saveError}` : " Saved to the database.")
         : " Not saved to the database.";
-      setAtrKmzStatus(
-        atrProjectId || atrStudy
-          ? `ATR pins (${countLabel}). Volume is read from project ${atrProjectId || projectId}.${savedNote}`
-          : `ATR pins (${countLabel}). The file name has no project ID, so ALG volume cannot be loaded.${savedNote}`,
-      );
+      const done = atrProjectId || atrStudy
+        ? `ATR pins (${countLabel}). Volume is read from project ${atrProjectId || projectId}.${savedNote}`
+        : `ATR pins (${countLabel}). The file name has no project ID, so ALG volume cannot be loaded.${savedNote}`;
+      setAtrKmzStatus(picked.warning ? `${picked.warning} ${done}` : done);
 
       const tmcCoords = pins
         .filter((pin) => !replacedIds.has(pin.id))
@@ -4436,6 +4457,7 @@ export default function BtFlowCompareMap({
 
   const requestTmcKmzConfirm = useCallback((file) => {
     if (!file) return;
+    setKmzStatus("");
     const picked = validateKmzPick(file, projectId, { matchProjectId: false });
     if (picked.error || !picked.file) {
       setKmzStatus(picked.error || "Could not read TMC KMZ.");
@@ -4446,6 +4468,7 @@ export default function BtFlowCompareMap({
 
   const requestAtrKmzConfirm = useCallback((file) => {
     if (!file) return;
+    setAtrKmzStatus("");
     const picked = pickAtrKmz(file, projectId, false);
     if (picked.error || !picked.file) {
       setAtrKmzStatus(picked.error || "Could not read ATR KMZ.");
@@ -5301,6 +5324,7 @@ export default function BtFlowCompareMap({
           status={atrKmzStatus}
           projectId={projectId}
           onFile={handleAtrKmzFile}
+          onPick={() => setAtrKmzStatus("")}
           onSkip={() => setAtrGateDismissed(true)}
           theme={pageTheme}
           d={pageD}

@@ -55,6 +55,7 @@ import {
   sanitizeTrjIdInput,
   getBaseName,
 } from "../lib/uploadClassification.js";
+import { TRJ_ALG_LOCATION_MATCH_NOTE } from "../lib/trjLocationIds.js";
 import {
   DELIVERABLE_PRN_MOVEMENT_OPTIONS,
   groupDeliverableParseErrors,
@@ -1455,8 +1456,7 @@ export default function RawUploadWorkspace({
                     </p>
                   ) : u.detectedLocationIds.length ? (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      {u.locationIdsEdited ? "Edited by you." : "Read from the folder names."}{" "}
-                      Changing an ID only changes the location the data is saved under.
+                      {TRJ_ALG_LOCATION_MATCH_NOTE}
                     </p>
                   ) : null}
                 </div>
