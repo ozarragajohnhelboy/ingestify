@@ -15,6 +15,7 @@ import {
   applyGlobalViewFlowTypeSelection,
   atrFileForPin,
   atrFilesForCountDays,
+  flowTypeIsSelected,
   globalViewFlowTypes,
   globalViewSelectedFlowTypes,
 } from "../lib/atrView.js";
@@ -2800,7 +2801,12 @@ export function BtFlowCompareModal({
             selectedTypes={globalViewSelected}
             flowTypes={globalViewTypes}
             onFlowTypeSelection={handleGlobalViewFlowTypeSelection}
-            flowTypeSelected={selectedTypes.length > 0}
+            flowTypeSelected={flowTypeIsSelected({
+              atrView,
+              volumeOn: atrVolumeOn,
+              classes: atrClasses,
+              selectedTypes,
+            })}
             fromMin={fromMin}
             toMin={toMin}
             pinGridArrowsById={pinGridArrowsById}

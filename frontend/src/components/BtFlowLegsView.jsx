@@ -55,6 +55,7 @@ import {
   occupiedSidesByLocCode,
   pinLocCode,
 } from "../lib/corridorOverrides.js";
+import { flowTypeSelectHint } from "../lib/atrView.js";
 import {
   FlowArrowsCanvas,
   SVG_SIZE,
@@ -1664,6 +1665,7 @@ export function BtFlowLegsView({
   pinFileMap = {},
   pinGeometryFileMap = {},
   flowTypeSelected = true,
+  atrView = false,
   fromMin = null,
   toMin = null,
   pinGridArrowsById = {},
@@ -2984,7 +2986,7 @@ export function BtFlowLegsView({
           >
             <p className="text-sm font-semibold">Please select a flow type</p>
             <p className="mt-1 text-[11px] text-amber-800/80">
-              Legs stay visible — check Bikes, Cars, or HT in Filters to enable volumes and tools.
+              {flowTypeSelectHint(atrView)}
             </p>
           </div>
         </div>
