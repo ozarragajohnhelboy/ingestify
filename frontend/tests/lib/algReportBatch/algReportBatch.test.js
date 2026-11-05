@@ -340,7 +340,7 @@ describe("alg report files", () => {
     expect(saved.intervals[0].manual_counts).toEqual({ ET: 2, WT: 0 });
   });
 
-  it("reads the location from the report notes when the user did not edit the IDs", () => {
+  it("prefers matching report notes and falls back to the filename location ID", () => {
     const reports = [
       { fileName: "a.xlsx", locationId: "009", notes: "Use TRJ of ATR 002 for this site" },
       { fileName: "b.xlsx", locationId: "010", notes: "Zone 26-770145-001 counts" },
@@ -349,7 +349,19 @@ describe("alg report files", () => {
     expect(ok.error).toBe("");
     expect(ok.reports.map((report) => report.locationId)).toEqual(["002", "001"]);
 
-    const missing = resolveAlgReportLocations([{ fileName: "c.xlsx", locationId: "001", notes: "" }], ["001"], { edited: false });
+    const noNotes = resolveAlgReportLocations([{ fileName: "26-240035-001_ALG Class.xlsx", locationId: "001", notes: "" }], ["001", "002"], { edited: false });
+    expect(noNotes.error).toBe("");
+    expect(noNotes.reports[0].locationId).toBe("001");
+
+    const notesMismatch = resolveAlgReportLocations([{
+      fileName: "26-240035-001_ALG Class.xlsx",
+      locationId: "001",
+      notes: "Use TRJ location 009",
+    }], ["001", "002"], { edited: false });
+    expect(notesMismatch.error).toBe("");
+    expect(notesMismatch.reports[0].locationId).toBe("001");
+
+    const missing = resolveAlgReportLocations([{ fileName: "c.xlsx", locationId: "009", notes: "" }], ["001"], { edited: false });
     expect(missing.error).toContain("c.xlsx");
     expect(missing.error).toContain("001");
   });

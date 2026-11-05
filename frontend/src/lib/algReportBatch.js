@@ -108,21 +108,23 @@ function notesLocationId(report, typed) {
   return "";
 }
 
-/**
- * Which TRJ location each ALG report reads. After the user edited the IDs, the ID on the
- * report file matches the edited ID. Otherwise the report's notes name the location.
- */
+function fileNameLocationId(report, typed) {
+  const typedByKey = new Map(typed.map((id) => [locationKey(id), id]));
+  return typedByKey.get(locationKey(report?.locationId)) || "";
+}
+
+/** Resolve the TRJ source from Notes when they match, otherwise fall back to the filename ID. */
 export function resolveAlgReportLocations(reports, locationIds, { edited = false } = {}) {
   const files = Array.isArray(reports) ? reports : [];
   if (edited) return { reports: files, error: "" };
   const typed = typedAlgLocationIds(locationIds);
   const resolved = [];
   for (const report of files) {
-    const locationId = notesLocationId(report, typed);
+    const locationId = notesLocationId(report, typed) || fileNameLocationId(report, typed);
     if (!locationId) {
       return {
         reports: files,
-        error: `Could not find the location for ${report?.fileName || "an ALG report file"}. Its notes do not name one of this TRJ upload's location IDs: ${typed.join(", ")}.`,
+        error: `Could not find the location for ${report?.fileName || "an ALG report file"}. Neither its notes nor its file-name location ID matches one of this TRJ upload's location IDs: ${typed.join(", ")}.`,
       };
     }
     resolved.push({ ...report, locationId });
