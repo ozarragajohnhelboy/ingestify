@@ -148,6 +148,35 @@ function trjClassLabel(key) {
   return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
 }
 
+function trjRowClassCounts(row, includeBikes) {
+  if (Object.prototype.hasOwnProperty.call(row || {}, "__algClassCounts")) {
+    const counts = Object.entries(row.__algClassCounts || {}).map(([type, value]) => [
+      trjClassKey(type, includeBikes),
+      Number(value) || 0,
+    ]).filter(([key]) => key);
+    if (includeBikes && trjRowIsBike(row)) counts.push([BIKE_CLASS_KEY, Number(row.count_value) || 0]);
+    return counts;
+  }
+
+  const counts = new Map();
+  for (const type of new Set(row?.types || [])) {
+    const key = trjClassKey(type, includeBikes);
+    if (key) counts.set(key, (counts.get(key) || 0) + (Number(row?.count_value) || 0));
+  }
+  return [...counts.entries()];
+}
+
+function trjRowHasClass(row, classType) {
+  const expected = trjClassKey(classType, true) || String(classType || "").trim().toUpperCase();
+  if (Object.prototype.hasOwnProperty.call(row || {}, "__algClassCounts")) {
+    if (expected === BIKE_CLASS_KEY) return trjRowIsBike(row);
+    return (Number(row.__algClassCounts?.[expected]) || 0) > 0;
+  }
+  return (row?.types || []).some((type) => (
+    (trjClassKey(type, true) || String(type || "").trim().toUpperCase()) === expected
+  ));
+}
+
 // Overview Volume Over Time colors for per-direction filter pills/lines.
 // Keep these away from mustard/yellow/orange so direction lines never blend into
 // the sudden-change overlays.
@@ -1997,10 +2026,8 @@ function TrjAnalyticsContent({
   const classData = useMemo(() => {
     const totals = new Map();
     for (const r of rows) {
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key) continue;
-        totals.set(key, (totals.get(key) ?? 0) + (r.count_value ?? 0));
+      for (const [key, count] of trjRowClassCounts(r, includeBikes)) {
+        totals.set(key, (totals.get(key) ?? 0) + count);
       }
     }
     const keys = [...ALL_FHWA_CLASS_KEYS, ...(includeBikes ? [BIKE_CLASS_KEY] : [])];
@@ -2170,6 +2197,10 @@ function TrjAnalyticsContent({
     let hasClassData = kind === "class";
     if (!hasClassData) {
       for (const r of rows) {
+        if (Object.prototype.hasOwnProperty.call(r || {}, "__algClassCounts")) {
+          hasClassData = true;
+          break;
+        }
         for (const type of r.types || []) {
           if (trjClassKey(type, true)) {
             hasClassData = true;
@@ -2210,10 +2241,9 @@ function TrjAnalyticsContent({
       const slot = Math.floor(((hour * 60) + minute) / slotMinutes);
       if (slot < 0 || slot >= slotsPerDay) continue;
 
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key || !visibleClassKeys.has(key)) continue;
-        rowsBySlot[slot][key] += Number(r.count_value) || 0;
+      for (const [key, count] of trjRowClassCounts(r, includeBikes)) {
+        if (!visibleClassKeys.has(key)) continue;
+        rowsBySlot[slot][key] += count;
       }
     }
 
@@ -2336,10 +2366,8 @@ function TrjAnalyticsContent({
       if (!bucket) continue;
       if (!byBucket.has(bucket)) byBucket.set(bucket, {});
       const item = byBucket.get(bucket);
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key) continue;
-        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      for (const [key, count] of trjRowClassCounts(r, includeBikes)) {
+        item[key] = (item[key] ?? 0) + count;
       }
     }
     const sortedTs = [...byBucket.keys()].sort();
@@ -2391,10 +2419,8 @@ function TrjAnalyticsContent({
       if (!bucket) continue;
       if (!byBucket.has(bucket)) byBucket.set(bucket, {});
       const item = byBucket.get(bucket);
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key) continue;
-        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      for (const [key, count] of trjRowClassCounts(r, includeBikes)) {
+        item[key] = (item[key] ?? 0) + count;
       }
     }
     const sortedTs = [...byBucket.keys()].sort();
@@ -2516,10 +2542,8 @@ function TrjAnalyticsContent({
       if (idx < 0) continue;
       const count = Number(r.count_value) || 0;
       points[idx].All += count;
-      for (const type of new Set(r.types || [])) {
-        const key = trjClassKey(type, includeBikes);
-        if (!key) continue;
-        points[idx][key] = (points[idx][key] ?? 0) + count;
+      for (const [key, classCount] of trjRowClassCounts(r, includeBikes)) {
+        points[idx][key] = (points[idx][key] ?? 0) + classCount;
       }
     }
     return points;
@@ -2559,7 +2583,7 @@ function TrjAnalyticsContent({
     for (const r of rawRows.filter(row => {
       if (movement !== "all" && row.movement !== movement) return false;
       if (lane !== "all" && String(row.lane) !== lane) return false;
-      if (classType !== "all" && (!row.types || !row.types.includes(classType))) return false;
+      if (classType !== "all" && !trjRowHasClass(row, classType)) return false;
       return true;
     })) {
       if (!r.interval_start) continue;
@@ -2598,7 +2622,7 @@ function TrjAnalyticsContent({
     const filteredRows = rawRows.filter(row => {
       if (movement !== "all" && row.movement !== movement) return false;
       if (lane !== "all" && String(row.lane) !== lane) return false;
-      if (classType !== "all" && (!row.types || !row.types.includes(classType))) return false;
+      if (classType !== "all" && !trjRowHasClass(row, classType)) return false;
       return true;
     });
     for (const r of filteredRows) {
@@ -6276,8 +6300,8 @@ export default function TrjAnalytics(props) {
       {hasSavedAlgReport ? (
         <SegmentedTabs
           tabs={[
-            { id: "raw", label: "RAW Data" },
-            { id: "modified-raw", label: "Modified Raw Data" },
+            { id: "raw", label: "RAW" },
+            { id: "modified-raw", label: "MODIFIED" },
           ]}
           activeId={dataView}
           onChange={setDataView}

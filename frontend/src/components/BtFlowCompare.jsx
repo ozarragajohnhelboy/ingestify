@@ -13,8 +13,10 @@ import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "
 import {
   ATR_VOLUME_TYPE,
   applyGlobalViewFlowTypeSelection,
+  atrFileForIterate,
   atrFileForPin,
   atrFilesForCountDays,
+  atrIteratePanelSections,
   flowTypeIsSelected,
   globalViewFlowTypes,
   globalViewSelectedFlowTypes,
@@ -2015,7 +2017,9 @@ export function BtFlowCompareModal({
   }, [mapPins, labels, pinNameEdits]);
 
   const buildChainSections = useCallback((orderedPins, boundByPinId, corridorPairs) => {
-    const files = orderedPins.map((p) => pinFileMap[p.id]);
+    const files = orderedPins.map((p) => (
+      atrView ? atrFileForIterate(pinFileMap[p.id]) : pinFileMap[p.id]
+    ));
     const maps = files.map(buildIntervalMap);
     const minutes = Object.keys(maps[0] || {})
       .map(Number)
@@ -2050,13 +2054,21 @@ export function BtFlowCompareModal({
       } else if (!boundsConnect) {
         boundNotices.push(`Note: ${headA} ${boundByPinId[pinA.id]} and ${headB} ${boundByPinId[pinB.id]} should not be compared directly.`);
       }
-      const streams = iteratePanelSections(
-        boundByPinId[pinA.id],
-        boundByPinId[pinB.id],
-        boundsConnect,
-        sideA,
-        sideB,
-      );
+      const streams = atrView
+        ? atrIteratePanelSections(
+          boundByPinId[pinA.id],
+          boundByPinId[pinB.id],
+          boundsConnect,
+          sideA,
+          sideB,
+        )
+        : iteratePanelSections(
+          boundByPinId[pinA.id],
+          boundByPinId[pinB.id],
+          boundsConnect,
+          sideA,
+          sideB,
+        );
       for (const stream of streams) {
         const boundColA = stream.turnPair ? (stream.boundBySide?.[sideA] || stream.boundA) : stream.boundA;
         const boundColB = stream.turnPair ? (stream.boundBySide?.[sideB] || stream.boundB) : stream.boundB;
@@ -2099,7 +2111,7 @@ export function BtFlowCompareModal({
       }
     }
     return { sections, locationNotices, boundNotices, unlinkedPinIds };
-  }, [pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
+  }, [atrView, pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
 
   const iterateChains = useMemo(() => {
     if (!iterateMode) return [];

@@ -167,6 +167,13 @@ const TOTALS = [
   ["10/15/2026 6:30", 10, 4, 11, 5],
 ];
 
+const DIFFERENT_TOTALS = [
+  [null, "ALGORITHM COUNTS", null, "MANUAL COUNTS", null],
+  [null, "ET", "WT", "ET", "WT"],
+  ["TIME", null, null, null, null],
+  ["10/15/2026 6:30", 10, 4, 11, 5],
+];
+
 function classSheet(rows) {
   return [[null, "MANUAL COUNTS", null], [null, "FHWA1", "FHWA2"], ["TIME", null, null], ...rows];
 }
@@ -179,8 +186,15 @@ describe("class file validation", () => {
     expect(report.classSheets).toHaveLength(1);
   });
 
-  it("rejects a class sheet that is not a movement of the report", async () => {
-    await expect(read([["XX", classSheet([["10/15/2026 6:30", 1, 2]])]])).rejects.toThrow(/not a movement/);
+  it("rejects a class sheet whose movement is missing from the Volume sheet", async () => {
+    const file = workbookFile("26-770145-006.xlsx", [
+      ["Totals", DIFFERENT_TOTALS],
+      ["NT", classSheet([["10/15/2026 6:30", 1, 2]])],
+      ["ST", classSheet([["10/15/2026 6:30", 3, 4]])],
+    ]);
+    await expect(readAlgReportFile(file)).rejects.toThrow(
+      /Movement mismatch.*"NT".*"ST".*ET, WT/,
+    );
   });
 
   it("rejects a class sheet without valid dates", async () => {

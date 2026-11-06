@@ -3204,27 +3204,34 @@ export default function RawUploadWorkspace({
             <div className="flex items-center justify-between gap-3">
               {showRawPostUploadHeader ? (
                 <>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <div className="h-2 w-2 shrink-0 rounded-full bg-blue-500" />
-                    <h2 className={`truncate text-lg font-bold ${u.theme.text}`}>
-                      {u.selectedUploadType.label}
-                    </h2>
-                    {u.isTrjUpload ? (
-                      <button
-                        type="button"
-                        onClick={openAlgReportActions}
-                        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
-                          u.d
-                            ? "border-blue-500/50 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20"
-                            : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
-                        }`}
-                      >
-                        ALG Report
-                      </button>
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    {u.isTrjUpload && String(u.projectId || "").trim() ? (
+                      <span className={`text-xs font-medium ${u.theme.textMuted}`}>
+                        Project ID: <span className="font-mono">{String(u.projectId).trim()}</span>
+                      </span>
                     ) : null}
-                    {u.isTrjUpload && u.algReportSavedResult?.found ? (
-                      <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
-                    ) : null}
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div className="h-2 w-2 shrink-0 rounded-full bg-blue-500" />
+                      <h2 className={`truncate text-lg font-bold ${u.theme.text}`}>
+                        {u.selectedUploadType.label}
+                      </h2>
+                      {u.isTrjUpload ? (
+                        <button
+                          type="button"
+                          onClick={openAlgReportActions}
+                          className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                            u.d
+                              ? "border-blue-500/50 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20"
+                              : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                          }`}
+                        >
+                          ALG Report
+                        </button>
+                      ) : null}
+                      {u.isTrjUpload && u.algReportSavedResult?.found ? (
+                        <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
+                      ) : null}
+                    </div>
                   </div>
                   <BackToUploadButton
                     onClick={u.isTrjUpload ? (onReturnToTrjCloud || onReturnHome) : onReturnHome}
