@@ -855,10 +855,12 @@ def _trj_analytics_rows_for_run(
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
               AVG({speed_expr}) FILTER (WHERE {speed_expr} IS NOT NULL) AS speed_value,
-              t.zone_index
+              t.zone_index,
+              loc.loc_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
             JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -872,7 +874,7 @@ def _trj_analytics_rows_for_run(
                     AND __TRJ_LOC_INDEX_EQ__
                 )
               )
-            GROUP BY d.trans_id, {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
+            GROUP BY d.trans_id, {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index, loc.loc_index
             ORDER BY d.trans_id, interval_start, o.movement
             """
         ),
@@ -893,6 +895,7 @@ def _trj_analytics_rows_for_run(
                 "count_value": int(row[6] or 0),
                 "speed_value": float(row[7]) if row[7] is not None else None,
                 "zone_index": int(row[8]) if len(row) > 8 and row[8] is not None else None,
+                "loc_index": str(row[9]).strip() if len(row) > 9 and row[9] is not None and str(row[9]).strip() else None,
             }
         )
     return by_file
@@ -916,10 +919,12 @@ def _trj_analytics_rows_aggregated_for_run(
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
               AVG({speed_expr}) FILTER (WHERE {speed_expr} IS NOT NULL) AS speed_value,
-              t.zone_index
+              t.zone_index,
+              loc.loc_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
             JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -933,7 +938,7 @@ def _trj_analytics_rows_aggregated_for_run(
                     AND __TRJ_LOC_INDEX_EQ__
                 )
               )
-            GROUP BY {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
+            GROUP BY {_TRJ_EVENT_MINUTE_SQL}, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index, loc.loc_index
             ORDER BY interval_start, o.movement
             """
         ),
@@ -953,6 +958,7 @@ def _trj_analytics_rows_aggregated_for_run(
                 "count_value": int(row[5] or 0),
                 "speed_value": float(row[6]) if row[6] is not None else None,
                 "zone_index": int(row[7]) if len(row) > 7 and row[7] is not None else None,
+                "loc_index": str(row[8]).strip() if len(row) > 8 and row[8] is not None and str(row[8]).strip() else None,
             }
         )
     return aggregated
@@ -1227,6 +1233,21 @@ def save_alg_report_intervals(
 
         movement_counts = normalize_counts(item.get("movement_counts"))
         original_algorithm_counts = normalize_counts(item.get("original_algorithm_counts"))
+        raw_original_movements = item.get("original_trj_movements") or {}
+        original_trj_movements: dict[str, str] = {}
+        for raw_movement, raw_original_movement in raw_original_movements.items():
+            movement = str(raw_movement or "").strip().upper()
+            original_movement = str(raw_original_movement or "").strip().upper()
+            if not movement or not original_movement:
+                raise ValueError("Original TRJ movement names cannot be blank.")
+            if movement not in movement_counts:
+                raise ValueError(f"Original TRJ movement mapping contains unknown movement {movement}.")
+            original_trj_movements[movement] = original_movement
+        for movement in movement_counts:
+            original_trj_movements.setdefault(movement, movement)
+        movement_changed = any(
+            original_trj_movements[movement] != movement for movement in movement_counts
+        )
         manual_counts = normalize_counts(item.get("manual_counts"), allow_blank=True)
         review_decision = item.get("review_decision")
         if review_decision not in {None, "accepted", "rejected"}:
@@ -1252,6 +1273,8 @@ def save_alg_report_intervals(
             {
                 "interval_start": interval_start,
                 "movement_counts": movement_counts,
+                "original_trj_movements": original_trj_movements,
+                "movement_changed": movement_changed,
                 "original_algorithm_counts": original_algorithm_counts,
                 "manual_counts": manual_counts,
                 "review_decision": review_decision,
@@ -1344,6 +1367,8 @@ def save_alg_report_intervals(
                 {
                     "source": "alg_report",
                     "version": 1,
+                    "movement_changed": item["movement_changed"],
+                    "original_trj_movements": item["original_trj_movements"],
                     "original_algorithm_counts": item["original_algorithm_counts"],
                     "manual_counts": item["manual_counts"],
                     "review_decision": item["review_decision"],
@@ -1538,6 +1563,8 @@ def fetch_saved_alg_report_intervals(
                 "interval_start": interval_key,
                 "movement_counts": {},
                 "original_algorithm_counts": payload.get("original_algorithm_counts") or {},
+                "movement_changed": bool(payload.get("movement_changed", False)),
+                "original_trj_movements": payload.get("original_trj_movements") or {},
                 "manual_counts": payload.get("manual_counts") or {},
                 "review_decision": payload.get("review_decision"),
             },

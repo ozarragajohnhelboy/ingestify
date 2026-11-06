@@ -175,26 +175,33 @@ function algClassManualCountColumns(rows, sheet, timeHeaderRow) {
       const startColumn = merge?.s.c ?? groupColumn;
       const endColumn = merge?.e.c ?? rows[groupRow].length - 1;
       const columnsByClass = new Map();
+      let totalColumn = null;
       for (let headerRow = groupRow + 1; headerRow <= timeHeaderRow; headerRow += 1) {
         for (let column = startColumn; column <= endColumn; column += 1) {
           const classKey = algClassKeyFromHeader(rows[headerRow]?.[column]);
           if (classKey && !columnsByClass.has(classKey)) columnsByClass.set(classKey, column);
+          if (String(rows[headerRow]?.[column] ?? "").trim().toUpperCase() === "TOTAL") {
+            totalColumn = column;
+          }
         }
       }
-      return [...columnsByClass.entries()].map(([classKey, column]) => ({ classKey, column }));
+      return {
+        classColumns: [...columnsByClass.entries()].map(([classKey, column]) => ({ classKey, column })),
+        totalColumn,
+      };
     }
   }
 
-  if (foundManualGroup) return [];
+  if (foundManualGroup) return { classColumns: [], totalColumn: null };
   for (let headerRow = timeHeaderRow; headerRow >= Math.max(0, timeHeaderRow - 5); headerRow -= 1) {
     const columns = [];
     for (let column = 0; column < rows[headerRow].length; column += 1) {
       const classKey = algClassKeyFromHeader(rows[headerRow][column]);
       if (classKey) columns.push({ classKey, column });
     }
-    if (columns.length) return columns;
+    if (columns.length) return { classColumns: columns, totalColumn: null };
   }
-  return [];
+  return { classColumns: [], totalColumn: null };
 }
 
 /**
@@ -207,6 +214,7 @@ function readAlgClassSheet(workbook, sheetName, date1904) {
   const dates = new Set();
   const intervals = new Set();
   const manualCounts = {};
+  const manualTotals = {};
   let foundClassColumns = false;
 
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
@@ -214,7 +222,7 @@ function readAlgClassSheet(workbook, sheetName, date1904) {
       (value) => String(value ?? "").trim().toUpperCase() === "TIME",
     );
     if (timeColumn < 0) continue;
-    const classColumns = algClassManualCountColumns(rows, sheet, rowIndex);
+    const { classColumns, totalColumn } = algClassManualCountColumns(rows, sheet, rowIndex);
     if (!classColumns.length) continue;
     foundClassColumns = true;
     for (let dataIndex = rowIndex + 1; dataIndex < rows.length; dataIndex += 1) {
@@ -227,11 +235,20 @@ function readAlgClassSheet(workbook, sheetName, date1904) {
         counts[classKey] = countValue(rows[dataIndex][column], "");
       }
       manualCounts[time.dateTime] = counts;
+      if (totalColumn != null) {
+        manualTotals[time.dateTime] = countValue(rows[dataIndex][totalColumn], "");
+      }
     }
   }
 
   if (!foundClassColumns) return null;
-  return { sheetName, dates: [...dates].sort(), intervals: [...intervals].sort(), manualCounts };
+  return {
+    sheetName,
+    dates: [...dates].sort(),
+    intervals: [...intervals].sort(),
+    manualCounts,
+    ...(Object.keys(manualTotals).length ? { manualTotals } : {}),
+  };
 }
 
 function readAlgClassSheets(workbook, date1904) {
@@ -251,6 +268,11 @@ function algClassSheetCountError(sheet) {
     const bad = Object.entries(counts).find(([, value]) => !isWholeManualCount(value));
     if (bad) {
       return `The "${sheet.sheetName}" sheet has a manual count that is not a whole number (${bad[0]} at ${time.replace("T", " ")}).`;
+    }
+  }
+  for (const [time, value] of Object.entries(sheet.manualTotals || {})) {
+    if (!isWholeManualCount(value)) {
+      return `The "${sheet.sheetName}" sheet has a manual Total that is not a whole number (at ${time.replace("T", " ")}).`;
     }
   }
   return "";
@@ -351,6 +373,13 @@ export async function readAlgReportFile(file) {
   }
   const classError = algClassSheetsError(classSheets, unreadableSheets, movements);
   if (classError) throw new Error(classError);
+
+  for (const sheet of classSheets) {
+    for (const [time, total] of Object.entries(sheet.manualTotals || {})) {
+      const counts = manualCounts[time] || {};
+      manualCounts[time] = { ...counts, [sheet.sheetName]: total };
+    }
+  }
 
   return {
     dates: [...dates].sort(),

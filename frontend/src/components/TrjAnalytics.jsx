@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
-import { exportTrjReport } from "../api/upload.js";
+import { exportTrjReport, fetchSavedAlgReport } from "../api/upload.js";
 import {
   AreaChart,
   Area,
@@ -83,6 +83,12 @@ import {
   getDateDistributionScrollConfig,
 } from "../lib/dateDistributionScroll.js";
 import { chartBarLabelMode, HEAT_STRETCH_COL_MIN_PX } from "../lib/zoomLayout.js";
+import {
+  buildTrjAnalyticsRowsForLocation,
+  locationIndexesMatch,
+  trjAnalyticsLocationChoices,
+} from "../lib/trjAnalyticsRows.js";
+import { trjRowsForSavedAlgReports } from "../lib/trjAlgModifiedRows.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -90,6 +96,7 @@ const FHWA_NAMES = [
   "5-Axle Single", "5-Axle Multi", "6-Axle Multi",
   "7-Axle", "8-Axle", "9+ Axle",
 ];
+const EMPTY_ANALYTICS_LIST = Object.freeze([]);
 const ALL_FHWA_CLASS_KEYS = FHWA_NAMES.map((_, i) => `FHWA${i + 1}`);
 const CLASS_SHARE_INTERVAL_OPTIONS = [
   { id: "5m", label: "5 min", minutes: 5 },
@@ -1314,16 +1321,66 @@ function ShareTip({ active, payload, d }) {
  * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
  * @param {object|null} validationResult  Optional TRJ DB validation result used to match File Results quality checks.
  */
-export default function TrjAnalytics({
-  analyticsRows,
+async function fetchSavedAlgReportsByLocation(projectId, locationIds, runTransId, isActive) {
+  const reports = [];
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < locationIds.length && isActive()) {
+      const locationId = locationIds[nextIndex];
+      nextIndex += 1;
+      try {
+        const report = await fetchSavedAlgReport({
+          project_id: projectId,
+          location_id: locationId,
+          run_trans_id: runTransId,
+        });
+        if (report?.found) reports.push({ ...report, location_id: locationId });
+      } catch {
+        // A location without a readable saved ALG report stays on its raw TRJ rows.
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(4, locationIds.length) }, () => worker()),
+  );
+  return reports;
+}
+
+/** TRJ Analytics visualization panel; keeps filter state shared between both data views. */
+function TrjAnalyticsContent({
+  analyticsRows: allAnalyticsRows,
   d,
   timeMode = "raw",
   validationResult = null,
   analyticsLoading = false,
   variant = "trj",
+  locationIds = [],
+  analyticsSource = null,
+  showLocationFilter = false,
+  selectedLocationId,
+  onSelectedLocationChange,
+  selectedFileId,
+  onSelectedFileChange,
+  dataView = "raw",
+  isModifiedLoading = false,
 }) {
   const isDeliverableAnalytics = variant === "deliverable";
-  const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
+  const locationChoices = useMemo(
+    () => (showLocationFilter ? trjAnalyticsLocationChoices(locationIds, analyticsSource) : []),
+    [analyticsSource, locationIds, showLocationFilter],
+  );
+  const [internalLocationFilter, setInternalLocationFilter] = useState("all");
+  const locationFilter = selectedLocationId ?? internalLocationFilter;
+  const setLocationFilter = onSelectedLocationChange || setInternalLocationFilter;
+  const rawAnalyticsRows = useMemo(() => {
+    if (dataView === "modified-raw") return allAnalyticsRows;
+    if (locationFilter === "all" || locationChoices.length < 2) return allAnalyticsRows;
+    return buildTrjAnalyticsRowsForLocation(analyticsSource, locationFilter, locationChoices);
+  }, [allAnalyticsRows, analyticsSource, dataView, locationChoices, locationFilter]);
+  const analyticsRows = rawAnalyticsRows;
+  const [internalFileId, setInternalFileId] = useState(() => analyticsRows[0]?.id ?? null);
+  const fileId = selectedFileId ?? internalFileId;
+  const setFileId = onSelectedFileChange || setInternalFileId;
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
   const [zoneFilter, setZoneFilter] = useState("all");
@@ -1463,11 +1520,17 @@ export default function TrjAnalytics({
   // A multi-zone upload returns both the aggregate validation and one
   // location-scoped validation per configured zone. Explorer uses the scoped
   // form, so use it whenever a zone is selected here as well.
+  const locationValidationResult = useMemo(() => {
+    if (locationFilter === "all") return validationResult;
+    const index = locationChoices.findIndex((id) => locationIndexesMatch(id, locationFilter));
+    if (index < 0) return validationResult;
+    return validationResult?.zone_validations?.[String(index)] || validationResult;
+  }, [locationChoices, locationFilter, validationResult]);
   const activeValidationResult = useMemo(
     () => zoneFilter === "all"
-      ? validationResult
-      : validationResult?.zone_validations?.[zoneFilter] || validationResult,
-    [validationResult, zoneFilter],
+      ? locationValidationResult
+      : locationValidationResult?.zone_validations?.[zoneFilter] || locationValidationResult,
+    [locationValidationResult, zoneFilter],
   );
 
   useEffect(() => {
@@ -1682,7 +1745,13 @@ export default function TrjAnalytics({
     setTimeInterval("15m");
     setAnalyticsRangeStartDate("");
     setAnalyticsRangeEndDate("");
-  }, [fileId, zoneFilter]);
+  }, [fileId, zoneFilter, locationFilter]);
+
+  useEffect(() => {
+    if (locationFilter !== "all" && !locationChoices.some((id) => locationIndexesMatch(id, locationFilter))) {
+      setLocationFilter("all");
+    }
+  }, [locationChoices, locationFilter]);
 
   useEffect(() => {
     if (dateFilter !== "all") {
@@ -3819,7 +3888,17 @@ export default function TrjAnalytics({
     );
   }
 
-  if (!analyticsRows.length) {
+  if (isModifiedLoading) {
+    return (
+      <div className={`${card} px-4 py-10 text-center`}>
+        <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+          Preparing Modified Raw Data…
+        </p>
+      </div>
+    );
+  }
+
+  if (!analyticsRows.length && (locationChoices.length < 2 || analyticsLoading)) {
     if (analyticsLoading) {
       return (
         <div className={`${card} px-4 py-10 text-center`}>
@@ -4156,12 +4235,33 @@ export default function TrjAnalytics({
           </div>
           ) : null}
         </div>
+        {locationChoices.length > 1 ? (
+          <div className="basis-full w-full flex items-center gap-1.5">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Loc</span>
+            <select
+              value={locationFilter}
+              onChange={(e) => preserveScroll(() => {
+                setLocationFilter(e.target.value);
+                setMovement("all");
+                setZoneFilter("all");
+              })}
+              className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+            >
+              <option value="all">All</option>
+              {locationChoices.map((id) => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         </div>
       </div>
 
       {noData ? (
         <div className={`${card} px-4 py-10 text-center`}>
-          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>No data matches the current filters.</p>
+          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No data matches the current filters.
+          </p>
         </div>
       ) : (
         <>
@@ -5996,6 +6096,206 @@ export default function TrjAnalytics({
           )}
         </>
       )}
+    </div>
+  );
+}
+
+export default function TrjAnalytics(props) {
+  const {
+    variant = "trj",
+    d,
+    projectId: projectIdProp,
+    locationId: locationIdProp,
+    locationIds: locationIdsProp = EMPTY_ANALYTICS_LIST,
+    validationResult,
+    analyticsRows = EMPTY_ANALYTICS_LIST,
+    analyticsSource,
+    showLocationFilter = false,
+  } = props;
+  const [dataView, setDataView] = useState("raw");
+  const [selectedLocationId, setSelectedLocationId] = useState("all");
+  const [selectedFileId, setSelectedFileId] = useState(null);
+  const [savedAlgReports, setSavedAlgReports] = useState([]);
+  const [modifiedRowsResult, setModifiedRowsResult] = useState(null);
+  const projectId = String(
+    projectIdProp || analyticsSource?.project_code || validationResult?.project_code || "",
+  ).trim();
+  const runTransId = validationResult?.run_trans_id
+    || analyticsRows.find((file) => file?.run_trans_id)?.run_trans_id
+    || null;
+  const knownLocationIds = [
+    ...new Set([
+      ...locationIdsProp,
+      ...(analyticsSource?.location_ids || []),
+      locationIdProp,
+      analyticsSource?.location_id,
+    ].map((id) => String(id || "").trim()).filter(Boolean)),
+  ];
+  const locationChoices = useMemo(
+    () => trjAnalyticsLocationChoices(locationIdsProp, analyticsSource),
+    [analyticsSource, locationIdsProp],
+  );
+  const reportLocationIds = selectedLocationId !== "all"
+    ? [selectedLocationId]
+    : (locationChoices.length > 1
+      ? locationChoices
+      : [String(locationIdProp || knownLocationIds[0] || validationResult?.location_id || "").trim()].filter(Boolean));
+  const reportLocationIdsKey = JSON.stringify(reportLocationIds);
+
+  useEffect(() => {
+    if (variant === "deliverable") return undefined;
+    const locationIds = JSON.parse(reportLocationIdsKey);
+    if (!projectId || !locationIds.length) {
+      setSavedAlgReports([]);
+      return undefined;
+    }
+
+    let active = true;
+    setSavedAlgReports([]);
+    fetchSavedAlgReportsByLocation(projectId, locationIds, runTransId, () => active).then((reports) => {
+      if (!active) return;
+      setSavedAlgReports(reports);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [projectId, reportLocationIdsKey, runTransId, variant]);
+
+  const currentLocationIds = JSON.parse(reportLocationIdsKey);
+  const activeSavedAlgReports = useMemo(() => savedAlgReports.filter((report) => (
+    currentLocationIds.some((locationId) => locationIndexesMatch(report.location_id, locationId))
+  )), [reportLocationIdsKey, savedAlgReports]);
+  const modifiedSourceRows = useMemo(() => {
+    if (showLocationFilter && selectedLocationId !== "all" && locationChoices.length > 1) {
+      return buildTrjAnalyticsRowsForLocation(analyticsSource, selectedLocationId, locationChoices);
+    }
+    return analyticsRows;
+  }, [analyticsRows, analyticsSource, locationChoices, selectedLocationId, showLocationFilter]);
+  const modifiedFile = modifiedSourceRows.find((file) => file.id === selectedFileId)
+    || modifiedSourceRows[0]
+    || null;
+  const modifiedWorkerRows = useMemo(
+    () => modifiedFile ? [modifiedFile] : EMPTY_ANALYTICS_LIST,
+    [modifiedFile],
+  );
+  const modifiedRowsResultMatches = modifiedRowsResult?.sourceRows === modifiedSourceRows
+    && modifiedRowsResult?.reports === activeSavedAlgReports
+    && modifiedRowsResult?.locationId === selectedLocationId
+    && modifiedRowsResult?.fileId === modifiedFile?.id;
+  const modifiedAnalyticsRows = useMemo(() => {
+    if (!modifiedRowsResultMatches || !modifiedRowsResult?.rows?.length) return EMPTY_ANALYTICS_LIST;
+    const transformedFile = modifiedRowsResult.rows[0];
+    return modifiedSourceRows.map((file) => (
+      file.id === modifiedFile?.id ? transformedFile : file
+    ));
+  }, [modifiedFile?.id, modifiedRowsResult, modifiedRowsResultMatches, modifiedSourceRows]);
+
+  useEffect(() => {
+    if (variant === "deliverable" || dataView !== "modified-raw" || !activeSavedAlgReports.length) {
+      return undefined;
+    }
+    if (modifiedRowsResultMatches) return undefined;
+
+    let active = true;
+    let worker;
+    setModifiedRowsResult(null);
+    try {
+      worker = new Worker(new URL("../workers/trjAlgModifiedRows.worker.js", import.meta.url), {
+        type: "module",
+      });
+      worker.onmessage = (event) => {
+        if (!active) return;
+        const rows = event.data?.error
+          ? trjRowsForSavedAlgReports(modifiedWorkerRows, activeSavedAlgReports, selectedLocationId)
+          : event.data?.rows;
+        setModifiedRowsResult({
+          sourceRows: modifiedSourceRows,
+          reports: activeSavedAlgReports,
+          locationId: selectedLocationId,
+          fileId: modifiedFile?.id,
+          rows: Array.isArray(rows) ? rows : [],
+        });
+      };
+      worker.onerror = () => {
+        if (!active) return;
+        setModifiedRowsResult({
+          sourceRows: modifiedSourceRows,
+          reports: activeSavedAlgReports,
+          locationId: selectedLocationId,
+          fileId: modifiedFile?.id,
+          rows: trjRowsForSavedAlgReports(modifiedWorkerRows, activeSavedAlgReports, selectedLocationId),
+        });
+      };
+      worker.postMessage({
+        rows: modifiedWorkerRows,
+        reports: activeSavedAlgReports,
+        selectedLocationId,
+      });
+    } catch {
+      setModifiedRowsResult({
+        sourceRows: modifiedSourceRows,
+        reports: activeSavedAlgReports,
+        locationId: selectedLocationId,
+        fileId: modifiedFile?.id,
+        rows: trjRowsForSavedAlgReports(modifiedWorkerRows, activeSavedAlgReports, selectedLocationId),
+      });
+    }
+
+    return () => {
+      active = false;
+      worker?.terminate();
+    };
+  }, [
+    activeSavedAlgReports,
+    dataView,
+    modifiedRowsResultMatches,
+    modifiedFile?.id,
+    modifiedWorkerRows,
+    modifiedSourceRows,
+    selectedLocationId,
+    variant,
+  ]);
+
+  const hasSavedAlgReport = activeSavedAlgReports.length > 0;
+  const handleSelectedLocationChange = (locationId) => {
+    setSelectedLocationId(locationId);
+    setSelectedFileId(null);
+    setDataView("raw");
+  };
+  const handleSelectedFileChange = (fileId) => {
+    setSelectedFileId(fileId);
+  };
+
+  if (variant === "deliverable") {
+    return <TrjAnalyticsContent {...props} />;
+  }
+
+  return (
+    <div className="space-y-3">
+      {hasSavedAlgReport ? (
+        <SegmentedTabs
+          tabs={[
+            { id: "raw", label: "RAW Data" },
+            { id: "modified-raw", label: "Modified Raw Data" },
+          ]}
+          activeId={dataView}
+          onChange={setDataView}
+          d={d}
+        />
+      ) : null}
+      <TrjAnalyticsContent
+        {...props}
+        analyticsRows={dataView === "modified-raw"
+          ? (modifiedRowsResultMatches ? modifiedAnalyticsRows : EMPTY_ANALYTICS_LIST)
+          : analyticsRows}
+        selectedLocationId={showLocationFilter ? selectedLocationId : undefined}
+        onSelectedLocationChange={showLocationFilter ? handleSelectedLocationChange : undefined}
+        selectedFileId={selectedFileId}
+        onSelectedFileChange={handleSelectedFileChange}
+        dataView={dataView}
+        isModifiedLoading={dataView === "modified-raw" && !modifiedRowsResultMatches}
+      />
     </div>
   );
 }

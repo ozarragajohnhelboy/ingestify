@@ -66,6 +66,9 @@ def _normalize_class_interval(item: dict[str, Any]) -> dict[str, Any]:
     movement = str(item.get("movement") or "").strip().upper()
     if not movement:
         raise ValueError("ALG class report movement names cannot be blank.")
+    original_trj_movement = str(item.get("original_trj_movement") or movement).strip().upper()
+    if not original_trj_movement:
+        raise ValueError("Original TRJ movement name cannot be blank.")
     decision = item.get("review_decision")
     if decision not in _DECISIONS:
         raise ValueError("ALG class review decision must be accepted or rejected.")
@@ -81,6 +84,8 @@ def _normalize_class_interval(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "interval_start": _interval_start(item.get("interval_start")),
         "movement": movement,
+        "original_trj_movement": original_trj_movement,
+        "movement_changed": original_trj_movement != movement,
         "original_class_counts": original,
         "manual_class_counts": manual,
         "class_counts": final,
@@ -165,6 +170,8 @@ def class_rows_for_save(
                 "source": "alg_class_report",
                 "version": 1,
                 "movement": row["movement"],
+                "movement_changed": row["movement_changed"],
+                "original_trj_movement": row["original_trj_movement"],
                 "original_class_counts": row["original_class_counts"],
                 "manual_class_counts": row["manual_class_counts"],
                 "review_decision": row["review_decision"],
@@ -239,6 +246,8 @@ def saved_class_intervals_from_rows(rows: list[tuple[Any, ...]]) -> list[dict[st
             {
                 "interval_start": start,
                 "movement": movement,
+                "movement_changed": bool(payload.get("movement_changed", False)),
+                "original_trj_movement": payload.get("original_trj_movement") or movement,
                 "class_counts": {},
                 "original_class_counts": payload.get("original_class_counts") or {},
                 "manual_class_counts": payload.get("manual_class_counts") or {},

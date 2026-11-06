@@ -143,3 +143,80 @@ export function buildTrjAnalyticsRows(validationResult) {
     ...(includeDayEntries ? dayEntries : []),
   ];
 }
+
+function typedLocationIds(values) {
+  const ids = [];
+  const seen = new Set();
+  for (const value of Array.isArray(values) ? values : []) {
+    const id = String(value || "").trim();
+    const key = locationIndexSearchKey(id);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function scopedFileResults(source, index) {
+  const key = String(index);
+  const fromZones = source?.zone_results?.[key];
+  if (Array.isArray(fromZones) && fromZones.some((file) => Array.isArray(file?.rows) && file.rows.length)) {
+    return fromZones;
+  }
+  const fromValidation = source?.zone_validations?.[key]?.results;
+  if (Array.isArray(fromValidation) && fromValidation.some((file) => Array.isArray(file?.rows) && file.rows.length)) {
+    return fromValidation;
+  }
+  return null;
+}
+
+/**
+ * Row slices that belong to one location, by the loc_index stored with each row.
+ * The stored ID is the one typed at upload, so it stays correct when an ID was edited.
+ */
+export function filterResultsForLocation(results, locationId) {
+  const filtered = [];
+  for (const file of Array.isArray(results) ? results : []) {
+    const rows = Array.isArray(file?.rows) ? file.rows : [];
+    const scopedRows = rows.filter((row) => locationIndexesMatch(row?.loc_index, locationId));
+    if (scopedRows.length) filtered.push({ ...file, rows: scopedRows });
+  }
+  return filtered;
+}
+
+/** Location IDs for the Analytics LOC filter. Two or more typed or saved IDs. */
+export function trjAnalyticsLocationChoices(locationIds, source) {
+  const ids = typedLocationIds(locationIds);
+  if (ids.length >= 2) return ids;
+  const saved = typedLocationIds(source?.location_ids);
+  return saved.length >= 2 ? saved : [];
+}
+
+export function trjAnalyticsProjectId(source) {
+  return String(source?.project_code || source?.project_id || "").trim();
+}
+
+/** Combined rows for All; one location from file path, loc_index, or zone_results. */
+export function buildTrjAnalyticsRowsForLocation(source, locationId, locationIds) {
+  if (!locationId || locationId === "all") return buildTrjAnalyticsRows(source);
+  const fromCombined = filterResultsForLocation(source?.results, locationId);
+  if (fromCombined.length) {
+    return buildTrjAnalyticsRows({
+      run_trans_id: source?.run_trans_id,
+      files_checked: source?.files_checked,
+      analytics_mode: source?.analytics_mode,
+      results: fromCombined,
+    });
+  }
+  const ids = trjAnalyticsLocationChoices(locationIds, source);
+  const index = ids.findIndex((id) => locationIndexesMatch(id, locationId));
+  const scopedResults = index >= 0 ? scopedFileResults(source, index) : null;
+  if (!scopedResults?.length) return [];
+  const scoped = source?.zone_validations?.[String(index)] || {};
+  return buildTrjAnalyticsRows({
+    run_trans_id: scoped.run_trans_id || source?.run_trans_id,
+    files_checked: scoped.files_checked ?? source?.files_checked,
+    analytics_mode: scoped.analytics_mode || source?.analytics_mode,
+    results: scopedResults,
+  });
+}

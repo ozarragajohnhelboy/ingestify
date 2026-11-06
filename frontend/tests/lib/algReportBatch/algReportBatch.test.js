@@ -6,6 +6,7 @@ import {
   algAlgorithmMovements,
   algDirectionMismatchMessage,
   algDifference,
+  algLocationMatchingExplorer,
   algPercentage,
   algManualMovements,
   algProjectMismatchError,
@@ -510,5 +511,28 @@ describe("saved ALG report helpers", () => {
       "2026-05-05T07:15": {},
     });
     expect(savedManualCounts(null)).toEqual({});
+  });
+});
+
+describe("alg location matching explorer", () => {
+  const firstSet = [{ location_id: "001" }, { location_id: "002" }];
+  const secondSet = [{ location_id: "004" }, { location_id: "005" }];
+
+  it("picks the explorer location on more than one loc set, including 1 vs 001", () => {
+    expect(algLocationMatchingExplorer(firstSet, "002").location_id).toBe("002");
+    expect(algLocationMatchingExplorer(firstSet, "1").location_id).toBe("001");
+    expect(algLocationMatchingExplorer(secondSet, "005").location_id).toBe("005");
+    expect(algLocationMatchingExplorer(secondSet, "4").location_id).toBe("004");
+  });
+
+  it("does not fall back to the first location when the explorer location has no report", () => {
+    expect(algLocationMatchingExplorer(firstSet, "009")).toBeNull();
+    expect(algLocationMatchingExplorer(secondSet, "001")).toBeNull();
+  });
+
+  it("uses the first saved location when Project Explorer has not picked one", () => {
+    expect(algLocationMatchingExplorer(firstSet, "").location_id).toBe("001");
+    expect(algLocationMatchingExplorer(secondSet, null).location_id).toBe("004");
+    expect(algLocationMatchingExplorer([], "001")).toBeNull();
   });
 });

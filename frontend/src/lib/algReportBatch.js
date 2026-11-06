@@ -201,6 +201,7 @@ function algReportDirectionSignature(report) {
       sheetName: sheet?.sheetName || "",
       dates: sheet?.dates || [],
       manualCounts: sheet?.manualCounts || {},
+      manualTotals: sheet?.manualTotals || {},
     })),
   });
   let hash = 2166136261;
@@ -437,6 +438,14 @@ export function algLocationList(result) {
   return [];
 }
 
+/** Saved ALG location that matches Project Explorer, or the first location when none is selected. */
+export function algLocationMatchingExplorer(locations, locationId) {
+  const list = Array.isArray(locations) ? locations.filter((item) => item?.location_id) : [];
+  const needle = locationKey(locationId);
+  if (!needle) return list[0] || null;
+  return list.find((item) => locationKey(item.location_id) === needle) || null;
+}
+
 function wholeCount(value) {
   if (value == null || String(value).trim() === "") return null;
   const numeric = typeof value === "number" ? value : Number(String(value).trim());
@@ -491,6 +500,13 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
   const locationId = location?.location_id || "";
   const algorithmMovements = algAlgorithmMovements(location);
   const manualMovements = algManualMovements(location);
+  const sourceMovements = Array.isArray(location?.source_pair) && location.source_pair.length
+    ? location.source_pair
+    : algorithmMovements;
+  const originalTrjMovements = Object.fromEntries(algorithmMovements.map((movement, index) => [
+    movement,
+    sourceMovements[index] || movement,
+  ]));
   const rows = rowsForAlgLocation(location?.intervals, manualCounts);
   const intervals = [];
   // With Class sheets, the volume follows the class review, not a volume decision.
@@ -526,6 +542,7 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
     intervals.push({
       interval_start: algSaveIntervalStart(row),
       movement_counts: movementCounts,
+      original_trj_movements: originalTrjMovements,
       original_algorithm_counts: originalAlgorithmCounts,
       manual_counts: manual,
       review_decision: decision,

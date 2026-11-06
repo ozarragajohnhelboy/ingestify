@@ -148,8 +148,8 @@ export const SIDEBAR_NAV_TAB_DEFS = [
   },
   {
     id: "analytics",
-    label: "Analytics",
-    title: "Data Analytics Explorer",
+    label: "Project Explorer",
+    title: "Project Explorer",
   },
 ];
 

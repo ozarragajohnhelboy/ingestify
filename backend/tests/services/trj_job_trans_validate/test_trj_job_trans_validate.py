@@ -241,9 +241,12 @@ def test_trj_analytics_rows_use_trans_object_values() -> None:
     assert by_file["file-trans"][0]["movement"] == "ST"
     assert by_file["file-trans"][0]["types"] == ["FHWA1"]
     assert by_file["file-trans"][0]["count_value"] == 2
+    assert by_file["file-trans"][0]["loc_index"] is None
     assert "JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id" in conn.sql
+    assert "LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id" in conn.sql
     assert "t.interval_start" in conn.sql
     assert "o.types" in conn.sql
+    assert "loc.loc_index" in conn.sql
 
 
 def test_trj_analytics_rows_aggregated_for_run_groups_across_files() -> None:
@@ -266,8 +269,11 @@ def test_trj_analytics_rows_aggregated_for_run_groups_across_files() -> None:
 
     assert rows[0]["movement"] == "ST"
     assert rows[0]["count_value"] == 5
+    assert rows[0]["loc_index"] is None
     assert "SUM(COALESCE(o.count_value, 0))" in conn.sql
+    assert "LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id" in conn.sql
     group_by_clause = conn.sql.split("GROUP BY", 1)[1]
     assert "t.interval_start" in group_by_clause
     assert "o.movement" in group_by_clause
+    assert "loc.loc_index" in group_by_clause
     assert "d.trans_id" not in group_by_clause

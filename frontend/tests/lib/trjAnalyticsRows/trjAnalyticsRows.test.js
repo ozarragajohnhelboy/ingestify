@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   analyticsLocationOptions,
   buildTrjAnalyticsRows,
+  buildTrjAnalyticsRowsForLocation,
+  filterResultsForLocation,
   locationExistsInOptions,
+  trjAnalyticsProjectId,
   locationIndexesMatch,
   locationOptionLabel,
   mergeTrjValidationWithAnalytics,
+  trjAnalyticsLocationChoices,
 } from "@/lib/trjAnalyticsRows.js";
 
 describe("buildTrjAnalyticsRows", () => {
@@ -159,5 +163,142 @@ describe("analytics location choices", () => {
     expect(locationOptionLabel(locations[0])).toBe("001");
     expect(locationOptionLabel(locations[1])).toBe("002 — Main St & 1st Ave, Austin");
     expect(locationOptionLabel({ loc_index: "003" })).toBe("003");
+  });
+});
+
+function locFile(transId, movement, count) {
+  return {
+    trans_id: transId,
+    file_name: `${transId}.trj`,
+    rows: [{ interval_start: "2026-10-15T07:00:00", movement, count_value: count }],
+  };
+}
+
+describe("analytics location filter", () => {
+  const source = {
+    run_trans_id: "run-locs",
+    results: [locFile("all-a", "EL", 10), locFile("all-b", "NT", 4)],
+    zone_results: {
+      0: [locFile("loc-001", "EL", 10)],
+      1: [locFile("loc-002", "NT", 4)],
+    },
+  };
+
+  const otherSource = {
+    run_trans_id: "run-other",
+    results: [locFile("all-c", "ET", 8), locFile("all-d", "ST", 3)],
+    zone_validations: {
+      0: { run_trans_id: "run-other", results: [locFile("loc-004", "ET", 8)] },
+      1: { run_trans_id: "run-other", results: [locFile("loc-005", "ST", 3)] },
+    },
+  };
+
+  it("lists two or more typed IDs, and falls back to IDs saved on the analytics run", () => {
+    expect(trjAnalyticsLocationChoices(["001", "002"], source)).toEqual(["001", "002"]);
+    expect(trjAnalyticsLocationChoices(["004", "005"], otherSource)).toEqual(["004", "005"]);
+    expect(trjAnalyticsLocationChoices(["001"], source)).toEqual([]);
+    expect(trjAnalyticsLocationChoices(["001", "002"], { results: source.results })).toEqual(["001", "002"]);
+    expect(trjAnalyticsLocationChoices([], { location_ids: ["010", "011"] })).toEqual(["010", "011"]);
+  });
+
+  it("keeps All as the combined rows and scopes one location from zone_results", () => {
+    const allRows = buildTrjAnalyticsRowsForLocation(source, "all", ["001", "002"]);
+    expect(allRows[0].rows.map((row) => row.movement)).toEqual(["EL", "NT"]);
+
+    const loc001 = buildTrjAnalyticsRowsForLocation(source, "001", ["001", "002"]);
+    expect(loc001[0].rows).toEqual(source.zone_results[0][0].rows);
+    expect(loc001[0].rows.map((row) => row.movement)).toEqual(["EL"]);
+
+    const loc002 = buildTrjAnalyticsRowsForLocation(source, "002", ["001", "002"]);
+    expect(loc002[0].rows.map((row) => row.movement)).toEqual(["NT"]);
+  });
+
+  it("scopes a second loc set from zone_validations when zone_results is missing", () => {
+    const loc004 = buildTrjAnalyticsRowsForLocation(otherSource, "004", ["004", "005"]);
+    const loc005 = buildTrjAnalyticsRowsForLocation(otherSource, "005", ["004", "005"]);
+    expect(loc004[0].rows.map((row) => row.movement)).toEqual(["ET"]);
+    expect(loc005[0].rows.map((row) => row.movement)).toEqual(["ST"]);
+  });
+
+  it("does not reuse the combined All rows when a location has no scoped files", () => {
+    expect(buildTrjAnalyticsRowsForLocation({ results: source.results }, "001", ["001", "002"])).toEqual([]);
+    expect(trjAnalyticsProjectId({ project_code: "26-770145" })).toBe("26-770145");
+    expect(trjAnalyticsProjectId({ project_id: "26-430064" })).toBe("26-430064");
+  });
+
+  it("scopes per-file rows by loc_index, not by the folder name, on two loc sets", () => {
+    const mixed = {
+      run_trans_id: "run-tags",
+      results: [
+        {
+          object_name: "26-770145/001/a.trj",
+          file_name: "a.trj",
+          trans_id: "file-001",
+          rows: [{ interval_start: "2026-10-15T07:00:00", movement: "EL", count_value: 10, loc_index: "004" }],
+        },
+        {
+          object_name: "26-770145/002/b.trj",
+          file_name: "b.trj",
+          trans_id: "file-002",
+          rows: [{ interval_start: "2026-10-15T07:00:00", movement: "NT", count_value: 4, loc_index: "005" }],
+        },
+      ],
+    };
+    const other = {
+      run_trans_id: "run-tags-2",
+      results: [
+        {
+          file_name: "c.trj",
+          rows: [{ interval_start: "2026-11-01T08:00:00", movement: "ET", count_value: 8, loc_index: "001" }],
+        },
+        {
+          file_name: "d.trj",
+          rows: [{ interval_start: "2026-11-01T08:00:00", movement: "ST", count_value: 3, loc_index: "002" }],
+        },
+      ],
+    };
+
+    const allRows = buildTrjAnalyticsRowsForLocation(mixed, "all", ["004", "005"]);
+    expect(allRows[0].rows.map((row) => row.movement)).toEqual(["EL", "NT"]);
+    expect(allRows[0].rows.reduce((sum, row) => sum + row.count_value, 0)).toBe(14);
+
+    expect(buildTrjAnalyticsRowsForLocation(mixed, "004", ["004", "005"])[0].rows.map((row) => row.movement)).toEqual(["EL"]);
+    expect(buildTrjAnalyticsRowsForLocation(mixed, "005", ["004", "005"])[0].rows.map((row) => row.movement)).toEqual(["NT"]);
+    expect(buildTrjAnalyticsRowsForLocation(other, "1", ["001", "002"])[0].rows.map((row) => row.movement)).toEqual(["ET"]);
+    expect(buildTrjAnalyticsRowsForLocation(other, "002", ["001", "002"])[0].rows.map((row) => row.movement)).toEqual(["ST"]);
+  });
+
+  it("scopes an aggregated All blob by loc_index on more than one loc set", () => {
+    const aggregated = {
+      run_trans_id: "run-agg",
+      analytics_mode: "aggregated",
+      results: [{
+        file_name: "All TRJ files",
+        rows: [
+          { interval_start: "2026-10-15T07:00:00", movement: "EL", count_value: 10, loc_index: "001" },
+          { interval_start: "2026-10-15T07:00:00", movement: "NT", count_value: 4, loc_index: "002" },
+        ],
+      }],
+    };
+    const otherAgg = {
+      run_trans_id: "run-agg-2",
+      analytics_mode: "aggregated",
+      results: [{
+        file_name: "All TRJ files",
+        rows: [
+          { interval_start: "2026-11-01T08:00:00", movement: "ET", count_value: 8, loc_index: "004" },
+          { interval_start: "2026-11-01T08:00:00", movement: "ST", count_value: 3, loc_index: "005" },
+        ],
+      }],
+    };
+
+    expect(filterResultsForLocation(aggregated.results, "001")[0].rows).toHaveLength(1);
+
+    const allRows = buildTrjAnalyticsRowsForLocation(aggregated, "all", ["001", "002"]);
+    expect(allRows[0].rows.reduce((sum, row) => sum + row.count_value, 0)).toBe(14);
+    expect(buildTrjAnalyticsRowsForLocation(aggregated, "001", ["001", "002"])[0].rows.map((row) => row.movement)).toEqual(["EL"]);
+    expect(buildTrjAnalyticsRowsForLocation(aggregated, "002", ["001", "002"])[0].rows.map((row) => row.movement)).toEqual(["NT"]);
+    expect(buildTrjAnalyticsRowsForLocation(otherAgg, "004", ["004", "005"])[0].rows.map((row) => row.movement)).toEqual(["ET"]);
+    expect(buildTrjAnalyticsRowsForLocation(otherAgg, "005", ["004", "005"])[0].rows.map((row) => row.movement)).toEqual(["ST"]);
   });
 });

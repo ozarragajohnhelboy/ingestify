@@ -144,6 +144,8 @@ def test_saved_rows_group_back_into_class_intervals() -> None:
     assert saved_class_intervals_from_rows(rows) == [{
         "interval_start": "2026-05-05T07:00:00",
         "movement": "WT",
+        "movement_changed": False,
+        "original_trj_movement": "WT",
         "class_counts": {"FHWA2": 9, "FHWA5": 1},
         "original_class_counts": {"FHWA2": 8},
         "manual_class_counts": {"FHWA2": 9},

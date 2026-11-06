@@ -21,6 +21,7 @@ import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
 import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
 import {
+  ALG_DIRECTION_PAIRS,
   algAlgorithmMovements,
   algDifference,
   algDirectionMismatchMessage,
@@ -82,6 +83,9 @@ import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvali
 
 const BT_FILE_LIST_PREVIEW = 100;
 const ALG_DIRECTION_SESSION_KEY = "ingestify:alg-report-directions:v1";
+const ALG_DIRECTION_OPTIONS = [...ALG_DIRECTION_PAIRS].sort((left, right) => (
+  left.join("/").localeCompare(right.join("/"))
+));
 
 function readAlgDirectionPairs() {
   try {
@@ -219,7 +223,7 @@ function AlgDirectionMismatchModal({ location, d, theme, onChoose, onCancel }) {
   const [selectedPair, setSelectedPair] = useState(null);
   const algorithmMovements = algAlgorithmMovements(location);
   const manualMovements = algManualMovements(location);
-  const directionPairs = location?.direction_pairs || [];
+  const directionPairs = location?.direction_pairs || ALG_DIRECTION_PAIRS;
 
   return (
     <div
@@ -252,6 +256,8 @@ function AlgDirectionMismatchModal({ location, d, theme, onChoose, onCancel }) {
         </p>
 
         <dl className="mt-4 grid grid-cols-[9rem_auto] items-center gap-x-3 gap-y-1 text-sm leading-5">
+          <dt className={theme.textMuted}>Location ID</dt>
+          <dd className={`font-semibold ${theme.text}`}>{location?.location_id || "—"}</dd>
           <dt className={theme.textMuted}>Algorithm Counts</dt>
           <dd className={`font-semibold ${theme.text}`}>{algorithmMovements.join(" / ") || "—"}</dd>
           <dt className={theme.textMuted}>Manual Counts</dt>
@@ -437,47 +443,6 @@ function BtProjectQueueExtensionSummary({ byExtension, className }) {
   );
 }
 
-function TrjLocationZoneButtons({ d, loading, notFound, canRemove, onAdd, onRemove }) {
-  const addCls = loading || notFound
-    ? d
-      ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-      : "cursor-not-allowed border-slate-200 text-slate-400"
-    : d
-      ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
-      : "border-blue-300 text-blue-700 hover:bg-blue-50";
-  const removeCls = loading || !canRemove
-    ? d
-      ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-      : "cursor-not-allowed border-slate-200 text-slate-400"
-    : d
-      ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
-      : "border-red-300 text-red-600 hover:bg-red-50";
-  return (
-    <div className="flex shrink-0 items-center gap-1">
-      <button
-        type="button"
-        onClick={onAdd}
-        disabled={loading || notFound}
-        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none transition-colors ${addCls}`}
-        aria-label="Add location ID"
-        title="Add location ID"
-      >
-        +
-      </button>
-      <button
-        type="button"
-        onClick={onRemove}
-        disabled={loading || !canRemove}
-        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none transition-colors ${removeCls}`}
-        aria-label="Remove last location ID"
-        title="Remove last location ID"
-      >
-        −
-      </button>
-    </div>
-  );
-}
-
 function BackToUploadButton({ onClick, label = "Back to Upload" }) {
   return (
     <button
@@ -625,9 +590,14 @@ export default function RawUploadWorkspace({
     || null;
   const algorithmMovements = algAlgorithmMovements(selectedAlgLocation);
   const manualMovements = algManualMovements(selectedAlgLocation);
+  const selectedDirectionKey = selectedAlgLocation
+    ? algDirectionSelectionKey(u.projectId, selectedAlgLocation)
+    : "";
   const algDirectionLocked = Boolean(
     !algReportViewingSaved && algDirectionMismatchMessage(selectedAlgLocation),
   );
+  const selectedDirectionValue = algDirectionPairs[selectedDirectionKey]?.join("/")
+    || (algDirectionLocked ? "" : algorithmMovements.join("/"));
   const algDirectionsLocked = Boolean(
     !algReportViewingSaved && algLocations.some((location) => algDirectionMismatchMessage(location)),
   );
@@ -752,7 +722,7 @@ export default function RawUploadWorkspace({
     try {
       sessionStorage.removeItem(ALG_DIRECTION_SESSION_KEY);
     } catch {
-      // The modal still starts unselected when session storage is unavailable.
+      // The dropdown still starts unselected when session storage is unavailable.
     }
     setAlgReportModalOpen(false);
     setAlgReportViewingSaved(false);
@@ -968,6 +938,26 @@ export default function RawUploadWorkspace({
                   ))}
                 </select>
               </label>
+              {!algReportViewingSaved ? (
+                <label className={`mb-4 flex max-w-xs flex-col gap-1 text-sm ${u.theme.text}`}>
+                  <span className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Direction</span>
+                  <select
+                    aria-label="ALG report direction"
+                    value={selectedDirectionValue}
+                    onChange={(event) => {
+                      const pair = ALG_DIRECTION_OPTIONS.find((candidate) => candidate.join("/") === event.target.value);
+                      if (pair) handleAlgDirectionChange(pair);
+                    }}
+                    disabled={!selectedAlgLocation}
+                    className={u.inputCls}
+                  >
+                    {!selectedDirectionValue ? <option value="" disabled>Select direction</option> : null}
+                    {ALG_DIRECTION_OPTIONS.map((pair) => (
+                      <option key={pair.join("/")} value={pair.join("/")}>{pair.join(" / ")}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               {algHasClassSheets ? (
                 <SegmentedTabs
                   d={u.d}
@@ -1582,25 +1572,9 @@ export default function RawUploadWorkspace({
               )}
               {u.isTrjUpload && (
                 <div className="w-full">
-                  {u.locationIds.length > 1 ? (
-                    <label className={u.labelCls}>
-                      Location / Custom ID <span className="text-red-400">*</span>
-                    </label>
-                  ) : (
-                    <div className="mb-1 flex items-center justify-between gap-2 sm:max-w-[calc(50%-0.5rem)]">
-                      <label className={u.labelCls}>
-                        Location / Custom ID <span className="text-red-400">*</span>
-                      </label>
-                      <TrjLocationZoneButtons
-                        d={u.d}
-                        loading={u.loading}
-                        notFound={u.locationIdsNotFound}
-                        canRemove={u.locationIds.length > 1}
-                        onAdd={u.onAddTrjZone}
-                        onRemove={u.onRemoveTrjZone}
-                      />
-                    </div>
-                  )}
+                  <label className={u.labelCls}>
+                    Location / Custom ID <span className="text-red-400">*</span>
+                  </label>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {u.locationIds.map((value, zoneIndex) => {
                       const isMultiZone = u.locationIds.length > 1;
@@ -1608,21 +1582,9 @@ export default function RawUploadWorkspace({
                       return (
                         <div key={`trj-zone-${zoneIndex}`}>
                           {isMultiZone ? (
-                            <div className="mb-1 flex items-center justify-between gap-2">
-                              <label className={`text-xs font-semibold ${u.theme.textMuted}`}>
-                                Location ID {zoneIndex + 1}
-                              </label>
-                              {zoneIndex === 0 ? (
-                                <TrjLocationZoneButtons
-                                  d={u.d}
-                                  loading={u.loading}
-                                  notFound={u.locationIdsNotFound}
-                                  canRemove={u.locationIds.length > 1}
-                                  onAdd={u.onAddTrjZone}
-                                  onRemove={u.onRemoveTrjZone}
-                                />
-                              ) : null}
-                            </div>
+                            <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
+                              Location ID {zoneIndex + 1}
+                            </label>
                           ) : null}
                           <input
                             type="text"
@@ -3556,6 +3518,21 @@ export default function RawUploadWorkspace({
                     d={u.d}
                     validationResult={u.dbValidationResult}
                     analyticsLoading={u.dbAnalyticsLoading}
+                    showLocationFilter
+                    locationIds={u.locationIds}
+                    analyticsSource={{
+                      ...(u.dbValidationResult || {}),
+                      ...(u.dbAnalyticsResult || {}),
+                      project_code: u.dbAnalyticsResult?.project_code
+                        || u.dbValidationResult?.project_code
+                        || u.projectId,
+                      zone_results: u.dbAnalyticsResult?.zone_results,
+                      zone_validations: u.dbValidationResult?.zone_validations
+                        || u.dbAnalyticsResult?.zone_validations,
+                      location_ids: u.dbAnalyticsResult?.location_ids
+                        || u.dbValidationResult?.location_ids
+                        || u.locationIds,
+                    }}
                   />
                 )}
               </div>

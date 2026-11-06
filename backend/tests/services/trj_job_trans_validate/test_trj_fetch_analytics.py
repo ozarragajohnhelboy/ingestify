@@ -3,7 +3,33 @@
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+from app.routers.trj_ingest import TrjAnalyticsRowsResponse
 from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
+
+
+def test_analytics_rows_response_keeps_loc_index_for_each_row() -> None:
+    payload = {
+        "ok": True,
+        "project_code": "26-770145",
+        "location_id": "001",
+        "analytics_mode": "aggregated",
+        "results": [
+            {
+                "object_name": "",
+                "file_name": "All TRJ files",
+                "trans_id": "run-1",
+                "rows": [
+                    {"movement": "NT", "count_value": 2, "loc_index": "001"},
+                    {"movement": "ST", "count_value": 3, "loc_index": "002"},
+                    {"movement": "ET", "count_value": 1},
+                ],
+            }
+        ],
+    }
+
+    rows = TrjAnalyticsRowsResponse(**payload).model_dump()["results"][0]["rows"]
+
+    assert [row["loc_index"] for row in rows] == ["001", "002", None]
 
 
 def _mock_engine(conn: MagicMock) -> MagicMock:
