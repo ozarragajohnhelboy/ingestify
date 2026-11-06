@@ -27,6 +27,10 @@ from app.trj.trj_validate import (
     fetch_trj_analytics_rows,
     validate_latest_trj_job_trans,
 )
+from app.trj.alg_export import (
+    build_alg_class_report,
+    build_alg_volume_report,
+)
 from app.trj.trj_export import (
     build_trj_class_report,
     build_trj_speed_report,
@@ -206,6 +210,8 @@ class TrjExportRequest(BaseModel):
     # Bikes are non-FHWA and excluded from exports by default; True folds bicycle
     # counts into Volume/Class and keeps bicycle rows in the Speed listing.
     include_bikes: bool = False
+    # All Flow ATR uses the finished ALG report (matched movements, combined counts).
+    source: str = ""
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -675,6 +681,10 @@ _EXPORT_BUILDERS = {
     "class": build_trj_class_report,
     "speed": build_trj_speed_report,
 }
+_ALG_EXPORT_BUILDERS = {
+    "volume": build_alg_volume_report,
+    "class": build_alg_class_report,
+}
 
 
 @router.post("/export")
@@ -682,7 +692,9 @@ _EXPORT_BUILDERS = {
 def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
     """Stream an ALG-style report of the latest TRJ ingest run (kind: volume | class | speed)."""
     kind = str(body.kind or "volume").strip().lower()
-    builder = _EXPORT_BUILDERS.get(kind)
+    source = str(body.source or "").strip().lower()
+    builders = _ALG_EXPORT_BUILDERS if source in {"alg_report", "alg"} else _EXPORT_BUILDERS
+    builder = builders.get(kind)
     if builder is None:
         raise HTTPException(status_code=400, detail=f"Export kind '{kind}' is not supported yet.")
 

@@ -60,6 +60,7 @@ def test_fetch_reads_saved_alg_location_as_atr_station() -> None:
             files = fetch_project_atr_files("26-770145")
 
     assert files[0]["loc_index"] == "a001"
+    assert files[0]["location_id"] == "001"
     assert files[0]["trans_id"] == "run-1"
     assert files[0]["series"]["ET"]["values"] == [7]
 

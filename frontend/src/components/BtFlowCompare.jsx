@@ -6,7 +6,7 @@ import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
-import { BtCsvExportControl } from "./BtCsvExportControl.jsx";
+import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
 import { fetchBtAtrFlow, saveAllFlowState } from "../api/ops.js";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
 import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
@@ -2705,8 +2705,11 @@ export function BtFlowCompareModal({
           </div>
         </div>
         <div className="relative z-30 flex shrink-0 items-center gap-2">
-          <BtCsvExportControl
-            files={files}
+          <AllFlowExportControl
+            files={tmcFiles}
+            atrFiles={Array.isArray(atrFiles) ? atrFiles : []}
+            atrProjectId={atrDataProjectId}
+            atrStudy={atrStudy}
             destinationPrefix={destinationPrefix}
             projectCode={projectId}
             theme={theme}
@@ -2842,6 +2845,7 @@ export function BtFlowCompareModal({
             onAtrViewChange={handleAtrViewChange}
             onAtrDataProjectChange={handleAtrDataProjectChange}
             atrStudy={atrStudy}
+            onSkipAtrKmz={handleCloseAllFlow}
             onTmcDataProjectChange={handleTmcDataProjectChange}
             theme={isPage ? canvasTheme : theme}
             d={isPage ? true : d}

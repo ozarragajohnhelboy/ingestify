@@ -68,6 +68,7 @@ def atr_flow_file(
     rows: list[dict[str, Any]],
     run_trans_id: str = "",
     created_at: Any = None,
+    stored_location_id: str = "",
 ) -> dict[str, Any] | None:
     """One All Flow style file for an ATR, or None when the report has no through movement."""
     totals = _through_totals_by_bucket(rows)
@@ -87,6 +88,7 @@ def atr_flow_file(
         "trans_id": run_trans_id,
         "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
         "loc_index": loc_index,
+        "location_id": str(stored_location_id or "").strip(),
         "source": "alg_report",
         "movements": movements,
         "intervals": [_interval_label(bucket) for bucket in buckets],
@@ -178,6 +180,7 @@ def fetch_project_atr_files(project_code: str) -> list[dict[str, Any]]:
             rows=_analytics_rows_for_run(rows, stored_id, trans_id),
             run_trans_id=trans_id,
             created_at=created_at,
+            stored_location_id=stored_id,
         )
         if built:
             attach_class_series(
