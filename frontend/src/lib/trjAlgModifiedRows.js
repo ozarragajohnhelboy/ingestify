@@ -37,8 +37,12 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
     const rowIndexesByLocationBucket = new Map();
     const rowIndexesByLocationDate = new Map();
     const totalsByKey = new Map();
+    const replacedSourceMovementKeys = new Set();
     const locBucketKey = (locationId, bucket) => `${locationIndexSearchKey(locationId)}|${bucket}`;
     const movementKey = (locationId, bucket, movement) => `${locBucketKey(locationId, bucket)}|${movement}`;
+    const locationMovementKey = (locationId, movement) => (
+      `${locationIndexSearchKey(locationId)}|${String(movement || "").trim().toUpperCase()}`
+    );
     const addIndex = (map, key, index) => {
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(index);
@@ -201,6 +205,7 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
             takeFromMovement(locationId, bucket, originalMovement, remainingOriginalCount);
           }
           if (moved < algCount) addAdjustment(locationId, bucket, movement, algCount - moved);
+          replacedSourceMovementKeys.add(locationMovementKey(locationId, originalMovement));
         }
       }
 
@@ -272,6 +277,16 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
       }
     }
 
-    return { ...file, rows: fileRows };
+    return {
+      ...file,
+      rows: fileRows.filter((row) => {
+        if (Number(row.count_value) > 0) return true;
+        const movement = String(row?.movement || "").trim().toUpperCase();
+        const rowLocationKey = row?.loc_index == null
+          ? (reports.length === 1 ? locationIndexSearchKey(reports[0].location_id) : "")
+          : locationIndexSearchKey(row.loc_index);
+        return !replacedSourceMovementKeys.has(`${rowLocationKey}|${movement}`);
+      }),
+    };
   });
 }

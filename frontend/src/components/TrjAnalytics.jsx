@@ -1702,10 +1702,6 @@ function TrjAnalyticsContent({
     activeValidationResult?.run_trans_id,
   ]);
 
-  const movements = useMemo(
-    () => [...new Set(zoneFilteredRows.map((r) => r.movement).filter(Boolean))].sort(),
-    [zoneFilteredRows],
-  );
   const lanes = useMemo(
     () => [...new Set(zoneFilteredRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [zoneFilteredRows],
@@ -1746,6 +1742,21 @@ function TrjAnalyticsContent({
       rowIsBike: trjRowIsBike,
     }),
     [includeBikes, movement, lane, classType, direction, dateFilter, analyticsRangeStartDate, analyticsRangeEndDate, selectedDays],
+  );
+
+  const movementChoiceRows = useMemo(() => {
+    if (dataView !== "modified-raw") return zoneFilteredRows;
+    return filterAnalyticsRows(zoneFilteredRows, {
+      ...rowFilterOptions,
+      movement: "all",
+      lane: "all",
+      classType: "all",
+      direction: "all",
+    }).filter((row) => Number(row.count_value) > 0);
+  }, [dataView, rowFilterOptions, zoneFilteredRows]);
+  const movements = useMemo(
+    () => [...new Set(movementChoiceRows.map((row) => row.movement).filter(Boolean))].sort(),
+    [movementChoiceRows],
   );
 
   const rows = useMemo(
