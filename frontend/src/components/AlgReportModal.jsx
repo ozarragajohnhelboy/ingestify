@@ -34,7 +34,13 @@ export default function AlgReportModal({ d, theme, projectId = "", locationIds =
     try {
       const reports = [];
       for (const file of nextFiles) {
-        const parsed = await readAlgReportFile(file);
+        let parsed;
+        try {
+          parsed = await readAlgReportFile(file);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Could not read the Excel file.";
+          throw new Error(`${file.name || "ALG report file"}: ${message}`);
+        }
         reports.push({
           ...parsed,
           fileName: file.name,

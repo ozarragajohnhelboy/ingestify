@@ -280,14 +280,27 @@ function algClassSheetCountError(sheet) {
 
 /** The first problem with the file's Class sheets, or "". Each Class sheet is named by a movement of the Totals sheet. */
 function algClassSheetsError(classSheets, unreadableSheets, movements) {
-  const known = new Set([...movements, ...ALG_DIRECTION_PAIRS.flat()].map((movement) => String(movement).trim().toUpperCase()));
+  const volumeMovements = new Set(movements.map((movement) => String(movement).trim().toUpperCase()));
+  const known = new Set([
+    ...volumeMovements,
+    ...ALG_DIRECTION_PAIRS.flat().map((movement) => String(movement).trim().toUpperCase()),
+  ]);
   const unreadable = unreadableSheets.find((name) => known.has(String(name).trim().toUpperCase()));
   if (unreadable) return `The "${unreadable}" sheet does not match the ALG report Class template.`;
   for (const sheet of classSheets) {
     if (!sheet.dates.length) return `No valid dates were found in the "TIME" column of the "${sheet.sheetName}" sheet.`;
-    if (!known.has(sheet.sheetName.trim().toUpperCase())) {
-      return `The "${sheet.sheetName}" sheet is not a movement of the report (${[...known].join(", ")}).`;
-    }
+  }
+  const mismatchedMovements = classSheets
+    .map((sheet) => String(sheet.sheetName || "").trim())
+    .filter((movement) => !volumeMovements.has(movement.toUpperCase()));
+  if (mismatchedMovements.length) {
+    const classLabel = mismatchedMovements.map((movement) => `"${movement}"`).join(", ");
+    const movementNoun = mismatchedMovements.length === 1 ? "movement" : "movements";
+    const verb = mismatchedMovements.length === 1 ? "is" : "are";
+    const volumeLabel = movements.length ? movements.join(", ") : "none detected";
+    return `Movement mismatch: Class ${movementNoun} ${classLabel} ${verb} not present in the Volume sheet (${volumeLabel}).`;
+  }
+  for (const sheet of classSheets) {
     const countError = algClassSheetCountError(sheet);
     if (countError) return countError;
   }
