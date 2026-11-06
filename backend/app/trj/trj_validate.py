@@ -1233,6 +1233,21 @@ def save_alg_report_intervals(
 
         movement_counts = normalize_counts(item.get("movement_counts"))
         original_algorithm_counts = normalize_counts(item.get("original_algorithm_counts"))
+        raw_original_movements = item.get("original_trj_movements") or {}
+        original_trj_movements: dict[str, str] = {}
+        for raw_movement, raw_original_movement in raw_original_movements.items():
+            movement = str(raw_movement or "").strip().upper()
+            original_movement = str(raw_original_movement or "").strip().upper()
+            if not movement or not original_movement:
+                raise ValueError("Original TRJ movement names cannot be blank.")
+            if movement not in movement_counts:
+                raise ValueError(f"Original TRJ movement mapping contains unknown movement {movement}.")
+            original_trj_movements[movement] = original_movement
+        for movement in movement_counts:
+            original_trj_movements.setdefault(movement, movement)
+        movement_changed = any(
+            original_trj_movements[movement] != movement for movement in movement_counts
+        )
         manual_counts = normalize_counts(item.get("manual_counts"), allow_blank=True)
         review_decision = item.get("review_decision")
         if review_decision not in {None, "accepted", "rejected"}:
@@ -1258,6 +1273,8 @@ def save_alg_report_intervals(
             {
                 "interval_start": interval_start,
                 "movement_counts": movement_counts,
+                "original_trj_movements": original_trj_movements,
+                "movement_changed": movement_changed,
                 "original_algorithm_counts": original_algorithm_counts,
                 "manual_counts": manual_counts,
                 "review_decision": review_decision,
@@ -1350,6 +1367,8 @@ def save_alg_report_intervals(
                 {
                     "source": "alg_report",
                     "version": 1,
+                    "movement_changed": item["movement_changed"],
+                    "original_trj_movements": item["original_trj_movements"],
                     "original_algorithm_counts": item["original_algorithm_counts"],
                     "manual_counts": item["manual_counts"],
                     "review_decision": item["review_decision"],
@@ -1544,6 +1563,8 @@ def fetch_saved_alg_report_intervals(
                 "interval_start": interval_key,
                 "movement_counts": {},
                 "original_algorithm_counts": payload.get("original_algorithm_counts") or {},
+                "movement_changed": bool(payload.get("movement_changed", False)),
+                "original_trj_movements": payload.get("original_trj_movements") or {},
                 "manual_counts": payload.get("manual_counts") or {},
                 "review_decision": payload.get("review_decision"),
             },

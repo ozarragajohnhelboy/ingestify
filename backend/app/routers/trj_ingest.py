@@ -283,6 +283,7 @@ class AlgReportResponse(BaseModel):
 class AlgReportSaveInterval(BaseModel):
     interval_start: datetime
     movement_counts: dict[str, int] = Field(..., min_length=1)
+    original_trj_movements: dict[str, str] = Field(default_factory=dict)
     original_algorithm_counts: dict[str, int] = Field(..., min_length=1)
     manual_counts: dict[str, int | None] = Field(default_factory=dict)
     review_decision: str | None = None
@@ -291,6 +292,7 @@ class AlgReportSaveInterval(BaseModel):
 class AlgClassSaveInterval(BaseModel):
     interval_start: datetime
     movement: str = Field(..., min_length=1)
+    original_trj_movement: str | None = None
     original_class_counts: dict[str, int] = Field(..., min_length=1)
     manual_class_counts: dict[str, int | None] = Field(default_factory=dict)
     class_counts: dict[str, int] = Field(..., min_length=1)

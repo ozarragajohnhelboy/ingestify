@@ -500,6 +500,13 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
   const locationId = location?.location_id || "";
   const algorithmMovements = algAlgorithmMovements(location);
   const manualMovements = algManualMovements(location);
+  const sourceMovements = Array.isArray(location?.source_pair) && location.source_pair.length
+    ? location.source_pair
+    : algorithmMovements;
+  const originalTrjMovements = Object.fromEntries(algorithmMovements.map((movement, index) => [
+    movement,
+    sourceMovements[index] || movement,
+  ]));
   const rows = rowsForAlgLocation(location?.intervals, manualCounts);
   const intervals = [];
   // With Class sheets, the volume follows the class review, not a volume decision.
@@ -535,6 +542,7 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
     intervals.push({
       interval_start: algSaveIntervalStart(row),
       movement_counts: movementCounts,
+      original_trj_movements: originalTrjMovements,
       original_algorithm_counts: originalAlgorithmCounts,
       manual_counts: manual,
       review_decision: decision,

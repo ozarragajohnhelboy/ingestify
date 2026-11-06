@@ -690,6 +690,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
                 analyticsRows={trjAnalyticsRows}
                 d={d}
                 validationResult={result.trj}
+                projectId={result.project_id}
+                locationId={result.location_id}
               />
             ) : (
               <p className={`text-sm ${theme.textSub}`}>No TRJ DB rows found for this project/location.</p>

@@ -13,6 +13,15 @@ function manualClassCount(value) {
 }
 
 function classIntervalForSave(location, section, row, decisions) {
+  const movement = String(section.sheetName).trim().toUpperCase();
+  const algorithmMovements = location?.algorithm_movements || location?.movements || [];
+  const sourceMovements = location?.source_pair || algorithmMovements;
+  const movementIndex = algorithmMovements.findIndex(
+    (value) => String(value || "").trim().toUpperCase() === movement,
+  );
+  const originalTrjMovement = movementIndex >= 0
+    ? String(sourceMovements[movementIndex] || movement).trim().toUpperCase()
+    : movement;
   const decision = decisions?.[algClassDecisionKey(location.location_id, section.sheetName, row.key)] || null;
   const manual = {};
   for (const classKey of ALG_CLASS_KEYS) {
@@ -29,7 +38,8 @@ function classIntervalForSave(location, section, row, decisions) {
   return {
     interval: {
       interval_start: algClass15MinuteBucket(row.key) || row.key,
-      movement: String(section.sheetName).trim().toUpperCase(),
+      movement,
+      original_trj_movement: originalTrjMovement,
       original_class_counts: { ...row.counts },
       manual_class_counts: manual,
       class_counts: Object.fromEntries(
