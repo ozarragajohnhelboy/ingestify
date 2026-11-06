@@ -192,19 +192,30 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
             Number(interval?.original_algorithm_counts?.[movement] ?? algCount) || 0,
           );
           const originalCountToRemove = Math.min(originalAlgCount, sourceCount);
-          const amountToMove = Math.min(algCount, originalCountToRemove);
-          const moved = takeFromMovement(
-            locationId,
-            bucket,
-            originalMovement,
-            amountToMove,
-            movement,
-          );
-          const remainingOriginalCount = originalCountToRemove - moved;
-          if (remainingOriginalCount > 0) {
-            takeFromMovement(locationId, bucket, originalMovement, remainingOriginalCount);
+          const destinationCount = totalFor(locationId, bucket, movement);
+          if (destinationCount > 0) {
+            // Subtract the original ALG amount from the source. The old
+            // destination value is added to the source while the destination
+            // is replaced by the final ALG count.
+            takeFromMovement(locationId, bucket, originalMovement, originalCountToRemove);
+            takeFromMovement(locationId, bucket, movement, destinationCount);
+            addAdjustment(locationId, bucket, originalMovement, destinationCount);
+            if (algCount > 0) addAdjustment(locationId, bucket, movement, algCount);
+          } else {
+            const amountToMove = Math.min(algCount, originalCountToRemove);
+            const moved = takeFromMovement(
+              locationId,
+              bucket,
+              originalMovement,
+              amountToMove,
+              movement,
+            );
+            const remainingOriginalCount = originalCountToRemove - moved;
+            if (remainingOriginalCount > 0) {
+              takeFromMovement(locationId, bucket, originalMovement, remainingOriginalCount);
+            }
+            if (moved < algCount) addAdjustment(locationId, bucket, movement, algCount - moved);
           }
-          if (moved < algCount) addAdjustment(locationId, bucket, movement, algCount - moved);
           replacedSourceMovementKeys.add(locationMovementKey(locationId, originalMovement));
         }
       }

@@ -8,7 +8,7 @@ function errorText(error) {
 }
 
 /** Reads the finished ALG report of a project. A failed read leaves `report` null. */
-function useProjectAlgReport(projectId) {
+function useProjectAlgReport(projectId, runTransId) {
   const [state, setState] = useState({ report: null, loading: false, error: "" });
   const load = useCallback(async () => {
     const project = String(projectId || "").trim();
@@ -16,16 +16,19 @@ function useProjectAlgReport(projectId) {
       setState({ report: null, loading: false, error: "" });
       return null;
     }
-    setState((prev) => ({ ...prev, loading: true, error: "" }));
+    setState({ report: null, loading: true, error: "" });
     try {
-      const report = await fetchProjectAlgReport(project);
+      const selectedRun = String(runTransId || "").trim();
+      const report = selectedRun
+        ? await fetchProjectAlgReport(project, selectedRun)
+        : await fetchProjectAlgReport(project);
       setState({ report, loading: false, error: "" });
       return report;
     } catch (error) {
       setState({ report: null, loading: false, error: errorText(error) });
       return null;
     }
-  }, [projectId]);
+  }, [projectId, runTransId]);
   useEffect(() => {
     load();
   }, [load]);
@@ -63,8 +66,8 @@ function AlgReportBody({ report, loading, error, d, theme, locationId }) {
  * Analytics TRJ tab: view the latest finished ALG report (read-only) and open All Flow.
  * Upload and review stay on the upload page.
  */
-export default function AnalyticsAlgReport({ projectId, locationId = "", d, theme }) {
-  const { report, loading, error, reload } = useProjectAlgReport(projectId);
+export default function AnalyticsAlgReport({ projectId, locationId = "", runTransId = "", d, theme }) {
+  const { report, loading, error, reload } = useProjectAlgReport(projectId, runTransId);
   const [open, setOpen] = useState(false);
 
   const toggle = () => {
