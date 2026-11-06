@@ -18,7 +18,10 @@ function useProjectAlgReport(projectId, runTransId) {
     }
     setState({ report: null, loading: true, error: "" });
     try {
-      const report = await fetchProjectAlgReport(project, runTransId);
+      const selectedRun = String(runTransId || "").trim();
+      const report = selectedRun
+        ? await fetchProjectAlgReport(project, selectedRun)
+        : await fetchProjectAlgReport(project);
       setState({ report, loading: false, error: "" });
       return report;
     } catch (error) {
