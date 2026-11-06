@@ -3991,7 +3991,7 @@ function TrjAnalyticsContent({
         )}
 
         {/* Direction filter */}
-        {movements.length > 1 && (
+        {movements.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Dir</span>
             {["all", ...movements].map((m) => (
@@ -6140,6 +6140,7 @@ export default function TrjAnalytics(props) {
   const [selectedLocationId, setSelectedLocationId] = useState("all");
   const [selectedFileId, setSelectedFileId] = useState(null);
   const [savedAlgReports, setSavedAlgReports] = useState([]);
+  const [savedAlgReportsLoadedFor, setSavedAlgReportsLoadedFor] = useState("");
   const [modifiedRowsResult, setModifiedRowsResult] = useState(null);
   const projectId = String(
     projectIdProp || analyticsSource?.project_code || validationResult?.project_code || "",
@@ -6165,31 +6166,39 @@ export default function TrjAnalytics(props) {
       ? locationChoices
       : [String(locationIdProp || knownLocationIds[0] || validationResult?.location_id || "").trim()].filter(Boolean));
   const reportLocationIdsKey = JSON.stringify(reportLocationIds);
+  const savedAlgReportLookupKey = JSON.stringify([projectId, runTransId, reportLocationIds]);
 
   useEffect(() => {
     if (variant === "deliverable") return undefined;
     const locationIds = JSON.parse(reportLocationIdsKey);
+    setSavedAlgReports([]);
+    setSavedAlgReportsLoadedFor("");
     if (!projectId || !locationIds.length) {
-      setSavedAlgReports([]);
+      setSavedAlgReportsLoadedFor(savedAlgReportLookupKey);
       return undefined;
     }
 
     let active = true;
-    setSavedAlgReports([]);
     fetchSavedAlgReportsByLocation(projectId, locationIds, runTransId, () => active).then((reports) => {
       if (!active) return;
       setSavedAlgReports(reports);
+      setSavedAlgReportsLoadedFor(savedAlgReportLookupKey);
     });
 
     return () => {
       active = false;
     };
-  }, [projectId, reportLocationIdsKey, runTransId, variant]);
+  }, [projectId, reportLocationIdsKey, runTransId, savedAlgReportLookupKey, variant]);
 
-  const currentLocationIds = JSON.parse(reportLocationIdsKey);
-  const activeSavedAlgReports = useMemo(() => savedAlgReports.filter((report) => (
-    currentLocationIds.some((locationId) => locationIndexesMatch(report.location_id, locationId))
-  )), [reportLocationIdsKey, savedAlgReports]);
+  const currentLocationIds = useMemo(() => JSON.parse(reportLocationIdsKey), [reportLocationIdsKey]);
+  const savedAlgReportsReady = savedAlgReportsLoadedFor === savedAlgReportLookupKey;
+  const activeSavedAlgReports = useMemo(() => (
+    savedAlgReportsReady
+      ? savedAlgReports.filter((report) => (
+        currentLocationIds.some((locationId) => locationIndexesMatch(report.location_id, locationId))
+      ))
+      : EMPTY_ANALYTICS_LIST
+  ), [currentLocationIds, reportLocationIdsKey, savedAlgReports, savedAlgReportsReady]);
   const modifiedSourceRows = useMemo(() => {
     if (showLocationFilter && selectedLocationId !== "all" && locationChoices.length > 1) {
       return buildTrjAnalyticsRowsForLocation(analyticsSource, selectedLocationId, locationChoices);
@@ -6214,6 +6223,12 @@ export default function TrjAnalytics(props) {
       file.id === modifiedFile?.id ? transformedFile : file
     ));
   }, [modifiedFile?.id, modifiedRowsResult, modifiedRowsResultMatches, modifiedSourceRows]);
+
+  useEffect(() => {
+    if (variant !== "deliverable" && dataView === "modified-raw" && savedAlgReportsReady && !activeSavedAlgReports.length) {
+      setDataView("raw");
+    }
+  }, [activeSavedAlgReports.length, dataView, savedAlgReportsReady, variant]);
 
   useEffect(() => {
     if (variant === "deliverable" || dataView !== "modified-raw" || !activeSavedAlgReports.length) {
@@ -6281,11 +6296,11 @@ export default function TrjAnalytics(props) {
     variant,
   ]);
 
-  const hasSavedAlgReport = activeSavedAlgReports.length > 0;
+  const hasSavedAlgReport = activeSavedAlgReports.length > 0
+    || (dataView === "modified-raw" && !savedAlgReportsReady);
   const handleSelectedLocationChange = (locationId) => {
     setSelectedLocationId(locationId);
     setSelectedFileId(null);
-    setDataView("raw");
   };
   const handleSelectedFileChange = (fileId) => {
     setSelectedFileId(fileId);
