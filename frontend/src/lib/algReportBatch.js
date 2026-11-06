@@ -201,6 +201,7 @@ function algReportDirectionSignature(report) {
       sheetName: sheet?.sheetName || "",
       dates: sheet?.dates || [],
       manualCounts: sheet?.manualCounts || {},
+      manualTotals: sheet?.manualTotals || {},
     })),
   });
   let hash = 2166136261;

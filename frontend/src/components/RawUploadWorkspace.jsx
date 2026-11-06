@@ -21,6 +21,7 @@ import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
 import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
 import {
+  ALG_DIRECTION_PAIRS,
   algAlgorithmMovements,
   algDifference,
   algDirectionMismatchMessage,
@@ -82,6 +83,9 @@ import { trjInvalidFileKindLabel, trjInvalidReasonLabel } from "../lib/trjInvali
 
 const BT_FILE_LIST_PREVIEW = 100;
 const ALG_DIRECTION_SESSION_KEY = "ingestify:alg-report-directions:v1";
+const ALG_DIRECTION_OPTIONS = [...ALG_DIRECTION_PAIRS].sort((left, right) => (
+  left.join("/").localeCompare(right.join("/"))
+));
 
 function readAlgDirectionPairs() {
   try {
@@ -219,7 +223,7 @@ function AlgDirectionMismatchModal({ location, d, theme, onChoose, onCancel }) {
   const [selectedPair, setSelectedPair] = useState(null);
   const algorithmMovements = algAlgorithmMovements(location);
   const manualMovements = algManualMovements(location);
-  const directionPairs = location?.direction_pairs || [];
+  const directionPairs = location?.direction_pairs || ALG_DIRECTION_PAIRS;
 
   return (
     <div
@@ -252,6 +256,8 @@ function AlgDirectionMismatchModal({ location, d, theme, onChoose, onCancel }) {
         </p>
 
         <dl className="mt-4 grid grid-cols-[9rem_auto] items-center gap-x-3 gap-y-1 text-sm leading-5">
+          <dt className={theme.textMuted}>Location ID</dt>
+          <dd className={`font-semibold ${theme.text}`}>{location?.location_id || "—"}</dd>
           <dt className={theme.textMuted}>Algorithm Counts</dt>
           <dd className={`font-semibold ${theme.text}`}>{algorithmMovements.join(" / ") || "—"}</dd>
           <dt className={theme.textMuted}>Manual Counts</dt>
@@ -625,9 +631,14 @@ export default function RawUploadWorkspace({
     || null;
   const algorithmMovements = algAlgorithmMovements(selectedAlgLocation);
   const manualMovements = algManualMovements(selectedAlgLocation);
+  const selectedDirectionKey = selectedAlgLocation
+    ? algDirectionSelectionKey(u.projectId, selectedAlgLocation)
+    : "";
   const algDirectionLocked = Boolean(
     !algReportViewingSaved && algDirectionMismatchMessage(selectedAlgLocation),
   );
+  const selectedDirectionValue = algDirectionPairs[selectedDirectionKey]?.join("/")
+    || (algDirectionLocked ? "" : algorithmMovements.join("/"));
   const algDirectionsLocked = Boolean(
     !algReportViewingSaved && algLocations.some((location) => algDirectionMismatchMessage(location)),
   );
@@ -752,7 +763,7 @@ export default function RawUploadWorkspace({
     try {
       sessionStorage.removeItem(ALG_DIRECTION_SESSION_KEY);
     } catch {
-      // The modal still starts unselected when session storage is unavailable.
+      // The dropdown still starts unselected when session storage is unavailable.
     }
     setAlgReportModalOpen(false);
     setAlgReportViewingSaved(false);
@@ -968,6 +979,26 @@ export default function RawUploadWorkspace({
                   ))}
                 </select>
               </label>
+              {!algReportViewingSaved ? (
+                <label className={`mb-4 flex max-w-xs flex-col gap-1 text-sm ${u.theme.text}`}>
+                  <span className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Direction</span>
+                  <select
+                    aria-label="ALG report direction"
+                    value={selectedDirectionValue}
+                    onChange={(event) => {
+                      const pair = ALG_DIRECTION_OPTIONS.find((candidate) => candidate.join("/") === event.target.value);
+                      if (pair) handleAlgDirectionChange(pair);
+                    }}
+                    disabled={!selectedAlgLocation}
+                    className={u.inputCls}
+                  >
+                    {!selectedDirectionValue ? <option value="" disabled>Select direction</option> : null}
+                    {ALG_DIRECTION_OPTIONS.map((pair) => (
+                      <option key={pair.join("/")} value={pair.join("/")}>{pair.join(" / ")}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               {algHasClassSheets ? (
                 <SegmentedTabs
                   d={u.d}
