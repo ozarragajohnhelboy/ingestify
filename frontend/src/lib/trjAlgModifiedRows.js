@@ -152,14 +152,8 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
           : savedReport.location_id || "",
       ).trim();
       if (!locationId) continue;
-      const classDecisions = new Map();
-      for (const item of savedReport.class_intervals || []) {
-        const bucket = analyticsQuarterHourKey(item?.interval_start);
-        const movement = String(item?.movement || "").trim().toUpperCase();
-        if (bucket && movement && ["accepted", "rejected"].includes(item?.review_decision)) {
-          classDecisions.set(`${bucket}|${movement}`, item.review_decision);
-        }
-      }
+      // Saved ALG intervals already contain the final count for every row:
+      // accepted rows use manual counts; rejected or pending rows keep original counts.
       for (const interval of savedReport.intervals || []) {
         const bucket = analyticsQuarterHourKey(interval?.interval_start);
         if (!bucket) continue;
@@ -169,9 +163,6 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
           const movement = String(rawMovement || "").trim().toUpperCase();
           const algCount = Math.max(0, Number(rawCount) || 0);
           if (!movement) continue;
-          const decision = interval?.review_decision
-            || classDecisions.get(`${bucket}|${movement}`);
-          if (!["accepted", "rejected"].includes(decision)) continue;
 
           const originalMovement = String(originalMovements[movement] || movement).trim().toUpperCase();
           if (originalMovement === movement) {
