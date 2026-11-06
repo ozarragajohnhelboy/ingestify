@@ -12,6 +12,7 @@ import {
   validateAtrKmzPick,
   pickAtrKmz,
   kmzToolbarUploadLocked,
+  skipAtrStudyKmzGate,
   overlayKmzConfirmCopy,
   kmzStatusIsMultiProjectIdFlag,
   kmzToolbarStatusClass,
@@ -147,6 +148,15 @@ describe("kmzToolbarUploadLocked", () => {
     expect(kmzToolbarUploadLocked(true, "tmc")).toBe(false);
     expect(kmzToolbarUploadLocked(false, "tmc")).toBe(true);
     expect(kmzToolbarUploadLocked(false, "atr")).toBe(false);
+  });
+});
+
+describe("skipAtrStudyKmzGate", () => {
+  it("closes All Flow so the next All Flow click can ask for the ATR KMZ again", () => {
+    const closeAllFlow = vi.fn();
+    skipAtrStudyKmzGate(closeAllFlow);
+    expect(closeAllFlow).toHaveBeenCalledTimes(1);
+    skipAtrStudyKmzGate(null);
   });
 });
 

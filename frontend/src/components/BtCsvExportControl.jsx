@@ -23,6 +23,8 @@ export function BtCsvExportControl({
   theme,
   d,
   menuPlacement = "down",
+  /** Nested inside All Flow's ATR/TMC export menu. */
+  embedded = false,
 }) {
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState([]);
@@ -59,16 +61,16 @@ export function BtCsvExportControl({
   }, [objectNamesKey]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || embedded) return;
     const onDocClick = (e) => {
       if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [open]);
+  }, [open, embedded]);
 
   useEffect(() => {
-    if (!open || !objectNames.length) return undefined;
+    if ((!open && !embedded) || !objectNames.length) return undefined;
 
     if (loadedForRef.current === objectNamesKey) {
       setGroupsLoading(false);
@@ -94,7 +96,7 @@ export function BtCsvExportControl({
     return () => {
       cancelled = true;
     };
-  }, [open, objectNames, objectNamesKey]);
+  }, [open, embedded, objectNames, objectNamesKey]);
 
   const toggleType = (typeCode) => {
     setSelected((prev) => {
@@ -153,36 +155,13 @@ export function BtCsvExportControl({
     }
   }, [busy, selected, destinationPrefix, objectNames, projectCode, groupsLoading]);
 
-  if (!BT_CSV_EXPORT_ENABLED || !files?.length) return null;
+  if (!embedded && (!BT_CSV_EXPORT_ENABLED || !files?.length)) return null;
 
   const canExport = selected.size > 0 && Boolean(destinationPrefix) && !busy && !groupsLoading;
   const menuUp = menuPlacement === "up";
-
-  return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-          d
-            ? "border-[#1e3052] text-emerald-300 hover:bg-[#1e3052]/60"
-            : "border-slate-300 text-emerald-700 hover:bg-slate-100"
-        }`}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 5 17 10" />
-          <line x1="12" y1="5" x2="12" y2="15" />
-        </svg>
-        Export
-      </button>
-
-      {open ? (
-        <div
-          className={`absolute right-0 z-20 w-56 rounded-xl border shadow-lg p-2 ${
-            menuUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
-          } ${d ? "bg-[#0a1525] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"}`}
-        >
+  const showMenu = open || embedded;
+  const menuBody = (
+          <>
           <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
             Export by vehicle type
           </p>
@@ -273,6 +252,37 @@ export function BtCsvExportControl({
           >
             {busy ? "Exporting…" : "Export Selected"}
           </button>
+          </>
+  );
+
+  if (embedded) return menuBody;
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+          d
+            ? "border-[#1e3052] text-emerald-300 hover:bg-[#1e3052]/60"
+            : "border-slate-300 text-emerald-700 hover:bg-slate-100"
+        }`}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 5 17 10" />
+          <line x1="12" y1="5" x2="12" y2="15" />
+        </svg>
+        Export
+      </button>
+
+      {showMenu ? (
+        <div
+          className={`absolute right-0 z-20 w-56 rounded-xl border shadow-lg p-2 ${
+            menuUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+          } ${d ? "bg-[#0a1525] border-[#1e3052]" : "bg-[#f4f7fb] border-[#c5d0de]"}`}
+        >
+          {menuBody}
         </div>
       ) : null}
     </div>

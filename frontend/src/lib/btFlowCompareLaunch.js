@@ -161,6 +161,15 @@ export function kmzToolbarUploadLocked(atrStudy, variant) {
   return variant === "atr" ? Boolean(atrStudy) : !atrStudy;
 }
 
+/**
+ * ATR study: Not now on the KMZ gate closes All Flow. The toolbar ATR upload
+ * stays locked, so keeping All Flow open traps the user. The next All Flow
+ * click shows the gate again.
+ */
+export function skipAtrStudyKmzGate(closeAllFlow) {
+  if (typeof closeAllFlow === "function") closeAllFlow();
+}
+
 /** Overlay KMZ (the other study) asks the user to confirm the file. */
 export function overlayKmzConfirmCopy(variant) {
   if (variant === "atr") {

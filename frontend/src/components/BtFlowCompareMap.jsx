@@ -70,6 +70,7 @@ import {
   kmzToolbarStatusClass,
   kmzToolbarUploadLocked,
   overlayKmzConfirmCopy,
+  skipAtrStudyKmzGate,
   pickAtrKmz,
   uploadAndPlotAtrKmz,
   uploadAndPlotKmz,
@@ -3288,6 +3289,7 @@ export default function BtFlowCompareMap({
   onAtrDataProjectChange = null,
   /** ATR study: ask for the ATR KMZ first; a TMC KMZ names the TMC project to load. */
   atrStudy = false,
+  onSkipAtrKmz = null,
   onTmcDataProjectChange = null,
   theme,
   d,
@@ -3368,7 +3370,6 @@ export default function BtFlowCompareMap({
   const [atrKmzStatus, setAtrKmzStatus] = useState("");
   /** ATR study asks for the ATR KMZ once saved locations are known and no ATR pin exists. */
   const [projectLocationsChecked, setProjectLocationsChecked] = useState(false);
-  const [atrGateDismissed, setAtrGateDismissed] = useState(false);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   /** Baseline coords from saved KMZ payload and/or geocode. */
@@ -4509,7 +4510,6 @@ export default function BtFlowCompareMap({
 
   const showAtrKmzGate = atrStudy
     && projectLocationsChecked
-    && !atrGateDismissed
     && !hasAtrPinCoords(projectLocations)
     && !pins.some((pin) => pinIsAtrStation(pin, labels));
 
@@ -5340,7 +5340,7 @@ export default function BtFlowCompareMap({
           projectId={projectId}
           onFile={handleAtrKmzFile}
           onPick={() => setAtrKmzStatus("")}
-          onSkip={() => setAtrGateDismissed(true)}
+          onSkip={() => skipAtrStudyKmzGate(onSkipAtrKmz)}
           theme={pageTheme}
           d={pageD}
         />

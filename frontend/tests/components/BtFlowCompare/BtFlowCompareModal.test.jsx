@@ -6,11 +6,12 @@ import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected }) => (
+  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected, onSkipAtrKmz }) => (
     <div data-testid="flow-compare-map" data-flow-type-selected={flowTypeSelected ? "yes" : "no"}>
       <button type="button" onClick={() => onAtrViewChange?.(!atrView)}>
         ATR/ADT view
       </button>
+      <button type="button" onClick={() => onSkipAtrKmz?.()}>Not now</button>
       {sidebarFilters}
     </div>
   ),
@@ -351,6 +352,27 @@ describe("BtFlowCompareModal close control", () => {
     intervals: ["5/13/2026 7:00"],
     series: { NL: { values: [1] } },
   };
+
+  it("closes the All Flow tab when the ATR KMZ gate is skipped", async () => {
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [] }}
+        projectId="26-770145"
+        theme={theme}
+        d={false}
+        variant="page"
+        atrStudy
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    closeSpy.mockRestore();
+  });
 
   it("closes the standalone All Flow tab from the X button", async () => {
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});

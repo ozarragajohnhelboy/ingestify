@@ -49,7 +49,7 @@ describe("AtrKmzGateModal", () => {
     expect(onFile).toHaveBeenCalledWith(kmz);
   });
 
-  it("can be skipped", () => {
+  it("Not now tells All Flow to close so the gate can show on the next open", () => {
     const onSkip = vi.fn();
     renderGate({ onSkip });
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
