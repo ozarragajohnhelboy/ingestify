@@ -183,14 +183,24 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
           }
 
           const sourceCount = totalFor(locationId, bucket, originalMovement);
-          const removed = takeFromMovement(
+          const originalAlgCount = Math.max(
+            0,
+            Number(interval?.original_algorithm_counts?.[movement] ?? algCount) || 0,
+          );
+          const originalCountToRemove = Math.min(originalAlgCount, sourceCount);
+          const amountToMove = Math.min(algCount, originalCountToRemove);
+          const moved = takeFromMovement(
             locationId,
             bucket,
             originalMovement,
-            Math.min(algCount, sourceCount),
+            amountToMove,
             movement,
           );
-          if (removed < algCount) addAdjustment(locationId, bucket, movement, algCount - removed);
+          const remainingOriginalCount = originalCountToRemove - moved;
+          if (remainingOriginalCount > 0) {
+            takeFromMovement(locationId, bucket, originalMovement, remainingOriginalCount);
+          }
+          if (moved < algCount) addAdjustment(locationId, bucket, movement, algCount - moved);
         }
       }
 
