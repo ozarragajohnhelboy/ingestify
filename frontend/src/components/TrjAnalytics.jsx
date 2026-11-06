@@ -6300,8 +6300,8 @@ export default function TrjAnalytics(props) {
       {hasSavedAlgReport ? (
         <SegmentedTabs
           tabs={[
-            { id: "raw", label: "RAW Data" },
-            { id: "modified-raw", label: "Modified Raw Data" },
+            { id: "raw", label: "RAW" },
+            { id: "modified-raw", label: "MODIFIED" },
           ]}
           activeId={dataView}
           onChange={setDataView}
