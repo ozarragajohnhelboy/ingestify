@@ -34,6 +34,7 @@ import {
   hasAtrPinCoords,
   hasKmzPinCoords,
   hasTmcPinCoords,
+  atrThroughAxisFromFile,
   isAtrLocIndex,
   tmcPinsFromKmzLocations,
   kmzStudyPinIds,
@@ -3555,12 +3556,24 @@ export default function BtFlowCompareMap({
     return fromLabel == null || fromLabel === "" ? pin : { ...pin, locIndex: fromLabel };
   }), [pins, labels]);
 
+  /** Axis each ATR's report was written for, so the map never overrules its data. */
+  const atrDataAxisByPinId = useMemo(() => {
+    const out = {};
+    for (const pin of pins) {
+      if (pin?.id == null || !pinIsAtrStation(pin, labels)) continue;
+      const axis = atrThroughAxisFromFile(pinGeometryFileMap?.[pin.id] || pinFileMap?.[pin.id]);
+      if (axis) out[pin.id] = axis;
+    }
+    return out;
+  }, [pins, labels, pinFileMap, pinGeometryFileMap]);
+
   const googleCorridors = useMemo(() => {
     if (!Array.isArray(roadGraphState.googleRoutes)) return null;
     return corridorsFromGoogleRoutes(enrichedRoadPins, roadGraphState.googleRoutes, {
       locByIndex,
+      atrDataAxisByPinId,
     });
-  }, [enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
+  }, [enrichedRoadPins, roadGraphState.googleRoutes, locByIndex, atrDataAxisByPinId]);
 
   // Street names on the leg tips are geocoded along the road axis. A manual
   // rotate only tilts the drawing, so it must not retarget which leg faces which street.
@@ -3669,10 +3682,12 @@ export default function BtFlowCompareMap({
         headingOverrides: extra.length ? facingHeadings : undefined,
         locByIndex,
         legsWithVolumeByPinId,
+        atrDataAxisByPinId,
       }),
       status: roadGraphState.status,
     };
   }, [
+    atrDataAxisByPinId,
     enrichedRoadPins,
     roadGraphState.googleRoutes,
     roadGraphState.status,
@@ -3689,10 +3704,10 @@ export default function BtFlowCompareMap({
   const iterateHeadingByPinId = useMemo(() => {
     const googleList = Array.isArray(roadGraphState.googleRoutes) ? roadGraphState.googleRoutes : [];
     const unrotated = googleList.length
-      ? corridorsFromGoogleRoutes(enrichedRoadPins, googleList, { locByIndex })
+      ? corridorsFromGoogleRoutes(enrichedRoadPins, googleList, { locByIndex, atrDataAxisByPinId })
       : null;
     return resolveSchematicHeadings(pins, { roadCorridors: unrotated });
-  }, [pins, enrichedRoadPins, roadGraphState.googleRoutes, locByIndex]);
+  }, [pins, enrichedRoadPins, roadGraphState.googleRoutes, locByIndex, atrDataAxisByPinId]);
 
   // Which leg a dash uses stays on the road axis. Manual rotate tilts the
   // drawing and does not move the connection onto another direction.
@@ -5348,7 +5363,7 @@ export default function BtFlowCompareMap({
           flowTypes={flowTypes}
           onFlowTypeSelection={onFlowTypeSelection}
           corridorPairs={corridorPairs}
-          atrAxisByPinId={roadCorridors?.atrRoadAxisByPinId}
+          atrAxisByPinId={{ ...roadCorridors?.atrRoadAxisByPinId, ...atrDataAxisByPinId }}
           corridorOverrides={corridorOverrides}
           onCorridorOverridesChange={onGlobalViewCorridorOverridesChange}
           savedSchematicLayout={globalViewCellPositions}

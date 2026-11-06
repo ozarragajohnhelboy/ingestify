@@ -29,6 +29,7 @@ import {
   tmcPinsFromKmzLocations,
   kmzStudyPinIds,
   atrPhysicalSides,
+  atrThroughAxisFromFile,
   atrThroughSlots,
   toAtrLocIndex,
   throughAxisFromHeadingDeg,
@@ -222,6 +223,33 @@ describe("flowCompareCore", () => {
     expect(atrThroughSlots("ew")).toEqual(["WL", "WT", "EL", "ET"]);
     expect(atrPhysicalSides("ns")).toEqual(["north", "south"]);
     expect(atrPhysicalSides("ew")).toEqual(["east", "west"]);
+  });
+
+  it("reads the ATR through axis from the movements its report carries", () => {
+    expect(atrThroughAxisFromFile({ movements: ["NT", "ST"] })).toBe("ns");
+    expect(atrThroughAxisFromFile({ movements: ["st"] })).toBe("ns");
+    expect(atrThroughAxisFromFile({ movements: ["ET", "WT"] })).toBe("ew");
+    expect(atrThroughAxisFromFile({ movements: ["WT"] })).toBe("ew");
+    expect(atrThroughAxisFromFile({ movements: ["NT", "ET"] })).toBe("");
+    expect(atrThroughAxisFromFile({ series: { NT: { values: [4] }, ST: { values: [7] } } })).toBe("ns");
+    expect(atrThroughAxisFromFile({ movements: [] })).toBe("");
+    expect(atrThroughAxisFromFile(null)).toBe("");
+  });
+
+  it("goes to the axis that carries the volume when the ATR report lists all four through movements", () => {
+    const listsAll = (volumes) => ({
+      movements: ["NT", "ST", "ET", "WT"],
+      series: Object.fromEntries(
+        Object.entries(volumes).map(([mv, values]) => [mv, { values }]),
+      ),
+    });
+    // North–south road, east–west rows are all zeros.
+    expect(atrThroughAxisFromFile(listsAll({ NT: [5, 9], ST: [20, 17], ET: [0, 0], WT: [0, 0] }))).toBe("ns");
+    // East–west road on another project, north–south rows are all zeros.
+    expect(atrThroughAxisFromFile(listsAll({ NT: [0, 0], ST: [0, 0], ET: [40, 31], WT: [12, 8] }))).toBe("ew");
+    // Nothing counted on either axis, or an exact tie: no answer.
+    expect(atrThroughAxisFromFile(listsAll({ NT: [0], ST: [0], ET: [0], WT: [0] }))).toBe("");
+    expect(atrThroughAxisFromFile(listsAll({ NT: [3], ST: [3], ET: [3], WT: [3] }))).toBe("");
   });
 
   it("detects flow types from filenames", () => {

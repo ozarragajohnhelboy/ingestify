@@ -1,4 +1,4 @@
-import { bearingDeg, estimateCorridorHeadingDeg, pinIsAtrStation } from "./flowCompareCore.js";
+import { bearingDeg, estimateCorridorHeadingDeg, pinIsAtrStation, throughAxisFromSide } from "./flowCompareCore.js";
 import { cardinalDeviationDeg, normalizeHeadingDeg } from "./pinDirectionList.js";
 
 /** On-canvas schematic draw size (px) — must match BtFlowLegsView. */
@@ -1004,6 +1004,52 @@ export function connectionHeadingTurns(pairs, pins, headingByPinId = {}, { skipP
     if (!best || best.score - kept < CONNECTION_TURN_MIN_GAIN) continue;
     out[pinId] = normalizeHeadingDeg(best.heading);
   }
+  return out;
+}
+
+const SIDE_BEARING_DEG = { north: 0, east: 90, south: 180, west: 270 };
+
+/** Compass bearing (0 = north, 90 = east) of a layout vector where y grows south. */
+function layoutBearingDeg(dx, dy) {
+  return (Math.atan2(dx, -dy) * 180) / Math.PI;
+}
+
+/** Circular mean of angles in degrees. */
+function meanAngleDeg(angles) {
+  const x = angles.reduce((sum, deg) => sum + Math.cos((deg * Math.PI) / 180), 0);
+  const y = angles.reduce((sum, deg) => sum + Math.sin((deg * Math.PI) / 180), 0);
+  return (Math.atan2(y, x) * 180) / Math.PI;
+}
+
+/**
+ * Tilt that puts an ATR's through-street on the line to its TMC partners.
+ * The ATR keeps its own N/S or E/W arms; only the drawn tilt follows the
+ * bearing to the TMC on the leg that connects to it. Without this the ATR box
+ * sits beside the dash instead of on it. ATR–ATR and TMC–TMC pairs are left alone.
+ */
+export function atrHeadingOnTmcCorridor(pairs, pins, labels = {}, { skipPinIds = null, atrAxisByPinId = null } = {}) {
+  const xy = projectPinsToMeterXY(pins);
+  const aims = new Map();
+  const aim = (atr, side, other) => {
+    const from = xy[atr?.id];
+    const to = xy[other?.id];
+    const sideBearing = SIDE_BEARING_DEG[side];
+    if (!from || !to || sideBearing == null || skipPinIds?.has?.(atr.id)) return;
+    const axis = atrAxisByPinId?.[atr.id];
+    if (axis && throughAxisFromSide(side) && throughAxisFromSide(side) !== axis) return;
+    const heading = layoutBearingDeg(to.x - from.x, to.y - from.y) - sideBearing;
+    if (!aims.has(atr.id)) aims.set(atr.id, []);
+    aims.get(atr.id).push(heading);
+  };
+  for (const pair of pairs || []) {
+    if (pair?.a?.id == null || pair?.b?.id == null) continue;
+    const aAtr = pinIsAtrStation(pair.a, labels);
+    if (aAtr === pinIsAtrStation(pair.b, labels)) continue;
+    if (aAtr) aim(pair.a, pair.approachA, pair.b);
+    else aim(pair.b, pair.approachB, pair.a);
+  }
+  const out = {};
+  for (const [pinId, headings] of aims) out[pinId] = normalizeHeadingDeg(meanAngleDeg(headings));
   return out;
 }
 

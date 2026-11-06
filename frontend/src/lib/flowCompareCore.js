@@ -463,6 +463,38 @@ export function throughAxisFromHeadingDeg(deg) {
   return folded >= 45 && folded < 135 ? "ew" : "ns";
 }
 
+/** Total counted volume of one movement across the whole file. */
+function atrMovementVolume(file, movement) {
+  const values = file?.series?.[movement]?.values;
+  if (!Array.isArray(values)) return 0;
+  return values.reduce((sum, v) => sum + (Number(v) > 0 ? Number(v) : 0), 0);
+}
+
+/**
+ * Through axis the ATR report was written for: N/S movements mean a north–south
+ * road, E/W movements an east–west road. A report that lists both axes (the
+ * other one all zeros) goes to the axis that carries the volume. Empty when the
+ * file has no movements or the two axes carry the same volume.
+ */
+export function atrThroughAxisFromFile(file) {
+  const volume = { ns: 0, ew: 0 };
+  const listed = { ns: false, ew: false };
+  const keys = new Set(
+    [...(file?.movements || []), ...Object.keys(file?.series || {})]
+      .map((mv) => String(mv || "").trim().toUpperCase())
+      .filter(Boolean),
+  );
+  for (const key of keys) {
+    const axis = throughAxisFromSide({ N: "north", S: "south", E: "east", W: "west" }[key.charAt(0)]);
+    if (!axis) continue;
+    listed[axis] = true;
+    volume[axis] += atrMovementVolume(file, key);
+  }
+  if (listed.ns !== listed.ew && !volume.ns && !volume.ew) return listed.ns ? "ns" : "ew";
+  if (volume.ns === volume.ew) return "";
+  return volume.ns > volume.ew ? "ns" : "ew";
+}
+
 /** The four All Flow in/out slots for an ATR station. Defaults to north–south. */
 export function atrThroughSlots(axis) {
   return axis === "ew" ? ATR_EW_SLOTS.slice() : ATR_NS_SLOTS.slice();
