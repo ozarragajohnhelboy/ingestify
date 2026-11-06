@@ -7,7 +7,17 @@ function analyticsQuarterHourKey(timestamp) {
   return `${match[1]}${String(minute).padStart(2, "0")}:00`;
 }
 
-/** Apply saved ALG review changes to TRJ rows, scoped to each saved report's location. */
+function trjRowIsBike(row) {
+  let hasBike = false;
+  for (const rawType of Array.isArray(row?.types) ? row.types : []) {
+    const type = String(rawType || "").trim().toUpperCase();
+    if (/^FHWA\d+$/.test(type)) return false;
+    if (type.includes("BIKE")) hasBike = true;
+  }
+  return hasBike;
+}
+
+/** Apply saved ALG volume and class counts to TRJ rows at the matching location and interval. */
 export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
   const reports = (Array.isArray(report) ? report : [report]).filter((item) => item?.found);
   if (!reports.length || !Array.isArray(rows) || !rows.length) return rows;
@@ -182,6 +192,73 @@ export function trjRowsForSavedAlgReports(rows, report, selectedLocationId) {
           );
           if (removed < algCount) addAdjustment(locationId, bucket, movement, algCount - removed);
         }
+      }
+
+      // Saved class intervals contain the final FHWA counts for accepted and rejected rows.
+      // Replace the raw class pattern only for matching location/movement/time rows.
+      for (const interval of savedReport.class_intervals || []) {
+        const bucket = analyticsQuarterHourKey(interval?.interval_start);
+        const movement = String(interval?.movement || "").trim().toUpperCase();
+        if (!bucket || !movement || !interval?.class_counts || typeof interval.class_counts !== "object") continue;
+
+        const classCounts = Object.fromEntries(Object.entries(interval.class_counts).map(([key, value]) => [
+          String(key || "").trim().toUpperCase(),
+          Math.max(0, Number(value) || 0),
+        ]).filter(([key]) => /^FHWA(?:[1-9]|1[0-3])$/.test(key)));
+        if (!Object.keys(classCounts).length) continue;
+
+        const indexes = indexesFor(rowIndexesByKey, movementKey(locationId, bucket, movement), locationId);
+        const nonBikeIndexes = indexes.filter((index) => !trjRowIsBike(fileRows[index]));
+        if (nonBikeIndexes.length) {
+          const weights = nonBikeIndexes.map((index) => Math.max(0, Number(fileRows[index].count_value) || 0));
+          const totalWeight = weights.reduce((sum, value) => sum + value, 0);
+          for (const index of nonBikeIndexes) {
+            fileRows[index] = {
+              ...fileRows[index],
+              __algClassCounts: Object.fromEntries(Object.keys(classCounts).map((key) => [key, 0])),
+              __algClassPattern: true,
+            };
+          }
+          for (const [key, count] of Object.entries(classCounts)) {
+            const allocations = weights.map((weight) => totalWeight > 0
+              ? Math.floor((count * weight) / totalWeight)
+              : 0);
+            let remainder = count - allocations.reduce((sum, value) => sum + value, 0);
+            if (totalWeight <= 0 && allocations.length) {
+              allocations[0] = count;
+              remainder = 0;
+            }
+            for (let index = 0; remainder > 0 && index < allocations.length; index += 1) {
+              allocations[index] += 1;
+              remainder -= 1;
+            }
+            for (let offset = 0; offset < nonBikeIndexes.length; offset += 1) {
+              const index = nonBikeIndexes[offset];
+              fileRows[index].__algClassCounts[key] = allocations[offset];
+            }
+          }
+          continue;
+        }
+
+        const locationKey = locationIndexSearchKey(locationId);
+        const locBucket = locBucketKey(locationId, bucket);
+        const nearbyIndexes = rowIndexesByLocationBucket.get(locBucket)
+          || rowIndexesByLocationDate.get(`${locationKey}|${bucket.slice(0, 10)}`)
+          || [];
+        const base = nearbyIndexes.map((index) => fileRows[index]).find((row) => !trjRowIsBike(row));
+        registerRow({
+          ...(base || {}),
+          loc_index: base?.loc_index || locationId,
+          interval_start: bucket,
+          movement,
+          entry_name: null,
+          exit_name: null,
+          types: Object.keys(classCounts).filter((key) => classCounts[key] > 0),
+          speed_value: null,
+          count_value: 0,
+          __algClassCounts: classCounts,
+          __algClassPattern: true,
+        });
       }
     }
 
