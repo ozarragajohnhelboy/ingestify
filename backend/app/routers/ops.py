@@ -1146,13 +1146,16 @@ def get_bt_atr_flow(project_id: str) -> dict[str, Any]:
 
 
 @router.get("/alg-report-saved")
-def get_alg_report_saved(project_id: str) -> dict[str, Any]:
-    """Finished ALG report of every location in the project (latest saved run per location)."""
+def get_alg_report_saved(
+    project_id: str,
+    run_trans_id: str | None = None,
+) -> dict[str, Any]:
+    """Finished ALG report of every location for the selected TRJ run."""
     project_code = str(project_id or "").strip()
     if not project_code:
         raise HTTPException(status_code=400, detail="project_id is required.")
     try:
-        return fetch_project_saved_alg_report(project_code)
+        return fetch_project_saved_alg_report(project_code, run_trans_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

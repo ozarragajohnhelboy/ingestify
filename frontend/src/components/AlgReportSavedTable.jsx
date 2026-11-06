@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import AlgClassReport from "./AlgClassReport.jsx";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 import {
   algDifference,
   algLocationList,
@@ -10,6 +12,7 @@ import {
   rowsForAlgLocation,
   savedManualCounts,
 } from "../lib/algReportBatch.js";
+import { savedAlgClassState } from "../lib/algClassReportData.js";
 
 function headCls(d) {
   return `min-w-[3.5rem] border-b border-r ${d ? "border-slate-700" : "border-slate-300"} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${
@@ -123,10 +126,26 @@ function SavedTable({ location, d, theme }) {
 export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
   const locations = algLocationList(report);
   const [pickedId, setPickedId] = useState("");
+  const [activeTab, setActiveTab] = useState("volume");
   useEffect(() => {
     setPickedId("");
   }, [locationId]);
   const location = algLocationMatchingExplorer(locations, pickedId || locationId);
+  const hasClassData = Boolean(location?.class_intervals?.length);
+  const savedClassState = useMemo(
+    () => (location ? savedAlgClassState(location) : null),
+    [location],
+  );
+  const savedClassLocation = useMemo(
+    () => (location && savedClassState
+      ? { ...location, class_sheets: savedClassState.classSheets }
+      : null),
+    [location, savedClassState],
+  );
+  useEffect(() => {
+    setActiveTab("volume");
+  }, [location?.location_id]);
+
   if (!location) {
     return locationId ? (
       <p className={`text-sm ${theme.textSub}`}>No finished ALG report for this location yet.</p>
@@ -149,7 +168,31 @@ export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
           ))}
         </select>
       </label>
-      <SavedTable location={location} d={d} theme={theme} />
+      {hasClassData ? (
+        <SegmentedTabs
+          tabs={[
+            { id: "volume", label: "Volume" },
+            { id: "class", label: "Class" },
+          ]}
+          activeId={activeTab}
+          onChange={setActiveTab}
+          d={d}
+        />
+      ) : null}
+      {hasClassData && activeTab === "class" ? (
+        <AlgClassReport
+          location={savedClassLocation}
+          decisions={savedClassState?.decisions || {}}
+          onDecide={() => {}}
+          readOnly
+          showManualCountsFilter={false}
+          d={d}
+          theme={theme}
+          border={d ? "border-slate-700" : "border-slate-300"}
+        />
+      ) : (
+        <SavedTable location={location} d={d} theme={theme} />
+      )}
     </div>
   );
 }

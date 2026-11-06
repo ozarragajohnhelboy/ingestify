@@ -67,10 +67,10 @@ export async function fetchBtAtrFlow(projectId) {
   return data;
 }
 
-/** Finished ALG report of every location in the project (latest saved run per location). */
-export async function fetchProjectAlgReport(projectId) {
+/** Finished ALG report for the selected TRJ upload run, or latest per location when omitted. */
+export async function fetchProjectAlgReport(projectId, runTransId = "") {
   const { data } = await api.get("/ops/alg-report-saved", {
-    params: { project_id: projectId },
+    params: { project_id: projectId, ...(runTransId ? { run_trans_id: runTransId } : {}) },
     timeout: 120000,
   });
   return data;
