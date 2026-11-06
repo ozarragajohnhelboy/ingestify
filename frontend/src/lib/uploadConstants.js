@@ -19,7 +19,7 @@ export const UPLOAD_TABS = [
   { id: "trj", label: "TRJ", short: "TRJ", subtitle: "Set project and location for TRJ processing" },
   { id: "metrocount", label: "Tube count .txt /.prn", short: "PRN / TXT", subtitle: "Assign project scope and review queued tube-count files" },
   { id: "deliverable", label: "Final Deliverable", short: "Deliverable", subtitle: "Upload deliverable files" },
-  { id: "analytics", label: "Data Analytics Explorer", short: "Data Analytics", subtitle: "Explore uploaded source data" },
+  { id: "analytics", label: "Project Explorer", short: "Project Explorer", subtitle: "Explore uploaded source data" },
 ];
 
 /** dim_proj.project_code placeholder when upload has no applicable Project ID. */

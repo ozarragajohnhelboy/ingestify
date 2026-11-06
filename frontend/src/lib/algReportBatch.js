@@ -438,6 +438,14 @@ export function algLocationList(result) {
   return [];
 }
 
+/** Saved ALG location that matches Project Explorer, or the first location when none is selected. */
+export function algLocationMatchingExplorer(locations, locationId) {
+  const list = Array.isArray(locations) ? locations.filter((item) => item?.location_id) : [];
+  const needle = locationKey(locationId);
+  if (!needle) return list[0] || null;
+  return list.find((item) => locationKey(item.location_id) === needle) || null;
+}
+
 function wholeCount(value) {
   if (value == null || String(value).trim() === "") return null;
   const numeric = typeof value === "number" ? value : Number(String(value).trim());

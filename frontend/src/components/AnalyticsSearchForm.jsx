@@ -113,7 +113,7 @@ export default function AnalyticsSearchForm({
   d,
   theme,
   showLocationId = true,
-  title = "Data Analytics Explorer",
+  title = "Project Explorer",
   subtitle = "Search by project id and location/custom id:",
   projectPlaceholder = "26-430064",
   locationLabel = "Location ID",

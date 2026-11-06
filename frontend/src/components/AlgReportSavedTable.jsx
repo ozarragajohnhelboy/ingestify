@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   algDifference,
   algLocationList,
+  algLocationMatchingExplorer,
   algPercentage,
   formatAlgIntervalStart,
   hasManualCount,
@@ -119,11 +120,18 @@ function SavedTable({ location, d, theme }) {
 }
 
 /** Read-only view of a finished ALG report: one table per location, picked from a dropdown. */
-export function AlgReportSavedTable({ report, d, theme }) {
+export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
   const locations = algLocationList(report);
   const [pickedId, setPickedId] = useState("");
-  const location = locations.find((item) => item.location_id === pickedId) || locations[0];
-  if (!location) return null;
+  useEffect(() => {
+    setPickedId("");
+  }, [locationId]);
+  const location = algLocationMatchingExplorer(locations, pickedId || locationId);
+  if (!location) {
+    return locationId ? (
+      <p className={`text-sm ${theme.textSub}`}>No finished ALG report for this location yet.</p>
+    ) : null;
+  }
   return (
     <div className="space-y-3">
       <label className={`flex max-w-xs flex-col gap-1 text-sm ${theme.text}`}>

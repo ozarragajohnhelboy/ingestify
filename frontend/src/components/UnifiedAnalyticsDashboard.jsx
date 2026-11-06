@@ -675,7 +675,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
           ) : null}
 
           {activeTab === "trj" && availableTabs.includes("trj") ? (
-            <AnalyticsAlgReport projectId={result.project_id} d={d} theme={theme} />
+            <AnalyticsAlgReport
+              projectId={result.project_id}
+              locationId={result.location_id}
+              d={d}
+              theme={theme}
+            />
           ) : null}
 
           {activeTab === "trj" && availableTabs.includes("trj") ? (

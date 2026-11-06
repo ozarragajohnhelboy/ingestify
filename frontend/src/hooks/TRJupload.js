@@ -545,16 +545,6 @@ export function useTrjUpload({
     });
   };
 
-  const onAddTrjZone = () => {
-    if (loading) return;
-    setAdditionalLocationIds((previous) => [...previous, ""]);
-  };
-
-  const onRemoveTrjZone = () => {
-    if (loading) return;
-    setAdditionalLocationIds((previous) => (previous.length ? previous.slice(0, -1) : previous));
-  };
-
   const clearTrjFolderSummary = (prefix) => {
     const key = trjFolderSummaryKey(prefix);
     const controller = trjFolderSummaryControllers.current.get(key);
@@ -1039,13 +1029,18 @@ export function useTrjUpload({
         : data;
       setDbValidationResult(scopedData);
       if (data.analytics_rows_included) {
-        setDbAnalyticsResult(scopedData);
+        setDbAnalyticsResult({
+          ...scopedData,
+          location_ids: scopedData.location_ids || selectedLocations,
+        });
       } else if (splitAnalytics) {
         setDbAnalyticsResult((prev) =>
           prev?.analytics_rows_included
             ? {
               ...scopedData,
               results: prev.results,
+              zone_results: prev.zone_results,
+              location_ids: prev.location_ids || [...locationIds],
               analytics_rows_included: true,
               analytics_mode: prev.analytics_mode || data.analytics_mode || "per_file",
             }
@@ -1080,7 +1075,8 @@ export function useTrjUpload({
         {
           project_id: projectId.trim(),
           location_id: locationId.trim(),
-          location_ids: [...locationIds],
+          // Rows carry loc_index, so the LOC filter needs no per-location fan-out here.
+          location_ids: [locationId.trim()],
           run_trans_id: runTransId,
           include_all_zones: includeAllZones,
           file_count: fileCount,
@@ -1092,6 +1088,8 @@ export function useTrjUpload({
         ...(validationSnapshot || dbValidationResult || {}),
         run_trans_id: data.run_trans_id || runTransId,
         results: data.results || [],
+        zone_results: data.zone_results,
+        location_ids: [...locationIds],
         analytics_rows_included: true,
         analytics_mode: data.analytics_mode || "per_file",
         files_checked: data.files_checked ?? validationSnapshot?.files_checked ?? fileCount,
@@ -1391,7 +1389,7 @@ export function useTrjUpload({
     void runTrjDbValidation(data.run_trans_id || null, {
       fileCount: data.trj_file_count || data.total_detected_trj_file_count || 0,
       trajectoryCount: data.trajectory_count || 0,
-      includeAllZones: false,
+      includeAllZones: locationIds.length > 1,
     });
   };
 
@@ -1620,8 +1618,6 @@ export function useTrjUpload({
     locationIdsNotFound,
     locationIdsEdited,
     setTrjZoneLocationId,
-    onAddTrjZone,
-    onRemoveTrjZone,
     projectPathSegments,
     projectIdValid,
     locationIdValid,

@@ -245,6 +245,7 @@ class TrjAnalyticsRow(BaseModel):
     types: list[Any] = Field(default_factory=list)
     count_value: int = 0
     speed_value: float | None = None
+    loc_index: str | None = None
 
 
 class TrjAnalyticsRowsFileResult(BaseModel):

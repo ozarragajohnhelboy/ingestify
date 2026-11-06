@@ -47,8 +47,8 @@ const SAVED = {
   ],
 };
 
-function renderReport(projectId = "26-770145") {
-  return render(<AnalyticsAlgReport projectId={projectId} d theme={theme} />);
+function renderReport(projectId = "26-770145", locationId = "") {
+  return render(<AnalyticsAlgReport projectId={projectId} locationId={locationId} d theme={theme} />);
 }
 
 describe("AnalyticsAlgReport", () => {
@@ -80,6 +80,52 @@ describe("AnalyticsAlgReport", () => {
     expect(screen.getByRole("button", { name: "All Flow" }).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "ALG Report" }));
     expect(await screen.findByText("No finished ALG report for this project yet.")).toBeTruthy();
+  });
+
+  it("opens the ALG report on the Project Explorer location, not the first saved location", async () => {
+    renderReport("26-770145", "002");
+    await waitFor(() => expect(screen.getByRole("button", { name: "All Flow" }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "ALG Report" }));
+    const picker = await screen.findByLabelText("ALG report location");
+    expect(picker.value).toBe("002");
+    expect(screen.queryByText("Original: 4")).toBeNull();
+    expect(screen.queryByText("Accepted")).toBeNull();
+  });
+
+  it("treats a padded explorer location as the matching saved ALG location", async () => {
+    renderReport("26-430064", "2");
+    await waitFor(() => expect(fetchProjectAlgReport).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "ALG Report" }));
+    expect((await screen.findByLabelText("ALG report location")).value).toBe("002");
+  });
+
+  it("opens the ALG report on a second loc set from Project Explorer", async () => {
+    fetchProjectAlgReport.mockResolvedValue({
+      ok: true,
+      found: true,
+      locations: [
+        location("004", ACCEPTED),
+        location("005", {
+          interval_start: "2026-05-05T07:00:00",
+          movement_counts: { NT: 9, ST: 1 },
+          original_algorithm_counts: { NT: 9, ST: 1 },
+          manual_counts: {},
+          review_decision: null,
+        }),
+      ],
+    });
+    renderReport("26-430064", "005");
+    await waitFor(() => expect(fetchProjectAlgReport).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "ALG Report" }));
+    expect((await screen.findByLabelText("ALG report location")).value).toBe("005");
+    expect(screen.queryByText("Original: 4")).toBeNull();
+  });
+
+  it("does not show another location's ALG report when the explorer location has none", async () => {
+    renderReport("26-770145", "009");
+    await waitFor(() => expect(fetchProjectAlgReport).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "ALG Report" }));
+    expect(await screen.findByText("No finished ALG report for this location yet.")).toBeTruthy();
   });
 
   it("shows the read-only report and switches between locations", async () => {

@@ -50,20 +50,20 @@ function ViewButton({ open, loading, onClick, d }) {
   );
 }
 
-function AlgReportBody({ report, loading, error, d, theme }) {
+function AlgReportBody({ report, loading, error, d, theme, locationId }) {
   if (loading) return <p className={`text-sm ${theme.textSub}`}>Loading ALG report…</p>;
   if (error) return <p role="alert" className={`text-sm ${theme.textSub}`}>{error}</p>;
   if (!report?.found) {
     return <p className={`text-sm ${theme.textSub}`}>No finished ALG report for this project yet.</p>;
   }
-  return <AlgReportSavedTable report={report} d={d} theme={theme} />;
+  return <AlgReportSavedTable report={report} locationId={locationId} d={d} theme={theme} />;
 }
 
 /**
  * Analytics TRJ tab: view the latest finished ALG report (read-only) and open All Flow.
  * Upload and review stay on the upload page.
  */
-export default function AnalyticsAlgReport({ projectId, d, theme }) {
+export default function AnalyticsAlgReport({ projectId, locationId = "", d, theme }) {
   const { report, loading, error, reload } = useProjectAlgReport(projectId);
   const [open, setOpen] = useState(false);
 
@@ -81,7 +81,7 @@ export default function AnalyticsAlgReport({ projectId, d, theme }) {
       </div>
       {open ? (
         <div className="mt-3" aria-live="polite">
-          <AlgReportBody report={report} loading={loading} error={error} d={d} theme={theme} />
+          <AlgReportBody report={report} locationId={locationId} loading={loading} error={error} d={d} theme={theme} />
         </div>
       ) : null}
     </div>

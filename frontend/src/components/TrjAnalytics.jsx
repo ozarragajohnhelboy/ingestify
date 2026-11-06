@@ -83,6 +83,11 @@ import {
   getDateDistributionScrollConfig,
 } from "../lib/dateDistributionScroll.js";
 import { chartBarLabelMode, HEAT_STRETCH_COL_MIN_PX } from "../lib/zoomLayout.js";
+import {
+  buildTrjAnalyticsRowsForLocation,
+  locationIndexesMatch,
+  trjAnalyticsLocationChoices,
+} from "../lib/trjAnalyticsRows.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -1315,14 +1320,26 @@ function ShareTip({ active, payload, d }) {
  * @param {object|null} validationResult  Optional TRJ DB validation result used to match File Results quality checks.
  */
 export default function TrjAnalytics({
-  analyticsRows,
+  analyticsRows: allAnalyticsRows,
   d,
   timeMode = "raw",
   validationResult = null,
   analyticsLoading = false,
   variant = "trj",
+  locationIds = [],
+  analyticsSource = null,
+  showLocationFilter = false,
 }) {
   const isDeliverableAnalytics = variant === "deliverable";
+  const locationChoices = useMemo(
+    () => (showLocationFilter ? trjAnalyticsLocationChoices(locationIds, analyticsSource) : []),
+    [analyticsSource, locationIds, showLocationFilter],
+  );
+  const [locationFilter, setLocationFilter] = useState("all");
+  const analyticsRows = useMemo(() => {
+    if (locationFilter === "all" || locationChoices.length < 2) return allAnalyticsRows;
+    return buildTrjAnalyticsRowsForLocation(analyticsSource, locationFilter, locationChoices);
+  }, [allAnalyticsRows, analyticsSource, locationChoices, locationFilter]);
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -1463,11 +1480,17 @@ export default function TrjAnalytics({
   // A multi-zone upload returns both the aggregate validation and one
   // location-scoped validation per configured zone. Explorer uses the scoped
   // form, so use it whenever a zone is selected here as well.
+  const locationValidationResult = useMemo(() => {
+    if (locationFilter === "all") return validationResult;
+    const index = locationChoices.findIndex((id) => locationIndexesMatch(id, locationFilter));
+    if (index < 0) return validationResult;
+    return validationResult?.zone_validations?.[String(index)] || validationResult;
+  }, [locationChoices, locationFilter, validationResult]);
   const activeValidationResult = useMemo(
     () => zoneFilter === "all"
-      ? validationResult
-      : validationResult?.zone_validations?.[zoneFilter] || validationResult,
-    [validationResult, zoneFilter],
+      ? locationValidationResult
+      : locationValidationResult?.zone_validations?.[zoneFilter] || locationValidationResult,
+    [locationValidationResult, zoneFilter],
   );
 
   useEffect(() => {
@@ -1682,7 +1705,13 @@ export default function TrjAnalytics({
     setTimeInterval("15m");
     setAnalyticsRangeStartDate("");
     setAnalyticsRangeEndDate("");
-  }, [fileId, zoneFilter]);
+  }, [fileId, zoneFilter, locationFilter]);
+
+  useEffect(() => {
+    if (locationFilter !== "all" && !locationChoices.some((id) => locationIndexesMatch(id, locationFilter))) {
+      setLocationFilter("all");
+    }
+  }, [locationChoices, locationFilter]);
 
   useEffect(() => {
     if (dateFilter !== "all") {
@@ -3819,7 +3848,7 @@ export default function TrjAnalytics({
     );
   }
 
-  if (!analyticsRows.length) {
+  if (!analyticsRows.length && (locationChoices.length < 2 || analyticsLoading)) {
     if (analyticsLoading) {
       return (
         <div className={`${card} px-4 py-10 text-center`}>
@@ -4156,12 +4185,33 @@ export default function TrjAnalytics({
           </div>
           ) : null}
         </div>
+        {locationChoices.length > 1 ? (
+          <div className="basis-full w-full flex items-center gap-1.5">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Loc</span>
+            <select
+              value={locationFilter}
+              onChange={(e) => preserveScroll(() => {
+                setLocationFilter(e.target.value);
+                setMovement("all");
+                setZoneFilter("all");
+              })}
+              className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+            >
+              <option value="all">All</option>
+              {locationChoices.map((id) => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         </div>
       </div>
 
       {noData ? (
         <div className={`${card} px-4 py-10 text-center`}>
-          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>No data matches the current filters.</p>
+          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No data matches the current filters.
+          </p>
         </div>
       ) : (
         <>
