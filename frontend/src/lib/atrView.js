@@ -3,11 +3,13 @@
  * ATR volume comes from the finished ALG report of the project named in the ATR KMZ file, not the TMC project.
  */
 import {
+  intervalMinutes,
   isAtrLocIndex,
   mergeFlowFiles,
   pinIsAtrStation,
 } from "./flowCompareCore.js";
 import { atrFileForClasses } from "./atrClassGroups.js";
+import { iteratePanelSections } from "./iterateDirectionCompare.js";
 import { extractProjectCodesFromFileName } from "./uploadClassification.js";
 import { filterFilesByCountDays } from "./uploadDayScope.js";
 
@@ -72,6 +74,65 @@ export function atrFileForPin(name, files, { volumeOn, classes = [] }) {
   if (volumeOn) return mergeFlowFiles(matched);
   if (!classes.length) return null;
   return mergeFlowFiles(matched.map((file) => atrFileForClasses(file, classes)).filter(Boolean));
+}
+
+/**
+ * TMC iterate already sees one row per clock time because mergeFlowFiles
+ * summed each day's file. An ATR is one file with every count date, so
+ * matching clock times are summed the same way before the iterate panel.
+ */
+export function atrFileForIterate(file) {
+  if (!file) return file;
+  const intervals = Array.isArray(file.intervals) ? file.intervals : [];
+  const groups = new Map();
+  const order = [];
+  intervals.forEach((label, index) => {
+    const mins = intervalMinutes(label);
+    if (mins == null) return;
+    if (!groups.has(mins)) {
+      groups.set(mins, { label, indexes: [] });
+      order.push(mins);
+    }
+    groups.get(mins).indexes.push(index);
+  });
+  if (!order.length || order.length === intervals.length) return file;
+
+  const series = {};
+  for (const mv of file.movements || []) {
+    const values = file.series?.[mv]?.values || [];
+    series[mv] = {
+      ...(file.series?.[mv] || {}),
+      values: order.map((mins) => {
+        let sum = 0;
+        let seen = false;
+        for (const index of groups.get(mins).indexes) {
+          const raw = values[index];
+          if (raw === undefined) continue;
+          if (raw === null) return null;
+          seen = true;
+          sum += Number(raw);
+        }
+        return seen ? sum : null;
+      }),
+    };
+  }
+  return {
+    ...file,
+    intervals: order.map((mins) => groups.get(mins).label),
+    series,
+  };
+}
+
+/**
+ * TMC iterate already uses each bound's IN when the pair is not a fit.
+ * ATR often has no corridor sides (one through-leg), so the TMC empty-side
+ * fallback mixed IN with OUT. Same TMC tables when the pair is a fit.
+ */
+export function atrIteratePanelSections(boundA, boundB, connected, sideA, sideB) {
+  const a = String(sideA || "").trim();
+  const b = String(sideB || "").trim();
+  const fit = Boolean(connected && a && b);
+  return iteratePanelSections(boundA, boundB, fit, a || "north", b || "south");
 }
 
 /** Keep only the count days the TMC picker has selected. */

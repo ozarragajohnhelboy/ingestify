@@ -4,7 +4,9 @@ import {
   ATR_PIN_FILL,
   ATR_VOLUME_TYPE,
   applyGlobalViewFlowTypeSelection,
+  atrFileForIterate,
   atrFileForPin,
+  atrIteratePanelSections,
   mapPinFillColor,
   atrFilesForCountDays,
   globalViewFlowTypes,
@@ -98,6 +100,52 @@ describe("atrView", () => {
     expect(values.NT).toBe("20");
     expect(values.SL).toBe("40");
     expect(values.ST).toBe("20");
+  });
+
+  it("sums ATR iterate rows at the same clock time across selected days, on two loc sets", () => {
+    const volume = atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00", "5/6/2026 7:15"]);
+    volume.series.NT.values = [10, 4, 1];
+    volume.series.ST.values = [20, 6, 2];
+    const summed = atrFileForIterate(volume);
+    expect(summed.intervals).toEqual(["5/5/2026 7:00", "5/6/2026 7:15"]);
+    expect(summed.series.NT.values).toEqual([14, 1]);
+    expect(summed.series.ST.values).toEqual([26, 2]);
+
+    const classFile = {
+      file_name: "26-430064 Volume-a004",
+      loc_index: "a004",
+      movements: ["ET", "WT"],
+      intervals: ["11/1/2026 8:00", "11/2/2026 8:00"],
+      series: { ET: { values: [8, 3] }, WT: { values: [5, 2] } },
+    };
+    const classSummed = atrFileForIterate(classFile);
+    expect(classSummed.series.ET.values).toEqual([11]);
+    expect(classSummed.series.WT.values).toEqual([7]);
+    expect(startSlotValues(classSummed, 8 * 60, 8 * 60).EL).toBe(startSlotValues(classFile, 8 * 60, 8 * 60).EL);
+  });
+
+  it("leaves a one-day ATR file unchanged for iterate", () => {
+    const oneDay = atrFile("a005", ["11/3/2026 8:00", "11/3/2026 8:15"]);
+    expect(atrFileForIterate(oneDay)).toBe(oneDay);
+  });
+
+  it("uses each bound's IN when ATR iterate pins are not a fit, on two loc sets", () => {
+    const same = atrIteratePanelSections("NB", "NB", false, "", "");
+    expect(same).toHaveLength(1);
+    expect(same[0].slotA).toBe("ST");
+    expect(same[0].slotB).toBe("ST");
+
+    const ns = atrIteratePanelSections("NB", "SB", false, "", "");
+    expect(ns[0].slotA).toBe("ST");
+    expect(ns[0].slotB).toBe("NL");
+
+    const ew = atrIteratePanelSections("EB", "WB", false, "east", "west");
+    expect(ew[0].slotA).toBe("WT");
+    expect(ew[0].slotB).toBe("EL");
+
+    const linked = atrIteratePanelSections("NB", "NB", true, "north", "south");
+    expect(linked[0].slotA).toBe("NT");
+    expect(linked[0].slotB).toBe("ST");
   });
 
   it("keeps only the count days the TMC picker has selected", () => {
