@@ -2,7 +2,7 @@ import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
 
 /**
  * Opens All Flow for an ATR study once an ALG report has been finished and saved.
- * All Flow asks for the ATR KMZ first, then plots the saved ALG volume on its pins.
+ * All Flow asks for the ATR KMZ first, then plots the saved ALG volume on its pins
  */
 export function AlgAllFlowButton({ projectId, ready, d }) {
   const project = String(projectId || "").trim();
