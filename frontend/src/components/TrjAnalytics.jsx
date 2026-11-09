@@ -1,4 +1,5 @@
 import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
+import * as XLSX from "xlsx";
 import { exportTrjReport, fetchSavedAlgReport } from "../api/upload.js";
 import {
   AreaChart,
@@ -222,6 +223,96 @@ function formatExportBytes(value) {
     unit = units[i];
   }
   return `${amount >= 10 ? amount.toFixed(1) : amount.toFixed(2)} ${unit}`;
+}
+
+function saveTrjClassMovementWorkbook({
+  projectCode,
+  locationId,
+  movement,
+  dataView,
+  rows,
+  intervals,
+  includeBikes,
+}) {
+  const workbook = XLSX.utils.book_new();
+  const viewLabel = dataView === "modified-raw" ? "MODIFIED" : "RAW";
+  const projectLocation = projectCode && locationId && locationId !== "all"
+    ? `${projectCode}-${/^\d+$/.test(locationId) ? locationId.padStart(3, "0") : locationId}`
+    : projectCode || "TRJ";
+  const intervalsByMovement = new Map();
+  const totalsByMovement = new Map();
+  const movementNames = new Set();
+  const classKeys = [...ALL_FHWA_CLASS_KEYS, ...(includeBikes ? [BIKE_CLASS_KEY] : [])];
+
+  for (const row of rows || []) {
+    const interval = bucketTsToInterval(row?.interval_start, intervals?.minutes || 15);
+    const rowMovement = String(row?.movement || "").trim().toUpperCase();
+    if (!interval || !rowMovement) continue;
+    movementNames.add(rowMovement);
+
+    if (!intervalsByMovement.has(rowMovement)) intervalsByMovement.set(rowMovement, new Map());
+    const classCountsByInterval = intervalsByMovement.get(rowMovement);
+    if (!classCountsByInterval.has(interval)) {
+      classCountsByInterval.set(interval, Object.fromEntries(classKeys.map((key) => [key, 0])));
+    }
+    const classCounts = classCountsByInterval.get(interval);
+    for (const [classKey, count] of trjRowClassCounts(row, includeBikes)) {
+      if (Object.prototype.hasOwnProperty.call(classCounts, classKey)) {
+        classCounts[classKey] += Number(count) || 0;
+      }
+    }
+
+    if (!totalsByMovement.has(rowMovement)) totalsByMovement.set(rowMovement, new Map());
+    const movementTotals = totalsByMovement.get(rowMovement);
+    movementTotals.set(interval, (movementTotals.get(interval) || 0) + (Number(row.count_value) || 0));
+  }
+
+  const orderedMovements = [...movementNames].sort();
+  const intervalLabels = new Map((intervals?.columns || []).map((column) => [column.ts, column.label]));
+  const intervalKeys = [...new Set([
+    ...intervalLabels.keys(),
+    ...[...intervalsByMovement.values()].flatMap((byInterval) => [...byInterval.keys()]),
+  ])].sort();
+  const timeLabel = (interval) => intervalLabels.get(interval) || interval;
+  for (const movementName of orderedMovements) {
+    const rowsByInterval = intervalsByMovement.get(movementName) || new Map();
+    const aoa = [
+      ["Project ID & Loc", projectLocation],
+      ["TIME", ...classKeys.map(trjClassLabel), "Total"],
+      ...intervalKeys.map((interval) => {
+        const values = classKeys.map((classKey) => Number(rowsByInterval.get(interval)?.[classKey]) || 0);
+        return [timeLabel(interval), ...values, values.reduce((sum, value) => sum + value, 0)];
+      }),
+    ];
+    const worksheet = XLSX.utils.aoa_to_sheet(aoa);
+    worksheet["!cols"] = [{ wch: 24 }, ...Array.from({ length: classKeys.length + 1 }, () => ({ wch: 11 }))];
+    const safeSheetName = movementName.slice(0, 31);
+    XLSX.utils.book_append_sheet(workbook, worksheet, safeSheetName);
+  }
+
+  const totalColumns = [...orderedMovements, "Total"];
+  const totalsAoa = [
+    ["Project ID & Loc", projectLocation],
+    ["TIME", ...totalColumns],
+    ...intervalKeys.map((interval) => {
+      const values = orderedMovements.map((movementName) => (
+        Number(totalsByMovement.get(movementName)?.get(interval)) || 0
+      ));
+      return [timeLabel(interval), ...values, values.reduce((sum, value) => sum + value, 0)];
+    }),
+  ];
+  const columnTotals = orderedMovements.map((movementName) => intervalKeys.reduce(
+    (sum, interval) => sum + (Number(totalsByMovement.get(movementName)?.get(interval)) || 0),
+    0,
+  ));
+  totalsAoa.push(["Total", ...columnTotals, columnTotals.reduce((sum, value) => sum + value, 0)]);
+  const totalsSheet = XLSX.utils.aoa_to_sheet(totalsAoa);
+  totalsSheet["!cols"] = [{ wch: 24 }, ...Array.from({ length: totalColumns.length }, () => ({ wch: 11 }))];
+  XLSX.utils.book_append_sheet(workbook, totalsSheet, "Totals");
+  const filenameParts = [projectCode, locationId && locationId !== "all" ? locationId : "All"]
+    .filter(Boolean)
+    .map((part) => String(part).replace(/[<>:\"/\\|?*\u0000-\u001f]/g, "-").trim());
+  XLSX.writeFile(workbook, `${filenameParts.join("-") || "TRJ"} ${viewLabel} Class.xlsx`);
 }
 
 function trjExportProgressDetail(progress, exportNumber, exportTotal) {
@@ -1391,6 +1482,8 @@ function TrjAnalyticsContent({
   selectedFileId,
   onSelectedFileChange,
   dataView = "raw",
+  modifiedExportKinds = null,
+  exportLocationIds = [],
   isModifiedLoading = false,
 }) {
   const isDeliverableAnalytics = variant === "deliverable";
@@ -1458,7 +1551,8 @@ function TrjAnalyticsContent({
   // { day, slotIdx, slot, x, y }
   const [coverageHover, setCoverageHover] = useState(null);
   const [coveragePage, setCoveragePage] = useState(0);
-  // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
+  // Export dropdown. Raw reports come from TRJ rows. Modified Volume retains
+  // all raw movements and applies saved ALG count adjustments to those rows.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
   // Export modifier (independent of the on-screen "Include bikes" toggle): folds
@@ -1469,6 +1563,7 @@ function TrjAnalyticsContent({
   const [exportProgress, setExportProgress] = useState(null);
   const exportPrepTimerRef = useRef(null);
   const exportRunTokenRef = useRef(0);
+  const classHeatmapExportRef = useRef(null);
   // Volume Over Time visibility: "All" (the whole-volume aggregate line) is on
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
@@ -1624,13 +1719,53 @@ function TrjAnalyticsContent({
         const kindLabel = TRJ_EXPORT_LABELS[exportKind] || exportKind;
         const exportNumber = index + 1;
         const exportTotal = selectedExportKinds.length;
+        const usesVolumeLocationScope = exportKind === "volume";
+        const scopedLocationIds = usesVolumeLocationScope ? exportLocationIds : [];
+        const scopedLocationId = usesVolumeLocationScope
+          ? scopedLocationIds.length === 1
+            ? scopedLocationIds[0]
+            : scopedLocationIds.length > 1
+              ? ""
+              : activeValidationResult?.location_id || ""
+          : activeValidationResult?.location_id || "";
         startExportPrepTimer(token, kindLabel, exportNumber, exportTotal, index);
+
+        if (exportKind === "class") {
+          stopExportPrepTimer();
+          saveTrjClassMovementWorkbook({
+            projectCode: activeValidationResult?.project_code || "",
+            locationId: locationFilter,
+            movement,
+            dataView,
+            ...(classHeatmapExportRef.current || { rows: [], intervals: { columns: [] }, includeBikes: false }),
+          });
+          setExportProgress((prev) => ({
+            kind: kindLabel,
+            phase: "saving",
+            exportNumber,
+            exportTotal,
+            percent: Math.max(
+              Number(prev?.percent) || 0,
+              trjExportOverallPercent(index, exportTotal, 100),
+            ),
+            label: `Saved ${kindLabel}`,
+            detail: exportTotal > 1 ? `Export ${exportNumber} of ${exportTotal} complete` : "Download ready",
+          }));
+          continue;
+        }
 
         await exportTrjReport(
           {
             kind: exportKind,
+            // The modified Volume export overlays ALG counts onto the complete
+            // raw movement grid. Class uses the saved ALG class report; speed
+            // is per-object and is not changed by ALG.
+            source: dataView === "modified-raw" && modifiedExportKinds?.[exportKind]
+              ? exportKind === "volume" ? "modified" : "alg_report"
+              : undefined,
+            location_ids: scopedLocationIds,
             project_id: activeValidationResult?.project_code || "",
-            location_id: activeValidationResult?.location_id || "",
+            location_id: scopedLocationId,
             run_trans_id: activeValidationResult?.run_trans_id || activeFile?.run_trans_id || null,
             include_bikes: exportIncludeBikes,
           },
@@ -1692,8 +1827,13 @@ function TrjAnalyticsContent({
     }
   }, [
     activeFile?.run_trans_id,
+    dataView,
+    locationFilter,
+    movement,
+    exportLocationIds,
     exportBusy,
     exportIncludeBikes,
+    modifiedExportKinds,
     selectedExportKinds,
     startExportPrepTimer,
     stopExportPrepTimer,
@@ -2417,6 +2557,11 @@ function TrjAnalyticsContent({
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
   }, [classHeatmapActive, rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
+  classHeatmapExportRef.current = {
+    rows,
+    intervals: { columns: classHeatmap.columns, minutes: intervalMinutes },
+    includeBikes,
+  };
 
   // Column-normalized class share (%): each cell is the class's share of that
   // interval bucket.
@@ -6210,6 +6355,10 @@ export default function TrjAnalytics(props) {
       ))
       : EMPTY_ANALYTICS_LIST
   ), [currentLocationIds, reportLocationIdsKey, savedAlgReports, savedAlgReportsReady]);
+  const modifiedExportKinds = useMemo(() => ({
+    volume: activeSavedAlgReports.some((report) => Array.isArray(report.intervals) && report.intervals.length > 0),
+    class: activeSavedAlgReports.some((report) => Array.isArray(report.class_intervals) && report.class_intervals.length > 0),
+  }), [activeSavedAlgReports]);
   const modifiedSourceRows = useMemo(() => {
     if (showLocationFilter && selectedLocationId !== "all" && locationChoices.length > 1) {
       return buildTrjAnalyticsRowsForLocation(analyticsSource, selectedLocationId, locationChoices);
@@ -6344,6 +6493,8 @@ export default function TrjAnalytics(props) {
         selectedFileId={selectedFileId}
         onSelectedFileChange={handleSelectedFileChange}
         dataView={dataView}
+        modifiedExportKinds={modifiedExportKinds}
+        exportLocationIds={reportLocationIds}
         isModifiedLoading={dataView === "modified-raw" && !modifiedRowsResultMatches}
       />
     </div>

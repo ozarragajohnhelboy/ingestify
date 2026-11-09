@@ -47,6 +47,7 @@ from app.trj.trj_validate import (
     _trj_analytics_rows_for_run,
     _trj_run_by_trans_id,
     _type_tokens_from_value,
+    fetch_saved_alg_report_intervals,
 )
 
 _INTERVAL_STEP = timedelta(minutes=15)
@@ -316,6 +317,150 @@ def build_trj_volume_report(
         grand_total += row_total
         ws.append([_interval_time_cell(ws, interval), *row_vals, row_total])
     ws.append(["Total", *[column_totals[m] for m in movements], grand_total])
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    filename = f"{combined_id} Volume.xlsx"
+    return filename, bio.getvalue(), _XLSX_MEDIA_TYPE
+
+
+def build_trj_modified_volume_report(
+    *,
+    project_code: str = "",
+    location_id: str = "",
+    location_ids: list[str] | None = None,
+    run_trans_id: str | None = None,
+    include_bikes: bool = False,
+) -> tuple[str, bytes, str]:
+    """Export every raw movement, applying saved ALG count/movement changes."""
+    requested_locations = list(dict.fromkeys(
+        str(value or "").strip() for value in (location_ids or []) if str(value or "").strip()
+    ))
+    if not requested_locations and str(location_id or "").strip():
+        requested_locations = [str(location_id).strip()]
+
+    def location_key(value: Any) -> str:
+        text_value = str(value or "").strip()
+        if text_value.isdigit():
+            return str(int(text_value))
+        return text_value.casefold()
+
+    requested_by_key = {location_key(value): value for value in requested_locations}
+    requested_keys = set(requested_by_key)
+    query_location = requested_locations[0] if len(requested_locations) == 1 else ""
+    if not requested_locations:
+        query_location = str(location_id or "").strip()
+
+    with _open_run(project_code, query_location, run_trans_id) as (conn, run):
+        analytics_rows_by_file = _trj_analytics_rows_for_run(
+            conn,
+            run["trans_id"],
+            query_location or None,
+        )
+
+    grids_by_location: dict[str, dict[datetime, dict[str, int]]] = {}
+    location_values: dict[str, str] = {}
+    for rows in analytics_rows_by_file.values():
+        for row in rows:
+            interval = _parse_interval(row.get("interval_start"))
+            movement = str(row.get("movement") or "").strip().upper()
+            if interval is None or not movement:
+                continue
+            raw_location = str(row.get("loc_index") or "").strip()
+            key = location_key(raw_location or (requested_locations[0] if len(requested_locations) == 1 else ""))
+            if requested_keys and key not in requested_keys:
+                continue
+            key = key or "__all__"
+            location_values.setdefault(key, requested_by_key.get(key, raw_location))
+            if not include_bikes and _row_is_bike(row.get("types")):
+                continue
+            grid = grids_by_location.setdefault(key, {})
+            slot = grid.setdefault(interval, {})
+            slot[movement] = slot.get(movement, 0) + int(row.get("count_value") or 0)
+
+    # Apply the same 15-minute movement/count replacements used by the
+    # MODIFIED analytics rows, while preserving all other raw movement columns.
+    saved_locations = requested_locations or [value for value in location_values.values() if value]
+    has_saved_report = False
+    for location in saved_locations:
+        key = location_key(location)
+        saved = fetch_saved_alg_report_intervals(
+            project_code=project_code,
+            location_id=location,
+            run_trans_id=run["trans_id"],
+        )
+        if not saved.get("found"):
+            continue
+        has_saved_report = True
+        grid = grids_by_location.setdefault(key, {})
+        for saved_interval in saved.get("intervals") or []:
+            interval = _parse_interval(saved_interval.get("interval_start"))
+            if interval is None:
+                continue
+            slot = grid.setdefault(interval, {})
+            counts = saved_interval.get("movement_counts") or {}
+            original_movements = saved_interval.get("original_trj_movements") or {}
+            original_algorithm_counts = saved_interval.get("original_algorithm_counts") or {}
+            for raw_movement, raw_count in counts.items():
+                movement = str(raw_movement or "").strip().upper()
+                if not movement:
+                    continue
+                modified_count = max(0, int(raw_count or 0))
+                original_movement = str(original_movements.get(movement) or movement).strip().upper()
+                if original_movement == movement:
+                    slot[movement] = modified_count
+                    continue
+
+                source_count = max(0, int(slot.get(original_movement, 0) or 0))
+                original_count = max(
+                    0,
+                    int(original_algorithm_counts.get(movement, modified_count) or 0),
+                )
+                removed_source_count = min(original_count, source_count)
+                destination_count = max(0, int(slot.get(movement, 0) or 0))
+                slot[original_movement] = source_count - removed_source_count + destination_count
+                slot[movement] = modified_count
+
+    if not has_saved_report:
+        raise LookupError("No finished ALG report found for this project/location.")
+
+    display_location = requested_locations[0] if len(requested_locations) == 1 else ""
+    combined_id = _combined_project_location(
+        project_code,
+        display_location,
+        run.get("payload") or {} if display_location else {},
+        run.get("location_id") if display_location else None,
+    )
+    grid: dict[datetime, dict[str, int]] = {}
+    present_movements: set[str] = set()
+    for location_grid in grids_by_location.values():
+        for interval, movement_counts in location_grid.items():
+            slot = grid.setdefault(interval, {})
+            for movement, count in movement_counts.items():
+                present_movements.add(movement)
+                slot[movement] = slot.get(movement, 0) + int(count or 0)
+
+    movements = _ordered_movements(present_movements)
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet(title="Totals")
+    ws.freeze_panes = "A3"
+    ws.column_dimensions["A"].width = 22
+    for column_index in range(2, len(movements) + 3):
+        ws.column_dimensions[get_column_letter(column_index)].width = 12
+    ws.append(["Project ID & Loc", combined_id])
+    ws.append(["TIME", *movements, "Total"])
+
+    column_totals = {movement: 0 for movement in movements}
+    grand_total = 0
+    for interval in _continuous_intervals(set(grid)):
+        counts = grid.get(interval, {})
+        values = [int(counts.get(movement, 0)) for movement in movements]
+        row_total = sum(values)
+        for movement, value in zip(movements, values):
+            column_totals[movement] += value
+        grand_total += row_total
+        ws.append([_interval_time_cell(ws, interval), *values, row_total])
+    ws.append(["Total", *[column_totals[movement] for movement in movements], grand_total])
 
     bio = io.BytesIO()
     wb.save(bio)

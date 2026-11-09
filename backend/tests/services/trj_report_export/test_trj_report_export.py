@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 import openpyxl
+import pytest
 
 from app.trj import trj_export as export
 
@@ -159,6 +160,121 @@ def test_trj_class_report_omits_bikes_by_default(monkeypatch) -> None:
     # No BIKE column, and the row total excludes the dropped bikes.
     assert "BIKE" not in [sheet.cell(row=2, column=c).value for c in range(1, sheet.max_column + 1)]
     assert sheet["O3"].value == 3  # Total column (TIME + FHWA1..13) = FHWA2 only
+
+
+def test_modified_volume_report_keeps_raw_movements_and_applies_saved_alg_changes(monkeypatch) -> None:
+    interval = datetime(2025, 10, 4, 0, 0)
+    monkeypatch.setattr(export, "_open_run", lambda *args: _fake_open_run(object()))
+    monkeypatch.setattr(
+        export,
+        "_trj_analytics_rows_for_run",
+        lambda conn, run_trans_id, location_id=None: {
+            "file-1": [
+                {"interval_start": interval, "loc_index": "001", "movement": "ET", "types": ["FHWA2"], "count_value": 10},
+                {"interval_start": interval, "loc_index": "001", "movement": "NT", "types": ["FHWA2"], "count_value": 5},
+                {"interval_start": interval, "loc_index": "001", "movement": "WR", "types": ["FHWA2"], "count_value": 2},
+                {"interval_start": interval, "loc_index": "002", "movement": "ET", "types": ["FHWA2"], "count_value": 8},
+                {"interval_start": interval, "loc_index": "003", "movement": "SL", "types": ["FHWA2"], "count_value": 99},
+                {"interval_start": interval, "loc_index": "001", "movement": "ET", "types": ["BIKE"], "count_value": 7},
+            ]
+        },
+    )
+    requested_reports = []
+
+    def saved_report(*, project_code, location_id, run_trans_id):
+        requested_reports.append(location_id)
+        if location_id == "001":
+            return {
+                "found": True,
+                "intervals": [{
+                    "interval_start": interval,
+                    "movement_counts": {"ST": 4},
+                    "original_trj_movements": {"ST": "ET"},
+                    "original_algorithm_counts": {"ST": 3},
+                }],
+            }
+        return {
+            "found": True,
+            "intervals": [{
+                "interval_start": interval,
+                "movement_counts": {"ET": 9},
+                "original_trj_movements": {"ET": "ET"},
+                "original_algorithm_counts": {"ET": 8},
+            }],
+        }
+
+    monkeypatch.setattr(export, "fetch_saved_alg_report_intervals", saved_report)
+
+    filename, content, media_type = export.build_trj_modified_volume_report(
+        project_code="25-360104",
+        location_ids=["001", "002", "001"],
+    )
+
+    assert filename.endswith(" Volume.xlsx")
+    assert media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert requested_reports == ["001", "002"]
+    sheet = openpyxl.load_workbook(BytesIO(content))["Totals"]
+    headers = [sheet.cell(row=2, column=column).value for column in range(1, sheet.max_column + 1)]
+    row = {headers[column - 1]: sheet.cell(row=3, column=column).value for column in range(1, sheet.max_column + 1)}
+
+    # The ALG edit moves three vehicles from ET to ST at location 001 and sets
+    # ST to four. Location 002's adjusted ET count is nine. Untouched NT/WR
+    # movements remain, the unselected location is excluded, and bikes default
+    # to excluded.
+    assert row["ET"] == 16
+    assert row["NT"] == 5
+    assert row["ST"] == 4
+    assert row["WR"] == 2
+    assert "SL" not in headers
+    assert row["Total"] == 27
+    totals_row = sheet.max_row
+    assert sheet.cell(row=totals_row, column=headers.index("Total") + 1).value == 27
+
+
+def test_modified_volume_report_can_include_bike_counts(monkeypatch) -> None:
+    interval = datetime(2025, 10, 4, 0, 0)
+    monkeypatch.setattr(export, "_open_run", lambda *args: _fake_open_run(object()))
+    monkeypatch.setattr(
+        export,
+        "_trj_analytics_rows_for_run",
+        lambda conn, run_trans_id, location_id=None: {
+            "file-1": [
+                {"interval_start": interval, "loc_index": "001", "movement": "ET", "types": ["FHWA2"], "count_value": 3},
+                {"interval_start": interval, "loc_index": "001", "movement": "ET", "types": ["BIKE"], "count_value": 5},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        export,
+        "fetch_saved_alg_report_intervals",
+        lambda **kwargs: {
+            "found": True,
+            "intervals": [{
+                "interval_start": interval,
+                "movement_counts": {"ET": 4},
+                "original_trj_movements": {"ET": "ET"},
+                "original_algorithm_counts": {"ET": 3},
+            }],
+        },
+    )
+
+    _filename, content, _media = export.build_trj_modified_volume_report(
+        project_code="25-360104", location_id="001", include_bikes=True
+    )
+    sheet = openpyxl.load_workbook(BytesIO(content))["Totals"]
+
+    # Include bikes in the source movement count, then apply the saved ALG
+    # replacement to that movement.
+    assert sheet["B3"].value == 4
+
+
+def test_modified_volume_report_requires_a_saved_alg_report(monkeypatch) -> None:
+    monkeypatch.setattr(export, "_open_run", lambda *args: _fake_open_run(object()))
+    monkeypatch.setattr(export, "_trj_analytics_rows_for_run", lambda *args: {"file-1": []})
+    monkeypatch.setattr(export, "fetch_saved_alg_report_intervals", lambda **kwargs: {"found": False})
+
+    with pytest.raises(LookupError, match="No finished ALG report"):
+        export.build_trj_modified_volume_report(project_code="25-360104", location_id="001")
 
 
 class _SpeedConn:
