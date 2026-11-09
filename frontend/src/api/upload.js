@@ -128,7 +128,7 @@ export async function fetchSavedAlgReport(payload, requestId) {
  * Download an ALG-style report of the latest TRJ ingest run (DB-only).
  * Volume, Class, and Speed return .xlsx files. Triggers a browser download and
  * resolves once the file has been saved.
- * @param {{ kind?: "volume" | "class" | "speed"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
+ * @param {{ kind?: "volume" | "class" | "speed"; source?: "alg_report" | "alg" | "modified"; project_id?: string; location_id?: string; location_ids?: string[]; run_trans_id?: string | null }} payload
  * @param {string | undefined} requestId
  * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
  */

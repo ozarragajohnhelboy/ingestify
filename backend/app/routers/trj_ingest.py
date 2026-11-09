@@ -33,6 +33,7 @@ from app.trj.alg_export import (
 )
 from app.trj.trj_export import (
     build_trj_class_report,
+    build_trj_modified_volume_report,
     build_trj_speed_report,
     build_trj_volume_report,
 )
@@ -205,12 +206,14 @@ class AlgReportRequest(BaseModel):
 class TrjExportRequest(BaseModel):
     project_id: str = ""
     location_id: str = ""
+    location_ids: list[str] = Field(default_factory=list)
     run_trans_id: str | None = None
     kind: str = "volume"
     # Bikes are non-FHWA and excluded from exports by default; True folds bicycle
     # counts into Volume/Class and keeps bicycle rows in the Speed listing.
     include_bikes: bool = False
-    # All Flow ATR uses the finished ALG report (matched movements, combined counts).
+    # All Flow ATR uses the finished ALG report; modified volume keeps all raw
+    # movement columns and overlays the saved ALG changes on their counts.
     source: str = ""
 
 
@@ -685,6 +688,9 @@ _ALG_EXPORT_BUILDERS = {
     "volume": build_alg_volume_report,
     "class": build_alg_class_report,
 }
+_MODIFIED_EXPORT_BUILDERS = {
+    "volume": build_trj_modified_volume_report,
+}
 
 
 @router.post("/export")
@@ -693,7 +699,13 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
     """Stream an ALG-style report of the latest TRJ ingest run (kind: volume | class | speed)."""
     kind = str(body.kind or "volume").strip().lower()
     source = str(body.source or "").strip().lower()
-    builders = _ALG_EXPORT_BUILDERS if source in {"alg_report", "alg"} else _EXPORT_BUILDERS
+    builders = (
+        _ALG_EXPORT_BUILDERS
+        if source in {"alg_report", "alg"}
+        else _MODIFIED_EXPORT_BUILDERS
+        if source == "modified"
+        else _EXPORT_BUILDERS
+    )
     builder = builders.get(kind)
     if builder is None:
         raise HTTPException(status_code=400, detail=f"Export kind '{kind}' is not supported yet.")
@@ -701,15 +713,25 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
     try:
         project_id = validate_optional_trj_identifier(body.project_id, "Project ID")
         location_id = validate_optional_trj_identifier(body.location_id, "Location / Custom ID")
+        location_ids = list(dict.fromkeys(
+            validate_optional_trj_identifier(value, "Location / Custom ID")
+            for value in body.location_ids
+            if str(value or "").strip()
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
+        export_kwargs = {
+            "project_code": project_id,
+            "location_id": location_id,
+            "run_trans_id": body.run_trans_id,
+            "include_bikes": bool(body.include_bikes),
+        }
+        if source == "modified":
+            export_kwargs["location_ids"] = location_ids or ([location_id] if location_id else [])
         filename, content, media_type = builder(
-            project_code=project_id,
-            location_id=location_id,
-            run_trans_id=body.run_trans_id,
-            include_bikes=bool(body.include_bikes),
+            **export_kwargs,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
