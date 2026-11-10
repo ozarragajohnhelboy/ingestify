@@ -1,6 +1,8 @@
 /**
- * ATR/ADT view helpers. TMC is the basis for the time scope and the count days.
- * ATR volume comes from the finished ALG report of the project named in the ATR KMZ file, not the TMC project.
+ * ATR/ADT view helpers. Date and time tools follow the study on screen.
+ * Overlaying a TMC KMZ on an ATR study (or ATR on TMC) must not steal that
+ * study's days or times. ATR volume comes from the finished ALG report of the
+ * project named in the ATR KMZ file, not the TMC project.
  */
 import {
   intervalMinutes,
@@ -135,7 +137,19 @@ export function atrIteratePanelSections(boundA, boundB, connected, sideA, sideB)
   return iteratePanelSections(boundA, boundB, fit, a || "north", b || "south");
 }
 
-/** Keep only the count days the TMC picker has selected. */
+/**
+ * Which study owns Period, From/To, and count dates.
+ * Overlay KMZ data is never the time basis while the other study is on screen.
+ */
+export function allFlowFilterStudy({ atrView = false, atrFiles, tmcFiles } = {}) {
+  const atr = Array.isArray(atrFiles) && atrFiles.length > 0;
+  const tmc = Array.isArray(tmcFiles) && tmcFiles.length > 0;
+  if (atrView && atr) return "atr";
+  if (tmc) return "tmc";
+  return atr ? "atr" : "tmc";
+}
+
+/** Keep only the count days the ATR picker has selected. TMC overlay days are not this scope. */
 export function atrFilesForCountDays(files, selectedDays, dayScope) {
   const list = Array.isArray(files) ? files : [];
   if (!dayScope?.showPicker) return list;
@@ -172,19 +186,15 @@ export function pinsForStreetView(pins, labels, atrView) {
 
 /**
  * Global View rebuilds TMC files when a date picker is open, and that rebuild
- * has no ATR rows. Put each ATR pin's volume file back, sliced to the same days.
+ * has no ATR rows. Put each ATR pin's already-scoped volume file back. Do not
+ * slice ATR again with TMC count days.
  */
-export function keepAtrFilesInPinMap(built, pins, labels, atrPinFileMap, selectedDays, dayScope) {
+export function keepAtrFilesInPinMap(built, pins, labels, atrPinFileMap) {
   const map = { ...(built || {}) };
   for (const pin of pins || []) {
     if (pin?.id == null || !pinIsAtrStation(pin, labels)) continue;
     const file = atrPinFileMap?.[pin.id];
-    if (!file) {
-      delete map[pin.id];
-      continue;
-    }
-    const [sliced] = atrFilesForCountDays([file], selectedDays, dayScope);
-    if (sliced) map[pin.id] = sliced;
+    if (file) map[pin.id] = file;
     else delete map[pin.id];
   }
   return map;

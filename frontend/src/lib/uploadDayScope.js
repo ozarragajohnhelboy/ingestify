@@ -18,6 +18,8 @@ import {
 const STORAGE_PREFIX = "ingestify.uploadDayScope:";
 /** All Flow days are count dates, so they do not reuse a saved folder selection. */
 export const COUNT_DAY_STORAGE_PREFIX = "ingestify.countDayScope:";
+/** ATR count dates stay on their own key so a TMC KMZ overlay cannot overwrite them. */
+export const ATR_COUNT_DAY_STORAGE_PREFIX = "ingestify.countDayScope:atr:";
 
 function pathParts(file) {
   const raw = String(file?.object_name || file?.file_name || "")

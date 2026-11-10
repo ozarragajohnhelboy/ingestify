@@ -12,6 +12,7 @@ import AtrClassFlowType from "./AtrClassFlowType.jsx";
 import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
 import {
   ATR_VOLUME_TYPE,
+  allFlowFilterStudy,
   applyGlobalViewFlowTypeSelection,
   atrFileForIterate,
   atrFileForPin,
@@ -124,6 +125,7 @@ import {
   globalViewStatusForCmp,
 } from "../lib/globalView.js";
 import {
+  ATR_COUNT_DAY_STORAGE_PREFIX,
   COUNT_DAY_STORAGE_PREFIX,
   filterFilesByCountDays,
   inspectCountDayScope,
@@ -680,10 +682,12 @@ export function BtFlowCompareModal({
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const canvasTheme = useMemo(() => getUploadTheme(true), []);
-  /** ATR/ADT view: Volume from finished ALG reports. Period, From/To, and days stay the TMC ones. */
+  /** ATR/ADT view: Volume from finished ALG reports. Period, From/To, and days follow this view. */
   const [atrView, setAtrView] = useState(atrStudy);
   /** ALG project: the open project in an ATR study, else the ATR KMZ file name. */
   const [atrDataProjectId, setAtrDataProjectId] = useState(() => (atrStudy ? String(projectId || "").trim() : ""));
+  /** ATR study: the project whose BT files the TMC KMZ named. */
+  const [tmcDataProjectId, setTmcDataProjectId] = useState("");
   const [atrFiles, setAtrFiles] = useState(null);
   const tmcFiles = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
@@ -691,56 +695,73 @@ export function BtFlowCompareModal({
     if (Array.isArray(source.countDates)) next.countDates = source.countDates;
     return next;
   }, [result]);
-  // An ATR study with no TMC data takes its time scope from the ATR counts.
+  // An ATR study with no TMC data has no TMC files to match. Overlay KMZ does not change that.
   const atrIsTimeBasis = atrStudy && !tmcFiles.length;
   const files = useMemo(
-    () => (atrIsTimeBasis ? atrFiles || tmcFiles : tmcFiles),
-    [atrIsTimeBasis, atrFiles, tmcFiles],
+    () => (tmcFiles.length ? tmcFiles : atrFiles || []),
+    [tmcFiles, atrFiles],
   );
-  const dayScope = useMemo(
-    () => inspectCountDayScope(files, result?.files?.countDates),
-    [files, result?.files?.countDates],
+  const tmcDayScope = useMemo(
+    () => inspectCountDayScope(tmcFiles, result?.files?.countDates),
+    [tmcFiles, result?.files?.countDates],
   );
+  const atrDayScope = useMemo(
+    () => inspectCountDayScope(atrFiles),
+    [atrFiles],
+  );
+  const filterStudy = allFlowFilterStudy({ atrView, atrFiles, tmcFiles });
+  const dayScope = filterStudy === "atr" ? atrDayScope : tmcDayScope;
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
-  const [selectedUploadDays, setSelectedUploadDays] = useState(null);
+  const [selectedAtrDays, setSelectedAtrDays] = useState(null);
+  const [selectedTmcDays, setSelectedTmcDays] = useState(null);
+  const selectedUploadDays = filterStudy === "atr" ? selectedAtrDays : selectedTmcDays;
 
   useEffect(() => {
-    if (!open || !dayScope.showPicker) {
-      setSelectedUploadDays(null);
+    if (!open || !atrDayScope.showPicker) {
+      setSelectedAtrDays(null);
       return;
     }
-    setSelectedUploadDays((prev) => syncSelectedUploadDays(
-      dayScope.days,
+    setSelectedAtrDays((prev) => syncSelectedUploadDays(
+      atrDayScope.days,
       prev,
-      projectId,
+      atrDataProjectId || projectId,
+      undefined,
+      ATR_COUNT_DAY_STORAGE_PREFIX,
+    ));
+  }, [open, atrDayScope.showPicker, atrDayScope.days.join("|"), atrDataProjectId, projectId]);
+
+  useEffect(() => {
+    if (!open || !tmcDayScope.showPicker) {
+      setSelectedTmcDays(null);
+      return;
+    }
+    setSelectedTmcDays((prev) => syncSelectedUploadDays(
+      tmcDayScope.days,
+      prev,
+      tmcDataProjectId || projectId,
       undefined,
       COUNT_DAY_STORAGE_PREFIX,
     ));
-  }, [open, dayScope.showPicker, dayScope.days.join("|"), projectId]);
+  }, [open, tmcDayScope.showPicker, tmcDayScope.days.join("|"), tmcDataProjectId, projectId]);
 
   useEffect(() => {
-    if (!open || !dayScope.showPicker || !projectId || selectedUploadDays == null) return;
-    writeStoredUploadDays(projectId, selectedUploadDays, undefined, COUNT_DAY_STORAGE_PREFIX);
-  }, [open, dayScope.showPicker, projectId, selectedUploadDays]);
+    if (!open || !atrDayScope.showPicker || !(atrDataProjectId || projectId) || selectedAtrDays == null) return;
+    writeStoredUploadDays(atrDataProjectId || projectId, selectedAtrDays, undefined, ATR_COUNT_DAY_STORAGE_PREFIX);
+  }, [open, atrDayScope.showPicker, atrDataProjectId, projectId, selectedAtrDays]);
+
+  useEffect(() => {
+    if (!open || !tmcDayScope.showPicker || !(tmcDataProjectId || projectId) || selectedTmcDays == null) return;
+    writeStoredUploadDays(tmcDataProjectId || projectId, selectedTmcDays, undefined, COUNT_DAY_STORAGE_PREFIX);
+  }, [open, tmcDayScope.showPicker, tmcDataProjectId, projectId, selectedTmcDays]);
 
   const scopedFiles = useMemo(() => {
-    if (!dayScope.showPicker) return files;
-    const days = selectedUploadDays == null ? dayScope.days : selectedUploadDays;
-    return filterFilesByCountDays(files, days, dayScope);
-  }, [files, dayScope, selectedUploadDays]);
+    if (!tmcDayScope.showPicker) return files;
+    const days = selectedTmcDays == null ? tmcDayScope.days : selectedTmcDays;
+    return filterFilesByCountDays(files, days, tmcDayScope);
+  }, [files, tmcDayScope, selectedTmcDays]);
   const filesByLoc = useMemo(() => indexFlowCompareFiles(scopedFiles), [scopedFiles]);
   const filesByLocRef = useRef(filesByLoc);
   filesByLocRef.current = filesByLoc;
-
-  const availableTimes = useMemo(() => {
-    const set = new Set();
-    for (const f of scopedFiles)
-      for (const iv of f.intervals || []) {
-        const m = intervalMinutes(iv);
-        if (m != null) set.add(m);
-      }
-    return [...set].sort((a, b) => a - b);
-  }, [scopedFiles]);
 
   const types = useMemo(() => collectFlowCompareTypes(scopedFiles), [scopedFiles]);
 
@@ -750,9 +771,19 @@ export function BtFlowCompareModal({
   const atrClasses = useMemo(() => activeAtrClasses(atrClassGroups), [atrClassGroups]);
   const [atrLoadError, setAtrLoadError] = useState("");
   const scopedAtrFiles = useMemo(
-    () => atrFilesForCountDays(atrFiles, selectedUploadDays, dayScope),
-    [atrFiles, selectedUploadDays, dayScope],
+    () => atrFilesForCountDays(atrFiles, selectedAtrDays, atrDayScope),
+    [atrFiles, selectedAtrDays, atrDayScope],
   );
+  const toolFiles = filterStudy === "atr" ? scopedAtrFiles : scopedFiles;
+  const availableTimes = useMemo(() => {
+    const set = new Set();
+    for (const f of toolFiles || [])
+      for (const iv of f.intervals || []) {
+        const m = intervalMinutes(iv);
+        if (m != null) set.add(m);
+      }
+    return [...set].sort((a, b) => a - b);
+  }, [toolFiles]);
 
   useEffect(() => {
     setAtrDataProjectId(atrStudy ? String(projectId || "").trim() : "");
@@ -767,8 +798,6 @@ export function BtFlowCompareModal({
     setAtrLoadError("");
   }, [atrStudy, projectId]);
 
-  /** ATR study: the project whose BT files the TMC KMZ named. Saved with the layout so a reopen loads it again. */
-  const [tmcDataProjectId, setTmcDataProjectId] = useState("");
   const handleTmcDataProjectChange = useCallback((next) => {
     setTmcDataProjectId(String(next || "").trim());
     onTmcDataProjectChange?.(next);
@@ -807,7 +836,7 @@ export function BtFlowCompareModal({
       : (selectedUploadDays == null ? dayScope.days : selectedUploadDays);
     const dates = picked.map((day) => dayScope.dateByDay?.[day]).filter(Boolean);
     if (dates.length) return formatCollectionDateLabel(dates);
-    const source = scopedFiles.filter((file) => {
+    const source = (filterStudy === "atr" ? scopedAtrFiles : scopedFiles).filter((file) => {
       if (!isFlowCompareFile(file)) return false;
       const type = detectFlowType(file.file_name);
       if (!type || isFlowCompareSkipType(type)) return false;
@@ -815,7 +844,7 @@ export function BtFlowCompareModal({
       return true;
     });
     return formatCollectionDateLabel(globalViewCollectionDates(source));
-  }, [dayScope, selectedUploadDays, scopedFiles, selectedTypes]);
+  }, [dayScope, selectedUploadDays, scopedFiles, scopedAtrFiles, selectedTypes, filterStudy]);
   const destinationPrefix = useMemo(() => {
     const pid = String(projectId || "").trim();
     if (!pid) return "";
@@ -1249,7 +1278,8 @@ export function BtFlowCompareModal({
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
-    setSelectedUploadDays(null);
+    setSelectedAtrDays(null);
+    setSelectedTmcDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId]);
@@ -1614,11 +1644,13 @@ export function BtFlowCompareModal({
 
   const handleUploadDaysChange = useCallback((next) => {
     skipApplyPinDataRef.current = false;
-    setSelectedUploadDays(Array.isArray(next) ? next : []);
+    const days = Array.isArray(next) ? next : [];
+    if (filterStudy === "atr") setSelectedAtrDays(days);
+    else setSelectedTmcDays(days);
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
-  }, []);
+  }, [filterStudy]);
 
   useEffect(() => {
     if (!mapPins.length) return;
