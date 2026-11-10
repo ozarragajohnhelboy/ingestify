@@ -30,7 +30,6 @@ import {
   resolvePinLocDisplay,
   isAutoFlowPinLabel,
   OUT_OF_SCOPE_PIN_MESSAGE,
-  locationDropdownLabel,
   hasAtrPinCoords,
   hasKmzPinCoords,
   hasTmcPinCoords,
@@ -40,7 +39,6 @@ import {
   kmzStudyPinIds,
   legFlowTotals,
   pinIsAtrStation,
-  projectPlottedFromLocationsList,
 } from "../lib/flowCompareCore.js";
 import {
   GLOBAL_VIEW_GOOD,
@@ -1983,51 +1981,6 @@ const FIT_BOUNDS_PADDING = 24;
 /** Closest all-locations zoom when every pin still fits. A wider project stays zoomed out enough to show them all. */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
 
-function ProjectLocationSelect({
-  projectId,
-  locations,
-  selectedKey,
-  onSelect,
-  theme,
-  d,
-  disabled,
-}) {
-  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
-  const selectedLoc = selectedKey && selectedKey !== ALL_LOCATIONS_KEY && selectedKey !== PICK_LOCATION_KEY
-    ? locations.find((loc) => locationRowKey(loc) === selectedKey)
-    : null;
-  const title = selectedLoc
-    ? locationDropdownLabel(projectId, selectedLoc)
-    : selectedKey === ALL_LOCATIONS_KEY
-      ? "All locations"
-      : "Pick a location";
-
-  return (
-    <label className="flex w-full flex-col gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
-      <select
-        className={selectCls}
-        value={selectedKey}
-        disabled={disabled || !locations.length}
-        onChange={(e) => onSelect(e.target.value)}
-        aria-label="Project location"
-        title={title}
-      >
-        <option value={PICK_LOCATION_KEY}>Pick a location</option>
-        <option value={ALL_LOCATIONS_KEY}>All locations</option>
-        {locations.map((loc) => {
-          const rowKey = locationRowKey(loc);
-          return (
-            <option key={rowKey} value={rowKey} title={locationDropdownLabel(projectId, loc)}>
-              {locationDropdownLabel(projectId, loc)}
-            </option>
-          );
-        })}
-      </select>
-    </label>
-  );
-}
-
 /** Wording for the two KMZ uploads: TMC saves pins to the database, ATR overlays a001 pins. */
 const KMZ_COPY = {
   tmc: {
@@ -2899,9 +2852,6 @@ function FlowCompareMapSidebar({
   theme,
   d,
   projectId,
-  projectLocations = [],
-  selectedLocationKey,
-  onLocationSelect,
   locationsError,
   sidebarFilters = null,
   pins = [],
@@ -3154,16 +3104,6 @@ function FlowCompareMapSidebar({
                 onFile={onAtrKmzFile}
                 theme={theme}
                 d={d}
-              />
-            ) : projectPlottedFromLocationsList(projectLocations) ? (
-              <ProjectLocationSelect
-                projectId={projectId}
-                locations={projectLocations}
-                selectedKey={selectedLocationKey}
-                onSelect={onLocationSelect}
-                theme={theme}
-                d={d}
-                disabled={!projectLocations.length}
               />
             ) : (
               <KmzExactPinsUpload
@@ -4183,21 +4123,6 @@ export default function BtFlowCompareMap({
       || null;
   }, []);
 
-  const allProjectCoords = useCallback(() => {
-    return Object.values(locationCoordsByKeyRef.current).filter(Boolean);
-  }, []);
-
-  const focusProjectLocation = useCallback((key) => {
-    if (!key || key === PICK_LOCATION_KEY) return;
-    if (key === ALL_LOCATIONS_KEY) {
-      const coords = allProjectCoords();
-      if (coords.length) fitMapToCoords(coords);
-      return;
-    }
-    const coord = resolveCoordForKey(key);
-    if (coord) navigateMapTo(coord.lat, coord.lng, INTERSECTION_ZOOM);
-  }, [allProjectCoords, fitMapToCoords, navigateMapTo, resolveCoordForKey]);
-
   const locationCodeForKey = useCallback((key) => {
     const loc = projectLocations.find((row) => locationRowKey(row) === key);
     return normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
@@ -4288,21 +4213,6 @@ export default function BtFlowCompareMap({
       .filter(Boolean);
     autoPinLocationKeys(keys);
   }, [atrStudy, projectLocations, autoPinLocationKeys]);
-
-  const handleLocationSelect = useCallback((key) => {
-    setSelectedLocationKey(key);
-    if (!key || key === PICK_LOCATION_KEY) {
-      pendingAutoPinKeyRef.current = null;
-      return;
-    }
-    focusProjectLocation(key);
-    if (key === ALL_LOCATIONS_KEY) {
-      pendingAutoPinKeyRef.current = null;
-      window.requestAnimationFrame(() => autoPinAllLocations());
-      return;
-    }
-    window.requestAnimationFrame(() => autoPinForLocation(key));
-  }, [focusProjectLocation, autoPinForLocation, autoPinAllLocations]);
 
   useEffect(() => {
     const key = pendingAutoPinKeyRef.current;
@@ -4947,9 +4857,6 @@ export default function BtFlowCompareMap({
         theme={pageTheme}
         d={pageD}
         projectId={projectId}
-        projectLocations={projectLocations}
-        selectedLocationKey={selectedLocationKey}
-        onLocationSelect={handleLocationSelect}
         locationsError={locationsError}
         sidebarFilters={sidebarFilters}
         pins={pins}

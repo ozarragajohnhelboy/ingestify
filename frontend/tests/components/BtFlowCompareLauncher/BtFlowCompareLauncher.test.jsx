@@ -16,8 +16,8 @@ vi.mock("@/lib/btFlowCompareLaunch.js", () => ({
   prefetchBtAllFlowSession: vi.fn(),
 }));
 
-vi.mock("@/components/BtLocationsListUploadModal.jsx", () => ({
-  BtLocationsListUploadModal: () => <div>Upload locations</div>,
+vi.mock("@/components/BtKmzUploadModal.jsx", () => ({
+  BtKmzUploadModal: () => <div>Upload KMZ</div>,
 }));
 
 const theme = getUploadTheme(false);
@@ -50,7 +50,7 @@ describe("BtFlowCompareLauncher", () => {
     });
   });
 
-  it("opens the upload modal when the project has no KMZ or locations list", async () => {
+  it("opens the KMZ upload modal when the project has no pin coordinates", async () => {
     fetchProjectLocations.mockResolvedValue({ locations: [] });
     render(
       <BtFlowCompareLauncher projectId="26-450017" files={[]} theme={theme} d={false} />,
@@ -62,7 +62,24 @@ describe("BtFlowCompareLauncher", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "All Flow" }));
     expect(openBtFlowCompareStandaloneTab).not.toHaveBeenCalled();
-    expect(screen.getByText("Upload locations")).toBeTruthy();
+    expect(screen.getByText("Upload KMZ")).toBeTruthy();
+  });
+
+  it("opens the KMZ upload modal when locations have street names but no coordinates", async () => {
+    fetchProjectLocations.mockResolvedValue({
+      locations: [{ loc_index: "001", loc_street_ns: "Main St", loc_street_ew: "Oak Ave" }],
+    });
+    render(
+      <BtFlowCompareLauncher projectId="26-450017" files={[]} theme={theme} d={false} />,
+    );
+
+    await waitFor(() => {
+      expect(fetchProjectLocations).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "All Flow" }));
+    expect(openBtFlowCompareStandaloneTab).not.toHaveBeenCalled();
+    expect(screen.getByText("Upload KMZ")).toBeTruthy();
   });
 
   it("opens the All Flow tab once locations are ready", async () => {

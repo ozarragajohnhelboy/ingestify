@@ -1,12 +1,10 @@
 import {
   buildBtDestinationPrefix,
   dbPlotType,
-  extractProjectCodeFromFileName,
   extractProjectCodesFromFileName,
   getExtension,
   isBtKmzPath,
   isKmzFile,
-  isLocationsListExcel,
   parseProjectInput,
 } from "./uploadClassification.js";
 import { fetchAllFlowState, fetchBtAllFlow, fetchProjectLocations } from "../api/ops.js";
@@ -24,44 +22,6 @@ import {
   writeBtAllFlowStateCache,
   writeBtProjectLocationsCache,
 } from "./btDataVisualLoad.js";
-
-/**
- * Validate a picked/dropped file for the Locations List upload modal.
- * Returns { file } on success or { error, errorKind } on failure.
- * errorKind: "project_mismatch" | "missing_project" | "not_locations_list"
- */
-export function validateLocationsListPick(picked, expectedProjectId) {
-  if (!picked) return { file: null };
-  const ext = getExtension(picked.name);
-  if (!isLocationsListExcel(picked.name, ext)) {
-    return {
-      file: null,
-      error: 'That file name does not look like a Locations List (expected "… Locations List.xlsx").',
-      errorKind: "not_locations_list",
-    };
-  }
-  const expected = String(expectedProjectId || "").trim().toLowerCase();
-  const fileProject = extractProjectCodeFromFileName(picked.name);
-  if (!fileProject) {
-    return {
-      file: null,
-      error: `The Locations List file name must include project ID "${expectedProjectId}" (example: ${expectedProjectId} Locations List.xlsx).`,
-      errorKind: "missing_project",
-      fileProject: null,
-      expectedProjectId,
-    };
-  }
-  if (fileProject.toLowerCase() !== expected) {
-    return {
-      file: null,
-      error: `This Locations List is for "${fileProject}", but the current project is "${expectedProjectId}". Choose the matching file.`,
-      errorKind: "project_mismatch",
-      fileProject,
-      expectedProjectId,
-    };
-  }
-  return { file: picked };
-}
 
 function rejectKmzWithMultipleProjectIds(fileName, expectedProjectId = "") {
   const projectIds = extractProjectCodesFromFileName(fileName);

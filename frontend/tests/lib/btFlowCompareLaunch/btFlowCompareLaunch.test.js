@@ -7,7 +7,6 @@ import {
   latestBtAllFlowFiles,
   uploadAndPlotKmz,
   uploadAndPlotAtrKmz,
-  validateLocationsListPick,
   validateKmzPick,
   validateAtrKmzPick,
   pickAtrKmz,
@@ -51,40 +50,6 @@ vi.mock("@/lib/connectivityProbe.js", () => ({
 function fakeFile(name) {
   return { name, size: 10 };
 }
-
-describe("validateLocationsListPick", () => {
-  it("rejects non–Locations List excel names", () => {
-    const result = validateLocationsListPick(fakeFile("26-450017 Counts.xlsx"), "26-450017");
-    expect(result.file).toBeNull();
-    expect(result.error).toMatch(/Locations List/i);
-  });
-
-  it("rejects immediately when the file project id does not match", () => {
-    const result = validateLocationsListPick(
-      fakeFile("26-999999 Locations List.xlsx"),
-      "26-450017",
-    );
-    expect(result.file).toBeNull();
-    expect(result.errorKind).toBe("project_mismatch");
-    expect(result.error).toMatch(/26-999999/);
-    expect(result.error).toMatch(/26-450017/);
-  });
-
-  it("rejects when the filename has no project id", () => {
-    const result = validateLocationsListPick(fakeFile("Locations List.xlsx"), "26-450017");
-    expect(result.file).toBeNull();
-    expect(result.errorKind).toBe("missing_project");
-    expect(result.error).toMatch(/must include project ID/i);
-  });
-
-  it("accepts a matching Locations List file", () => {
-    const file = fakeFile("26-450017 Locations List.xls");
-    const result = validateLocationsListPick(file, "26-450017");
-    expect(result.file).toBe(file);
-    expect(result.error).toBeUndefined();
-    expect(result.errorKind).toBeUndefined();
-  });
-});
 
 describe("validateKmzPick", () => {
   it("rejects non-KMZ files", () => {

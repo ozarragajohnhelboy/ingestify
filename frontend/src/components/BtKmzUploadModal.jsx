@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { openBtFlowCompareStandaloneTab, uploadAndPlotKmz, validateKmzPick } from "../lib/btFlowCompareLaunch.js";
 
 function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme, d }) {
@@ -66,7 +67,6 @@ function KmzPickError({ error, errorKind, fileProject, expectedProjectId, theme,
  * KMZ upload form (no backdrop). Use inside All Flow modals or standalone.
  * Plots TMC placemarks to dim_loc (loc_index + lat/lng in payload).
  *
- * @param {() => void} [onSwitchToLocationsList] — show "upload a location list instead?" prompt
  * @param {() => void} [onBack] — optional back control (e.g. return to another panel)
  */
 export function KmzUploadPanel({
@@ -74,7 +74,6 @@ export function KmzUploadPanel({
   files,
   onClose,
   onBack = null,
-  onSwitchToLocationsList = null,
   theme,
   d,
 }) {
@@ -195,8 +194,7 @@ export function KmzUploadPanel({
           <h3 className={`text-base font-bold ${theme.text}`}>Add a KMZ map for All Flow</h3>
           <p className={`mt-1 text-xs ${theme.textSub}`}>
             Project <span className="font-mono">{projectId}</span> has no saved TMC pin coordinates
-            yet. Upload the project KMZ (TMC placemarks) to enable All Flow. Pins are saved to the
-            database (location index + coordinates).
+            yet. Upload the project KMZ (TMC placemarks) to enable All Flow.
           </p>
         </div>
         <button
@@ -266,31 +264,6 @@ export function KmzUploadPanel({
             {busy ? "Uploading & plotting…" : "Upload & Plot"}
           </button>
 
-          {onSwitchToLocationsList ? (
-            <div
-              className={`rounded-xl border px-3 py-2.5 text-xs ${
-                d ? "border-[#1e3052] bg-[#0a1525]/70 text-slate-200" : "border-slate-200 bg-slate-50 text-slate-700"
-              }`}
-            >
-              <p className="font-semibold">Do you want to upload a location list file instead?</p>
-              <p className={`mt-0.5 ${theme.textSub}`}>
-                Use a Locations List Excel when you have street/intersection data for geocoding.
-              </p>
-              <button
-                type="button"
-                onClick={onSwitchToLocationsList}
-                disabled={busy}
-                className={`mt-2 w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  d
-                    ? "border-violet-500/50 text-violet-200 hover:bg-violet-950/40"
-                    : "border-violet-300 text-violet-700 hover:bg-violet-50"
-                } ${busy ? "cursor-not-allowed opacity-50" : ""}`}
-              >
-                Yes, upload location list instead
-              </button>
-            </div>
-          ) : null}
-
           {onBack ? (
             <button
               type="button"
@@ -324,11 +297,15 @@ export function KmzUploadPanel({
 
 /**
  * Standalone KMZ upload modal with backdrop.
+ * Portaled to document.body above the file-explorer burger (z-60).
  */
 export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      className="fixed inset-0 z-[100] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add a KMZ map for All Flow"
       style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
     >
       <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl ${theme.card}`}>
@@ -340,6 +317,7 @@ export function BtKmzUploadModal({ projectId, files, onClose, theme, d }) {
           d={d}
         />
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
