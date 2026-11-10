@@ -9,6 +9,7 @@ import {
   atrIteratePanelSections,
   mapPinFillColor,
   atrFilesForCountDays,
+  allFlowFilterStudy,
   globalViewFlowTypes,
   globalViewSelectedFlowTypes,
   keepAtrFilesInPinMap,
@@ -148,39 +149,49 @@ describe("atrView", () => {
     expect(linked[0].slotB).toBe("ST");
   });
 
-  it("keeps only the count days the TMC picker has selected", () => {
-    const files = [atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00"])];
-    const dayScope = {
+  it("keeps only the count days the ATR picker has selected, on two loc sets", () => {
+    const a001 = [atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00"])];
+    const a004 = [atrFile("a004", ["10/15/2026 7:00", "10/16/2026 7:00"])];
+    const nsScope = {
       showPicker: true,
       days: ["5/5/2026", "5/6/2026"],
       keyByDay: { "5/5/2026": "2026-05-05", "5/6/2026": "2026-05-06" },
     };
-    const [kept] = atrFilesForCountDays(files, ["5/6/2026"], dayScope);
-    expect(kept.intervals).toEqual(["5/6/2026 7:00"]);
-    expect(kept.series.NT.values).toEqual([10]);
-    expect(atrFilesForCountDays(files, null, { showPicker: false })).toBe(files);
+    const ewScope = {
+      showPicker: true,
+      days: ["10/15/2026", "10/16/2026"],
+      keyByDay: { "10/15/2026": "2026-10-15", "10/16/2026": "2026-10-16" },
+    };
+    const [keptNs] = atrFilesForCountDays(a001, ["5/6/2026"], nsScope);
+    expect(keptNs.intervals).toEqual(["5/6/2026 7:00"]);
+    expect(keptNs.series.NT.values).toEqual([10]);
+    const [keptEw] = atrFilesForCountDays(a004, ["10/15/2026"], ewScope);
+    expect(keptEw.intervals).toEqual(["10/15/2026 7:00"]);
+    expect(atrFilesForCountDays(a001, null, { showPicker: false })).toBe(a001);
   });
 
-  it("puts ATR volume back after Global View rebuilds TMC files", () => {
+  it("does not let a TMC overlay steal ATR date and time tools", () => {
+    const atrFiles = [atrFile("a001"), atrFile("a002")];
+    const tmcFiles = [{ file_name: "Cars-001.csv", intervals: ["3/3/2026 7:00"] }];
+    expect(allFlowFilterStudy({ atrView: true, atrFiles, tmcFiles })).toBe("atr");
+    expect(allFlowFilterStudy({ atrView: false, atrFiles, tmcFiles })).toBe("tmc");
+    expect(allFlowFilterStudy({ atrView: true, atrFiles, tmcFiles: [] })).toBe("atr");
+    expect(allFlowFilterStudy({ atrView: false, atrFiles: [], tmcFiles })).toBe("tmc");
+    expect(allFlowFilterStudy({ atrView: true, atrFiles, tmcFiles: [{ file_name: "Cars-004.csv" }] })).toBe("atr");
+  });
+
+  it("puts ATR volume back after Global View rebuilds TMC files without TMC day slicing", () => {
     const file = atrFile("a001", ["5/5/2026 7:00", "5/6/2026 7:00"]);
     const pins = [{ id: "tmc" }, { id: "atr" }];
     const labels = { tmc: "001", atr: "a001" };
-    const dayScope = {
-      showPicker: true,
-      days: ["5/5/2026", "5/6/2026"],
-      keyByDay: { "5/5/2026": "2026-05-05", "5/6/2026": "2026-05-06" },
-    };
     const kept = keepAtrFilesInPinMap(
       { tmc: { file_name: "Cars-001" } },
       pins,
       labels,
       { atr: file },
-      ["5/6/2026"],
-      dayScope,
     );
     expect(kept.tmc.file_name).toBe("Cars-001");
-    expect(kept.atr.intervals).toEqual(["5/6/2026 7:00"]);
-    expect(kept.atr.series.NT.values).toEqual([10]);
+    expect(kept.atr.intervals).toEqual(["5/5/2026 7:00", "5/6/2026 7:00"]);
   });
 
   it("lists ATR stations in the ATR/ADT Street View and TMC pins in the TMC one", () => {

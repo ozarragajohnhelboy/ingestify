@@ -1265,7 +1265,7 @@ export function BtFlowGlobalViewModal({
       showPicker: true,
       countDayScope: dayScope,
     });
-    return keepAtrFilesInPinMap(built, pins, labels, pinFileMap, dayPick, dayScope);
+    return keepAtrFilesInPinMap(built, pins, labels, pinFileMap);
   }, [dayScope, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
   const hasFiles = Object.keys(viewPinFileMap || {}).length > 0;
   const periodWindow = useMemo(

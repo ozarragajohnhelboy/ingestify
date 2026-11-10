@@ -90,6 +90,7 @@ import {
   trjAnalyticsLocationChoices,
 } from "../lib/trjAnalyticsRows.js";
 import { trjRowsForSavedAlgReports } from "../lib/trjAlgModifiedRows.js";
+import { trjClassMovementSheetRows } from "../lib/trjClassMovementWorkbook.js";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -275,13 +276,14 @@ function saveTrjClassMovementWorkbook({
   ])].sort();
   const timeLabel = (interval) => intervalLabels.get(interval) || interval;
   for (const movementName of orderedMovements) {
-    const rowsByInterval = intervalsByMovement.get(movementName) || new Map();
     const aoa = [
       ["Project ID & Loc", projectLocation],
       ["TIME", ...classKeys.map(trjClassLabel), "Total"],
-      ...intervalKeys.map((interval) => {
-        const values = classKeys.map((classKey) => Number(rowsByInterval.get(interval)?.[classKey]) || 0);
-        return [timeLabel(interval), ...values, values.reduce((sum, value) => sum + value, 0)];
+      ...trjClassMovementSheetRows({
+        movementName,
+        intervalsByMovement,
+        classKeys,
+        timeLabel,
       }),
     ];
     const worksheet = XLSX.utils.aoa_to_sheet(aoa);
