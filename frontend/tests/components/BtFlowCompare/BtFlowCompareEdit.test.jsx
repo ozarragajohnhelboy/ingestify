@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
-import { fetchBtAtrFlow } from "@/api/ops.js";
+import { fetchBtAtrFlow, saveAllFlowEdits } from "@/api/ops.js";
 import { readStoredEdits } from "@/lib/allFlowEditCache.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
@@ -42,6 +42,8 @@ vi.mock("@/api/ops.js", () => ({
   fetchAllFlowState: vi.fn(() => Promise.resolve({ state: null })),
   saveAllFlowState: vi.fn(() => Promise.resolve({ ok: true })),
   fetchBtAtrFlow: vi.fn(() => Promise.resolve({ ok: true, files: [] })),
+  fetchAllFlowEdits: vi.fn(() => Promise.resolve({ edits: [] })),
+  saveAllFlowEdits: vi.fn(() => Promise.resolve({ ok: true, edits: [] })),
 }));
 
 vi.mock("@/lib/visualViewportBox.js", () => ({
@@ -167,5 +169,28 @@ describe("BtFlowCompareModal hand-edited counts", () => {
       fireEvent.click(screen.getByRole("button", { name: "edit slot" }));
     });
     expect(readStoredEdits("26-999999")).toEqual({});
+  });
+
+  it("asks before Save and writes the working copy, then hides the buttons", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    fireEvent.click(screen.getByRole("button", { name: "edit slot" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Save edits/ })).toBeTruthy());
+    expect(screen.queryByRole("dialog", { name: /are you sure you want to save the changes/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save edits/ }));
+    expect(screen.getByRole("dialog", { name: /are you sure you want to save the changes/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(saveAllFlowEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Save edits/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save edits/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(saveAllFlowEdits).toHaveBeenCalledTimes(1));
+    const [, edits] = vi.mocked(saveAllFlowEdits).mock.calls[0];
+    expect(edits.some((row) => row.study === "tmc" && row.loc === "001")).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Save edits/ })).toBeNull());
+    expect(readStoredEdits("26-010051")).toEqual({});
+    expect(screen.getByTestId("st").textContent).toBe("20");
   });
 });

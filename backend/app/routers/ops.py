@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
+from app.bt.bt_all_flow_edits import load_all_flow_saved_edits, save_all_flow_edits
 from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
 from app.bt.bt_data_visual import catalog_project_count_dates
 from app.bt.bt_paths import normalize_plot_object_name
@@ -1239,6 +1240,79 @@ def put_all_flow_state(body: AllFlowStatePutRequest) -> AllFlowStatePutResponse:
         project_id=str(project_row[1]),
         state=stored,
         dim_loc_updated=dim_updated,
+    )
+
+
+class AllFlowEditItem(BaseModel):
+    study: str
+    loc: str
+    interval: str
+    movement: str
+    class_key: str = ""
+    value: int
+
+
+class AllFlowEditsPutRequest(BaseModel):
+    project_id: str
+    edits: list[AllFlowEditItem] = Field(default_factory=list)
+    created_by: str | None = None
+
+
+class AllFlowEditsResponse(BaseModel):
+    project_id: str
+    ok: bool = True
+    edits: list[dict[str, Any]] = Field(default_factory=list)
+    tmc: int = 0
+    atr: int = 0
+
+
+@router.get("/all-flow-edits", response_model=AllFlowEditsResponse)
+def get_all_flow_edits(project_id: str) -> AllFlowEditsResponse:
+    """TMC overlay counts written by All Flow Save. ATR reload uses the ALG rows."""
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        _resolve_proj_row(conn, project_code)
+        edits = load_all_flow_saved_edits(conn, project_code)
+
+    return AllFlowEditsResponse(project_id=project_code, edits=edits)
+
+
+@router.put("/all-flow-edits", response_model=AllFlowEditsResponse)
+def put_all_flow_edits(body: AllFlowEditsPutRequest) -> AllFlowEditsResponse:
+    """Write edited All Flow counts to tbl_deliv_*. Cancel is a no-op on the client."""
+    project_code = str(body.project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    try:
+        with engine.begin() as conn:
+            project_row = _resolve_proj_row(conn, project_code)
+            saved = save_all_flow_edits(
+                conn,
+                project_code=str(project_row[1]),
+                edits=[item.model_dump() for item in body.edits],
+                created_by=(body.created_by or None),
+            )
+            overlay = load_all_flow_saved_edits(conn, str(project_row[1]))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return AllFlowEditsResponse(
+        project_id=str(project_row[1]),
+        edits=overlay,
+        tmc=int(saved.get("tmc") or 0),
+        atr=int(saved.get("atr") or 0),
     )
 
 

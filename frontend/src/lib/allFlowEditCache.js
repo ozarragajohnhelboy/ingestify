@@ -124,3 +124,34 @@ export function writeStoredEdits(projectId, cache) {
     // Storage full or blocked: the in-memory cache still works for this session.
   }
 }
+
+/** Body for PUT /ops/all-flow-edits. */
+export function editsForSave(cache) {
+  return editEntries(cache).map((entry) => ({
+    study: entry.study,
+    loc: entry.loc,
+    interval: entry.interval,
+    movement: entry.movement,
+    class_key: entry.classKey || "",
+    value: entry.value,
+  }));
+}
+
+/** Overlay returned by GET /ops/all-flow-edits, same shape as the session cache. */
+export function cacheFromSavedEdits(edits) {
+  const cache = {};
+  for (const raw of Array.isArray(edits) ? edits : []) {
+    const entry = {
+      study: String(raw?.study || ""),
+      loc: String(raw?.loc || ""),
+      interval: String(raw?.interval || ""),
+      movement: String(raw?.movement || ""),
+      classKey: String(raw?.class_key || raw?.classKey || ""),
+      original: raw?.original,
+      value: raw?.value,
+    };
+    if (entry.original == null) entry.original = entry.value;
+    if (validEntry(entry)) cache[allFlowEditKey(entry)] = entry;
+  }
+  return cache;
+}

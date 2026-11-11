@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { editCount, mergeEdits, withoutEditedPins } from "../../../src/lib/allFlowEditCache.js";
+import {
+  cacheFromSavedEdits,
+  editCount,
+  editsForSave,
+  mergeEdits,
+  withoutEditedPins,
+} from "../../../src/lib/allFlowEditCache.js";
 
 const change = (overrides = {}) => ({
   study: "tmc",
@@ -54,5 +60,22 @@ describe("withoutEditedPins", () => {
   ])("drops only the pin that has an edit: %s", (_name, edit, kept) => {
     const out = withoutEditedPins(byPin, labels, mergeEdits({}, [edit]));
     expect(Object.keys(out)).toEqual(kept);
+  });
+});
+
+describe("editsForSave / cacheFromSavedEdits", () => {
+  it("round-trips TMC and ATR cells for Save", () => {
+    const cache = mergeEdits({}, [
+      change({ loc: "001", classKey: "Cars" }),
+      change({ loc: "014", classKey: "HT", movement: "ET" }),
+      change({ study: "atr", loc: "a003", classKey: "" }),
+      change({ study: "atr", loc: "a004", classKey: "FHWA1" }),
+    ]);
+    const payload = editsForSave(cache);
+    expect(payload).toHaveLength(4);
+    expect(payload.map((row) => row.class_key).sort()).toEqual(["", "Cars", "FHWA1", "HT"]);
+    const restored = cacheFromSavedEdits(payload);
+    expect(editCount(restored)).toBe(4);
+    expect(restored[Object.keys(restored).find((key) => key.includes("a004"))].classKey).toBe("FHWA1");
   });
 });

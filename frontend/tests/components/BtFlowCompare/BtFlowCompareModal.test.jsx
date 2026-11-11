@@ -22,6 +22,8 @@ vi.mock("@/api/ops.js", () => ({
   fetchAllFlowState: vi.fn(() => Promise.resolve({ state: null })),
   saveAllFlowState: vi.fn(() => Promise.resolve({ ok: true })),
   fetchBtAtrFlow: vi.fn(() => Promise.resolve({ ok: true, files: [] })),
+  fetchAllFlowEdits: vi.fn(() => Promise.resolve({ edits: [] })),
+  saveAllFlowEdits: vi.fn(() => Promise.resolve({ ok: true, edits: [] })),
 }));
 
 vi.mock("@/lib/visualViewportBox.js", () => ({

@@ -7,7 +7,8 @@ import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
-import { fetchBtAtrFlow, saveAllFlowState } from "../api/ops.js";
+import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
+import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
 import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
 import {
@@ -35,7 +36,9 @@ import {
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
 import {
+  cacheFromSavedEdits,
   editCount,
+  editsForSave,
   mergeEdits,
   readStoredEdits,
   withoutEditedPins,
@@ -700,14 +703,20 @@ export function BtFlowCompareModal({
   const [atrFilesBase, setAtrFiles] = useState(null);
   /** Hand-edited counts. The raw upload stays in tmcFilesBase / atrFilesBase. */
   const [editCache, setEditCache] = useState(() => readStoredEdits(projectId));
+  /** Deliverable overlay from the last Save. Session edits sit on top. */
+  const [savedEdits, setSavedEdits] = useState({});
+  const [editSaveOpen, setEditSaveOpen] = useState(false);
+  const [editSaveBusy, setEditSaveBusy] = useState(false);
+  const [editSaveError, setEditSaveError] = useState("");
+  const overlayCache = useMemo(() => ({ ...savedEdits, ...editCache }), [savedEdits, editCache]);
   const tmcFilesBase = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
     const next = latestAllFlowClassFiles(source);
     if (Array.isArray(source.countDates)) next.countDates = source.countDates;
     return next;
   }, [result]);
-  const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, editCache), [tmcFilesBase, editCache]);
-  const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, editCache), [atrFilesBase, editCache]);
+  const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, overlayCache), [tmcFilesBase, overlayCache]);
+  const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, overlayCache), [atrFilesBase, overlayCache]);
   // An ATR study with no TMC data has no TMC files to match. Overlay KMZ does not change that.
   const atrIsTimeBasis = atrStudy && !tmcFiles.length;
   const files = useMemo(
@@ -2508,12 +2517,49 @@ export function BtFlowCompareModal({
     setEditCache({});
   }, [projectId]);
 
+  const handleSaveEdits = useCallback(async () => {
+    const payload = editsForSave(editCache);
+    if (!payload.length) return;
+    setEditSaveBusy(true);
+    setEditSaveError("");
+    try {
+      await saveAllFlowEdits(projectId, payload);
+      skipApplyPinDataRef.current = false;
+      setSavedEdits((prev) => ({ ...prev, ...editCache }));
+      writeStoredEdits(projectId, {});
+      setEditCache({});
+      setAtrFiles(null);
+      setEditSaveOpen(false);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setEditSaveError(typeof detail === "string" && detail.trim() ? detail : "Could not save edited counts.");
+    } finally {
+      setEditSaveBusy(false);
+    }
+  }, [editCache, projectId]);
+
   const editProjectRef = useRef(projectId);
   useEffect(() => {
     if (editProjectRef.current === projectId) return;
     editProjectRef.current = projectId;
     setEditCache(readStoredEdits(projectId));
+    setSavedEdits({});
+    setEditSaveOpen(false);
+    setEditSaveError("");
   }, [projectId]);
+
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    let cancelled = false;
+    fetchAllFlowEdits(projectId)
+      .then((data) => {
+        if (!cancelled) setSavedEdits(cacheFromSavedEdits(data?.edits));
+      })
+      .catch(() => {
+        if (!cancelled) setSavedEdits({});
+      });
+    return () => { cancelled = true; };
+  }, [open, projectId]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw, segment) => {
     const pinId = side === "a" ? segment?.pinIdA : segment?.pinIdB;
@@ -2801,14 +2847,26 @@ export function BtFlowCompareModal({
         </div>
         <div className="relative z-30 flex shrink-0 items-center gap-2">
           {editCount(editCache) > 0 ? (
+            <>
             <button
               type="button"
               onClick={handleResetEdits}
               title="Discard every hand-edited count and show the uploaded data again"
               className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}
             >
-              Reset edits ({editCount(editCache)})
+              Reset edits
             </button>
+            <button
+              type="button"
+              onClick={() => { setEditSaveError(""); setEditSaveOpen(true); }}
+              title="Overwrite deliverable counts with the edited numbers on screen"
+              className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${
+                d ? "border-blue-500/50 bg-blue-600 text-white hover:bg-blue-500" : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
+              }`}
+            >
+              Save edits
+            </button>
+            </>
           ) : null}
           <AllFlowExportControl
             files={tmcFilesBase}
@@ -2961,6 +3019,16 @@ export function BtFlowCompareModal({
         )}
       </div>
 
+      {editSaveOpen ? (
+        <AllFlowEditSaveModal
+          busy={editSaveBusy}
+          error={editSaveError}
+          onConfirm={() => { void handleSaveEdits(); }}
+          onCancel={() => { if (!editSaveBusy) setEditSaveOpen(false); }}
+          d={d}
+          theme={theme}
+        />
+      ) : null}
       {showClearConfirm && (
         <ClearConfirmModal
           d={d}
