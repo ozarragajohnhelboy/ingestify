@@ -1050,6 +1050,7 @@ function LegNode({
   onSetNorthApproach = null,
   savedArrows = null,
   throughAxis = null,
+  onSlotEdit = null,
   uiScale = 1,
   left,
   top,
@@ -1519,6 +1520,9 @@ function LegNode({
             angleDeg={angleDeg}
             layer="slots"
             slotValues={slotValues}
+            onSlotCommit={onSlotEdit && !connectionEditMode
+              ? (slotKey, raw) => onSlotEdit({ pinId: pin.id, slotKey, raw, fromMin, toMin, file })
+              : null}
             northApproach={northApproach}
             throughAxis={atrAxis}
             d={false}
@@ -1713,6 +1717,7 @@ export function BtFlowLegsView({
   onRememberCorridorStreet = null,
   corridorPairs: corridorPairsProp = null,
   toolsApiRef = null,
+  onSlotEdit = null,
   onOpenTrafficFlow,
   onSelectedIdsChange = null,
   onBounceIdChange = null,
@@ -3001,6 +3006,7 @@ export function BtFlowLegsView({
                 }
                 : null}
               savedArrows={pinGridArrowsById?.[pin.id] ?? null}
+              onSlotEdit={onSlotEdit}
               labels={labels}
               uiScale={1}
               left={pos.x}

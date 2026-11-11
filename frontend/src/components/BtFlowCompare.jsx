@@ -33,6 +33,15 @@ import {
   latestAllFlowClassFiles,
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
+import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
+import {
+  editCount,
+  mergeEdits,
+  readStoredEdits,
+  withoutEditedPins,
+  writeStoredEdits,
+} from "../lib/allFlowEditCache.js";
+import { planPinSlotEdit } from "../lib/allFlowEditPin.js";
 import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   cloneCorridorOverrides,
@@ -688,13 +697,17 @@ export function BtFlowCompareModal({
   const [atrDataProjectId, setAtrDataProjectId] = useState(() => (atrStudy ? String(projectId || "").trim() : ""));
   /** ATR study: the project whose BT files the TMC KMZ named. */
   const [tmcDataProjectId, setTmcDataProjectId] = useState("");
-  const [atrFiles, setAtrFiles] = useState(null);
-  const tmcFiles = useMemo(() => {
+  const [atrFilesBase, setAtrFiles] = useState(null);
+  /** Hand-edited counts. The raw upload stays in tmcFilesBase / atrFilesBase. */
+  const [editCache, setEditCache] = useState(() => readStoredEdits(projectId));
+  const tmcFilesBase = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
     const next = latestAllFlowClassFiles(source);
     if (Array.isArray(source.countDates)) next.countDates = source.countDates;
     return next;
   }, [result]);
+  const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, editCache), [tmcFilesBase, editCache]);
+  const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, editCache), [atrFilesBase, editCache]);
   // An ATR study with no TMC data has no TMC files to match. Overlay KMZ does not change that.
   const atrIsTimeBasis = atrStudy && !tmcFiles.length;
   const files = useMemo(
@@ -2137,6 +2150,10 @@ export function BtFlowCompareModal({
             boundB: boundColB,
             endA,
             inSide: stream.inSide || "",
+            pinIdA: pinA.id,
+            pinIdB: pinB.id,
+            slotA: slots.slotA,
+            slotB: slots.slotB,
           }],
           rows,
         });
@@ -2260,8 +2277,9 @@ export function BtFlowCompareModal({
     mapPins,
     labels,
     pinDisplayNames,
-    cells,
-    nodeSlots,
+    // Hand edits live in the session cache only. A pin with edits is saved without its frozen counts.
+    cells: withoutEditedPins(cells, labels, editCache),
+    nodeSlots: withoutEditedPins(nodeSlots, labels, editCache),
     pinGridArrowsById,
     iterateAdjByPairKey,
     ui: {
@@ -2459,7 +2477,52 @@ export function BtFlowCompareModal({
     if (!iterateMode) setIterateAdjByPairKey({});
   }, [iterateMode]);
 
-  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
+  /** Write a typed In/Out slot total into the edit cache so every view shows it. */
+  const handleSlotEdit = useCallback(({ pinId, slotKey, raw, fromMin: from, toMin: to, file = null }) => {
+    const code = String(labels[pinId] || "").trim();
+    if (!code || from == null || to == null) return;
+    // A view with its own day pick passes the file it shows. Edit only those intervals.
+    const shown = Array.isArray(file?.intervals) ? new Set(file.intervals) : null;
+    const changes = planPinSlotEdit({
+      edit: { code, slotKey, raw, fromMin: from, toMin: to, labels: shown },
+      scopedFiles: shown ? tmcFiles : scopedFiles,
+      scopedAtrFiles: shown ? (atrFiles || []) : scopedAtrFiles,
+      filesByLoc: shown ? null : filesByLocRef.current,
+      selectedTypes,
+      volumeOn: atrVolumeOn,
+      classes: atrVolumeOn ? [] : atrClasses,
+      atrIsTimeBasis,
+    });
+    if (!changes.length) return;
+    skipApplyPinDataRef.current = false;
+    setEditCache((prev) => {
+      const next = mergeEdits(prev, changes);
+      writeStoredEdits(projectId, next);
+      return next;
+    });
+  }, [labels, tmcFiles, atrFiles, scopedFiles, scopedAtrFiles, selectedTypes, atrVolumeOn, atrClasses, atrIsTimeBasis, projectId]);
+
+  const handleResetEdits = useCallback(() => {
+    skipApplyPinDataRef.current = false;
+    writeStoredEdits(projectId, {});
+    setEditCache({});
+  }, [projectId]);
+
+  const editProjectRef = useRef(projectId);
+  useEffect(() => {
+    if (editProjectRef.current === projectId) return;
+    editProjectRef.current = projectId;
+    setEditCache(readStoredEdits(projectId));
+  }, [projectId]);
+
+  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw, segment) => {
+    const pinId = side === "a" ? segment?.pinIdA : segment?.pinIdB;
+    const slotKey = side === "a" ? segment?.slotA : segment?.slotB;
+    const minutes = Number(minutesKey);
+    if (pinId && slotKey && Number.isFinite(minutes)) {
+      handleSlotEdit({ pinId, slotKey, raw, fromMin: minutes, toMin: minutes });
+      return;
+    }
     const digits = sanitizeSignedDigitsInput(raw);
     setIterateAdjByPairKey((prev) => {
       const prevPair = prev[pairKey] || {};
@@ -2479,7 +2542,7 @@ export function BtFlowCompareModal({
         },
       };
     });
-  }, []);
+  }, [handleSlotEdit]);
 
   const handleIterateBoundChange = useCallback((pinId, bound) => {
     if (!pinId) return;
@@ -2737,9 +2800,19 @@ export function BtFlowCompareModal({
           </div>
         </div>
         <div className="relative z-30 flex shrink-0 items-center gap-2">
+          {editCount(editCache) > 0 ? (
+            <button
+              type="button"
+              onClick={handleResetEdits}
+              title="Discard every hand-edited count and show the uploaded data again"
+              className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}
+            >
+              Reset edits ({editCount(editCache)})
+            </button>
+          ) : null}
           <AllFlowExportControl
-            files={tmcFiles}
-            atrFiles={Array.isArray(atrFiles) ? atrFiles : []}
+            files={tmcFilesBase}
+            atrFiles={Array.isArray(atrFilesBase) ? atrFilesBase : []}
             atrProjectId={atrDataProjectId}
             atrStudy={atrStudy}
             destinationPrefix={destinationPrefix}
@@ -2830,6 +2903,7 @@ export function BtFlowCompareModal({
             iteratePairs={iterateChains}
             iterateAdjByPairKey={iterateAdjByPairKey}
             onIterateLocChange={handleIterateLocChange}
+            onSlotEdit={handleSlotEdit}
             onIterateBoundChange={handleIterateBoundChange}
             iterateBoundByPinId={iterateBoundByPinId}
             onRequestClear={() => setShowClearConfirm(true)}

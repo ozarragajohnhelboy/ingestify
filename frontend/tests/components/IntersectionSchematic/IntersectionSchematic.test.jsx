@@ -25,6 +25,69 @@ function pickLetter(onLeg, letter) {
   fireEvent.click(screen.getByLabelText(`Set this leg to ${letter}`));
 }
 
+describe("IntersectionSchematic slot editing", () => {
+  const slotValues = { NL: "798", NT: "401", EL: "572", ET: "557", ST: "430", SL: "435", WT: "539", WL: "946" };
+
+  function renderSlots(props = {}) {
+    const onSlotCommit = vi.fn();
+    render(
+      <IntersectionSchematic
+        locCode="001"
+        sides={["north", "south", "east", "west"]}
+        layer="slots"
+        slotValues={slotValues}
+        onSlotCommit={onSlotCommit}
+        d={false}
+        {...props}
+      />,
+    );
+    return onSlotCommit;
+  }
+
+  it("keeps the chips as plain numbers without a commit handler", () => {
+    renderSlots({ onSlotCommit: null });
+    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+  });
+
+  it("commits a typed total for the slot, and ignores a blur with no change", () => {
+    const onCommit = renderSlots();
+    const box = screen.getByLabelText("Edit NL in");
+    fireEvent.focus(box);
+    fireEvent.blur(box);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "900" } });
+    fireEvent.blur(box);
+    expect(onCommit).toHaveBeenCalledWith("NL", "900");
+  });
+
+  it("drops the draft on Escape", () => {
+    const onCommit = renderSlots();
+    const box = screen.getByLabelText("Edit NT out");
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "1" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.blur(box);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("writes to the slot that holds the count after North is relabeled", () => {
+    // East is labeled North, so the chip drawn at EL shows the original NL count.
+    const onCommit = renderSlots({ northApproach: "east" });
+    const box = screen.getByLabelText("Edit EL in");
+    expect(box.value).toBe("798");
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "801" } });
+    fireEvent.blur(box);
+    expect(onCommit).toHaveBeenCalledWith("NL", "801");
+  });
+
+  it("leaves a null or empty chip read only", () => {
+    renderSlots({ slotValues: { NL: "null", NT: "" } });
+    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+  });
+});
+
 describe("IntersectionSchematic ATR leg letters", () => {
   it("lets a north–south ATR leg be relabeled like a TMC leg, and the other end follows", () => {
     const onSet = renderAtr({ axis: "ns" });

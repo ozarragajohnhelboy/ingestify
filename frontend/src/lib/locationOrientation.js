@@ -202,6 +202,25 @@ export function remapSlotValuesForOrientation(slotValues, northPhysical) {
 }
 
 /**
+ * Inverse of remapSlotValuesForOrientation for one slot. The chip drawn at
+ * `displaySlot` holds the count of this underlying slot, so an edit typed into
+ * the chip must be written to the underlying slot.
+ */
+export function underlyingSlotForDisplay(displaySlot, northPhysical) {
+  const key = String(displaySlot || "").trim().toUpperCase();
+  const north = resolvedNorth(northPhysical);
+  if (north === "north") return key;
+  for (const physical of CARDINAL_ORDER) {
+    const dest = SIDE_IN_OUT_SLOTS[physical];
+    const src = SIDE_IN_OUT_SLOTS[displayCardinalForPhysical(physical, north)];
+    if (!dest || !src) continue;
+    if (dest.in === key) return src.in;
+    if (dest.out === key) return src.out;
+  }
+  return key;
+}
+
+/**
  * Relabel a Data Summary table. `approach` stays physical so arrow reveal
  * still highlights the same road.
  */
