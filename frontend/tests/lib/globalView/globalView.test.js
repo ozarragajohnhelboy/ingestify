@@ -2832,6 +2832,18 @@ describe("globalView collection period", () => {
     expect(pm["pin-a"].ET).toBe("3");
     expect(day["pin-a"].ET).toBe("25");
   });
+
+  it("puts 9:45 in AM, 10:00 and 1:45 in Noon, and 2:00 in PM", () => {
+    const file = {
+      intervals: ["9/12/2024 9:45", "9/12/2024 10:00", "9/12/2024 13:45", "9/12/2024 14:00"],
+      movements: ["ET"],
+      series: { ET: { values: [1, 10, 100, 1000] } },
+    };
+    const map = { "pin-a": file, "pin-b": file };
+    expect(globalViewCellsForPeriod(map, "AM")["pin-a"].ET).toBe("1");
+    expect(globalViewCellsForPeriod(map, "NOON")["pin-a"].ET).toBe("110");
+    expect(globalViewCellsForPeriod(map, "PM")["pin-b"].ET).toBe("1000");
+  });
 });
 
 describe("globalViewSummary", () => {
