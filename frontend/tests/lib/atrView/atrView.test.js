@@ -130,6 +130,38 @@ describe("atrView", () => {
     expect(startSlotValues(classSummed, 8 * 60, 8 * 60).EL).toBe(startSlotValues(classFile, 8 * 60, 8 * 60).EL);
   });
 
+  it("keeps combined class iterate clocks off the Cars-only first stamps, on two loc sets", () => {
+    const ns = atrFile("a001", ["5/5/2026 7:00", "5/5/2026 7:15", "5/6/2026 7:00", "5/6/2026 7:15"]);
+    ns.class_series = {
+      NT: {
+        FHWA2: { values: [40, 41, 8, 9] },
+        FHWA5: { values: [6, 7, 3, 2] },
+      },
+      ST: {
+        FHWA2: { values: [20, 21, 4, 5] },
+        FHWA5: { values: [2, 1, 1, 1] },
+      },
+    };
+    const cars = atrFileForPin("a001", [ns], { volumeOn: false, classes: ["FHWA2"] });
+    const all = atrFileForPin("a001", [ns], { volumeOn: false, classes: ["FHWA2", "FHWA5"] });
+    const carsIt = atrFileForIterate(cars);
+    const allIt = atrFileForIterate(all);
+    expect(allIt.series.NT.values[0]).toBe(40 + 8 + 6 + 3);
+    expect(allIt.series.NT.values[1]).toBe(41 + 9 + 7 + 2);
+    expect(allIt.series.NT.values[0]).not.toBe(carsIt.series.NT.values[0]);
+    expect(allIt.series.NT.values[1]).not.toBe(carsIt.series.NT.values[1]);
+
+    const ew = atrFile("a004", ["11/1/2026 8:00", "11/1/2026 8:15"]);
+    ew.movements = ["ET", "WT"];
+    ew.series = { ET: { values: [0, 0] }, WT: { values: [0, 0] } };
+    ew.class_series = {
+      ET: { FHWA2: { values: [10, 11] }, FHWA5: { values: [4, 5] } },
+      WT: { FHWA2: { values: [3, 2] }, FHWA5: { values: [1, 1] } },
+    };
+    const ewAll = atrFileForIterate(atrFileForPin("a004", [ew], { volumeOn: false, classes: ["FHWA2", "FHWA5"] }));
+    expect(ewAll.series.ET.values).toEqual([14, 16]);
+  });
+
   it("leaves a one-day ATR file unchanged for iterate", () => {
     const oneDay = atrFile("a005", ["11/3/2026 8:00", "11/3/2026 8:15"]);
     expect(atrFileForIterate(oneDay)).toBe(oneDay);

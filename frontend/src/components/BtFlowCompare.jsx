@@ -1593,6 +1593,8 @@ export function BtFlowCompareModal({
       if (on) return prev.includes(type) ? prev : [...prev, type];
       return prev.filter((t) => t !== type);
     });
+    // Loc edits belong to the previous mix. Drop them so every interval refreshes.
+    setIterateAdjByPairKey({});
     // Clear slot values only — keep map pins, codes, and edited names.
     setCells({});
     setNodeSlots({});
@@ -1606,11 +1608,14 @@ export function BtFlowCompareModal({
 
   const handleAtrVolumeToggle = useCallback((on) => {
     skipApplyPinDataRef.current = false;
+    setIterateAdjByPairKey({});
     setAtrVolumeOn(Boolean(on));
   }, []);
 
   const handleAtrClassGroupsChange = useCallback((next) => {
     skipApplyPinDataRef.current = false;
+    // Cars-only loc edits would keep 7:00 / 7:15 (and later clocks) on Cars after Select All.
+    setIterateAdjByPairKey({});
     setAtrClassGroups(next);
   }, []);
 
@@ -1618,6 +1623,7 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     const list = Array.isArray(next) ? next.filter(Boolean) : [];
     setSelectedTypes(list);
+    setIterateAdjByPairKey({});
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);

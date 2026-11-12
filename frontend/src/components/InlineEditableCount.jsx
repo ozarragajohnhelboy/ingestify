@@ -16,9 +16,11 @@ export function InlineEditableCount({
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState("");
 
+  const liveText = text === "—" ? "" : String(text ?? "");
+
   useEffect(() => {
-    if (!focused) setDraft(text === "—" ? "" : String(text ?? ""));
-  }, [text, focused]);
+    if (!focused) setDraft(liveText);
+  }, [liveText, focused]);
 
   if (!editable || !onCommit) {
     return <span>{text}</span>;
@@ -34,7 +36,7 @@ export function InlineEditableCount({
       value={shown}
       aria-label={ariaLabel}
       onFocus={() => {
-        setDraft(text === "—" ? "" : String(text ?? ""));
+        setDraft(liveText);
         setFocused(true);
       }}
       onChange={(event) => setDraft(event.target.value)}
@@ -44,6 +46,9 @@ export function InlineEditableCount({
           skipCommitRef.current = false;
           return;
         }
+        // Focus-then-blur (verify a cell, then toggle Duals / Select All) must
+        // not freeze Cars onto that clock.
+        if (String(draft) === liveText) return;
         onCommit(draft);
       }}
       onKeyDown={(event) => {
@@ -52,7 +57,7 @@ export function InlineEditableCount({
           inputRef.current?.blur();
         } else if (event.key === "Escape") {
           skipCommitRef.current = true;
-          setDraft(text === "—" ? "" : String(text ?? ""));
+          setDraft(liveText);
           inputRef.current?.blur();
         }
       }}

@@ -9,7 +9,7 @@ import {
   undeclaredAtrClassKeys,
   sanitizeAtrClassGroups,
 } from "../../../src/lib/atrClassGroups.js";
-import { atrFileForPin } from "../../../src/lib/atrView.js";
+import { atrFileForIterate, atrFileForPin } from "../../../src/lib/atrView.js";
 import { filterFilesByCountDays, inspectCountDayScope } from "../../../src/lib/uploadDayScope.js";
 
 const FILE = {
@@ -97,6 +97,58 @@ describe("ATR class groups", () => {
     expect(atrFileForPin("a001", [FILE], { volumeOn: false, classes: ["FHWA3"] }).series.NT.values).toEqual([5, 10]);
     expect(atrFileForPin("a001", [{ ...FILE, class_series: undefined }], { volumeOn: false, classes: ["FHWA3"] })).toBeNull();
     expect(atrFileForPin("a001", [FILE], { volumeOn: false })).toBeNull();
+  });
+
+  it("adds every selected classification at the first clocks and later ones, on two loc sets", () => {
+    const groups = [
+      { label: "Cars", classes: ["FHWA2"], on: true },
+      { label: "Duals", classes: ["FHWA5"], on: true },
+      { label: "TTST", classes: ["FHWA9"], on: true },
+    ];
+    const ns = {
+      file_name: "26-770146 Volume-a001",
+      loc_index: "a001",
+      intervals: ["4/2/2026 7:00", "4/2/2026 7:15", "4/3/2026 7:00", "4/3/2026 7:15"],
+      movements: ["NT"],
+      series: { NT: { values: [0, 0, 0, 0] } },
+      class_keys: ["FHWA2", "FHWA5", "FHWA9"],
+      class_series: {
+        NT: {
+          FHWA2: { values: [40, 41, 10, 11] },
+          FHWA5: { values: [7, 8, 9, 6] },
+          FHWA9: { values: [3, 2, 4, 1] },
+        },
+      },
+    };
+    const ew = {
+      file_name: "26-430064 Volume-a004",
+      loc_index: "a004",
+      intervals: ["11/1/2026 8:00", "11/1/2026 8:15"],
+      movements: ["ET"],
+      series: { ET: { values: [0, 0] } },
+      class_keys: ["FHWA2", "FHWA5", "FHWA9"],
+      class_series: {
+        ET: {
+          FHWA2: { values: [20, 21] },
+          FHWA5: { values: [5, 4] },
+          FHWA9: { values: [2, 1] },
+        },
+      },
+    };
+    const keys = activeAtrClasses(groups);
+    const nsCars = atrFileForClasses(ns, ["FHWA2"]);
+    const nsAll = atrFileForClasses(ns, keys);
+    expect(nsAll.series.NT.values[0]).toBe(50);
+    expect(nsAll.series.NT.values[1]).toBe(51);
+    expect(nsAll.series.NT.values[0]).not.toBe(nsCars.series.NT.values[0]);
+    const nsIterate = atrFileForIterate(nsAll);
+    expect(nsIterate.series.NT.values[0]).toBe(50 + 23);
+    expect(nsIterate.series.NT.values[1]).toBe(51 + 18);
+    expect(nsIterate.series.NT.values[0]).not.toBe(atrFileForIterate(nsCars).series.NT.values[0]);
+
+    const ewAll = atrFileForPin("a004", [ew], { volumeOn: false, classes: keys });
+    expect(ewAll.series.ET.values).toEqual([27, 26]);
+    expect(ewAll.series.ET.values[0]).not.toBe(20);
   });
 
   it("slices class_series with the count days", () => {
