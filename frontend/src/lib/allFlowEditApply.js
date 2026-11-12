@@ -11,12 +11,14 @@ import {
   flowFileLocIndexes,
   isAtrLocIndex,
   normalizeClassificationTypeKey,
+  toAtrLocIndex,
 } from "./flowCompareCore.js";
 import { editEntries } from "./allFlowEditCache.js";
 
-/** Same key the planner writes: ATR loc is lower case, TMC loc is the padded digits. */
+/** Same key the planner writes: ATR loc is a001, TMC loc is the padded digits. */
 export function atrEditLoc(file) {
-  return String(file?.loc_index || "").trim().toLowerCase();
+  const raw = String(file?.loc_index || file?.location_id || "").trim().toLowerCase();
+  return toAtrLocIndex(raw) || raw;
 }
 
 export function tmcEditClassKey(file) {
@@ -100,8 +102,30 @@ function patchClassSeries(file, byClass) {
   return next;
 }
 
+/** Volume and class edits both live under atr|a001, including a DB loc of 001. */
+function atrEditsForFile(file, index) {
+  const keys = [];
+  const loc = atrEditLoc(file);
+  if (loc) keys.push(`atr|${loc}`);
+  const raw = String(file?.loc_index || "").trim().toLowerCase();
+  if (raw && `atr|${raw}` !== keys[0]) keys.push(`atr|${raw}`);
+  const stored = String(file?.location_id || "").trim().toLowerCase();
+  if (stored) keys.push(`atr|${stored}`);
+  for (const key of keys) {
+    const byClass = index.get(key);
+    if (byClass) return byClass;
+  }
+  return null;
+}
+
+function isAtrEditFile(file) {
+  if (isAtrLocIndex(file?.loc_index) || file?.class_series) return true;
+  if (String(file?.source || "") === "alg_report") return true;
+  return Boolean(toAtrLocIndex(file?.loc_index || file?.location_id));
+}
+
 function patchAtrFile(file, index) {
-  const byClass = index.get(`atr|${atrEditLoc(file)}`);
+  const byClass = atrEditsForFile(file, index);
   if (!byClass) return file;
   const series = patchSeries(file, byClass.get(""));
   const classSeries = patchClassSeries(file, byClass);
@@ -125,7 +149,7 @@ function patchTmcFile(file, index) {
 
 function patchFile(file, index) {
   if (!file) return file;
-  return isAtrLocIndex(file.loc_index) ? patchAtrFile(file, index) : patchTmcFile(file, index);
+  return isAtrEditFile(file) ? patchAtrFile(file, index) : patchTmcFile(file, index);
 }
 
 /**

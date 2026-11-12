@@ -1068,6 +1068,7 @@ export function BtFlowGlobalViewModal({
   saveStatus = "",
   projectId = "",
   onSlotEdit = null,
+  editActions = null,
   theme,
   d,
 }) {
@@ -2624,7 +2625,10 @@ export function BtFlowGlobalViewModal({
                 )}
               </div>
             ) : null}
-            <div className={`relative flex shrink-0 items-center justify-center border-t px-4 py-2 ${theme.divider}`}>
+            <div className={`flex shrink-0 items-center border-t px-4 py-2 ${theme.divider}`}>
+              <div className="flex min-w-0 flex-1 items-center justify-start">
+                {editActions}
+              </div>
               <div role="tablist" aria-label="Global View parts" className="flex items-center gap-2">
                 <button
                   type="button"
@@ -2650,6 +2654,7 @@ export function BtFlowGlobalViewModal({
                   {BT_FLOW_STATUS_COLUMN_ENABLED && summary.review > 0 ? `Data (${summary.review})` : "Data"}
                 </button>
               </div>
+              <div className="min-w-0 flex-1" aria-hidden="true" />
             </div>
           </div>
         )}

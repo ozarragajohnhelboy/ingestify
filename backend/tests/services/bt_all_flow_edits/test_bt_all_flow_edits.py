@@ -3,8 +3,11 @@
 from datetime import datetime
 
 from app.bt.bt_all_flow_edits import (
+    ATR_OVERLAY_PREFIX,
     TMC_PAYLOAD_PREFIX,
+    atr_overlay_payload,
     interval_key,
+    load_all_flow_saved_edits,
     loc_lookup_values,
     merge_overlay_entries,
     normalize_edit,
@@ -145,7 +148,7 @@ def test_save_writes_tmc_overlay_and_updates_existing_atr_rows():
     assert "insert into tbl_deliv_job_trans" in sql
     assert "insert into tbl_deliv_object" in sql
     assert "update tbl_deliv_object" in sql
-    assert "alg_report" in sql
+    assert "not like :tmc_prefix" in sql
     atr_updates = [params for sql_text, params in conn.calls if sql_text.strip().startswith("update tbl_deliv_object")]
     assert {row["trans_obj_id"] for row in atr_updates} == {"obj-a003", "obj-a004"}
     assert {row["value"] for row in atr_updates} == {40, 9}
@@ -158,3 +161,111 @@ def test_save_rejects_an_empty_list():
         assert "No edited counts" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_atr_payload_prefix_matches_the_saved_json():
+    payload = atr_overlay_payload("10/15/2026 6:30", "")
+    assert payload.startswith(ATR_OVERLAY_PREFIX)
+    assert '"class_key":""' in payload
+
+
+class GenericAtrConn(ScriptedConn):
+    """Deliverable objects that are not finished ALG reports still match Save."""
+
+    def execute(self, sql, params=None):
+        text_sql = str(sql).lower()
+        if "from tbl_deliv_object" in text_sql and "select" in text_sql:
+            self.calls.append((text_sql, params or {}))
+            return FakeResult([
+                ("obj-a001", "001", datetime(2026, 10, 15, 6, 30), "NT", None, None),
+            ])
+        return super().execute(sql, params)
+
+
+class OverlayLoadConn(ScriptedConn):
+    def execute(self, sql, params=None):
+        text_sql = str(sql).lower()
+        params = params or {}
+        prefix = str(params.get("prefix") or "")
+        if "from tbl_deliv_job_trans" in text_sql and "select" in text_sql and prefix:
+            self.calls.append((text_sql, params))
+            if prefix.startswith(ATR_OVERLAY_PREFIX):
+                return FakeResult([
+                    ("001", datetime(2026, 10, 15, 6, 30), atr_overlay_payload("10/15/2026 6:30", ""), "NT", 26),
+                ])
+            if prefix.startswith(TMC_PAYLOAD_PREFIX):
+                return FakeResult([
+                    ("001", datetime(2026, 5, 5, 7, 0), tmc_overlay_payload("5/5/2026 7:00", "Cars"), "NT", 12),
+                ])
+            return FakeResult([])
+        return super().execute(sql, params)
+
+
+def test_save_updates_a_deliverable_row_that_is_not_a_finished_alg_report():
+    conn = GenericAtrConn()
+    saved = save_all_flow_edits(
+        conn,
+        project_code="26-240035",
+        edits=[{
+            "study": "atr", "loc": "a001", "interval": "10/15/2026 6:30",
+            "movement": "NT", "class_key": "", "value": 26,
+        }],
+        created_by="tester",
+    )
+    assert saved["ok"] is True
+    assert saved["atr"] == 1
+    updates = [params for sql_text, params in conn.calls if sql_text.strip().startswith("update tbl_deliv_object")]
+    assert updates == [{"value": 26, "trans_obj_id": "obj-a001"}]
+    payloads = [params.get("payload") for sql_text, params in conn.calls if "insert into tbl_deliv_job_trans" in sql_text]
+    assert not any(str(payload).startswith(ATR_OVERLAY_PREFIX) for payload in payloads)
+
+
+def test_combined_save_writes_atr_overlay_when_the_bucket_has_no_alg_row():
+    conn = ScriptedConn()
+    saved = save_all_flow_edits(
+        conn,
+        project_code="26-240035",
+        edits=[
+            {
+                "study": "tmc", "loc": "001", "interval": "10/15/2026 6:30",
+                "movement": "NT", "class_key": "Cars", "value": 12,
+            },
+            {
+                "study": "atr", "loc": "a001", "interval": "10/15/2026 6:30",
+                "movement": "NT", "class_key": "", "value": 26,
+            },
+        ],
+        created_by="tester",
+    )
+    assert saved["ok"] is True
+    assert saved["tmc"] == 1
+    assert saved["atr"] == 1
+    payloads = [str(params.get("payload") or "") for sql_text, params in conn.calls if "insert into tbl_deliv_job_trans" in sql_text]
+    assert any(payload.startswith(TMC_PAYLOAD_PREFIX) for payload in payloads)
+    assert any(payload.startswith(ATR_OVERLAY_PREFIX) for payload in payloads)
+
+
+def test_save_inserts_atr_overlay_when_no_interval_row_exists():
+    conn = ScriptedConn()
+    saved = save_all_flow_edits(
+        conn,
+        project_code="26-240035",
+        edits=[{
+            "study": "atr", "loc": "a001", "interval": "10/15/2026 6:30",
+            "movement": "NT", "class_key": "", "value": 26,
+        }],
+        created_by="tester",
+    )
+    assert saved["ok"] is True
+    assert saved["atr"] == 1
+    payloads = [params.get("payload") for sql_text, params in conn.calls if "insert into tbl_deliv_job_trans" in sql_text]
+    assert any(str(payload).startswith(ATR_OVERLAY_PREFIX) for payload in payloads)
+    updates = [params for sql_text, params in conn.calls if sql_text.strip().startswith("update tbl_deliv_object")]
+    assert updates == []
+
+
+def test_load_returns_tmc_and_atr_overlay_cells():
+    edits = load_all_flow_saved_edits(OverlayLoadConn(), "26-240035")
+    by_study = {(row["study"], row["loc"], row["movement"]): row["value"] for row in edits}
+    assert by_study[("tmc", "001", "NT")] == 12
+    assert by_study[("atr", "a001", "NT")] == 26

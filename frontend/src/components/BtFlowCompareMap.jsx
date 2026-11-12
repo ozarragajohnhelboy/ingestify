@@ -3281,6 +3281,7 @@ export default function BtFlowCompareMap({
   gridMapToolsRef = null,
   viewMode = "legs",
   globalViewOpen = false,
+  globalViewEditActions = null,
   onCloseGlobalView = null,
   onGlobalViewCorridorOverridesChange = null,
   globalViewCellPositions = null,
@@ -5376,6 +5377,7 @@ export default function BtFlowCompareMap({
           saveStatus={saveStatus}
           projectId={projectId}
           onSlotEdit={onSlotEdit}
+          editActions={globalViewEditActions}
           theme={pageTheme}
           d={pageD}
         />

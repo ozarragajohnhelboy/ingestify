@@ -87,6 +87,24 @@ describe("applyAllFlowEdits", () => {
     expect(startSlotValues(edited, 420, 435).ST).toBe("400");
     expect(startSlotValues(atrFileForClasses(edited, ["FHWA2", "FHWA3"]), 420, 435).ST).toBe("400");
   });
+
+  it("applies an ATR volume Totals edit when the file loc_index is the DB 001", () => {
+    const file = {
+      file_name: "26-770145 Volume-001",
+      loc_index: "001",
+      location_id: "001",
+      source: "alg_report",
+      intervals: INTERVALS,
+      movements: ["NT", "ST"],
+      series: { NT: { values: [10, 10] }, ST: { values: [5, 5] } },
+    };
+    const cache = mergeEdits({}, [{
+      study: "atr", loc: "a001", movement: "NT", classKey: "", interval: INTERVALS[0], from: 10, to: 40,
+    }]);
+    const edited = applyAllFlowEdits([file], cache)[0];
+    expect(edited.series.NT.values).toEqual([40, 10]);
+    expect(startSlotValues(edited, 420, 435).ST).toBe("50");
+  });
 });
 
 describe("edit cache storage", () => {

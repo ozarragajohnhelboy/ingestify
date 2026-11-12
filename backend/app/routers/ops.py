@@ -1268,7 +1268,7 @@ class AllFlowEditsResponse(BaseModel):
 
 @router.get("/all-flow-edits", response_model=AllFlowEditsResponse)
 def get_all_flow_edits(project_id: str) -> AllFlowEditsResponse:
-    """TMC overlay counts written by All Flow Save. ATR reload uses the ALG rows."""
+    """TMC and ATR overlay counts written by All Flow Save."""
     project_code = str(project_id or "").strip()
     if not project_code:
         raise HTTPException(status_code=400, detail="project_id is required.")

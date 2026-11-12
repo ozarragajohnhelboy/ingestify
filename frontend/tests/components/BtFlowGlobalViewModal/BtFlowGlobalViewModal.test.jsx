@@ -150,6 +150,17 @@ describe("BtFlowGlobalViewModal", () => {
     expect(lines.length).toBeGreaterThan(0);
   });
 
+  it("puts Edit data on the left of the Schematic and Data tabs", () => {
+    renderModal({
+      editActions: <button type="button">Edit data</button>,
+    });
+    const tabs = screen.getByRole("tablist", { name: "Global View parts" });
+    expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
+    expect(tabs.parentElement.textContent).toMatch(/Edit data/);
+    expect(tabs.parentElement.textContent).toMatch(/Schematic/);
+    expect(screen.getByRole("button", { name: /Edit data/ }).parentElement.className).toMatch(/justify-start/);
+  });
+
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
