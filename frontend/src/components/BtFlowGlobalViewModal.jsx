@@ -237,6 +237,20 @@ function globalViewDataCellKey(connectionKey, comparisonId, entryKey) {
   return `${connectionKey}|${comparisonId}|${entryKey}`;
 }
 
+/** What onSlotEdit needs for one Data tab cell. An interval row is one clock time, the period row is the whole window. */
+function dataTabSlotEdit({ connection, row, entry, side, raw, periodWindow, file }) {
+  const minutes = entry.key === "period" ? null : Number(entry.key);
+  const single = Number.isFinite(minutes);
+  return {
+    pinId: side === "a" ? connection.aPinId : connection.bPinId,
+    slotKey: side === "a" ? row.slotA : row.slotB,
+    raw,
+    fromMin: single ? minutes : periodWindow?.from,
+    toMin: single ? minutes : periodWindow?.to,
+    file,
+  };
+}
+
 function resolveGlobalViewDataEntry(entry, adjRow, boundA, boundB, endA, inSide) {
   const overrideA = adjRow?.a;
   const overrideB = adjRow?.b;
@@ -620,11 +634,20 @@ const LocationBlock = memo(function LocationBlock({
   onDraftChange,
   onCommit,
   onCancel,
+  pinId = null,
+  editFile = null,
+  periodWindow = null,
+  onSlotEdit = null,
   theme,
   d,
 }) {
   const label = locHeading(code);
   const atr = isAtrLocIndex(code);
+  const onSlotCommit = onSlotEdit && pinId
+    ? (slotKey, raw) => onSlotEdit({
+      pinId, slotKey, raw, fromMin: periodWindow?.from, toMin: periodWindow?.to, file: editFile,
+    })
+    : null;
   const center = (
     <input
       type="text"
@@ -662,6 +685,7 @@ const LocationBlock = memo(function LocationBlock({
       visibleSlots={atr ? atrThroughSlots(axis) : visibleSlots}
       centerLabel={center}
       readOnly
+      onSlotCommit={onSlotCommit}
       width={size.width}
       height={size.height}
       ariaPrefix={label}
@@ -688,6 +712,7 @@ const ConnectionCard = memo(function ConnectionCard({
   showIntervals = false,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
+  onSlotEdit = null,
   corridorPairs = null,
   labels = {},
   theme,
@@ -881,24 +906,28 @@ const ConnectionCard = memo(function ConnectionCard({
                       <td className={tdCls}>
                         <InlineEditableCount
                           text={countText(entry.valA)}
-                          editable={Boolean(onDataTabCellChange)}
-                          onCommit={(raw) => onDataTabCellChange?.(
-                            globalViewDataCellKey(connection.key, row.id, entry.key),
-                            "a",
-                            raw,
-                          )}
+                          editable={Boolean(onSlotEdit || onDataTabCellChange)}
+                          onCommit={(raw) => (onSlotEdit
+                            ? onSlotEdit(dataTabSlotEdit({ connection, row, entry, side: "a", raw, periodWindow, file: fileA }))
+                            : onDataTabCellChange?.(
+                              globalViewDataCellKey(connection.key, row.id, entry.key),
+                              "a",
+                              raw,
+                            ))}
                           ariaLabel={`${aHead} ${row.boundA || ""} at ${entry.time}`.trim()}
                         />
                       </td>
                       <td className={tdCls}>
                         <InlineEditableCount
                           text={countText(entry.valB)}
-                          editable={Boolean(onDataTabCellChange)}
-                          onCommit={(raw) => onDataTabCellChange?.(
-                            globalViewDataCellKey(connection.key, row.id, entry.key),
-                            "b",
-                            raw,
-                          )}
+                          editable={Boolean(onSlotEdit || onDataTabCellChange)}
+                          onCommit={(raw) => (onSlotEdit
+                            ? onSlotEdit(dataTabSlotEdit({ connection, row, entry, side: "b", raw, periodWindow, file: fileB }))
+                            : onDataTabCellChange?.(
+                              globalViewDataCellKey(connection.key, row.id, entry.key),
+                              "b",
+                              raw,
+                            ))}
                           ariaLabel={`${bHead} ${row.boundB || ""} at ${entry.time}`.trim()}
                         />
                       </td>
@@ -1038,6 +1067,8 @@ export function BtFlowGlobalViewModal({
   onSchematicLayoutChange = null,
   saveStatus = "",
   projectId = "",
+  onSlotEdit = null,
+  editActions = null,
   theme,
   d,
 }) {
@@ -2434,6 +2465,10 @@ export function BtFlowGlobalViewModal({
                           onDraftChange={(value) => setDraft({ key: cell.key, value })}
                           onCommit={commitDraft}
                           onCancel={() => setDraft(null)}
+                          pinId={pinId}
+                          editFile={viewPinFileMap?.[pinId]}
+                          periodWindow={periodWindow}
+                          onSlotEdit={onSlotEdit}
                           theme={theme}
                           d={d}
                         />
@@ -2579,6 +2614,7 @@ export function BtFlowGlobalViewModal({
                         showIntervals={showIntervals}
                         dataTabAdjByKey={dataTabAdjByKey}
                         onDataTabCellChange={handleDataTabCellChange}
+                        onSlotEdit={onSlotEdit}
                         corridorPairs={corridorPairs}
                         labels={labels}
                         theme={theme}
@@ -2589,7 +2625,10 @@ export function BtFlowGlobalViewModal({
                 )}
               </div>
             ) : null}
-            <div className={`relative flex shrink-0 items-center justify-center border-t px-4 py-2 ${theme.divider}`}>
+            <div className={`flex shrink-0 items-center border-t px-4 py-2 ${theme.divider}`}>
+              <div className="flex min-w-0 flex-1 items-center justify-start">
+                {editActions}
+              </div>
               <div role="tablist" aria-label="Global View parts" className="flex items-center gap-2">
                 <button
                   type="button"
@@ -2615,6 +2654,7 @@ export function BtFlowGlobalViewModal({
                   {BT_FLOW_STATUS_COLUMN_ENABLED && summary.review > 0 ? `Data (${summary.review})` : "Data"}
                 </button>
               </div>
+              <div className="min-w-0 flex-1" aria-hidden="true" />
             </div>
           </div>
         )}

@@ -9,6 +9,7 @@ import {
   isAtrLocIndex,
   mergeFlowFiles,
   pinIsAtrStation,
+  toAtrLocIndex,
 } from "./flowCompareCore.js";
 import { atrFileForClasses } from "./atrClassGroups.js";
 import { iteratePanelSections } from "./iterateDirectionCompare.js";
@@ -62,9 +63,11 @@ export function mapPinFillColor({ inScope = true, checked = false, matched = fal
 export function resolveAtrFilesForPin(name, files) {
   const token = String(name || "").trim().toLowerCase();
   if (!isAtrLocIndex(token)) return [];
-  return (files || []).filter(
-    (file) => String(file?.loc_index || "").trim().toLowerCase() === token,
-  );
+  return (files || []).filter((file) => {
+    const loc = String(file?.loc_index || "").trim().toLowerCase();
+    if (loc === token) return true;
+    return toAtrLocIndex(loc) === token || toAtrLocIndex(file?.location_id) === token;
+  });
 }
 
 /**

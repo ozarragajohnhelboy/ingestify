@@ -8,6 +8,7 @@ import {
   readBtFlowCompareStandaloneToken,
 } from "./lib/btFlowCompareLaunch.js";
 import "./index.css";
+import { startIngestifyTabResponder } from "./lib/ingestifyTabs.js";
 import { readThemeIsDark } from "./lib/themePreference.js";
 
 const bootstrapTheme = readThemeIsDark();
@@ -24,6 +25,9 @@ const flowCompareData = flowCompareToken ? consumeBtFlowCompareStandaloneData(fl
 if (flowCompareData?.authToken) {
   applyBtFlowCompareAuth(flowCompareData.authToken);
 }
+
+// The Ingestify tab answers when an All Flow tab asks if it is still open.
+if (!flowCompareToken) startIngestifyTabResponder();
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
