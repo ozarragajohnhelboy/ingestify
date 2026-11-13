@@ -7,7 +7,10 @@ import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
-import { fetchBtAtrFlow, saveAllFlowState } from "../api/ops.js";
+import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
+import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice } from "./AllFlowEditActions.jsx";
+import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
+import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
 import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
 import {
@@ -34,6 +37,20 @@ import {
   latestAllFlowClassFiles,
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
+import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
+import {
+  cacheFromSavedEdits,
+  editCount,
+  editsForSave,
+  mergeEdits,
+  omitEditKeys,
+  readStoredEdits,
+  withoutEditedPins,
+  writeStoredEdits,
+} from "../lib/allFlowEditCache.js";
+import { versionStudyLabel } from "../lib/allFlowEditExport.js";
+import { importResultFromFile } from "../lib/allFlowEditImport.js";
+import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
 import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   cloneCorridorOverrides,
@@ -694,13 +711,25 @@ export function BtFlowCompareModal({
   const [atrDataProjectId, setAtrDataProjectId] = useState(() => (atrStudy ? String(projectId || "").trim() : ""));
   /** ATR study: the project whose BT files the TMC KMZ named. */
   const [tmcDataProjectId, setTmcDataProjectId] = useState("");
-  const [atrFiles, setAtrFiles] = useState(null);
-  const tmcFiles = useMemo(() => {
+  const [atrFilesBase, setAtrFiles] = useState(null);
+  /** Hand-edited counts. The raw upload stays in tmcFilesBase / atrFilesBase. */
+  const [editCache, setEditCache] = useState(() => readStoredEdits(projectId));
+  /** Deliverable overlay from the last Save. Session edits sit on top. */
+  const [savedEdits, setSavedEdits] = useState({});
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [editSaveOpen, setEditSaveOpen] = useState(false);
+  const [editSaveBusy, setEditSaveBusy] = useState(false);
+  const [editSaveError, setEditSaveError] = useState("");
+  const [importNotice, setImportNotice] = useState(null);
+  const overlayCache = useMemo(() => ({ ...savedEdits, ...editCache }), [savedEdits, editCache]);
+  const tmcFilesBase = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
     const next = latestAllFlowClassFiles(source);
     if (Array.isArray(source.countDates)) next.countDates = source.countDates;
     return next;
   }, [result]);
+  const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, overlayCache), [tmcFilesBase, overlayCache]);
+  const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, overlayCache), [atrFilesBase, overlayCache]);
   // An ATR study with no TMC data has no TMC files to match. Overlay KMZ does not change that.
   const atrIsTimeBasis = atrStudy && !tmcFiles.length;
   const files = useMemo(
@@ -851,11 +880,6 @@ export function BtFlowCompareModal({
     });
     return formatCollectionDateLabel(globalViewCollectionDates(source));
   }, [dayScope, selectedUploadDays, scopedFiles, scopedAtrFiles, selectedTypes, filterStudy]);
-  const destinationPrefix = useMemo(() => {
-    const pid = String(projectId || "").trim();
-    if (!pid) return "";
-    return buildBtDestinationPrefix(parseProjectInput(pid));
-  }, [projectId]);
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
@@ -1791,7 +1815,9 @@ export function BtFlowCompareModal({
 
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
-    const preserveSaved = skipApplyPinDataRef.current;
+    // Session spreadsheet edits must replace frozen layout counts, even when a
+    // saved All Flow layout asked us not to refill pins from the files.
+    const preserveSaved = skipApplyPinDataRef.current && editCount(editCache) === 0;
     const savedIds = savedSlotPinIdsRef.current;
     const slotsById = {};
     const cellsById = {};
@@ -1838,7 +1864,7 @@ export function BtFlowCompareModal({
       }
       return next;
     });
-  }, [fromMin, toMin, mapPins, labels, pinFileMap, pinsMissingSlots]);
+  }, [fromMin, toMin, mapPins, labels, pinFileMap, pinsMissingSlots, overlayCache]);
 
   // Geometry ignores the Flow Type checkboxes — union of every vehicle CSV for
   // the loc code — so a quiet bike approach cannot collapse a real T-junction.
@@ -2149,6 +2175,10 @@ export function BtFlowCompareModal({
             boundB: boundColB,
             endA,
             inSide: stream.inSide || "",
+            pinIdA: pinA.id,
+            pinIdB: pinB.id,
+            slotA: slots.slotA,
+            slotB: slots.slotB,
           }],
           rows,
         });
@@ -2272,8 +2302,9 @@ export function BtFlowCompareModal({
     mapPins,
     labels,
     pinDisplayNames,
-    cells,
-    nodeSlots,
+    // Hand edits live in the session cache only. A pin with edits is saved without its frozen counts.
+    cells: withoutEditedPins(cells, labels, editCache),
+    nodeSlots: withoutEditedPins(nodeSlots, labels, editCache),
     pinGridArrowsById,
     iterateAdjByPairKey,
     ui: {
@@ -2373,7 +2404,7 @@ export function BtFlowCompareModal({
       if (saved === false) saved = await persistAllFlowNow();
       if (saved === false) return;
       onClose?.();
-      if (isPage) window.close();
+      if (isPage) void leaveAllFlowTab();
     } finally {
       closingAllFlowRef.current = false;
     }
@@ -2471,7 +2502,79 @@ export function BtFlowCompareModal({
     if (!iterateMode) setIterateAdjByPairKey({});
   }, [iterateMode]);
 
-  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
+  /** "Save changes" in the spreadsheet: the edits show in All Flow only, nothing goes to the DB. */
+  const handleSaveSheetChanges = useCallback((draft, dropSaved) => {
+    skipApplyPinDataRef.current = false;
+    writeStoredEdits(projectId, draft);
+    setEditCache(draft);
+    if (Array.isArray(dropSaved) && dropSaved.length) {
+      setSavedEdits((prev) => omitEditKeys(prev, dropSaved));
+    }
+  }, [projectId]);
+
+  const clearImportNotice = useCallback(() => setImportNotice(null), []);
+
+  /** Import on the map header: the CSV counts become what All Flow shows. */
+  const handleMainImport = useCallback(async (file) => {
+    setImportNotice(null);
+    const loaded = await importResultFromFile(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
+    if (loaded.ok) handleSaveSheetChanges(mergeEdits(editCache, loaded.changes), loaded.changes);
+    setImportNotice({ kind: loaded.ok ? "ok" : "err", text: loaded.text });
+  }, [atrFilesBase, editCache, handleSaveSheetChanges, tmcFilesBase]);
+
+  /** Save on the map: overwrite deliverable counts after the confirm. */
+  const handleSaveEdits = useCallback(async () => {
+    const payload = editsForSave(editCache);
+    if (!payload.length) return;
+    setEditSaveBusy(true);
+    setEditSaveError("");
+    try {
+      await saveAllFlowEdits(projectId, payload);
+      skipApplyPinDataRef.current = false;
+      setSavedEdits((prev) => ({ ...prev, ...editCache }));
+      writeStoredEdits(projectId, {});
+      setEditCache({});
+      setAtrFiles(null);
+      setEditSaveOpen(false);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setEditSaveError(typeof detail === "string" && detail.trim() ? detail : "Could not save edited counts.");
+    } finally {
+      setEditSaveBusy(false);
+    }
+  }, [editCache, projectId]);
+
+  const versionStudy = versionStudyLabel(atrStudy);
+  const destinationPrefix = useMemo(
+    () => buildBtDestinationPrefix(parseProjectInput(String(tmcDataProjectId || projectId || "").trim())),
+    [projectId, tmcDataProjectId],
+  );
+
+  const editProjectRef = useRef(projectId);
+  useEffect(() => {
+    if (editProjectRef.current === projectId) return;
+    editProjectRef.current = projectId;
+    setEditCache(readStoredEdits(projectId));
+    setSavedEdits({});
+    setSheetOpen(false);
+    setEditSaveOpen(false);
+    setEditSaveError("");
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    let cancelled = false;
+    fetchAllFlowEdits(projectId)
+      .then((data) => {
+        if (!cancelled) setSavedEdits(cacheFromSavedEdits(data?.edits));
+      })
+      .catch(() => {
+        if (!cancelled) setSavedEdits({});
+      });
+    return () => { cancelled = true; };
+  }, [open, projectId]);
+
+  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw, segment) => {
     const digits = sanitizeSignedDigitsInput(raw);
     setIterateAdjByPairKey((prev) => {
       const prevPair = prev[pairKey] || {};
@@ -2507,6 +2610,7 @@ export function BtFlowCompareModal({
 
   const labelCls = `text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`;
 
+  const hasSheetData = atrView ? Boolean(atrFiles?.length) : tmcFiles.length > 0;
   const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : types;
   const atrStatusNote = atrLoadError
     || (!atrDataProjectId
@@ -2759,6 +2863,17 @@ export function BtFlowCompareModal({
             theme={theme}
             d={d}
           />
+          {hasSheetData ? (
+            <>
+              <AllFlowImportButton onFile={(file) => { void handleMainImport(file); }} d={d} />
+              <AllFlowEditBar
+                count={editCount(editCache)}
+                onEdit={() => setSheetOpen(true)}
+                onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
+                d={d}
+              />
+            </>
+          ) : null}
           <FlowCompareHelp theme={theme} d={d} viewMode={shownViewMode} />
           <button
             type="button"
@@ -2879,6 +2994,15 @@ export function BtFlowCompareModal({
             gridMapToolsRef={gridMapToolsRef}
             viewMode={shownViewMode}
             globalViewOpen={globalViewOpen}
+            globalViewEditActions={hasSheetData ? (
+              <AllFlowEditBar
+                count={editCount(editCache)}
+                compact
+                onEdit={() => setSheetOpen(true)}
+                onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
+                d={isPage ? true : d}
+              />
+            ) : null}
             onCloseGlobalView={() => setGlobalViewOpen(false)}
             onGlobalViewCorridorOverridesChange={handleGlobalViewCorridorOverrides}
             globalViewCellPositions={globalViewCellPositions}
@@ -2899,6 +3023,32 @@ export function BtFlowCompareModal({
         )}
       </div>
 
+      {sheetOpen ? (
+        <AllFlowSheetModal
+          atrStudy={atrView}
+          tmcFilesBase={tmcFilesBase}
+          atrFilesBase={atrFilesBase}
+          savedEdits={savedEdits}
+          initialEdits={editCache}
+          projectId={projectId}
+          versionStudy={versionStudy}
+          onSaveChanges={handleSaveSheetChanges}
+          onClose={() => setSheetOpen(false)}
+          d={d}
+          theme={theme}
+        />
+      ) : null}
+      <AllFlowImportNotice notice={importNotice} onDismiss={clearImportNotice} d={d} />
+      {editSaveOpen ? (
+        <AllFlowEditSaveModal
+          busy={editSaveBusy}
+          error={editSaveError}
+          onConfirm={() => { void handleSaveEdits(); }}
+          onCancel={() => { if (!editSaveBusy) setEditSaveOpen(false); }}
+          d={d}
+          theme={theme}
+        />
+      ) : null}
       {showClearConfirm && (
         <ClearConfirmModal
           d={d}

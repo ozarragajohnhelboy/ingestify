@@ -398,6 +398,11 @@ export function slotsAffectedByMovements(movementKeys) {
   });
 }
 
+/** Movement keys (after L/T/R expand) that add up to one grid slot's IN/OUT total. */
+export function slotMovementAllowlist(slotKey) {
+  return expandFlowMovementAllowlist(movementsForSlot(String(slotKey || "").trim().toUpperCase()));
+}
+
 /** Microtally L/T/R only — U-turn forms stay exact-list so IN/OUT NU vs N2U2 stay distinct. */
 const _FLOW_LTR_RE = /^([NSEW])(\d*)([LTR])(\d*)$/;
 const _FLOW_EXTRA_LEG_MAX = 5;

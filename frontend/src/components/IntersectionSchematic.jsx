@@ -16,8 +16,10 @@ import {
   displayLetterForPhysical,
   northApproachFromBadge,
   remapSlotValuesForOrientation,
+  underlyingSlotForDisplay,
 } from "../lib/locationOrientation.js";
 import { APPROACH_ARM, SVG_SIZE } from "./FlowArrowsCanvas.jsx";
+import { SlotCountInput } from "./SlotCountInput.jsx";
 
 export const LEG_LABEL = { north: "N", south: "S", east: "E", west: "W" };
 
@@ -311,13 +313,31 @@ function LegTipLabel({
   );
 }
 
+/** Look of the editable count: same size and weight as the static number. */
+function slotInputStyle(d) {
+  return {
+    width: "100%",
+    height: "100%",
+    margin: 0,
+    padding: 0,
+    border: "none",
+    outline: "none",
+    background: "transparent",
+    textAlign: "center",
+    fontSize: 12,
+    fontWeight: 800,
+    fontFamily: "ui-monospace,monospace",
+    color: d ? "#e2e8f0" : "#0f172a",
+  };
+}
+
 /**
  * One All Flow slot cell (NL/NT/…): number on top, in/out under it.
  * Placed via SLOT_COORDS so opposing legs face each other like Excel All Flow.
  * Drawn inside the spin group; text counter-rotated so it stays upright.
  * Pushed further toward tip than Excel coords so bound arrow values stay clear.
  */
-function AllFlowSlotCell({ slotKey, value, angleDeg, d }) {
+function AllFlowSlotCell({ slotKey, value, angleDeg, d, onCommit = null }) {
   // Match N/S tip inset for W/E (SLOT_COORDS puts W/E closer to the hub).
   const SCHEMATIC_SLOT = {
     NL: { x: 0.34, y: 0.06 },
@@ -362,16 +382,28 @@ function AllFlowSlotCell({ slotKey, value, angleDeg, d }) {
           strokeWidth="1.25"
         />
         <path d={tick} fill="#15803d" />
-        <text
-          textAnchor="middle"
-          y={-2}
-          fill={d ? "#e2e8f0" : "#0f172a"}
-          fontSize="12"
-          fontWeight="800"
-          fontFamily="ui-monospace,monospace"
-        >
-          {num}
-        </text>
+        {onCommit && /^\d+$/.test(num) ? (
+          <foreignObject x={-w / 2 + 2} y={-15} width={w - 4} height={18} style={{ pointerEvents: "auto" }}>
+            <SlotCountInput
+              value={num}
+              onCommit={onCommit}
+              ariaLabel={`Edit ${slotKey} ${kind}`}
+              className="cursor-text focus:underline focus:decoration-dotted focus:underline-offset-2"
+              style={slotInputStyle(d)}
+            />
+          </foreignObject>
+        ) : (
+          <text
+            textAnchor="middle"
+            y={-2}
+            fill={d ? "#e2e8f0" : "#0f172a"}
+            fontSize="12"
+            fontWeight="800"
+            fontFamily="ui-monospace,monospace"
+          >
+            {num}
+          </text>
+        )}
         <text
           textAnchor="middle"
           y={14}
@@ -637,6 +669,7 @@ export function IntersectionSchematic({
   selectedConnectionSide = "",
   connectionPickActive = false,
   slotValues = null,
+  onSlotCommit = null,
   layer = "full",
   northApproach = null,
   onSetNorthApproach = null,
@@ -699,7 +732,7 @@ export function IntersectionSchematic({
     <svg
       viewBox={`${-pad} ${-pad} ${SVG_SIZE + pad * 2} ${SVG_SIZE + pad * 2}`}
       className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-      aria-hidden={(!onToggleSide && !onPickConnectionSide && !canEditCardinals) || layer === "slots"}
+      aria-hidden={((!onToggleSide && !onPickConnectionSide && !canEditCardinals) || layer === "slots") && !onSlotCommit}
       data-station={atrAxis ? "atr" : "tmc"}
       data-through-axis={atrAxis || undefined}
     >
@@ -765,6 +798,9 @@ export function IntersectionSchematic({
               value={displaySlots?.[slotKey]}
               angleDeg={angleDeg}
               d={d}
+              onCommit={onSlotCommit
+                ? (raw) => onSlotCommit(underlyingSlotForDisplay(slotKey, northApproach), raw)
+                : null}
             />
           ))
           : null}

@@ -1,4 +1,5 @@
 import { FLOW_SLOT_ORDER, atrThroughSlots, slotPixel } from "../lib/flowCompareCore.js";
+import { SlotCountInput } from "./SlotCountInput.jsx";
 
 /** ATR four-box layout: in and out side by side on each end of the through-street. */
 const ATR_SLOT_COORDS = {
@@ -36,6 +37,7 @@ export function FlowSlotGrid({
   ariaPrefix = "",
   highlightSlots = null,
   readOnly = false,
+  onSlotCommit = null,
   layout = "intersection",
   throughAxis = "ns",
 }) {
@@ -120,7 +122,14 @@ export function FlowSlotGrid({
             className="absolute"
             style={{ left: x, top: y, transform: "translate(-50%, -50%)" }}
           >
-            {readOnly ? (
+            {readOnly && onSlotCommit && values?.[mvKey] && values[mvKey] !== "null" ? (
+              <SlotCountInput
+                value={values[mvKey]}
+                onCommit={(raw) => onSlotCommit(mvKey, raw)}
+                className={`${inputCls}${highlightCls}`}
+                ariaLabel={ariaPrefix ? `${ariaPrefix} slot ${mvKey}` : `Flow slot ${mvKey}`}
+              />
+            ) : readOnly ? (
               <div
                 className={`${staticCls}${highlightCls}`}
                 aria-label={ariaPrefix ? `${ariaPrefix} slot ${mvKey}` : `Flow slot ${mvKey}`}

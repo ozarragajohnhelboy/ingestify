@@ -150,6 +150,17 @@ describe("BtFlowGlobalViewModal", () => {
     expect(lines.length).toBeGreaterThan(0);
   });
 
+  it("puts Edit data on the left of the Schematic and Data tabs", () => {
+    renderModal({
+      editActions: <button type="button">Edit data</button>,
+    });
+    const tabs = screen.getByRole("tablist", { name: "Global View parts" });
+    expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
+    expect(tabs.parentElement.textContent).toMatch(/Edit data/);
+    expect(tabs.parentElement.textContent).toMatch(/Schematic/);
+    expect(screen.getByRole("button", { name: /Edit data/ }).parentElement.className).toMatch(/justify-start/);
+  });
+
   it("opens on the schematic tab and keeps the data tables out of it", () => {
     renderModal();
     expect(screen.getByRole("tab", { name: "Schematic" }).getAttribute("aria-selected")).toBe("true");
@@ -784,6 +795,68 @@ describe("BtFlowGlobalViewModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
     expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
+  });
+
+  describe("hand-edited counts", () => {
+    const editFile = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
+      movements: ["ET", "WT"],
+      series: { ET: { values: [100, 100] }, WT: { values: [100, 100] } },
+    };
+
+    function renderEditable() {
+      const onSlotEdit = vi.fn();
+      renderModal({
+        pins: [pinA, pinB],
+        corridorPairs: [corridorPairs[0]],
+        pinFileMap: { "pin-a": editFile, "pin-b": editFile },
+        onSlotEdit,
+      });
+      return onSlotEdit;
+    }
+
+    it("sends a schematic slot edit with the pin, the period window, and the shown file", () => {
+      const onSlotEdit = renderEditable();
+      const box = screen.getAllByRole("textbox", { name: /^Loc 001 slot / })[0];
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "345" } });
+      fireEvent.blur(box);
+      expect(onSlotEdit).toHaveBeenCalledTimes(1);
+      const edit = onSlotEdit.mock.calls[0][0];
+      expect(edit).toMatchObject({ pinId: "pin-a", raw: "345", file: editFile });
+      expect(edit.slotKey).toMatch(/^[NSEW][LT]$/);
+      expect(edit.fromMin).toBeLessThan(edit.toMin);
+    });
+
+    it("sends a data tab edit for one clock time when intervals are shown", () => {
+      const onSlotEdit = renderEditable();
+      fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
+      const box = screen.getAllByRole("textbox", { name: /^Loc 002 .* at 7:15 am$/ })[0];
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "55" } });
+      fireEvent.blur(box);
+      expect(onSlotEdit).toHaveBeenCalledWith(expect.objectContaining({
+        pinId: "pin-b", raw: "55", fromMin: 435, toMin: 435, file: editFile,
+      }));
+    });
+
+    it("sends a data tab edit for the whole window on the period row", () => {
+      const onSlotEdit = renderEditable();
+      fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+      const box = screen.getAllByRole("textbox", { name: /^Loc 001 / })[0];
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "77" } });
+      fireEvent.blur(box);
+      const edit = onSlotEdit.mock.calls[0][0];
+      expect(edit).toMatchObject({ pinId: "pin-a", raw: "77" });
+      expect(edit.fromMin).toBeLessThan(edit.toMin);
+    });
+
+    it("keeps the schematic counts as plain numbers without an edit handler", () => {
+      renderModal({ pinFileMap: { "pin-a": editFile, "pin-b": editFile, "pin-c": editFile } });
+      expect(screen.queryAllByRole("textbox", { name: /slot / })).toHaveLength(0);
+    });
   });
 
   it("counts each interval that needs review when intervals are shown", () => {

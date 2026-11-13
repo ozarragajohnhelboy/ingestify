@@ -87,6 +87,11 @@ describe("atrView", () => {
     expect(resolveAtrFilesForPin("001", files)).toEqual([]);
   });
 
+  it("matches a001 to an ATR volume file stored as DB 001", () => {
+    const files = [{ ...atrFile("001"), location_id: "001" }];
+    expect(resolveAtrFilesForPin("a001", files).map((f) => f.loc_index)).toEqual(["001"]);
+  });
+
   it("gives an ATR volume while Volume is checked, including after switching to TMC tools", () => {
     const files = [atrFile("a001")];
     expect(atrFileForPin("a001", files, { volumeOn: false })).toBeNull();

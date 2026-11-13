@@ -265,6 +265,7 @@ describe("flowCompareCore", () => {
 
   it("treats Totals as a selectable All Flow type, unlike Peds/Others", () => {
     expect(isFlowCompareSkipType("Peds")).toBe(true);
+    expect(isFlowCompareSkipType("Peds_Peds")).toBe(true);
     expect(isFlowCompareSkipType("Others")).toBe(true);
     expect(isFlowCompareSkipType("Totals")).toBe(false);
     expect(isFlowCompareSkipType("Total")).toBe(false);
