@@ -1570,6 +1570,10 @@ function TrjAnalyticsContent({
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
   const [visibleDirections, setVisibleDirections] = useState(() => new Set());
+  useEffect(() => {
+    setShowAllVolume(true);
+    setVisibleDirections(new Set());
+  }, [locationFilter]);
   // Shared Start/End date filter for all TRJ analytics charts (when Date = All).
   const [analyticsRangeStartDate, setAnalyticsRangeStartDate] = useState("");
   const [analyticsRangeEndDate, setAnalyticsRangeEndDate] = useState("");
