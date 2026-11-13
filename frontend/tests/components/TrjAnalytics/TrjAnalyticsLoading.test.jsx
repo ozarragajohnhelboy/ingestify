@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import TrjAnalytics from "@/components/TrjAnalytics.jsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function renderAnalytics(props) {
   return render(<TrjAnalytics d analyticsRows={[]} showLocationFilter {...props} />);
@@ -29,6 +32,12 @@ describe("TrjAnalytics while rows are still loading", () => {
 
 describe("TrjAnalytics Volume Over Time movement visibility", () => {
   it("resets the movement selection to All when the location changes", () => {
+    vi.stubGlobal("ResizeObserver", class ResizeObserverMock {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+
     const rows = [
       { interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 2, loc_index: "001" },
       { interval_start: "2026-01-01T08:15:00", movement: "ST", count_value: 3, loc_index: "001" },
