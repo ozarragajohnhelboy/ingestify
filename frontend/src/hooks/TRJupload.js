@@ -23,6 +23,7 @@ import {
 } from "../lib/uploadClassification.js";
 import { algClassSheetsOf, algResultFromTrj, trjDatesForReport, trjMovementsForReport } from "../lib/algReportBatch.js";
 import { cloudFolderCountsFromDetect } from "../lib/trjLocationIds.js";
+import { buildTrjFolderSearchIndex, filterTrjFolderSearchIndex } from "../lib/trjFolderSearch.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
 import {
@@ -324,11 +325,17 @@ export function useTrjUpload({
     return trjPendingFolderPrefixes.includes(normalized);
   };
   const trjSearchQuery = trjSearchTerm.trim().toLowerCase();
+  const trjRemoteSearchQuery = trjBrowsePrefix ? "" : trjSearchQuery;
+  const trjBrowseSearchEntries = useMemo(
+    () => buildTrjFolderSearchIndex(trjBrowse.folders, trjBrowsePrefix),
+    [trjBrowse.folders, trjBrowsePrefix],
+  );
   const trjBrowseFolders = useMemo(() => {
-    const folders = Array.isArray(trjBrowse.folders) ? trjBrowse.folders : [];
-    if (!trjSearchQuery) return folders;
-    return folders;
-  }, [trjBrowse.folders, trjSearchQuery]);
+    if (!trjSearchQuery || !trjBrowsePrefix) {
+      return filterTrjFolderSearchIndex(trjBrowseSearchEntries, "");
+    }
+    return filterTrjFolderSearchIndex(trjBrowseSearchEntries, trjSearchQuery);
+  }, [trjBrowseSearchEntries, trjBrowsePrefix, trjSearchQuery]);
   const normalizeTrjPrefix = (prefix) =>
     String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
   const trjFolderSummaryKey = (prefix) => normalizeTrjPrefix(prefix);
@@ -625,46 +632,58 @@ export function useTrjUpload({
     if (!isTrjUpload) return;
 
     const controller = new AbortController();
+    let debounceTimer = null;
     setTrjBrowse((prev) => ({ ...prev, status: "loading", message: "Loading folders..." }));
-    const request = trjSearchQuery
-      ? searchTrjFolders(trjSearchQuery, trjBrowsePrefix, controller.signal)
-      : browseGcs(trjBrowsePrefix, controller.signal, false);
-    request
-      .then((data) => {
-        const rawFolders = Array.isArray(data?.folders) ? data.folders : [];
-        const folders = trjSearchQuery || trjBrowsePrefix
-          ? rawFolders
-          : rawFolders.filter((folder) => !isHiddenTrjRootFolder(folder));
-        const objects = Array.isArray(data?.objects) ? data.objects : [];
-        setTrjBrowse({
-          status: "ready",
-          folders,
-          objects,
-          folderSummary: {},
-          folderSummaryLoading: {},
-          folderSummaryError: {},
-          message: folders.length
-            ? ""
-            : trjSearchQuery
-              ? "No project folders found."
-              : "No child folders found here.",
+    const requestFolders = () => {
+      const request = trjRemoteSearchQuery
+        ? searchTrjFolders(trjRemoteSearchQuery, trjBrowsePrefix, controller.signal)
+        : browseGcs(trjBrowsePrefix, controller.signal, false, 2000);
+      request
+        .then((data) => {
+          const rawFolders = Array.isArray(data?.folders) ? data.folders : [];
+          const folders = trjRemoteSearchQuery || trjBrowsePrefix
+            ? rawFolders
+            : rawFolders.filter((folder) => !isHiddenTrjRootFolder(folder));
+          const objects = Array.isArray(data?.objects) ? data.objects : [];
+          setTrjBrowse({
+            status: "ready",
+            folders,
+            objects,
+            folderSummary: {},
+            folderSummaryLoading: {},
+            folderSummaryError: {},
+            message: folders.length
+              ? ""
+              : trjRemoteSearchQuery
+                ? "No project folders found."
+                : "No child folders found here.",
+          });
+        })
+        .catch((err) => {
+          if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
+          setTrjBrowse({
+            status: "error",
+            folders: [],
+            objects: [],
+            folderSummary: {},
+            folderSummaryLoading: {},
+            folderSummaryError: {},
+            message: err?.message || "Could not browse GCS folders.",
+          });
         });
-      })
-      .catch((err) => {
-        if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
-        setTrjBrowse({
-          status: "error",
-          folders: [],
-          objects: [],
-          folderSummary: {},
-          folderSummaryLoading: {},
-          folderSummaryError: {},
-          message: err?.message || "Could not browse GCS folders.",
-        });
-      });
+    };
 
-    return () => controller.abort();
-  }, [isTrjUpload, trjBrowsePrefix, trjSearchQuery]);
+    if (trjRemoteSearchQuery) {
+      debounceTimer = window.setTimeout(requestFolders, 250);
+    } else {
+      requestFolders();
+    }
+
+    return () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      controller.abort();
+    };
+  }, [isTrjUpload, trjBrowsePrefix, trjRemoteSearchQuery]);
 
   useEffect(() => {
     if (!isTrjUpload || trjSourcePrefixes.length === 0) {
