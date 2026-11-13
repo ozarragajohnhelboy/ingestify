@@ -1427,11 +1427,11 @@ export function useTrjUpload({
 
   // ###
   // TRJ ingestion heads-up:
-  // GCS discovery skips files under `trajectories_fixed/` when that folder
-  // exists; if it is absent, other TRJ files are discovered normally. For a
-  // multi-class trajectory, only the highest-confidence class is kept; a
-  // single-class trajectory keeps its existing class. Analytics, Project
-  // Explorer, and exports follow the same class-count rule.
+  // If the trajectories_fixed/ folder exists, the system will not save any TRJ files in it. 
+  // Otherwise, it will save all TRJ files outside the trajectories_fixed/ folder to the database. For a TRJ with
+  // multiple classes, keep the class with the highest confidence value. A
+  // single-class TRJ keeps its class. Analytics, Project Explorer,
+  // and exports use the same class selection rule.
   // ###
   const onUpload = async () => {
     const requestPayload = {
