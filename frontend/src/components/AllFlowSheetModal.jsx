@@ -3,8 +3,17 @@ import { createPortal } from "react-dom";
 import { AllFlowEditExportModal } from "./AllFlowEditExportModal.jsx";
 import { AllFlowImportNotice } from "./AllFlowEditActions.jsx";
 import { AllFlowSheetGrid } from "./AllFlowSheetGrid.jsx";
+import { AllFlowSheetLegend } from "./AllFlowSheetLegend.jsx";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
-import { editCount, mergeEdits } from "../lib/allFlowEditCache.js";
+import { editCount, mergeEdits, omitEditKeys } from "../lib/allFlowEditCache.js";
+import {
+  canRedoDraft,
+  canUndoDraft,
+  createDraftHistory,
+  pushDraft,
+  redoDraft,
+  undoDraft,
+} from "../lib/allFlowDraftHistory.js";
 import {
   bumpExportVersion,
   defaultVersionFilename,
@@ -12,7 +21,7 @@ import {
   hasExportedVersion,
   peekExportVersion,
 } from "../lib/allFlowEditExport.js";
-import { editsFromAllFlowUpload } from "../lib/allFlowEditImport.js";
+import { importResultFromFile } from "../lib/allFlowEditImport.js";
 import { allFlowExportSources } from "../lib/allFlowExport.js";
 import {
   allSheets,
@@ -23,9 +32,9 @@ import {
 } from "../lib/allFlowSheets.js";
 
 const HINTS = {
-  tmc: "Edit the counts of each vehicle type. Every sheet is one vehicle type.",
+  tmc: "Edit the counts of each vehicle type. Each sheet is one vehicle type.",
   "atr-volume": "Edit the volume counts on the Totals sheet.",
-  "atr-class-direction": "Edit the FHWA class counts of this direction. Totals follow the classes.",
+  "atr-class-direction": "Edit the class counts of this direction. Totals will automatically adjust based on the class value.",
   "atr-class-totals": "Totals are the sum of the FHWA classes and cannot be edited. Edit a direction sheet.",
 };
 
@@ -183,7 +192,8 @@ export function AllFlowSheetModal({
   d,
   theme,
 }) {
-  const [draft, setDraft] = useState(initialEdits || {});
+  const [history, setHistory] = useState(() => createDraftHistory(initialEdits));
+  const draft = history.present;
   const [locKey, setLocKey] = useState("");
   const [sheetId, setSheetId] = useState("");
   const [studyIsAtr, setStudyIsAtr] = useState(Boolean(atrStudy));
@@ -193,9 +203,13 @@ export function AllFlowSheetModal({
   const [notice, setNotice] = useState(null);
   const [discardAsk, setDiscardAsk] = useState(false);
   const [canImport, setCanImport] = useState(() => hasExportedVersion(projectId, versionStudy));
+  const [importMatches, setImportMatches] = useState([]);
   const importRef = useRef(null);
 
-  const overlay = useMemo(() => ({ ...(savedEdits || {}), ...draft }), [savedEdits, draft]);
+  const overlay = useMemo(
+    () => ({ ...omitEditKeys(savedEdits || {}, importMatches), ...draft }),
+    [savedEdits, importMatches, draft],
+  );
   const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, overlay), [tmcFilesBase, overlay]);
   const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, overlay), [atrFilesBase, overlay]);
   const hasTmc = Array.isArray(tmcFiles) && tmcFiles.length > 0;
@@ -228,8 +242,14 @@ export function AllFlowSheetModal({
   const handleCommit = useCallback((target, rowIndex, colIndex, raw) => {
     const changes = planCellEdit({ sheet: target, rowIndex, colIndex, raw });
     if (!changes.length) return false;
-    setDraft((prev) => mergeEdits(prev, changes));
+    setHistory((prev) => pushDraft(prev, mergeEdits(prev.present, changes)));
     return true;
+  }, []);
+  const handleUndo = useCallback(() => setHistory(undoDraft), []);
+  const handleRedo = useCallback(() => setHistory(redoDraft), []);
+  const handleReset = useCallback(() => {
+    setHistory((prev) => pushDraft(prev, {}));
+    setImportMatches([]);
   }, []);
 
   const handleImport = useCallback(async (event) => {
@@ -237,24 +257,12 @@ export function AllFlowSheetModal({
     event.target.value = "";
     if (!file) return;
     setNotice(null);
-    if (!/\.(csv|xlsx|xls)$/i.test(file.name || "")) {
-      setNotice({ kind: "err", text: "Choose a CSV or Excel file." });
-      return;
+    const result = await importResultFromFile(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
+    if (result.ok) {
+      setHistory((prev) => pushDraft(prev, mergeEdits(prev.present, result.changes)));
+      setImportMatches((prev) => [...prev, ...result.changes]);
     }
-    try {
-      const changes = await editsFromAllFlowUpload(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
-      if (!changes.length) {
-        setNotice({ kind: "err", text: "Import failed. No matching counts in that file for this study." });
-        return;
-      }
-      setDraft((prev) => mergeEdits(prev, changes));
-      setNotice({
-        kind: "ok",
-        text: `Import succeeded. ${changes.length} matching count${changes.length === 1 ? "" : "s"} applied.`,
-      });
-    } catch {
-      setNotice({ kind: "err", text: "Import failed. Could not read that file." });
-    }
+    setNotice({ kind: result.ok ? "ok" : "err", text: result.text });
   }, [atrFilesBase, tmcFilesBase]);
 
   const exportSources = useMemo(
@@ -287,7 +295,7 @@ export function AllFlowSheetModal({
 
   if (typeof document === "undefined") return null;
   const divider = d ? "border-[#1e3052]" : "border-slate-200";
-  const canSave = dirty || editCount(draft) > 0;
+  const canSave = dirty || editCount(draft) > 0 || importMatches.length > 0;
 
   return createPortal(
     <div
@@ -310,25 +318,10 @@ export function AllFlowSheetModal({
           <div className="flex min-w-0 items-center gap-3">
             <h2 id="all-flow-sheet-title" className={`text-sm font-bold ${theme.text}`}>Edit data</h2>
             {showStudyTabs ? <StudyTabs atrOn={activeAtr} onPick={pickStudy} d={d} /> : null}
-            {locations.length ? (
-              <select
-                aria-label="Location"
-                value={activeLoc}
-                onChange={(event) => { setLocKey(event.target.value); setSheetId(""); }}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold outline-none ${
-                  d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
-                }`}
-              >
-                {locations.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-              </select>
-            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className={ghostBtn(d)} onClick={() => { setExportError(""); setExportOpen(true); }} disabled={!exportSources.length}>
               Export
-            </button>
-            <button type="button" className={ghostBtn(d)} onClick={() => setDraft({})} disabled={editCount(draft) === 0}>
-              Reset edits
             </button>
             <button
               type="button"
@@ -339,11 +332,20 @@ export function AllFlowSheetModal({
             >
               Import
             </button>
+            <button type="button" className={ghostBtn(d)} onClick={handleUndo} disabled={!canUndoDraft(history)} title="Undo the last change">
+              Undo
+            </button>
+            <button type="button" className={ghostBtn(d)} onClick={handleRedo} disabled={!canRedoDraft(history)} title="Redo the change you undid">
+              Redo
+            </button>
+            <button type="button" className={ghostBtn(d)} onClick={handleReset} disabled={editCount(draft) === 0} title="Clear every edit">
+              Reset
+            </button>
             <button
               type="button"
               className="rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={!canSave}
-              onClick={() => { onSaveChanges(draft); onClose(); }}
+              onClick={() => { onSaveChanges(draft, importMatches); onClose(); }}
             >
               Save changes
             </button>
@@ -374,9 +376,29 @@ export function AllFlowSheetModal({
             theme={theme}
           />
         ) : null}
-        <p className={`shrink-0 px-4 py-2 text-xs ${theme.textSub}`}>
-          {sheet ? HINTS[sheet.kind] : "No counts to edit."}
-        </p>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-2">
+          <p className={`text-xs ${theme.textSub}`}>
+            {sheet ? HINTS[sheet.kind] : "No counts to edit."}
+          </p>
+          {locations.length ? (
+            <div className="ml-auto flex items-center gap-2">
+              <label htmlFor="all-flow-sheet-location" className={`text-xs font-semibold ${theme.textSub}`}>
+                Location
+              </label>
+              <select
+                id="all-flow-sheet-location"
+                value={activeLoc}
+                onChange={(event) => { setLocKey(event.target.value); setSheetId(""); }}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold outline-none ${
+                  d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
+                }`}
+              >
+                {locations.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+              </select>
+            </div>
+          ) : null}
+        </div>
+        <AllFlowSheetLegend d={d} theme={theme} />
         <AllFlowSheetGrid sheet={sheet} draft={draft} onCommit={handleCommit} d={d} />
         {sheets.length ? (
           <div className={divider}>

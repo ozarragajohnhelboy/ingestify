@@ -3,6 +3,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
+import { leaveAllFlowTab } from "@/lib/ingestifyTabs.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
@@ -24,6 +25,10 @@ vi.mock("@/api/ops.js", () => ({
   fetchBtAtrFlow: vi.fn(() => Promise.resolve({ ok: true, files: [] })),
   fetchAllFlowEdits: vi.fn(() => Promise.resolve({ edits: [] })),
   saveAllFlowEdits: vi.fn(() => Promise.resolve({ ok: true, edits: [] })),
+}));
+
+vi.mock("@/lib/ingestifyTabs.js", () => ({
+  leaveAllFlowTab: vi.fn(() => Promise.resolve("closed")),
 }));
 
 vi.mock("@/lib/visualViewportBox.js", () => ({
@@ -356,7 +361,7 @@ describe("BtFlowCompareModal close control", () => {
   };
 
   it("closes the All Flow tab when the ATR KMZ gate is skipped", async () => {
-    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
+    vi.mocked(leaveAllFlowTab).mockClear();
     render(
       <BtFlowCompareModal
         open
@@ -371,13 +376,12 @@ describe("BtFlowCompareModal close control", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     await waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(leaveAllFlowTab).toHaveBeenCalledTimes(1);
     });
-    closeSpy.mockRestore();
   });
 
   it("closes the standalone All Flow tab from the X button", async () => {
-    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
+    vi.mocked(leaveAllFlowTab).mockClear();
     render(
       <BtFlowCompareModal
         open
@@ -391,9 +395,8 @@ describe("BtFlowCompareModal close control", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
     await waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(leaveAllFlowTab).toHaveBeenCalledTimes(1);
     });
-    closeSpy.mockRestore();
   });
 
   it("calls onClose from the X button next to How to use", async () => {

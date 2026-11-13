@@ -79,6 +79,11 @@ function locFromCombinedId(value) {
   return /^a/i.test(match[1]) ? match[1].toLowerCase() : normalizeLocIndex(match[1]);
 }
 
+/** Location cell may be 001 or the combined project-loc id from the original CSV. */
+function tmcLocFromMeta(meta) {
+  return locFromCombinedId(meta.location) || locFromCombinedId(meta.combined) || normalizeLocIndex(meta.location);
+}
+
 function pad2(value) {
   return String(value).padStart(2, "0");
 }
@@ -108,9 +113,11 @@ export function importTimeCell(value) {
 }
 
 function clockMinutes(text) {
-  const direct = intervalMinutes(text);
+  // Excel re-saves 7:00 as 7:00:00, sometimes with AM/PM.
+  const normalized = String(text || "").replace(/(\d{1,2}:\d{2}):\d{2}\b/g, "$1");
+  const direct = intervalMinutes(normalized);
   if (direct != null) return direct;
-  const match = String(text || "").trim().match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)\b/i);
+  const match = normalized.trim().match(/(\d{1,2}):(\d{2})\s*(AM|PM)\b/i);
   if (!match) return null;
   let hours = Number(match[1]) % 12;
   if (/pm/i.test(match[3])) hours += 12;
@@ -176,7 +183,7 @@ function pushChange(changes, entry) {
   if (!entry.file || !entry.interval || !entry.movement) return;
   const from = seriesValue(entry.file, entry.movement, entry.interval, entry.classKey);
   const to = Number(entry.value);
-  if (from == null || !Number.isFinite(to) || to < 0 || to === from) return;
+  if (from == null || !Number.isFinite(to) || to < 0) return;
   changes.push({
     study: entry.study,
     loc: entry.loc,
@@ -214,7 +221,7 @@ function parseCountBlock(rows, start, files, study) {
   const columns = header.slice(1).map((cell) => String(cell || "").trim().toUpperCase());
   const changes = [];
   let index = headerIndex + 1;
-  const tmcLoc = normalizeLocIndex(meta.location) || locFromCombinedId(meta.combined);
+  const tmcLoc = tmcLocFromMeta(meta);
   const atrLocation = locFromCombinedId(meta.combined) || meta.location;
   const tmcFile = study === "tmc" ? tmcFileFor(files.tmcFiles, tmcLoc, meta.unitType) : null;
   const atrFile = study === "atr" ? atrFileFor(files.atrFiles, atrLocation) : null;
@@ -281,8 +288,8 @@ function blockStudy(rows, start) {
   return "";
 }
 
-export function editsFromAllFlowRows(rows, files = {}) {
-  const changes = [];
+export function editsFromAllFlowRows(rows, files = {}, options = {}) {
+  const matches = [];
   let index = 0;
   const table = Array.isArray(rows) ? rows : [];
   while (index < table.length) {
@@ -297,10 +304,12 @@ export function editsFromAllFlowRows(rows, files = {}) {
       continue;
     }
     const parsed = parseCountBlock(table, index, files, study);
-    changes.push(...parsed.changes);
+    matches.push(...parsed.changes);
     index = Math.max(parsed.next, index + 1);
   }
-  return [...changes, ...volumeMirrorChanges(changes, files.atrFiles)];
+  const all = [...matches, ...volumeMirrorChanges(matches, files.atrFiles, options.includeUnchanged)];
+  if (options.includeUnchanged) return all;
+  return all.filter((change) => change.to !== change.from);
 }
 
 /**
@@ -308,11 +317,18 @@ export function editsFromAllFlowRows(rows, files = {}) {
  * @param {{ tmcFiles?: object[], atrFiles?: object[] }} files Open All Flow files (raw, before session edits).
  * @returns {{study:string, loc:string, interval:string, movement:string, classKey?:string, from:number, to:number}[]}
  */
-export function editsFromAllFlowCsv(text, files = {}) {
-  return editsFromAllFlowRows(parseCsvRows(text), files);
+export function editsFromAllFlowCsv(text, files = {}, options = {}) {
+  return editsFromAllFlowRows(parseCsvRows(text), files, options);
 }
 
-export function editsFromAllFlowWorkbook(workbook, files = {}) {
+function rowsForWorkbookSheet(rows, name) {
+  const first = headerLabel(rows?.[0]?.[0]);
+  // TMC already names the block with Unit Type. Prefixing Sheet would make it look like ATR.
+  if (first === "sheet" || first === "unit type" || first === "location") return rows;
+  return [["Sheet", name], ...rows];
+}
+
+export function editsFromAllFlowWorkbook(workbook, files = {}, options = {}) {
   const changes = [];
   const names = workbook?.SheetNames || [];
   for (const name of names) {
@@ -320,9 +336,7 @@ export function editsFromAllFlowWorkbook(workbook, files = {}) {
     if (!sheet) continue;
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
     if (!rows.length) continue;
-    const first = headerLabel(rows[0]?.[0]);
-    const prefixed = first === "sheet" ? rows : [["Sheet", name], ...rows];
-    changes.push(...editsFromAllFlowRows(prefixed, files));
+    changes.push(...editsFromAllFlowRows(rowsForWorkbookSheet(rows, name), files, options));
   }
   return changes;
 }
@@ -333,13 +347,41 @@ async function readUploadText(file) {
   return new TextDecoder().decode(buffer);
 }
 
-export async function editsFromAllFlowUpload(file, files = {}) {
+export async function editsFromAllFlowUpload(file, files = {}, options = {}) {
   const name = String(file?.name || "");
   if (/\.xlsx?$/i.test(name)) {
     const buffer = await file.arrayBuffer();
     const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
-    return editsFromAllFlowWorkbook(workbook, files);
+    return editsFromAllFlowWorkbook(workbook, files, options);
   }
   const text = await readUploadText(file);
-  return editsFromAllFlowCsv(text, files);
+  return editsFromAllFlowCsv(text, files, options);
+}
+
+/**
+ * Read an upload for the UI. Returns the changes plus the message to show, so the
+ * spreadsheet and the main map Import report the same way.
+ * @returns {Promise<{ ok: boolean, text: string, changes?: object[] }>}
+ */
+export async function importResultFromFile(file, files = {}) {
+  const name = String(file?.name || "");
+  if (/\.zip$/i.test(name)) {
+    return { ok: false, text: "Unzip that file and import a CSV or Excel sheet." };
+  }
+  if (!/\.(csv|xlsx|xls)$/i.test(name)) {
+    return { ok: false, text: "Choose a CSV or Excel file." };
+  }
+  try {
+    const changes = await editsFromAllFlowUpload(file, files, { includeUnchanged: true });
+    if (!changes.length) {
+      return { ok: false, text: "Import failed. No matching counts in that file for this study." };
+    }
+    return {
+      ok: true,
+      changes,
+      text: `Import succeeded. ${changes.length} matching count${changes.length === 1 ? "" : "s"} applied.`,
+    };
+  } catch {
+    return { ok: false, text: "Import failed. Could not read that file." };
+  }
 }

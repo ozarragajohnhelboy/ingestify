@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 function editDataCls(d, compact) {
@@ -65,6 +65,42 @@ export function AllFlowEditBar({ count = 0, onEdit, onSave, d, compact = false }
       <AllFlowEditDataButton count={count} onClick={onEdit} d={d} compact={compact} />
       {count > 0 ? <AllFlowSaveButton onClick={onSave} d={d} compact={compact} /> : null}
     </div>
+  );
+}
+
+/**
+ * Import on the main map header, next to Export. Always active: it loads an edited
+ * CSV or Excel file straight into All Flow, no spreadsheet needed.
+ */
+export function AllFlowImportButton({ onFile, d }) {
+  const inputRef = useRef(null);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => inputRef.current?.click()}
+        title="Load counts from an exported CSV or Excel file"
+        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+          d
+            ? "border-[#1e3052] text-emerald-300 hover:bg-[#1e3052]/60"
+            : "border-slate-300 text-emerald-700 hover:bg-slate-100"
+        }`}
+      >
+        Import
+      </button>
+      <input
+        ref={inputRef}
+        type="file"
+        data-testid="main-import-input"
+        accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        className="sr-only"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) onFile?.(file);
+        }}
+      />
+    </>
   );
 }
 

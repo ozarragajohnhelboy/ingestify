@@ -4,6 +4,7 @@ import {
   editCount,
   editsForSave,
   mergeEdits,
+  omitEditKeys,
   withoutEditedPins,
 } from "../../../src/lib/allFlowEditCache.js";
 
@@ -42,6 +43,15 @@ describe("mergeEdits", () => {
 
   it("ignores a bad count", () => {
     expect(editCount(mergeEdits({}, [change({ to: -1 }), change({ to: Number.NaN })]))).toBe(0);
+  });
+});
+
+describe("omitEditKeys", () => {
+  it("drops only the imported cells from a saved overlay", () => {
+    const saved = mergeEdits({}, [change(), change({ loc: "014", from: 20, to: 30 })]);
+    const next = omitEditKeys(saved, [change({ to: 3 })]);
+    expect(editCount(next)).toBe(1);
+    expect(Object.values(next)[0].loc).toBe("014");
   });
 });
 

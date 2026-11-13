@@ -8,7 +8,7 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
 import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
-import { AllFlowEditBar } from "./AllFlowEditActions.jsx";
+import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice } from "./AllFlowEditActions.jsx";
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
@@ -41,11 +41,15 @@ import {
   cacheFromSavedEdits,
   editCount,
   editsForSave,
+  mergeEdits,
+  omitEditKeys,
   readStoredEdits,
   withoutEditedPins,
   writeStoredEdits,
 } from "../lib/allFlowEditCache.js";
 import { versionStudyLabel } from "../lib/allFlowEditExport.js";
+import { importResultFromFile } from "../lib/allFlowEditImport.js";
+import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
 import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   cloneCorridorOverrides,
@@ -710,6 +714,7 @@ export function BtFlowCompareModal({
   const [editSaveOpen, setEditSaveOpen] = useState(false);
   const [editSaveBusy, setEditSaveBusy] = useState(false);
   const [editSaveError, setEditSaveError] = useState("");
+  const [importNotice, setImportNotice] = useState(null);
   const overlayCache = useMemo(() => ({ ...savedEdits, ...editCache }), [savedEdits, editCache]);
   const tmcFilesBase = useMemo(() => {
     const source = Array.isArray(result?.files) ? result.files : [];
@@ -2393,7 +2398,7 @@ export function BtFlowCompareModal({
       if (saved === false) saved = await persistAllFlowNow();
       if (saved === false) return;
       onClose?.();
-      if (isPage) window.close();
+      if (isPage) void leaveAllFlowTab();
     } finally {
       closingAllFlowRef.current = false;
     }
@@ -2492,11 +2497,24 @@ export function BtFlowCompareModal({
   }, [iterateMode]);
 
   /** "Save changes" in the spreadsheet: the edits show in All Flow only, nothing goes to the DB. */
-  const handleSaveSheetChanges = useCallback((draft) => {
+  const handleSaveSheetChanges = useCallback((draft, dropSaved) => {
     skipApplyPinDataRef.current = false;
     writeStoredEdits(projectId, draft);
     setEditCache(draft);
+    if (Array.isArray(dropSaved) && dropSaved.length) {
+      setSavedEdits((prev) => omitEditKeys(prev, dropSaved));
+    }
   }, [projectId]);
+
+  const clearImportNotice = useCallback(() => setImportNotice(null), []);
+
+  /** Import on the map header: the CSV counts become what All Flow shows. */
+  const handleMainImport = useCallback(async (file) => {
+    setImportNotice(null);
+    const loaded = await importResultFromFile(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
+    if (loaded.ok) handleSaveSheetChanges(mergeEdits(editCache, loaded.changes), loaded.changes);
+    setImportNotice({ kind: loaded.ok ? "ok" : "err", text: loaded.text });
+  }, [atrFilesBase, editCache, handleSaveSheetChanges, tmcFilesBase]);
 
   /** Save on the map: overwrite deliverable counts after the confirm. */
   const handleSaveEdits = useCallback(async () => {
@@ -2839,6 +2857,17 @@ export function BtFlowCompareModal({
             theme={theme}
             d={d}
           />
+          {hasSheetData ? (
+            <>
+              <AllFlowImportButton onFile={(file) => { void handleMainImport(file); }} d={d} />
+              <AllFlowEditBar
+                count={editCount(editCache)}
+                onEdit={() => setSheetOpen(true)}
+                onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
+                d={d}
+              />
+            </>
+          ) : null}
           <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
           <button
             type="button"
@@ -2856,20 +2885,6 @@ export function BtFlowCompareModal({
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {hasSheetData ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-6 z-40 flex justify-center px-4">
-            <div className={`pointer-events-auto rounded-xl border px-2 py-1.5 shadow-lg ${
-              d ? "border-[#1e3052] bg-[#0a1525]/95" : "border-slate-200 bg-white/95"
-            }`}>
-              <AllFlowEditBar
-                count={editCount(editCache)}
-                onEdit={() => setSheetOpen(true)}
-                onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
-                d={d}
-              />
-            </div>
-          </div>
-        ) : null}
         {!vehicleClassAlertDismissed && vehicleClassAlert ? (
           <AllFlowVehicleClassAlert
             alert={vehicleClassAlert}
@@ -3017,6 +3032,7 @@ export function BtFlowCompareModal({
           theme={theme}
         />
       ) : null}
+      <AllFlowImportNotice notice={importNotice} onDismiss={clearImportNotice} d={d} />
       {editSaveOpen ? (
         <AllFlowEditSaveModal
           busy={editSaveBusy}

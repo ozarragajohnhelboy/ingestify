@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { allFlowEditKey } from "../lib/allFlowEditCache.js";
+import { sanitizeDigitsInput } from "../lib/textChars.js";
+import { editedTone, lockedTone } from "./AllFlowSheetLegend.jsx";
 
 function cellKey(sheet, rowIndex, colIndex) {
   const ref = sheet.columns[colIndex]?.ref;
@@ -26,17 +28,18 @@ function EditableCell({ value, edited, label, cellId, onCommit, onMove, d }) {
   };
 
   const tone = edited
-    ? (d ? "bg-amber-400/20 text-amber-100" : "bg-amber-100 text-amber-900")
+    ? editedTone(d)
     : (d ? "bg-transparent text-slate-100" : "bg-transparent text-slate-900");
 
   return (
     <input
       type="text"
       inputMode="numeric"
+      pattern="[0-9]*"
       data-cell={cellId}
       aria-label={label}
       value={text}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => setText(sanitizeDigitsInput(event.target.value))}
       onBlur={commit}
       onFocus={(event) => event.target.select()}
       onKeyDown={(event) => {
@@ -69,7 +72,7 @@ export function AllFlowSheetGrid({ sheet, draft, onCommit, d }) {
   const gutter = d ? "bg-[#0b1730] text-slate-400" : "bg-slate-100 text-slate-500";
   const head = d ? "bg-[#12203a] text-slate-100" : "bg-slate-200 text-slate-800";
   const plain = d ? "text-slate-100" : "text-slate-900";
-  const muted = d ? "text-slate-400" : "text-slate-500";
+  const muted = lockedTone(d);
   const width = 1 + sheet.columns.length + (sheet.rowTotalHeader ? 1 : 0);
   const metaCount = sheet.meta.length;
   const headerRow = metaCount + 1;

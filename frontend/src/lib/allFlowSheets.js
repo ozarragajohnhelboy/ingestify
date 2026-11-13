@@ -19,7 +19,13 @@ import {
   fileMovements,
   orderedMovements,
 } from "./allFlowExport.js";
-import { detectFlowType, flowFileLocIndexes, toAtrLocIndex } from "./flowCompareCore.js";
+import {
+  detectFlowType,
+  flowFileLocIndexes,
+  isFlowCompareFile,
+  isFlowCompareSkipType,
+  toAtrLocIndex,
+} from "./flowCompareCore.js";
 
 function hasSeries(file) {
   return Boolean(file?.series && Object.keys(file.series).length);
@@ -27,6 +33,13 @@ function hasSeries(file) {
 
 function hasClassSeries(file) {
   return Boolean(file?.class_series && Object.keys(file.class_series).length);
+}
+
+/** Same types as the TMC Flow Type sidebar. Peds, Others, and skip types stay out. */
+function isTmcSidebarTypeFile(file) {
+  if (!hasSeries(file) || !isFlowCompareFile(file)) return false;
+  const type = detectFlowType(file.file_name);
+  return Boolean(type) && !isFlowCompareSkipType(type);
 }
 
 function upper(value) {
@@ -41,7 +54,7 @@ function seriesKey(file, movement) {
  * A class edit moves the volume series of the same interval by the same delta, so
  * Totals and the All Flow volume stay equal to the sum of the classes.
  */
-export function volumeMirrorChanges(changes, atrFiles) {
+export function volumeMirrorChanges(changes, atrFiles, includeZero = false) {
   const groups = new Map();
   for (const change of changes || []) {
     if (change.study !== "atr" || !change.classKey) continue;
@@ -52,7 +65,7 @@ export function volumeMirrorChanges(changes, atrFiles) {
   }
   const out = [];
   for (const { change, delta } of groups.values()) {
-    if (!delta) continue;
+    if (!delta && !includeZero) continue;
     const file = (atrFiles || []).find((item) => atrEditLoc(item) === change.loc && hasSeries(item));
     const name = seriesKey(file, change.movement);
     const position = file ? (file.intervals || []).indexOf(change.interval) : -1;
@@ -230,7 +243,7 @@ export function sheetLocations({ atrStudy = false, tmcFiles, atrFiles } = {}) {
   } else {
     for (const file of Array.isArray(tmcFiles) ? tmcFiles : []) {
       const key = flowFileLocIndexes(file?.file_name)[0];
-      if (!hasSeries(file) || !key || seen.has(key)) continue;
+      if (!isTmcSidebarTypeFile(file) || !key || seen.has(key)) continue;
       seen.set(key, { key, label: key });
     }
   }
@@ -245,7 +258,7 @@ export function sheetsForLocation({ atrStudy = false, tmcFiles, atrFiles, projec
     return files.flatMap((file) => atrSheets(file, projectId));
   }
   const files = (Array.isArray(tmcFiles) ? tmcFiles : [])
-    .filter((file) => hasSeries(file) && flowFileLocIndexes(file.file_name)[0] === locKey);
+    .filter((file) => isTmcSidebarTypeFile(file) && flowFileLocIndexes(file.file_name)[0] === locKey);
   return withDistinctLabels(files.map(tmcSheet).sort((a, b) => a.label.localeCompare(b.label)));
 }
 

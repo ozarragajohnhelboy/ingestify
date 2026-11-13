@@ -89,6 +89,21 @@ describe("TMC sheets", () => {
     expect(sheetsForLocation({ ...args, locKey: "014" }).map((sheet) => sheet.label)).toEqual(["Cars"]);
   });
 
+  it("keeps only TMC Flow Type sidebar types, on a TMC study and on a TMC+ATR overlay", () => {
+    const tmcFiles = [
+      tmcFile("Bikes", "001"),
+      tmcFile("Cars", "001"),
+      tmcFile("HT", "001"),
+      tmcFile("Peds_Peds", "001"),
+      tmcFile("Peds", "001"),
+      tmcFile("Others", "001"),
+    ];
+    const args = { atrStudy: false, tmcFiles, atrFiles: [atrVolume("a001", "001")] };
+    expect(sheetsForLocation({ ...args, locKey: "001" }).map((sheet) => sheet.label)).toEqual(["Bikes", "Cars", "HT"]);
+    expect(allSheets(args).map((sheet) => sheet.label)).toEqual(["Bikes", "Cars", "HT"]);
+    expect(allSheets({ ...args, atrStudy: true }).map((sheet) => sheet.label)).toEqual(["Totals"]);
+  });
+
   it("looks like the TMC template and exports the same CSV as the upload template", () => {
     const file = tmcFile("Cars", "001");
     const [sheet] = sheetsForLocation({ atrStudy: false, tmcFiles: [file], locKey: "001" });

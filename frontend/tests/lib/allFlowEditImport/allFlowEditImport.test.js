@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import * as XLSX from "xlsx";
 import { applyAllFlowEdits } from "../../../src/lib/allFlowEditApply.js";
 import { mergeEdits } from "../../../src/lib/allFlowEditCache.js";
-import { atrClassCsv, atrClassWorkbook, atrVolumeCsv, atrVolumeWorkbook, tmcFilesCsv } from "../../../src/lib/allFlowExport.js";
-import { editsFromAllFlowCsv, editsFromAllFlowWorkbook } from "../../../src/lib/allFlowEditImport.js";
+import { atrClassCsv, atrClassWorkbook, atrVolumeCsv, atrVolumeWorkbook, tmcFileCsv, tmcFilesCsv } from "../../../src/lib/allFlowExport.js";
+import { editsFromAllFlowCsv, editsFromAllFlowWorkbook, importResultFromFile } from "../../../src/lib/allFlowEditImport.js";
 
 const INTERVALS = ["5/5/2026 7:00", "5/5/2026 7:15"];
 
@@ -121,6 +122,43 @@ describe("editsFromAllFlowCsv", () => {
     ]);
   });
 
+  it("matches Excel times that include seconds, and a combined Location id", () => {
+    const files = [tmcFile("001")];
+    const csv = [
+      "Unit Type:,Cars",
+      "Location:,26-120066-001",
+      "TIME,NT",
+      "5/5/2026 7:00:00,9",
+    ].join("\n");
+    expect(editsFromAllFlowCsv(csv, { tmcFiles: files })).toEqual([
+      {
+        study: "tmc",
+        loc: "001",
+        interval: INTERVALS[0],
+        movement: "NT",
+        classKey: "car",
+        from: 3,
+        to: 9,
+      },
+    ]);
+  });
+
+  it("imports a TMC Excel workbook without treating it as ATR", () => {
+    const files = [tmcFile("001")];
+    const workbook = XLSX.read(tmcFileCsv({ ...files[0], series: { NT: { values: [9, 3] } } }), { type: "string" });
+    expect(editsFromAllFlowWorkbook(workbook, { tmcFiles: files })).toEqual([
+      {
+        study: "tmc",
+        loc: "001",
+        interval: INTERVALS[0],
+        movement: "NT",
+        classKey: "car",
+        from: 3,
+        to: 9,
+      },
+    ]);
+  });
+
   it("imports ATR Volume and Class xlsx workbooks on two locs", () => {
     const volumeOnly = (loc, id) => {
       const { class_keys: _keys, class_series: _classes, ...volume } = atrFile(loc, id);
@@ -181,5 +219,45 @@ describe("editsFromAllFlowCsv", () => {
         study: "atr", loc: "a003", interval: INTERVALS[0], movement: "NT", classKey: "", from: 10, to: 23,
       },
     ]);
+  });
+});
+
+describe("importResultFromFile", () => {
+  const files = { tmcFiles: [tmcFile("001"), tmcFile("014")] };
+
+  it("rejects a file that is not CSV or Excel", async () => {
+    const result = await importResultFromFile(new File(["x"], "notes.txt"), files);
+    expect(result).toEqual({ ok: false, text: "Choose a CSV or Excel file." });
+  });
+
+  it("tells the user to unzip a ZIP instead of treating it as a sheet", async () => {
+    const result = await importResultFromFile(new File(["x"], "export.zip"), files);
+    expect(result).toEqual({ ok: false, text: "Unzip that file and import a CSV or Excel sheet." });
+  });
+
+  it("returns the changes and a success message for a matching export", async () => {
+    const exported = tmcFilesCsv([tmcFile("001", [9, 3]), tmcFile("014", [3, 12])]);
+    const result = await importResultFromFile(new File([exported], "edited.csv"), files);
+    expect(result.ok).toBe(true);
+    expect(result.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ loc: "001", to: 9 }),
+      expect.objectContaining({ loc: "014", to: 12 }),
+    ]));
+    expect(result.changes).toHaveLength(4);
+    expect(result.text).toBe("Import succeeded. 4 matching counts applied.");
+  });
+
+  it("succeeds when the CSV matches the original counts, so Import can restore them", async () => {
+    const exported = tmcFilesCsv(files.tmcFiles);
+    const result = await importResultFromFile(new File([exported], "original.csv"), files);
+    expect(result.ok).toBe(true);
+    expect(result.changes.every((change) => change.to === change.from)).toBe(true);
+    expect(result.text).toMatch(/^Import succeeded\./);
+  });
+
+  it("reports a file with no matching counts", async () => {
+    const result = await importResultFromFile(new File(["nothing,here\n1,2\n"], "other.csv"), files);
+    expect(result.ok).toBe(false);
+    expect(result.text).toMatch(/^Import failed\./);
   });
 });

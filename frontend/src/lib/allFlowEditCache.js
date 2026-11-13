@@ -58,6 +58,23 @@ export function mergeEdits(cache, changes) {
   return next;
 }
 
+/** Drop the imported cells from a cache (saved overlay) so the CSV can show. */
+export function omitEditKeys(cache, changes) {
+  if (!cache || !Object.keys(cache).length || !Array.isArray(changes) || !changes.length) {
+    return cache || {};
+  }
+  const next = { ...cache };
+  let changed = false;
+  for (const change of changes) {
+    const key = allFlowEditKey(change);
+    if (key in next) {
+      delete next[key];
+      changed = true;
+    }
+  }
+  return changed ? next : cache;
+}
+
 function editLocOfCode(code) {
   const text = String(code || "").trim();
   return /^\d+$/.test(text) ? normalizeLocIndex(text) : text.toLowerCase();

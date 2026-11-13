@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { fetchBtAtrFlow, saveAllFlowEdits } from "@/api/ops.js";
 import { readStoredEdits } from "@/lib/allFlowEditCache.js";
+import { tmcFileCsv } from "@/lib/allFlowExport.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
@@ -100,19 +101,62 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
     expect(screen.getByTestId("slot-edit").textContent).toBe("false");
     expect(screen.getByTestId("gv-actions").textContent).toBe("true");
-    expect(screen.queryByRole("button", { name: /Reset edits/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^import$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^reset$/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull();
   });
 
-  it("opens the spreadsheet with Export, Reset edits, Import, and Save changes", async () => {
+  it("puts Import and Edit data in the header row of Export, and Import is always active", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    const edit = screen.getByRole("button", { name: /Edit data/ });
+    const header = edit.closest('[class*="z-30"]');
+    expect(within(header).getByRole("button", { name: /^export$/i })).toBeTruthy();
+    const importButton = within(header).getByRole("button", { name: /^import$/i });
+    expect(importButton.disabled).toBe(false);
+  });
+
+  it("Import of the original export succeeds and restores All Flow after Save", async () => {
     renderCompare();
     await addPinWithCounts();
     const dialog = openSheet();
-    expect(within(dialog).getByRole("button", { name: /^export$/i })).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: /Reset edits/ })).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: /^import$/i })).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: /^save changes$/i })).toBeTruthy();
+    typeCell(dialog, "5/13/2026 7:00 NT", "8");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("15"));
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /are you sure/i })).getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull());
+    expect(screen.getByTestId("st").textContent).toBe("15");
+
+    const csv = tmcFileCsv(carsFile);
+    const input = screen.getByTestId("main-import-input");
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [{ name: "original.csv", text: async () => csv }] } });
+    });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Import succeeded/));
+    await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("10"));
+  });
+
+  it("Import on the map applies an edited file to All Flow without opening the spreadsheet", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    const csv = tmcFileCsv({ ...carsFile, series: { ...carsFile.series, NT: { values: [8, 3] } } });
+    const input = screen.getByTestId("main-import-input");
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [{ name: "version.csv", text: async () => csv }] } });
+    });
+    await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("15"));
+    expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/Import succeeded/);
+    expect(screen.getByTestId("edit-data-count").textContent).toBe("1");
+    expect(saveAllFlowEdits).not.toHaveBeenCalled();
+  });
+
+  it("opens the spreadsheet with Export next to Import, then Undo, Redo, Reset, and Save changes", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    const dialog = openSheet();
+    const labels = within(dialog).getAllByRole("button").map((button) => button.textContent.trim());
+    expect(labels.slice(0, 6)).toEqual(["Export", "Import", "Undo", "Redo", "Reset", "Save changes"]);
     expect(within(dialog).queryByRole("button", { name: /Save edits/ })).toBeNull();
     expect(within(dialog).getByRole("tab", { name: "Cars" })).toBeTruthy();
   });

@@ -102,21 +102,110 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("20");
     expect(screen.getByText("Unit Type:")).toBeTruthy();
     expect(screen.getByText("Location:")).toBeTruthy();
+    expect(screen.getByText("Edit the counts of each vehicle type. Each sheet is one vehicle type.")).toBeTruthy();
+    expect(screen.queryByText(/Every sheet is one vehicle type/)).toBeNull();
   });
 
-  it("TMC: a typed cell updates the sheet, Reset edits brings the upload back", () => {
+  it("hides TMC types that are not on the Flow Type sidebar, including with ATR overlay", () => {
+    renderModal({
+      tmcFilesBase: [
+        cars("001"),
+        trucks("001"),
+        {
+          file_name: "26-120066 Peds_Peds-001.csv",
+          intervals: INTERVALS,
+          movements: ["NT"],
+          series: { NT: { values: [1, 1] } },
+        },
+      ],
+      atrFilesBase: [atrVolume("a001", "001")],
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["TMC", "ATR", "Cars", "Trucks"]);
+    expect(screen.queryByRole("tab", { name: "Peds_Peds" })).toBeNull();
+  });
+
+  it("TMC: a typed cell updates the sheet, Reset brings the upload back", () => {
     renderModal();
     typeCell("5/5/2026 7:00 NT", "9");
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
-    fireEvent.click(screen.getByRole("button", { name: /Reset edits/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("3");
+  });
+
+  it("Undo and Redo step through the edits one at a time", () => {
+    renderModal();
+    const undo = screen.getByRole("button", { name: /^undo$/i });
+    const redo = screen.getByRole("button", { name: /^redo$/i });
+    expect(undo.disabled).toBe(true);
+    expect(redo.disabled).toBe(true);
+
+    typeCell("5/5/2026 7:00 NT", "9");
+    typeCell("5/5/2026 7:15 NT", "8");
+    expect(undo.disabled).toBe(false);
+
+    fireEvent.click(undo);
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("4");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
+    expect(redo.disabled).toBe(false);
+
+    fireEvent.click(undo);
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("3");
+    expect(undo.disabled).toBe(true);
+
+    fireEvent.click(redo);
+    fireEvent.click(redo);
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("8");
+    expect(redo.disabled).toBe(true);
+  });
+
+  it("a new edit after Undo drops the redo steps, and Reset can be undone", () => {
+    renderModal();
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    typeCell("5/5/2026 7:15 NT", "6");
+    expect(screen.getByRole("button", { name: /^redo$/i }).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("4");
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("6");
+  });
+
+  it("shows a legend for the cell colors, and edited cells use the edited color", () => {
+    renderModal();
+    const legend = screen.getByRole("group", { name: "Legend" });
+    expect(within(legend).getByText("Edited")).toBeTruthy();
+    expect(within(legend).getByText("Editable, not changed")).toBeTruthy();
+    expect(within(legend).getByText("Calculated, cannot be edited")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).className).not.toMatch(/amber/);
+    typeCell("5/5/2026 7:00 NT", "9");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).className).toMatch(/amber/);
+    expect(within(legend).getByTestId("legend-edited").querySelector("span").className).toMatch(/amber/);
+  });
+
+  it("puts the labelled Location picker below the header buttons", () => {
+    renderModal();
+    const picker = screen.getByLabelText("Location");
+    expect(picker.tagName).toBe("SELECT");
+    const header = screen.getByRole("button", { name: "Close" }).closest("div.border-b");
+    expect(header.contains(picker)).toBe(false);
+    expect(header.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("rejects text and puts the old number back", () => {
     renderModal();
     typeCell("5/5/2026 7:00 NT", "abc");
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("3");
-    expect(screen.getByRole("button", { name: /Reset edits/ }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: /^reset$/i }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: /^undo$/i }).disabled).toBe(true);
+  });
+
+  it("strips letters and special characters while typing, and keeps digits", () => {
+    renderModal();
+    const cell = screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" });
+    fireEvent.change(cell, { target: { value: "12a#-3.5" } });
+    expect(cell.value).toBe("1235");
   });
 
   it("Save changes hands the draft to the view and closes", () => {
@@ -179,7 +268,7 @@ describe("AllFlowSheetModal", () => {
     await act(async () => {
       fireEvent.change(input, { target: { files: [{ name: "version.csv", text: async () => csv }] } });
     });
-    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Import succeeded. 1 matching count applied/));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Import succeeded. 2 matching counts applied/));
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
   });
 
@@ -210,6 +299,8 @@ describe("AllFlowSheetModal", () => {
       projectId: "26-770145",
     });
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["NT", "Totals"]);
+    expect(screen.getByText("Edit the class counts of this direction. Totals will automatically adjust based on the class value.")).toBeTruthy();
+    expect(screen.queryByText(/FHWA class counts/)).toBeNull();
     const picker = screen.getByRole("combobox", { name: "Location" });
     expect(picker.value).toBe("a003");
     expect([...picker.options].map((option) => option.textContent)).toEqual(["a003", "a004"]);
@@ -219,7 +310,7 @@ describe("AllFlowSheetModal", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Totals" }));
     expect(screen.queryAllByRole("textbox")).toHaveLength(0);
-    expect(screen.getByText(/cannot be edited/i)).toBeTruthy();
+    expect(screen.getByText(/^Totals are the sum of .* cannot be edited/i)).toBeTruthy();
     const grid = screen.getByTestId("sheet-grid");
     expect(within(grid).getByText("20")).toBeTruthy();
   });
