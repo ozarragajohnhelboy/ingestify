@@ -35,7 +35,7 @@ describe("featureFlags", () => {
     expect(typeof BT_FLOW_COMPARE_ENABLED).toBe("boolean");
     expect(typeof BT_FLOW_STATUS_COLUMN_ENABLED).toBe("boolean");
     expect(typeof BT_FLOW_GRID_VIEW_ENABLED).toBe("boolean");
-    expect(BT_FLOW_GRID_VIEW_ENABLED).toBe(false);
+    expect(BT_FLOW_GRID_VIEW_ENABLED).toBe(true);
     expect(typeof BT_GCS_APPEND_ON_REUPLOAD).toBe("boolean");
   });
 
