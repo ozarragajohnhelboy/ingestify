@@ -5,6 +5,7 @@ import {
   ARROW_TEMPLATES,
   arrowTemplateSvgMarkup,
 } from "../lib/flowArrowDraw.js";
+import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
 
 const DROPDOWN_TOOLS = [
   { id: "arrows", label: "Arrows", title: "Arrow tools" },
@@ -842,6 +843,7 @@ export function BtFlowMapToolbar({
           <IconGlobalView className="shrink-0 opacity-90" />
           Global View
         </button>
+        {BT_FLOW_GRID_VIEW_ENABLED ? (
         <button
           type="button"
           onClick={() => {
@@ -860,6 +862,7 @@ export function BtFlowMapToolbar({
           )}
           {mapMode ? "Grid view" : "View Whole Map"}
         </button>
+        ) : null}
       </div>
       {dropdown}
       {connectionsDropdown}
