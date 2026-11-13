@@ -16,6 +16,7 @@ import {
   iterateDirectionSections,
   iterateDisplayedDif,
   iteratePanelSections,
+  iteratePanelSectionsForPair,
   iterateSectionForBounds,
   iterateSectionTitle,
   iterateMixedSlots,
@@ -337,5 +338,26 @@ describe("iterateDirectionCompare", () => {
     expect(iterateDisplayedDif("EB", "EB", 10, 12)).toBe(2);
     expect(iterateDisplayedDif("NB", "WB", 40, 55)).toBe(15);
     expect(iterateDisplayedDif("SB", "SB", null, 1)).toBeNull();
+  });
+
+  it("uses TMC–TMC IN/OUT for TMC–ATR on two loc sets, not an ATR empty-side table", () => {
+    const tmcAtrNb = iteratePanelSectionsForPair("NB", "NB", false, "south", "", false, true);
+    expect(tmcAtrNb).toEqual(iteratePanelSections("NB", "NB", false, "south", "north"));
+    expect(tmcAtrNb[0].slotA).toBe("ST");
+    expect(tmcAtrNb[0].slotB).toBe("ST");
+
+    const atrTmcNb = iteratePanelSectionsForPair("NB", "NB", false, "", "north", true, false);
+    expect(atrTmcNb[0].slotA).toBe("ST");
+    expect(atrTmcNb[0].slotB).toBe("ST");
+
+    const tmcAtrEb = iteratePanelSectionsForPair("EB", "EB", false, "east", "", false, true);
+    expect(tmcAtrEb).toEqual(iteratePanelSections("EB", "EB", false, "east", "west"));
+    expect(tmcAtrEb[0].slotA).toBe("WT");
+    expect(tmcAtrEb[0].slotB).toBe("WT");
+
+    const linked = iteratePanelSectionsForPair("NB", "NB", true, "north", "south", false, true);
+    expect(linked).toEqual(iteratePanelSections("NB", "NB", true, "north", "south"));
+    expect(linked[0].slotA).toBe("NT");
+    expect(linked[0].slotB).toBe("ST");
   });
 });

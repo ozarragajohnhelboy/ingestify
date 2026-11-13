@@ -154,6 +154,26 @@ function approachSide(raw) {
   return side === "north" || side === "south" || side === "east" || side === "west" ? side : "";
 }
 
+const OPPOSITE_SIDE = { north: "south", south: "north", east: "west", west: "east" };
+
+export function oppositeIterateSide(side) {
+  return OPPOSITE_SIDE[approachSide(side)] || "";
+}
+
+/**
+ * Mixed TMC–ATR: the ATR often has no corridor side. Use the facing compass
+ * of the TMC leg so iterate can still read each bound's IN, same as TMC–TMC
+ * when the pair is not a fit. Do not invent a new slot formula.
+ */
+export function iterateSidesForPair(sideA, sideB, atrA = false, atrB = false) {
+  let a = approachSide(sideA);
+  let b = approachSide(sideB);
+  if (atrA && atrB) return { sideA: a, sideB: b };
+  if (!a && atrA && b) a = oppositeIterateSide(b);
+  if (!b && atrB && a) b = oppositeIterateSide(a);
+  return { sideA: a, sideB: b };
+}
+
 /**
  * True when each chosen bound sits on its own leg of one directed flow.
  * EB+EB on an east–west link fits. On an east–north link, east WB with
@@ -360,6 +380,25 @@ export function iteratePanelSections(boundA, boundB, connected, sideA = "", side
     }];
   }
   return [sectionForDirections(a === b ? a : "", a, b)];
+}
+
+/**
+ * TMC–TMC and TMC–ATR share this table. A recorded fit uses OUT upstream
+ * and IN downstream. An ATR with no side is not a fit, so both columns
+ * stay on that bound's IN. ATR–ATR keeps atrIteratePanelSections.
+ */
+export function iteratePanelSectionsForPair(
+  boundA,
+  boundB,
+  connected,
+  sideA = "",
+  sideB = "",
+  atrA = false,
+  atrB = false,
+) {
+  const sides = iterateSidesForPair(sideA, sideB, atrA, atrB);
+  const fit = Boolean(connected && approachSide(sideA) && approachSide(sideB));
+  return iteratePanelSections(boundA, boundB, fit, sides.sideA, sides.sideB);
 }
 
 export function iterateSectionTitle(boundA, boundB) {

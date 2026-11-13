@@ -2,6 +2,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BtFlowMapToolbar } from "@/components/BtFlowMapToolbar.jsx";
+import { BT_FLOW_GRID_VIEW_ENABLED } from "@/lib/featureFlags.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 const theme = getUploadTheme(false);
@@ -120,5 +121,28 @@ describe("BtFlowMapToolbar edit connections", () => {
     );
     expect(screen.queryByRole("button", { name: /edit connections/i })).toBeNull();
     expect(screen.queryByRole("menu", { name: /edit diagram connections/i })).toBeNull();
+  });
+});
+
+describe("BtFlowMapToolbar Grid view flag", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("hides the Grid view button while the flag is off", () => {
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="map"
+      />,
+    );
+    if (BT_FLOW_GRID_VIEW_ENABLED) {
+      expect(screen.getByRole("button", { name: /grid view/i })).toBeTruthy();
+      return;
+    }
+    expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /view whole map/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /global view/i })).toBeTruthy();
   });
 });

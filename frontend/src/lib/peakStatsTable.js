@@ -63,12 +63,8 @@ export const PEAK_STATS_PERIOD_OPTIONS = [
   { id: "PM", label: "PM" },
 ];
 
-/** Peak-hours interval filters for Data-Totals tables and bar charts. */
-export const PEAK_PERIOD_DEFAULTS = {
-  AM: { from: 0, to: 9 * 60 + 45 }, // 12:00 am – 9:45 am (last interval starts 9:45)
-  NOON: { from: 10 * 60, to: 13 * 60 + 45 }, // 10:00 am – 1:45 pm
-  PM: { from: 14 * 60, to: 23 * 60 + 45 }, // 2:00 pm – 11:45 pm
-};
+/** Peak-hours interval filters. Same AM / Noon / PM windows as All Flow. */
+export const PEAK_PERIOD_DEFAULTS = PERIOD_DEFAULTS;
 
 /** @deprecated Use PEAK_PERIOD_DEFAULTS */
 export const PEAK_CHART_PERIOD_DEFAULTS = PEAK_PERIOD_DEFAULTS;
