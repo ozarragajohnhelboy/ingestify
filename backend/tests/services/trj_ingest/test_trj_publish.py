@@ -8,6 +8,7 @@ from datetime import datetime
 from app.trj.ingestify.upload_mappers import _type_code_tokens, map_trj_parsed_rows
 from app.trj.ingestify.trj_parser import TrjUploadForm
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
+from app.trj.trj_jobs import _is_ingestible_trj_object_name
 
 
 class _ObservedFuture(Future):
@@ -48,6 +49,21 @@ def test_trj_type_code_tokens_accepts_list_storage_formats() -> None:
     assert _type_code_tokens('["FHWA1", "FHWA2"]') == ["FHWA1", "FHWA2"]
     assert _type_code_tokens("['FHWA1', 'FHWA2']") == ["FHWA1", "FHWA2"]
     assert _type_code_tokens("FHWA1,FHWA2") == ["FHWA1", "FHWA2"]
+
+
+def test_trj_discovery_excludes_trajectories_fixed_folder_only() -> None:
+    assert not _is_ingestible_trj_object_name(
+        "project/001/archive/trajectories_fixed/20261014_070835B.mp4.trj"
+    )
+    assert not _is_ingestible_trj_object_name(
+        r"project\001\TRAJECTORIES_FIXED\20261014_070835B.mp4.TRJ"
+    )
+    assert _is_ingestible_trj_object_name(
+        "project/001/archive/trajectories/20261014_070835B.mp4.trj"
+    )
+    assert _is_ingestible_trj_object_name(
+        "project/001/archive/my_trajectories_fixed/20261014_070835B.mp4.trj"
+    )
 
 
 def test_map_trj_rows_assigns_location_by_zero_based_zone_index() -> None:
@@ -119,9 +135,10 @@ def test_publish_trj_upload_form_writes_dim_then_rust_fact_rows(monkeypatch) -> 
     assert "publish_many:tbl_job_trans:1" not in pubsub.events
     assert len(captured["parents"]) == 1
     assert len(captured["children"]) == 1
+    assert captured["children"][0].types == "FHWA1"
 
 
-def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_only(monkeypatch) -> None:
+def test_publish_trj_upload_form_keeps_highest_confidence_class_for_multi_type_transaction(monkeypatch) -> None:
     pubsub = _FakePubSub()
     captured: dict[str, object] = {}
 
@@ -187,13 +204,13 @@ def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_o
     parents = captured["parents"]
     children = captured["children"]
     assert len(parents) == 1
-    assert len(children) == 2
-    assert [child.types for child in children] == ["FHWA1", "FHWA2"]
-    assert [child.confidence_value for child in children] == [0.91, 0.82]
-    assert [child.count_value for child in children] == [1, 1]
-    assert [child.vehicle_type_id for child in children] == [None, None]
-    assert [child.job_txn_id for child in children] == [parents[0].job_txn_id, parents[0].job_txn_id]
-    assert [child.trans_id for child in children] == [parents[0].job_txn_id, parents[0].job_txn_id]
+    assert len(children) == 1
+    assert [child.types for child in children] == ["FHWA1"]
+    assert [child.confidence_value for child in children] == [0.91]
+    assert [child.count_value for child in children] == [1]
+    assert [child.vehicle_type_id for child in children] == [None]
+    assert [child.job_txn_id for child in children] == [parents[0].job_txn_id]
+    assert [child.trans_id for child in children] == [parents[0].job_txn_id]
     assert json.loads(parents[0].payload) == {
         "tracklets": [[1, 2, 3, 4, 5]],
         "wheelbase": 0,

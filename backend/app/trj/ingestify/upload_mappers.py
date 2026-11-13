@@ -48,6 +48,18 @@ def map_trj_parsed_rows(
                         speed=child.get("speed"),
                     )
                 )
+        if trans_objects:
+            # One trajectory/job_txn_id represents one vehicle. When the TRJ
+            # labels it with multiple classes, persist only the class with the
+            # highest aligned confidence. max() keeps the first class on ties.
+            best_object = max(
+                trans_objects,
+                key=lambda item: (
+                    item.confidence_value is not None,
+                    item.confidence_value if item.confidence_value is not None else float("-inf"),
+                ),
+            )
+            trans_objects = [best_object]
 
         records.append(
             UploadJobTransRecord(
