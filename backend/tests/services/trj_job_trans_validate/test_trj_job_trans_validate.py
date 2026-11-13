@@ -207,6 +207,7 @@ def test_trj_file_validation_counts_use_trans_object_join() -> None:
     assert "LEFT JOIN LATERAL (" in conn.sql
     assert "FROM tbl_trans_object candidate" in conn.sql
     assert "ORDER BY candidate.confidence_value DESC NULLS LAST" in conn.sql
+    assert "candidate.types)) ~ '^FHWA[[:space:]]*([1-9]|1[0-3])$'" in conn.sql
     assert "candidate.job_txn_id = t.job_txn_id" in conn.sql
     assert "COUNT(DISTINCT t.job_txn_id) AS row_count" in conn.sql
     assert "o.movement" in conn.sql
@@ -248,6 +249,7 @@ def test_trj_analytics_rows_use_trans_object_values() -> None:
     assert "JOIN LATERAL (" in conn.sql
     assert "FROM tbl_trans_object candidate" in conn.sql
     assert "ORDER BY candidate.confidence_value DESC NULLS LAST" in conn.sql
+    assert "candidate.types)) ~ '^FHWA[[:space:]]*([1-9]|1[0-3])$'" in conn.sql
     assert "candidate.job_txn_id = t.job_txn_id" in conn.sql
     assert "LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id" in conn.sql
     assert "t.interval_start" in conn.sql
