@@ -26,6 +26,7 @@ from app.bt.bt_parse import floor_to_15_min
 from app.bt.bt_trans_object import sql_coalesce_speed
 from app.services.location_index import sql_location_index_equals, sql_path_contains_project_location
 from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
+from app.trj.trj_object_selection import TRJ_BEST_OBJECT_LATERAL_SQL
 
 _INTERVAL_STEP = timedelta(minutes=15)
 # Frame clock is 25 fps. Analytics buckets from this minute so a custom
@@ -732,7 +733,7 @@ def _trj_files_for_run(
 ) -> list[dict[str, Any]]:
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT
               d.trans_id::text,
               d.file_name,
@@ -765,7 +766,7 @@ def _trj_files_for_run(
               COUNT(DISTINCT t.interval_start) FILTER (WHERE t.interval_start IS NOT NULL) AS interval_count
             FROM dim_job_trans d
             LEFT JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            LEFT JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -859,7 +860,7 @@ def _trj_analytics_rows_for_run(
               loc.loc_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
             LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
@@ -923,7 +924,7 @@ def _trj_analytics_rows_aggregated_for_run(
               loc.loc_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
             LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
@@ -1027,7 +1028,7 @@ def fetch_alg_report_intervals(
                   SUM(COALESCE(o.count_value, 0)) AS count_value
                 FROM dim_job_trans d
                 JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-                JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+                JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
                 WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
                   AND d.trans_type = 'source_file'
                   AND d.source = 'trj'
@@ -1307,7 +1308,7 @@ def save_alg_report_intervals(
         )
         movement_pairs = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                   UPPER(BTRIM(o.movement)) AS movement,
                   NULLIF(UPPER(BTRIM(o.entry_name)), '') AS entry_name,
@@ -1317,7 +1318,7 @@ def save_alg_report_intervals(
                   COUNT(*) AS row_count
                 FROM dim_job_trans f
                 JOIN tbl_job_trans t ON t.trans_id = f.trans_id
-                JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+                JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
                 WHERE f.parent_trans_id = CAST(:run_trans_id AS uuid)
                   AND f.trans_type = 'source_file'
                   AND f.source = 'trj'
@@ -1591,7 +1592,7 @@ def _invalid_type_code_summaries_for_run(
 ) -> dict[str, dict[str, Any]]:
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT
               d.trans_id::text,
               COUNT(*) FILTER (
@@ -1610,7 +1611,7 @@ def _invalid_type_code_summaries_for_run(
               ) AS unknown_type_count
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            LEFT JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'

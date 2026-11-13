@@ -2832,6 +2832,18 @@ describe("globalView collection period", () => {
     expect(pm["pin-a"].ET).toBe("3");
     expect(day["pin-a"].ET).toBe("25");
   });
+
+  it("puts 9:45 in AM, 10:00 and 1:45 in Noon, and 2:00 in PM", () => {
+    const file = {
+      intervals: ["9/12/2024 9:45", "9/12/2024 10:00", "9/12/2024 13:45", "9/12/2024 14:00"],
+      movements: ["ET"],
+      series: { ET: { values: [1, 10, 100, 1000] } },
+    };
+    const map = { "pin-a": file, "pin-b": file };
+    expect(globalViewCellsForPeriod(map, "AM")["pin-a"].ET).toBe("1");
+    expect(globalViewCellsForPeriod(map, "NOON")["pin-a"].ET).toBe("110");
+    expect(globalViewCellsForPeriod(map, "PM")["pin-b"].ET).toBe("1000");
+  });
 });
 
 describe("globalViewSummary", () => {
@@ -2870,6 +2882,37 @@ describe("globalViewSummary", () => {
     expect(rows.map((row) => row.time)).toEqual(["7:00 am", "7:15 am"]);
     expect(rows[0].diff).toBe(0);
     expect(rows[1].diff).toBe(10);
+  });
+
+  it("shows a 0 on the study that has no clock, on more than one loc pair", () => {
+    const atrA = {
+      intervals: ["0:00", "7:00"],
+      movements: ["ET"],
+      series: { ET: { values: [4, 10] } },
+    };
+    const tmcA = {
+      intervals: ["7:00"],
+      movements: ["EL"],
+      series: { EL: { values: [10] } },
+    };
+    const atrB = {
+      intervals: ["0:15", "8:00"],
+      movements: ["NT"],
+      series: { NT: { values: [2, 6] } },
+    };
+    const tmcB = {
+      intervals: ["8:00"],
+      movements: ["ST"],
+      series: { ST: { values: [6] } },
+    };
+    const pairA = globalViewIntervalRows(atrA, tmcA, "ET", "WT", 0, 10 * 60);
+    const pairB = globalViewIntervalRows(atrB, tmcB, "NT", "NL", 0, 10 * 60);
+    expect(pairA.map((row) => row.time)).toEqual(["12:00 am", "7:00 am"]);
+    expect(pairA[0]).toMatchObject({ valA: 4, valB: 0 });
+    expect(pairA[1]).toMatchObject({ valA: 10, valB: 10 });
+    expect(pairB.map((row) => row.time)).toEqual(["12:15 am", "8:00 am"]);
+    expect(pairB[0]).toMatchObject({ valA: 2, valB: 0 });
+    expect(pairB[1]).toMatchObject({ valA: 6, valB: 6 });
   });
 
   it("handles an empty project", () => {

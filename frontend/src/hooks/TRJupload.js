@@ -1425,6 +1425,14 @@ export function useTrjUpload({
     });
   }, [isTrjUpload, loading, handleTrjNetworkLost]);
 
+  // ###
+  // TRJ ingestion heads-up:
+  // If the trajectories_fixed/ folder exists, the system will not save any TRJ files in it. 
+  // Otherwise, it will save all TRJ files outside the trajectories_fixed/ folder to the database. For a TRJ with
+  // multiple classes, keep the class with the highest confidence value. A
+  // single-class TRJ keeps its class. Analytics, Project Explorer,
+  // and exports use the same class selection rule.
+  // ###
   const onUpload = async () => {
     const requestPayload = {
       project_id: projectId.trim(),
