@@ -42,6 +42,7 @@ from sqlalchemy import text
 from app.db import get_engine
 from app.bt.bt_parse import floor_to_15_min, get_project_base
 from app.bt.bt_trans_object import sql_coalesce_speed
+from app.trj.trj_object_selection import TRJ_BEST_OBJECT_LATERAL_SQL
 from app.trj.trj_validate import (
     _latest_trj_run,
     _trj_analytics_rows_for_run,
@@ -240,7 +241,7 @@ _SPEED_ROWS_SQL = text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/ide
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
     JOIN dim_loc l ON l.loc_id = t.loc_id
-    JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+    JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
     WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
       AND d.trans_type = 'source_file'
       AND d.source = 'trj'
