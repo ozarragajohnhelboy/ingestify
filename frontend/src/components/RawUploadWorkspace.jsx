@@ -572,6 +572,8 @@ export default function RawUploadWorkspace({
   const [algDirectionPairs, setAlgDirectionPairs] = useState(readAlgDirectionPairs);
   const [algReportTab, setAlgReportTab] = useState("volume");
   const [algVolumeManualCountsOnly, setAlgVolumeManualCountsOnly] = useState(false);
+  const algFinishButtonRef = useRef(null);
+  const algFinishScrollPendingRef = useRef(false);
   const activeAlgReportResult = algReportViewingSaved
     ? u.algReportSavedResult
     : u.algReportResult;
@@ -624,6 +626,14 @@ export default function RawUploadWorkspace({
     () => reviewProgress(algLocations, algManualByLocation, algReviewDecisions),
     [algLocations, algManualByLocation, algReviewDecisions],
   );
+  useEffect(() => {
+    if (!algReviewState.complete || !algFinishScrollPendingRef.current) return undefined;
+    algFinishScrollPendingRef.current = false;
+    const frame = requestAnimationFrame(() => {
+      algFinishButtonRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [algReviewState.complete]);
   const isAlgReportLoading = Boolean(algReportViewingSaved ? u.algReportSavedLoading : u.algReportLoading);
   const activeAlgReportError = algReportViewingSaved ? u.algReportSavedError : u.algReportError;
   const algReportErrorSummary = typeof activeAlgReportError === "string"
@@ -772,6 +782,9 @@ export default function RawUploadWorkspace({
     const nextDecisions = { ...algReviewDecisions, ...patch };
     setAlgReviewDecisions(nextDecisions);
     const progress = reviewProgress(algLocations, algManualByLocation, nextDecisions);
+    if (!algReviewState.complete && progress.complete) {
+      algFinishScrollPendingRef.current = true;
+    }
     setAlgReviewMessage(reviewProgressMessage(progress));
     const nextLocationId = nextAlgLocationId(
       algLocations,
@@ -1222,6 +1235,7 @@ export default function RawUploadWorkspace({
               ) : <span />}
               <button
                 type="button"
+                ref={algFinishButtonRef}
                 onClick={handleAlgReportFinish}
                 disabled={u.algReportSaving || (!algReportViewingSaved && (!algReviewState.complete || algDirectionsLocked))}
                 className={`rounded-lg border px-5 py-2 text-sm font-semibold transition-colors ${
