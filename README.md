@@ -145,4 +145,3 @@ npm test
 - DB-backed analytics and validation features are limited when `DATABASE_URL` is not configured.
 - Async ingest and plot routes require RabbitMQ plus the worker services.
 - Some UI surfaces exist behind feature flags in `frontend/src/lib/featureFlags.js`; the backend routes remain available even when a tab is hidden.
-

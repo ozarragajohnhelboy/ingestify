@@ -85,6 +85,11 @@ import {
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
 import {
+  iterateIntervalLabel,
+  iterateSlotOrZero,
+  unionMinutesInRange,
+} from "../lib/iterateIntervalAlign.js";
+import {
   useVisualViewportBox,
   visualViewportFillStyle,
   visualViewportModalStyle,
@@ -2059,10 +2064,7 @@ export function BtFlowCompareModal({
       atrView ? atrFileForIterate(pinFileMap[p.id]) : pinFileMap[p.id]
     ));
     const maps = files.map(buildIntervalMap);
-    const minutes = Object.keys(maps[0] || {})
-      .map(Number)
-      .filter((m) => m >= fromMin && m <= toMin && maps.every((map) => m in map))
-      .sort((a, b) => a - b);
+    const minutes = unionMinutesInRange(maps, fromMin, toMin);
 
     const sections = [];
     const locationNotices = [];
@@ -2117,13 +2119,15 @@ export function BtFlowCompareModal({
             : iterateStreamSlots(boundColA, boundColB, pinA, pinB));
         const endA = iterateMacroEnd(boundColA, pinA, pinB);
         const rows = minutes.map((m) => {
-          const valsA = intervalSlotValues(files[i], maps[i][m].idx);
-          const valsB = intervalSlotValues(files[i + 1], maps[i + 1][m].idx);
-          const valA = valsA[slots.slotA];
-          const valB = valsB[slots.slotB];
+          const hitA = maps[i][m];
+          const hitB = maps[i + 1][m];
+          const valsA = hitA ? intervalSlotValues(files[i], hitA.idx) : null;
+          const valsB = hitB ? intervalSlotValues(files[i + 1], hitB.idx) : null;
+          const valA = iterateSlotOrZero(valsA, slots.slotA);
+          const valB = iterateSlotOrZero(valsB, slots.slotB);
           const cmp = flowCompare(valA, valB);
           return {
-            label: maps[0][m].label,
+            label: iterateIntervalLabel(maps, m),
             segments: [{
               valA,
               valB,
