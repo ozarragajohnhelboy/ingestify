@@ -116,10 +116,11 @@ export function sortComparisonBadgesByBound(badges) {
 }
 
 export const PERIOD_DEFAULTS = {
-  // Ideal windows; From/To still snap to times present in the CSV.
-  AM: { from: 0, to: 10 * 60 }, // 12:00 am – 10:00 am
-  NOON: { from: 10 * 60 + 15, to: 14 * 60 }, // 10:15 am – 2:00 pm
-  PM: { from: 14 * 60 + 15, to: 24 * 60 }, // 2:15 pm – 12:00 midnight
+  // Inclusive interval-start minutes. From/To still snap to times present in the CSV.
+  // 9:45 is the last AM 15-min slot (covers 9:45–10:00); Noon starts at 10:00.
+  AM: { from: 0, to: 9 * 60 + 45 }, // 12:00 am – 9:45 am
+  NOON: { from: 10 * 60, to: 13 * 60 + 45 }, // 10:00 am – 1:45 pm
+  PM: { from: 14 * 60, to: 23 * 60 + 45 }, // 2:00 pm – 11:45 pm
 };
 
 export const FLOW_COMPARE_PERIOD_OPTIONS = [

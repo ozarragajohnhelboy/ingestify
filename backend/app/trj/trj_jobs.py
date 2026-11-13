@@ -45,6 +45,14 @@ def no_trj_files_message(*, project_id: str, location_id: str, source_prefix: st
     )
 
 
+def _is_ingestible_trj_object_name(object_name: str) -> bool:
+    normalized = str(object_name or "").replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part]
+    if not normalized.lower().endswith(".trj") or not parts:
+        return False
+    return not any(part.casefold() == "trajectories_fixed" for part in parts[:-1])
+
+
 def find_trj_blobs(*, source_prefix: str) -> list[Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
@@ -56,7 +64,7 @@ def find_trj_blobs(*, source_prefix: str) -> list[Any]:
         blobs = [
             blob
             for blob in client.list_blobs(bucket_name, prefix=prefix)
-            if str(blob.name).lower().endswith(".trj")
+            if _is_ingestible_trj_object_name(str(blob.name))
         ]
     except NotFound:
         blobs = []
@@ -73,7 +81,7 @@ def find_trj_blobs_iter(*, source_prefix: str) -> Iterator[Any]:
     client = get_gcs_client()
     try:
         for blob in client.list_blobs(bucket_name, prefix=prefix):
-            if str(blob.name).lower().endswith(".trj"):
+            if _is_ingestible_trj_object_name(str(blob.name)):
                 yield blob
     except NotFound:
         return
@@ -125,7 +133,7 @@ async def stream_trj_blobs_as_tar(
     with tarfile.open(fileobj=buffer, mode="w|") as archive:
         for blob in blobs:
             object_name = str(getattr(blob, "name", "") or "")
-            if not object_name.lower().endswith(".trj"):
+            if not _is_ingestible_trj_object_name(object_name):
                 continue
             matched_prefix = _matching_source_prefix(object_name, normalized_prefixes)
             if matched_prefix is None:

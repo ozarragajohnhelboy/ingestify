@@ -29,6 +29,7 @@ import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState, savedKmzDataProjects } from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
+import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
   findMisspelledClassificationsInAllFlowFiles,
@@ -101,6 +102,11 @@ import {
   iterateStreamSlots,
   sanitizeIterateBound,
 } from "../lib/iterateDirectionCompare.js";
+import {
+  iterateIntervalLabel,
+  iterateSlotOrZero,
+  unionMinutesInRange,
+} from "../lib/iterateIntervalAlign.js";
 import {
   useVisualViewportBox,
   visualViewportFillStyle,
@@ -899,6 +905,7 @@ export function BtFlowCompareModal({
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
   const [viewMode, setViewMode] = useState("map");
+  const shownViewMode = BT_FLOW_GRID_VIEW_ENABLED ? viewMode : "map";
   /** Global View overlay: every location plus its connection comparisons. */
   const [globalViewOpen, setGlobalViewOpen] = useState(false);
   /** When on, pin/leg clicks toggle Iterate selection instead of opening details. */
@@ -2085,10 +2092,7 @@ export function BtFlowCompareModal({
       atrView ? atrFileForIterate(pinFileMap[p.id]) : pinFileMap[p.id]
     ));
     const maps = files.map(buildIntervalMap);
-    const minutes = Object.keys(maps[0] || {})
-      .map(Number)
-      .filter((m) => m >= fromMin && m <= toMin && maps.every((map) => m in map))
-      .sort((a, b) => a - b);
+    const minutes = unionMinutesInRange(maps, fromMin, toMin);
 
     const sections = [];
     const locationNotices = [];
@@ -2143,13 +2147,15 @@ export function BtFlowCompareModal({
             : iterateStreamSlots(boundColA, boundColB, pinA, pinB));
         const endA = iterateMacroEnd(boundColA, pinA, pinB);
         const rows = minutes.map((m) => {
-          const valsA = intervalSlotValues(files[i], maps[i][m].idx);
-          const valsB = intervalSlotValues(files[i + 1], maps[i + 1][m].idx);
-          const valA = valsA[slots.slotA];
-          const valB = valsB[slots.slotB];
+          const hitA = maps[i][m];
+          const hitB = maps[i + 1][m];
+          const valsA = hitA ? intervalSlotValues(files[i], hitA.idx) : null;
+          const valsB = hitB ? intervalSlotValues(files[i + 1], hitB.idx) : null;
+          const valA = iterateSlotOrZero(valsA, slots.slotA);
+          const valB = iterateSlotOrZero(valsB, slots.slotB);
           const cmp = flowCompare(valA, valB);
           return {
-            label: maps[0][m].label,
+            label: iterateIntervalLabel(maps, m),
             segments: [{
               valA,
               valB,
@@ -2825,7 +2831,7 @@ export function BtFlowCompareModal({
               theme={theme}
               d={d}
               toolsApiRef={gridMapToolsRef}
-              viewMode={viewMode}
+              viewMode={shownViewMode}
               onViewModeChange={handleViewModeChange}
               iterateMode={iterateMode}
               onIterateModeChange={handleIterateModeChange}
@@ -2868,7 +2874,7 @@ export function BtFlowCompareModal({
               />
             </>
           ) : null}
-          <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
+          <FlowCompareHelp theme={theme} d={d} viewMode={shownViewMode} />
           <button
             type="button"
             onClick={() => { void handleCloseAllFlow(); }}
@@ -2986,7 +2992,7 @@ export function BtFlowCompareModal({
             northApproachByPinId={northApproachByPinId}
             setNorthApproachByPinId={setNorthApproachByPinId}
             gridMapToolsRef={gridMapToolsRef}
-            viewMode={viewMode}
+            viewMode={shownViewMode}
             globalViewOpen={globalViewOpen}
             globalViewEditActions={hasSheetData ? (
               <AllFlowEditBar

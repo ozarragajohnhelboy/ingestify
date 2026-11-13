@@ -7,7 +7,7 @@ import {
 } from "@react-google-maps/api";
 import { MapLatLngOverlay } from "./MapLatLngOverlay.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
-import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
+import { BT_FLOW_GRID_VIEW_ENABLED, BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
 import {
   comparisonBadgeBoundLabel,
   sortComparisonBadgesByBound,
@@ -150,7 +150,7 @@ const FLOW_COMPARE_MAP_HELP = [
   "Pins outside the blue data radius have no data.",
   "Set Period and Flow Type in Filters to load traffic.",
   "Click a pin for details. Turn on Iterate Mode to select pins by clicking them.",
-  "Switch to Grid view for legged schematics.",
+  ...(BT_FLOW_GRID_VIEW_ENABLED ? ["Switch to Grid view for legged schematics."] : []),
 ];
 
 const FLOW_COMPARE_GRID_HELP = [

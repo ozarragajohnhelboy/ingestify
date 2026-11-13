@@ -35,6 +35,7 @@ import {
   startSlotValues,
 } from "./flowCompareCore.js";
 import { locPairKey, pinLocCode } from "./corridorOverrides.js";
+import { iterateSlotOrZero, unionMinutesInRange } from "./iterateIntervalAlign.js";
 import { filterFilesByCountDays, filterFilesByUploadDays } from "./uploadDayScope.js";
 import {
   directedConnectionStreams,
@@ -3561,23 +3562,21 @@ function intervalSlots(file) {
   return slots;
 }
 
-/** One row per shared interval, using the same slots as the period total. */
+/** One row per aligned interval, using the same slots as the period total. */
 export function globalViewIntervalRows(fileA, fileB, slotA, slotB, fromMin, toMin) {
   if (!fileA || !fileB || fromMin == null || toMin == null) return [];
   const slotsA = intervalSlots(fileA);
   const slotsB = intervalSlots(fileB);
-  const minutes = [...slotsA.keys()]
-    .filter((mins) => mins >= fromMin && mins <= toMin && slotsB.has(mins))
-    .sort((a, b) => a - b);
+  const minutes = unionMinutesInRange([slotsA, slotsB], fromMin, toMin);
   return minutes.map((mins) => {
-    const valA = slotsA.get(mins)?.[slotA];
-    const valB = slotsB.get(mins)?.[slotB];
+    const valA = iterateSlotOrZero(slotsA.get(mins), slotA);
+    const valB = iterateSlotOrZero(slotsB.get(mins), slotB);
     const cmp = flowCompare(valA, valB);
     return {
       key: String(mins),
       time: minutesToHHMM(mins),
-      valA: valA ?? "",
-      valB: valB ?? "",
+      valA,
+      valB,
       diff: cmp.diff,
       status: globalViewStatusForCmp(cmp),
     };
