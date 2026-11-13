@@ -26,6 +26,7 @@ import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState, savedKmzDataProjects } from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
+import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
 import {
   findMisspelledClassificationsInAllFlowFiles,
@@ -880,6 +881,7 @@ export function BtFlowCompareModal({
   const gridMapToolsRef = useRef(null);
   /** Main canvas: Google "map" first (pin before legs), or "legs". */
   const [viewMode, setViewMode] = useState("map");
+  const shownViewMode = BT_FLOW_GRID_VIEW_ENABLED ? viewMode : "map";
   /** Global View overlay: every location plus its connection comparisons. */
   const [globalViewOpen, setGlobalViewOpen] = useState(false);
   /** When on, pin/leg clicks toggle Iterate selection instead of opening details. */
@@ -2725,7 +2727,7 @@ export function BtFlowCompareModal({
               theme={theme}
               d={d}
               toolsApiRef={gridMapToolsRef}
-              viewMode={viewMode}
+              viewMode={shownViewMode}
               onViewModeChange={handleViewModeChange}
               iterateMode={iterateMode}
               onIterateModeChange={handleIterateModeChange}
@@ -2757,7 +2759,7 @@ export function BtFlowCompareModal({
             theme={theme}
             d={d}
           />
-          <FlowCompareHelp theme={theme} d={d} viewMode={viewMode} />
+          <FlowCompareHelp theme={theme} d={d} viewMode={shownViewMode} />
           <button
             type="button"
             onClick={() => { void handleCloseAllFlow(); }}
@@ -2875,7 +2877,7 @@ export function BtFlowCompareModal({
             northApproachByPinId={northApproachByPinId}
             setNorthApproachByPinId={setNorthApproachByPinId}
             gridMapToolsRef={gridMapToolsRef}
-            viewMode={viewMode}
+            viewMode={shownViewMode}
             globalViewOpen={globalViewOpen}
             onCloseGlobalView={() => setGlobalViewOpen(false)}
             onGlobalViewCorridorOverridesChange={handleGlobalViewCorridorOverrides}
