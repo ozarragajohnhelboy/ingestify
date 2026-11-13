@@ -2884,6 +2884,37 @@ describe("globalViewSummary", () => {
     expect(rows[1].diff).toBe(10);
   });
 
+  it("shows a 0 on the study that has no clock, on more than one loc pair", () => {
+    const atrA = {
+      intervals: ["0:00", "7:00"],
+      movements: ["ET"],
+      series: { ET: { values: [4, 10] } },
+    };
+    const tmcA = {
+      intervals: ["7:00"],
+      movements: ["EL"],
+      series: { EL: { values: [10] } },
+    };
+    const atrB = {
+      intervals: ["0:15", "8:00"],
+      movements: ["NT"],
+      series: { NT: { values: [2, 6] } },
+    };
+    const tmcB = {
+      intervals: ["8:00"],
+      movements: ["ST"],
+      series: { ST: { values: [6] } },
+    };
+    const pairA = globalViewIntervalRows(atrA, tmcA, "ET", "WT", 0, 10 * 60);
+    const pairB = globalViewIntervalRows(atrB, tmcB, "NT", "NL", 0, 10 * 60);
+    expect(pairA.map((row) => row.time)).toEqual(["12:00 am", "7:00 am"]);
+    expect(pairA[0]).toMatchObject({ valA: 4, valB: 0 });
+    expect(pairA[1]).toMatchObject({ valA: 10, valB: 10 });
+    expect(pairB.map((row) => row.time)).toEqual(["12:15 am", "8:00 am"]);
+    expect(pairB[0]).toMatchObject({ valA: 2, valB: 0 });
+    expect(pairB[1]).toMatchObject({ valA: 6, valB: 6 });
+  });
+
   it("handles an empty project", () => {
     expect(globalViewSummary()).toEqual({
       locations: 0,
