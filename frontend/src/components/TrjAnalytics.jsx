@@ -767,7 +767,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
         <div className="flex items-center gap-3 min-w-0">
           {titleAside || null}
           <div className="h-5 flex items-center min-w-0">
-          {hCell && !hCell.missing ? (
+          {hCell && !hCell.missing && !hCell.noData ? (
             <div className="flex items-center gap-2 text-[11px] leading-none min-w-0">
               <span className="font-bold truncate" style={{ color: accentColor }}>{hRow.rowLabel || hRow.label}</span>
               <span className={muted}>·</span>
@@ -782,6 +782,10 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
             </div>
           ) : hCell && hCell.missing ? (
             <span className="text-[11px] text-slate-400 font-medium truncate">{hCol.label} — missing file</span>
+          ) : hCell && hCell.noData ? (
+            <span className="text-[11px] text-slate-400 font-medium truncate">
+              {hRow.rowLabel || hRow.label} · {hCol.label} · no data
+            </span>
           ) : (
             <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-600"}`}>Hover a cell for details</span>
           )}
@@ -1570,6 +1574,10 @@ function TrjAnalyticsContent({
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
   const [visibleDirections, setVisibleDirections] = useState(() => new Set());
+  useEffect(() => {
+    setShowAllVolume(true);
+    setVisibleDirections(new Set());
+  }, [locationFilter]);
   // Shared Start/End date filter for all TRJ analytics charts (when Date = All).
   const [analyticsRangeStartDate, setAnalyticsRangeStartDate] = useState("");
   const [analyticsRangeEndDate, setAnalyticsRangeEndDate] = useState("");
@@ -2268,6 +2276,7 @@ function TrjAnalyticsContent({
             label: date ? DAYS[date.getUTCDay()] : key,
             dateLabel: m ? `${Number(m[2])}/${Number(m[3])}` : key,
             values: new Array(slotsPerDay).fill(0),
+            observed: new Array(slotsPerDay).fill(false),
             missing: new Array(slotsPerDay).fill(false),
           });
         }
@@ -2295,7 +2304,9 @@ function TrjAnalyticsContent({
         const [, year, month, day, hourRaw, minuteRaw] = match;
         const dateKey = `${year}-${month}-${day}`;
         const slot = slotFor(hourRaw, minuteRaw);
-        ensureDate(dateKey).values[slot] += r.count_value ?? 0;
+        const dayRow = ensureDate(dateKey);
+        dayRow.values[slot] += r.count_value ?? 0;
+        dayRow.observed[slot] = true;
         noteRange(dateKey, slot);
       }
       // Flag missing-file windows (no source TRJ uploaded) so they render as a
@@ -2317,6 +2328,7 @@ function TrjAnalyticsContent({
 
     const columns = Array.from({ length: 24 }, (_, h) => ({ slot: h, label: fmtHour(h) }));
     const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
+    const observed = Array.from({ length: 24 }, () => new Array(7).fill(false));
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
@@ -2326,6 +2338,7 @@ function TrjAnalyticsContent({
       // Backend subtracts 1 hour for class files, add it back
       if (kind === "class") hour = (hour + 1) % 24;
       grid[hour][day] += r.count_value ?? 0;
+      observed[hour][day] = true;
     }
     const max = Math.max(...grid.flat(), 1);
     return {
@@ -2334,6 +2347,7 @@ function TrjAnalyticsContent({
         label: day,
         dateLabel: "",
         values: Array.from({ length: 24 }, (_, h) => grid[h][dow]),
+        observed: Array.from({ length: 24 }, (_, h) => observed[h][dow]),
       })),
       columns,
       max,
@@ -3785,14 +3799,22 @@ function TrjAnalyticsContent({
     const row = heatmap.rows[r];
     const val = row.values[c];
     const missing = row.missing?.[c];
-    // Out-of-range = before the first / after the last slot that carries data,
-    // so the count simply wasn't running yet. Render blank (no "0"), distinct
-    // from an in-range real zero (light green) and a missing file (gray).
+    const noData = !missing && !row.observed?.[c];
+    // Out-of-range and unobserved slots render blank; a recorded zero remains
+    // green, and a missing source file keeps its striped marker.
     const key = `${row.key}:${String(c).padStart(2, "0")}`;
     const outOfRange =
       !missing && heatmap.minKey !== null && (key < heatmap.minKey || key > heatmap.maxKey);
-    if (outOfRange) {
-      return { value: 0, display: "", missing: false, color: heatLow, primary: "—", secondary: "no data" };
+    if (outOfRange || noData) {
+      return {
+        value: 0,
+        display: "",
+        missing: false,
+        noData: true,
+        color: heatLow,
+        primary: "",
+        secondary: "no data",
+      };
     }
     return {
       value: val,

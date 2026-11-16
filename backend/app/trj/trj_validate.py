@@ -294,6 +294,33 @@ def _find_missing_trj_file_windows(times: list[datetime]) -> list[dict[str, Any]
     return missing
 
 
+def _exclude_data_covered_missing_file_slots(
+    issues: list[dict[str, Any]],
+    interval_times: list[datetime],
+) -> list[dict[str, Any]]:
+    """Keep missing-file slots only when the run has no transaction data there."""
+    data_intervals = {_fmt_interval(ts) for ts in interval_times}
+    filtered: list[dict[str, Any]] = []
+    for issue in issues:
+        covered = issue.get("covered_intervals")
+        if not isinstance(covered, list) or not covered:
+            covered = [str(issue.get("interval") or "")]
+        uncovered = [str(label) for label in covered if str(label) not in data_intervals]
+        if not uncovered:
+            continue
+        if len(uncovered) == len(covered):
+            filtered.append(issue)
+            continue
+        filtered.append(
+            {
+                **issue,
+                "covered_intervals": uncovered,
+                "detail": f"Missing TRJ data for interval(s): {', '.join(uncovered)}.",
+            }
+        )
+    return filtered
+
+
 def _missing_file_interval_labels(missing_file_issues: list[dict[str, Any]]) -> set[str]:
     labels: set[str] = set()
     for item in missing_file_issues:
@@ -813,10 +840,11 @@ def _interval_times_for_run(
 ) -> list[datetime]:
     rows = conn.execute(
         text(
-            """
-            SELECT DISTINCT t.interval_start
+            f"""
+            SELECT DISTINCT {_TRJ_EVENT_MINUTE_SQL} AS interval_start
             FROM tbl_job_trans t
             JOIN dim_job_trans d ON d.trans_id = t.trans_id
+            JOIN LATERAL ({TRJ_BEST_OBJECT_LATERAL_SQL}) o ON TRUE
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -830,7 +858,7 @@ def _interval_times_for_run(
                     AND __TRJ_LOC_INDEX_EQ__
                 )
               )
-            ORDER BY t.interval_start
+            ORDER BY interval_start
             """
         ),
         {"run_trans_id": run_trans_id, "location_id": location_id},
@@ -1892,7 +1920,10 @@ def validate_latest_trj_job_trans(
         for ts in (_coerce_datetime(file_row.get("capture_date")) for file_row in files)
         if ts is not None
     ]
-    missing_file_issues = _find_missing_trj_file_windows(capture_times)[:_MAX_ISSUES_PER_SECTION]
+    missing_file_issues = _exclude_data_covered_missing_file_slots(
+        _find_missing_trj_file_windows(capture_times),
+        interval_times,
+    )[:_MAX_ISSUES_PER_SECTION]
     missing_file_labels = _missing_file_interval_labels(missing_file_issues)
     run_issues = {
         "missing_intervals": missing_file_issues,

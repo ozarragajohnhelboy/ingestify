@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from app.trj.trj_validate import (
+    _exclude_data_covered_missing_file_slots,
     _file_issues,
     _find_missing_intervals,
     _find_source_file_for_interval,
@@ -121,6 +122,38 @@ def test_trj_missing_file_window_expands_to_two_15_minute_intervals() -> None:
     assert issues[0]["detail"] == "Missing file coverage from 05:30 to 06:00."
 
 
+def test_missing_file_windows_exclude_slots_with_transaction_data() -> None:
+    issues = [
+        {
+            "interval": "06/16/2026 06:30",
+            "detail": "Missing file coverage from 06:30 to 07:00.",
+            "covered_intervals": ["06/16/2026 06:30", "06/16/2026 06:45"],
+        },
+        {
+            "interval": "06/16/2026 07:00",
+            "detail": "Missing file coverage from 07:00 to 07:30.",
+            "covered_intervals": ["06/16/2026 07:00", "06/16/2026 07:15"],
+        },
+    ]
+
+    filtered = _exclude_data_covered_missing_file_slots(
+        issues,
+        [
+            datetime(2026, 6, 16, 6, 45),
+            datetime(2026, 6, 16, 7, 0),
+            datetime(2026, 6, 16, 7, 15),
+        ],
+    )
+
+    assert filtered == [
+        {
+            "interval": "06/16/2026 06:30",
+            "detail": "Missing TRJ data for interval(s): 06/16/2026 06:30.",
+            "covered_intervals": ["06/16/2026 06:30"],
+        }
+    ]
+
+
 def test_trj_missing_interval_can_identify_source_file_window() -> None:
     source_file = _find_source_file_for_interval(
         [
@@ -207,6 +240,7 @@ def test_trj_file_validation_counts_use_trans_object_join() -> None:
     assert "LEFT JOIN LATERAL (" in conn.sql
     assert "FROM tbl_trans_object candidate" in conn.sql
     assert "ORDER BY candidate.confidence_value DESC NULLS LAST" in conn.sql
+    assert "candidate.types)) ~ '^FHWA[[:space:]]*([1-9]|1[0-3])$'" in conn.sql
     assert "candidate.job_txn_id = t.job_txn_id" in conn.sql
     assert "COUNT(DISTINCT t.job_txn_id) AS row_count" in conn.sql
     assert "o.movement" in conn.sql
@@ -248,6 +282,7 @@ def test_trj_analytics_rows_use_trans_object_values() -> None:
     assert "JOIN LATERAL (" in conn.sql
     assert "FROM tbl_trans_object candidate" in conn.sql
     assert "ORDER BY candidate.confidence_value DESC NULLS LAST" in conn.sql
+    assert "candidate.types)) ~ '^FHWA[[:space:]]*([1-9]|1[0-3])$'" in conn.sql
     assert "candidate.job_txn_id = t.job_txn_id" in conn.sql
     assert "LEFT JOIN dim_loc loc ON loc.loc_id = t.loc_id" in conn.sql
     assert "t.interval_start" in conn.sql
