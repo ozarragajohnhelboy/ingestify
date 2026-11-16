@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { applyAllFlowEdits, tmcEditClassKey } from "../../../src/lib/allFlowEditApply.js";
+import { applyAllFlowEdits, atrEditsByLocation, tmcEditClassKey, tmcEditsByObjectName } from "../../../src/lib/allFlowEditApply.js";
 import {
   editCount,
   mergeEdits,
@@ -124,5 +124,72 @@ describe("edit cache storage", () => {
     expect(readStoredEdits("26-1")).toEqual({});
     sessionStorage.setItem("bt-allflow-edits:26-2", JSON.stringify({ version: 1, entries: [{ study: "tmc" }] }));
     expect(readStoredEdits("26-2")).toEqual({});
+  });
+});
+
+describe("tmcEditsByObjectName", () => {
+  const upload = (loc, type = "Cars") => ({
+    ...tmcFile(loc, type),
+    object_name: `Flowed/CSV/26-120066 ${type}-${loc}.csv`,
+  });
+
+  it("returns nothing without edits", () => {
+    expect(tmcEditsByObjectName([upload("001")], {})).toEqual({});
+  });
+
+  it.each([["001", "014"], ["003", "027"]])(
+    "gives each uploaded file only its own edited cells (locs %s and %s)",
+    (first, second) => {
+      const files = [upload(first), upload(second), upload(first, "Trucks"), { ...atrFile("a001"), object_name: "atr" }];
+      const cache = mergeEdits({}, [
+        { study: "tmc", loc: first, interval: INTERVALS[0], movement: "NT", classKey: "car", from: 3, to: 9 },
+        { study: "tmc", loc: second, interval: INTERVALS[1], movement: "NL", classKey: "car", from: 1, to: 4 },
+        { study: "atr", loc: "a001", interval: INTERVALS[0], movement: "NT", classKey: "", from: 100, to: 120 },
+      ]);
+      expect(tmcEditsByObjectName(files, cache)).toEqual({
+        [`Flowed/CSV/26-120066 Cars-${first}.csv`]: [{ interval: INTERVALS[0], movement: "NT", value: 9 }],
+        [`Flowed/CSV/26-120066 Cars-${second}.csv`]: [{ interval: INTERVALS[1], movement: "NL", value: 4 }],
+      });
+    },
+  );
+});
+
+describe("atrEditsByLocation", () => {
+  const locationId = (loc) => String(loc).replace(/^a/i, "").padStart(3, "0");
+  const atrAt = (loc) => ({ ...atrFile(loc), location_id: locationId(loc) });
+
+  it("returns nothing without edits", () => {
+    expect(atrEditsByLocation([atrAt("a001")], {})).toEqual({});
+  });
+
+  it.each([["a001", "a003"], ["a002", "a014"]])(
+    "gives each location only its volume and class edits (locs %s and %s)",
+    (first, second) => {
+      const files = [atrAt(first), atrAt(second), tmcFile("001")];
+      const cache = mergeEdits({}, [
+        { study: "atr", loc: first, interval: INTERVALS[0], movement: "NT", classKey: "", from: 100, to: 120 },
+        { study: "atr", loc: first, interval: INTERVALS[0], movement: "NT", classKey: "FHWA2", from: 60, to: 80 },
+        { study: "atr", loc: second, interval: INTERVALS[1], movement: "NT", classKey: "", from: 100, to: 150 },
+        { study: "tmc", loc: "001", interval: INTERVALS[0], movement: "NT", classKey: "car", from: 3, to: 9 },
+      ]);
+      expect(atrEditsByLocation(files, cache)).toEqual({
+        [locationId(first)]: [
+          { interval: INTERVALS[0], movement: "NT", class_key: "", value: 120 },
+          { interval: INTERVALS[0], movement: "NT", class_key: "FHWA2", value: 80 },
+        ],
+        [locationId(second)]: [
+          { interval: INTERVALS[1], movement: "NT", class_key: "", value: 150 },
+        ],
+      });
+    },
+  );
+
+  it("uses the Location ID the ALG export writes when loc_index is a004", () => {
+    const cache = mergeEdits({}, [{
+      study: "atr", loc: "a004", interval: INTERVALS[0], movement: "NT", classKey: "FHWA3", from: 40, to: 55,
+    }]);
+    expect(atrEditsByLocation([atrFile("a004")], cache)).toEqual({
+      "004": [{ interval: INTERVALS[0], movement: "NT", class_key: "FHWA3", value: 55 }],
+    });
   });
 });

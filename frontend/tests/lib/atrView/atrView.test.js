@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   atrProjectIdFromKmzName,
   ATR_PIN_FILL,
+  TMC_PIN_FILL,
   ATR_VOLUME_TYPE,
   applyGlobalViewFlowTypeSelection,
   atrFileForIterate,
@@ -20,6 +21,8 @@ import {
   flowTypeSelectHint,
   pinsForStreetView,
   resolveAtrFilesForPin,
+  streetPreviewFollowMapPosition,
+  streetPreviewLocatorPins,
 } from "../../../src/lib/atrView.js";
 import { startSlotValues } from "../../../src/lib/flowCompareCore.js";
 
@@ -40,7 +43,7 @@ describe("atrView", () => {
   it("paints an ATR map pin red only when it has data, yellow when it has none", () => {
     expect(mapPinFillColor({ atr: true, matched: true })).toBe(ATR_PIN_FILL);
     expect(mapPinFillColor({ atr: true, matched: false })).toBe("#eab308");
-    expect(mapPinFillColor({ atr: false, matched: true })).toBe("#2563eb");
+    expect(mapPinFillColor({ atr: false, matched: true })).toBe(TMC_PIN_FILL);
     expect(mapPinFillColor({ inScope: false, atr: true })).toBe("#9ca3af");
   });
 
@@ -240,6 +243,41 @@ describe("atrView", () => {
     const labels = { p1: "001", p2: "002", p3: "a001" };
     expect(pinsForStreetView(pins, labels, false).map((p) => p.id)).toEqual(["p1", "p2"]);
     expect(pinsForStreetView(pins, labels, true).map((p) => p.id)).toEqual(["p3"]);
+  });
+
+  it("follows the Street View pose on the map, else the pin, on two loc sets", () => {
+    expect(streetPreviewFollowMapPosition(null, 34.07, -118.02)).toEqual({ lat: 34.07, lng: -118.02 });
+    expect(streetPreviewFollowMapPosition({ lat: 40.71, lng: -74.01 }, 34.07, -118.02)).toEqual({
+      lat: 40.71,
+      lng: -74.01,
+    });
+    expect(streetPreviewFollowMapPosition({ heading: 90 }, null, null)).toBeNull();
+  });
+
+  it("keeps study pins on the Street View follow map for two loc sets", () => {
+    const tmc = streetPreviewLocatorPins(
+      [
+        { id: "p1", lat: 34.07, lng: -118.02, inScope: false },
+        { id: "p2", lat: 34.08, lng: -118.03 },
+        { id: "skip", lat: null, lng: null },
+      ],
+      { p1: "015", p2: "016" },
+      { p1: "Main / First" },
+    );
+    expect(tmc.map((pin) => pin.id)).toEqual(["p1", "p2"]);
+    expect(tmc[0].fill).toBe(TMC_PIN_FILL);
+    expect(tmc[1].fill).toBe(TMC_PIN_FILL);
+    expect(tmc[0].title).toBe("Main / First");
+
+    const mixed = streetPreviewLocatorPins(
+      [
+        { id: "a", lat: 40.71, lng: -74.01, locationKey: "atr:a003" },
+        { id: "b", lat: 40.72, lng: -74.02 },
+      ],
+      { a: "a003", b: "001" },
+    );
+    expect(mixed.find((pin) => pin.id === "a").fill).toBe(ATR_PIN_FILL);
+    expect(mixed.find((pin) => pin.id === "b").fill).toBe(TMC_PIN_FILL);
   });
 
   it("puts Volume in the Global View header for an ATR volume study, and TMC types beside it when both exist", () => {

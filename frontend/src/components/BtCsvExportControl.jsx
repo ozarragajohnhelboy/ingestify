@@ -25,6 +25,8 @@ export function BtCsvExportControl({
   menuPlacement = "down",
   /** Nested inside All Flow's ATR/TMC export menu. */
   embedded = false,
+  /** All Flow hand-edited counts per uploaded file. The export changes only those cells. */
+  editsByObject = null,
 }) {
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState([]);
@@ -128,6 +130,7 @@ export function BtCsvExportControl({
           object_names: objectNames,
           type_codes: [...selected],
           project_code: projectCode || "",
+          ...(editsByObject && Object.keys(editsByObject).length ? { edits_by_object: editsByObject } : {}),
         },
         undefined,
         {
@@ -153,7 +156,7 @@ export function BtCsvExportControl({
       setBusy(false);
       setProgress(null);
     }
-  }, [busy, selected, destinationPrefix, objectNames, projectCode, groupsLoading]);
+  }, [busy, selected, destinationPrefix, objectNames, projectCode, groupsLoading, editsByObject]);
 
   if (!embedded && (!BT_CSV_EXPORT_ENABLED || !files?.length)) return null;
 

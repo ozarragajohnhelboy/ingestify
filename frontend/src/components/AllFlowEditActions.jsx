@@ -68,31 +68,58 @@ export function AllFlowEditBar({ count = 0, onEdit, onSave, d, compact = false }
   );
 }
 
+export const IMPORTING_MESSAGE = "Importing…";
+export const IMPORT_OK_NOTICE_MS = 5000;
+export const IMPORT_ERR_NOTICE_MS = 8000;
+
+function importNoticeMs(kind) {
+  if (kind === "ok") return IMPORT_OK_NOTICE_MS;
+  if (kind === "err") return IMPORT_ERR_NOTICE_MS;
+  return 0;
+}
+
+function importNoticeCls(kind, d) {
+  if (kind === "ok") {
+    return d
+      ? "border-emerald-700/50 bg-emerald-950/90 text-emerald-200"
+      : "border-emerald-300 bg-emerald-50 text-emerald-800";
+  }
+  if (kind === "busy") {
+    return d
+      ? "border-sky-400/60 bg-sky-950/90 text-sky-100"
+      : "border-sky-300 bg-sky-50 text-sky-800";
+  }
+  return d
+    ? "border-red-700/50 bg-red-950/90 text-red-200"
+    : "border-red-300 bg-red-50 text-red-800";
+}
+
 /**
  * Import on the main map header, next to Export. Always active: it loads an edited
  * CSV or Excel file straight into All Flow, no spreadsheet needed.
  */
-export function AllFlowImportButton({ onFile, d }) {
+export function AllFlowImportButton({ onFile, d, busy = false }) {
   const inputRef = useRef(null);
   return (
     <>
       <button
         type="button"
+        disabled={busy}
         onClick={() => inputRef.current?.click()}
-        title="Load counts from an exported CSV or Excel file"
-        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+        title={busy ? IMPORTING_MESSAGE : "Load counts from an exported CSV or Excel file"}
+        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
           d
             ? "border-[#1e3052] text-emerald-300 hover:bg-[#1e3052]/60"
             : "border-slate-300 text-emerald-700 hover:bg-slate-100"
         }`}
       >
-        Import
+        {busy ? IMPORTING_MESSAGE : "Import"}
       </button>
       <input
         ref={inputRef}
         type="file"
         data-testid="main-import-input"
-        accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        accept=".csv,text/csv"
         className="sr-only"
         onChange={(event) => {
           const file = event.target.files?.[0];
@@ -104,36 +131,36 @@ export function AllFlowImportButton({ onFile, d }) {
   );
 }
 
-/** Success / failure toast after Import. Sits above the spreadsheet window. */
+/** Success / failure / in-progress toast for Import. Sits above the spreadsheet window. */
 export function AllFlowImportNotice({ notice, onDismiss, d }) {
   useEffect(() => {
-    if (!notice || notice.kind !== "ok") return undefined;
-    const id = window.setTimeout(() => onDismiss?.(), 4000);
+    const ms = importNoticeMs(notice?.kind);
+    if (!ms) return undefined;
+    const id = window.setTimeout(() => onDismiss?.(), ms);
     return () => window.clearTimeout(id);
   }, [notice, onDismiss]);
 
   if (!notice?.text || typeof document === "undefined") return null;
+  const busy = notice.kind === "busy";
   const ok = notice.kind === "ok";
   return createPortal(
     <div
       className="pointer-events-none fixed inset-x-0 top-4 z-[1600] flex justify-center px-4"
-      role={ok ? "status" : "alert"}
+      role={ok || busy ? "status" : "alert"}
     >
       <div
-        className={`pointer-events-auto max-w-md rounded-xl border px-3 py-2 text-sm font-medium shadow-lg ${
-          ok
-            ? (d ? "border-emerald-700/50 bg-emerald-950/90 text-emerald-200" : "border-emerald-300 bg-emerald-50 text-emerald-800")
-            : (d ? "border-red-700/50 bg-red-950/90 text-red-200" : "border-red-300 bg-red-50 text-red-800")
-        }`}
+        className={`pointer-events-auto max-w-md rounded-xl border px-3 py-2 text-sm font-medium shadow-lg ${importNoticeCls(notice.kind, d)}`}
       >
         <span>{notice.text}</span>
-        <button
-          type="button"
-          onClick={onDismiss}
-          className="ml-3 text-xs font-semibold underline-offset-2 hover:underline"
-        >
-          Dismiss
-        </button>
+        {busy ? null : (
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="ml-3 text-xs font-semibold underline-offset-2 hover:underline"
+          >
+            Dismiss
+          </button>
+        )}
       </div>
     </div>,
     document.body,

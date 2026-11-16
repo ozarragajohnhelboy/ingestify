@@ -151,6 +151,22 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     expect(saveAllFlowEdits).not.toHaveBeenCalled();
   });
 
+  it("shows Importing while a CSV is read, then the template error", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const input = screen.getByTestId("main-import-input");
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [{ name: "wrong.csv", text: () => pending }] } });
+    });
+    expect(screen.getByRole("status").textContent).toMatch(/Importing/);
+    expect(screen.getByRole("button", { name: /importing/i }).disabled).toBe(true);
+    await act(async () => { release("nothing useful"); });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/does not match the Edit data export template/));
+    expect(screen.getByRole("button", { name: /^import$/i }).disabled).toBe(false);
+  });
+
   it("opens the spreadsheet with Export next to Import, then Undo, Redo, Reset, and Save changes", async () => {
     renderCompare();
     await addPinWithCounts();

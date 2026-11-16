@@ -30,7 +30,6 @@ import {
   resolvePinLocDisplay,
   isAutoFlowPinLabel,
   OUT_OF_SCOPE_PIN_MESSAGE,
-  locationDropdownLabel,
   hasAtrPinCoords,
   hasKmzPinCoords,
   hasTmcPinCoords,
@@ -40,7 +39,6 @@ import {
   kmzStudyPinIds,
   legFlowTotals,
   pinIsAtrStation,
-  projectPlottedFromLocationsList,
 } from "../lib/flowCompareCore.js";
 import {
   GLOBAL_VIEW_GOOD,
@@ -59,12 +57,15 @@ import {
 } from "../lib/kmzPinCoords.js";
 import {
   ATR_PIN_FILL,
+  TMC_PIN_FILL,
   atrProjectIdFromKmzName,
   atrViewToggleLabel,
   atrViewToggleLabelClass,
   atrViewToggleTrackClass,
   mapPinFillColor,
   pinsForStreetView,
+  streetPreviewFollowMapPosition,
+  streetPreviewLocatorPins,
 } from "../lib/atrView.js";
 import {
   kmzToolbarStatusClass,
@@ -1985,51 +1986,6 @@ const FIT_BOUNDS_PADDING = 24;
 /** Closest all-locations zoom when every pin still fits. A wider project stays zoomed out enough to show them all. */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
 
-function ProjectLocationSelect({
-  projectId,
-  locations,
-  selectedKey,
-  onSelect,
-  theme,
-  d,
-  disabled,
-}) {
-  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
-  const selectedLoc = selectedKey && selectedKey !== ALL_LOCATIONS_KEY && selectedKey !== PICK_LOCATION_KEY
-    ? locations.find((loc) => locationRowKey(loc) === selectedKey)
-    : null;
-  const title = selectedLoc
-    ? locationDropdownLabel(projectId, selectedLoc)
-    : selectedKey === ALL_LOCATIONS_KEY
-      ? "All locations"
-      : "Pick a location";
-
-  return (
-    <label className="flex w-full flex-col gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
-      <select
-        className={selectCls}
-        value={selectedKey}
-        disabled={disabled || !locations.length}
-        onChange={(e) => onSelect(e.target.value)}
-        aria-label="Project location"
-        title={title}
-      >
-        <option value={PICK_LOCATION_KEY}>Pick a location</option>
-        <option value={ALL_LOCATIONS_KEY}>All locations</option>
-        {locations.map((loc) => {
-          const rowKey = locationRowKey(loc);
-          return (
-            <option key={rowKey} value={rowKey} title={locationDropdownLabel(projectId, loc)}>
-              {locationDropdownLabel(projectId, loc)}
-            </option>
-          );
-        })}
-      </select>
-    </label>
-  );
-}
-
 /** Wording for the two KMZ uploads: TMC saves pins to the database, ATR overlays a001 pins. */
 const KMZ_COPY = {
   tmc: {
@@ -2311,6 +2267,19 @@ function streetPreviewMarkerIcon() {
   };
 }
 
+function streetPreviewLocatorPinIcon(fill) {
+  const color = /^#[0-9a-fA-F]{6}$/.test(fill) ? fill : TMC_PIN_FILL;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 34 C11 28 3 22 3 13 A11 11 0 0 1 25 13 C25 22 17 28 14 34 Z" fill="${color}" stroke="#ffffff" stroke-width="1.2"/><circle cx="14" cy="13" r="5.5" fill="white" fill-opacity="0.22"/></svg>`;
+  const icon = {
+    url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
+  };
+  if (window.google?.maps?.Size && window.google?.maps?.Point) {
+    icon.scaledSize = new window.google.maps.Size(21, 27);
+    icon.anchor = new window.google.maps.Point(10.5, 27);
+  }
+  return icon;
+}
+
 /**
  * Street View panorama for one pin (Maps JS only).
  * Compact (sidebar) is locked; interactive (expanded) allows pan / zoom / click-to-go.
@@ -2483,6 +2452,9 @@ function StreetPreviewExpandOverlay({
   pose,
   onPoseChange,
   onMinimize,
+  pins = [],
+  labels = {},
+  pinDisplayNames = {},
   theme,
   d,
 }) {
@@ -2523,28 +2495,47 @@ function StreetPreviewExpandOverlay({
           <h2 id="street-preview-expand-title" className={`truncate text-sm font-bold ${theme.text}`}>
             Street View
           </h2>
-          <p className={`text-[11px] ${theme.textSub}`}>Pan, zoom, and move along the road — Esc to minimize</p>
+          <p className={`text-[11px] ${theme.textSub}`}>
+            Three-quarters Street View, one-quarter map — move along the road and the map follows. Esc to minimize
+          </p>
         </div>
         <button type="button" onClick={onMinimize} className={btnGhost} title="Minimize Street View">
           Minimize
         </button>
       </div>
       <div className="min-h-0 flex-1 p-3 sm:p-4">
-        <div
-          className={`h-full w-full overflow-hidden rounded-xl border shadow-2xl ${
-            d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
-          }`}
-        >
-          <PinStreetPreview
-            lat={lat}
-            lng={lng}
-            d={d}
-            interactive
-            initialPose={pose}
-            onPoseChange={onPoseChange}
-            className="rounded-xl"
-            ariaLabel="Expanded Street View"
-          />
+        <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row">
+          <div
+            data-testid="street-preview-expand-pano"
+            className={`min-h-0 min-w-0 flex-[3] basis-0 overflow-hidden rounded-xl border shadow-2xl ${
+              d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
+            }`}
+          >
+            <PinStreetPreview
+              lat={lat}
+              lng={lng}
+              d={d}
+              interactive
+              initialPose={pose}
+              onPoseChange={onPoseChange}
+              className="rounded-xl"
+              ariaLabel="Expanded Street View"
+            />
+          </div>
+          <div
+            data-testid="street-preview-expand-map"
+            className={`min-h-[12rem] min-w-0 flex-1 basis-0 overflow-hidden rounded-xl border shadow-2xl lg:min-h-0 ${
+              d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
+            }`}
+            aria-label="Map following Street View"
+          >
+            <StreetViewLocatorMiniMap
+              position={streetPreviewFollowMapPosition(pose, lat, lng)}
+              locatorPins={streetPreviewLocatorPins(pins, labels, pinDisplayNames)}
+              theme={theme}
+              d={d}
+            />
+          </div>
         </div>
       </div>
     </div>,
@@ -2553,10 +2544,15 @@ function StreetPreviewExpandOverlay({
 }
 
 /** Mini map that tracks the yellow pegman while the main view is in Street View. */
-function StreetViewLocatorMiniMap({ position, theme, d }) {
+function StreetViewLocatorMiniMap({ position, locatorPins = [], theme, d }) {
+  const mapRef = useRef(null);
   useEffect(() => {
     ensureSidebarMapChromeHidden();
   }, []);
+  useEffect(() => {
+    if (!position || !mapRef.current?.panTo) return;
+    mapRef.current.panTo(position);
+  }, [position?.lat, position?.lng]);
 
   if (!position) {
     return (
@@ -2572,6 +2568,8 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
         mapContainerStyle={{ width: "100%", height: "100%" }}
         center={position}
         zoom={17}
+        onLoad={(map) => { mapRef.current = map; }}
+        onUnmount={() => { mapRef.current = null; }}
         options={{
           disableDefaultUI: true,
           gestureHandling: "none",
@@ -2586,10 +2584,22 @@ function StreetViewLocatorMiniMap({ position, theme, d }) {
           zoomControl: false,
         }}
       >
+        {(locatorPins || []).map((pin) => (
+          <Marker
+            key={pin.id}
+            position={{ lat: pin.lat, lng: pin.lng }}
+            icon={streetPreviewLocatorPinIcon(pin.fill)}
+            title={pin.title}
+            zIndex={100}
+            clickable={false}
+          />
+        ))}
         <Marker
           position={position}
           icon={streetPreviewMarkerIcon()}
           title="Street View location"
+          zIndex={500}
+          clickable={false}
         />
       </GoogleMap>
     </div>
@@ -2693,7 +2703,12 @@ function SidebarContextPreview({
             Loading…
           </div>
         ) : streetViewOpen ? (
-          <StreetViewLocatorMiniMap position={streetViewPos} theme={theme} d={d} />
+          <StreetViewLocatorMiniMap
+            position={streetViewPos}
+            locatorPins={streetPreviewLocatorPins(pins, labels, pinDisplayNames)}
+            theme={theme}
+            d={d}
+          />
         ) : previewPin && !streetPreviewExpanded ? (
           <PinStreetPreview
             lat={previewPin.lat}
@@ -2901,9 +2916,6 @@ function FlowCompareMapSidebar({
   theme,
   d,
   projectId,
-  projectLocations = [],
-  selectedLocationKey,
-  onLocationSelect,
   locationsError,
   sidebarFilters = null,
   pins = [],
@@ -3156,16 +3168,6 @@ function FlowCompareMapSidebar({
                 onFile={onAtrKmzFile}
                 theme={theme}
                 d={d}
-              />
-            ) : projectPlottedFromLocationsList(projectLocations) ? (
-              <ProjectLocationSelect
-                projectId={projectId}
-                locations={projectLocations}
-                selectedKey={selectedLocationKey}
-                onSelect={onLocationSelect}
-                theme={theme}
-                d={d}
-                disabled={!projectLocations.length}
               />
             ) : (
               <KmzExactPinsUpload
@@ -4187,21 +4189,6 @@ export default function BtFlowCompareMap({
       || null;
   }, []);
 
-  const allProjectCoords = useCallback(() => {
-    return Object.values(locationCoordsByKeyRef.current).filter(Boolean);
-  }, []);
-
-  const focusProjectLocation = useCallback((key) => {
-    if (!key || key === PICK_LOCATION_KEY) return;
-    if (key === ALL_LOCATIONS_KEY) {
-      const coords = allProjectCoords();
-      if (coords.length) fitMapToCoords(coords);
-      return;
-    }
-    const coord = resolveCoordForKey(key);
-    if (coord) navigateMapTo(coord.lat, coord.lng, INTERSECTION_ZOOM);
-  }, [allProjectCoords, fitMapToCoords, navigateMapTo, resolveCoordForKey]);
-
   const locationCodeForKey = useCallback((key) => {
     const loc = projectLocations.find((row) => locationRowKey(row) === key);
     return normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
@@ -4292,21 +4279,6 @@ export default function BtFlowCompareMap({
       .filter(Boolean);
     autoPinLocationKeys(keys);
   }, [atrStudy, projectLocations, autoPinLocationKeys]);
-
-  const handleLocationSelect = useCallback((key) => {
-    setSelectedLocationKey(key);
-    if (!key || key === PICK_LOCATION_KEY) {
-      pendingAutoPinKeyRef.current = null;
-      return;
-    }
-    focusProjectLocation(key);
-    if (key === ALL_LOCATIONS_KEY) {
-      pendingAutoPinKeyRef.current = null;
-      window.requestAnimationFrame(() => autoPinAllLocations());
-      return;
-    }
-    window.requestAnimationFrame(() => autoPinForLocation(key));
-  }, [focusProjectLocation, autoPinForLocation, autoPinAllLocations]);
 
   useEffect(() => {
     const key = pendingAutoPinKeyRef.current;
@@ -4951,9 +4923,6 @@ export default function BtFlowCompareMap({
         theme={pageTheme}
         d={pageD}
         projectId={projectId}
-        projectLocations={projectLocations}
-        selectedLocationKey={selectedLocationKey}
-        onLocationSelect={handleLocationSelect}
         locationsError={locationsError}
         sidebarFilters={sidebarFilters}
         pins={pins}
@@ -5391,6 +5360,9 @@ export default function BtFlowCompareMap({
           pose={streetPreviewPose}
           onPoseChange={handleStreetPreviewPoseChange}
           onMinimize={handleMinimizeStreetPreview}
+          pins={pins}
+          labels={labels}
+          pinDisplayNames={pinDisplayNames}
           theme={theme}
           d={d}
         />

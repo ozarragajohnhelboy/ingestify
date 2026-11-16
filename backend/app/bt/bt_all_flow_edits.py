@@ -559,6 +559,25 @@ def _write_atr_overlay(
     return written
 
 
+def _stamp_editor(conn: Any, trans_obj_id: str, created_by: str | None) -> None:
+    """An in-place edit records who changed the interval on its deliverable row."""
+    if not created_by:
+        return
+    conn.execute(
+        _sql(
+            """
+            UPDATE tbl_deliv_job_trans
+            SET created_by = :created_by
+            WHERE job_txn_id = (
+                SELECT job_txn_id FROM tbl_deliv_object
+                WHERE trans_obj_id = CAST(:trans_obj_id AS uuid)
+            )
+            """
+        ),
+        {"created_by": created_by, "trans_obj_id": trans_obj_id},
+    )
+
+
 def save_atr_overrides(
     conn: Any,
     project_code: str,
@@ -594,6 +613,7 @@ def save_atr_overrides(
                 ),
                 {"value": edit["value"], "trans_obj_id": trans_obj_id},
             )
+            _stamp_editor(conn, trans_obj_id, created_by)
             updated += 1
     if not missing:
         return updated

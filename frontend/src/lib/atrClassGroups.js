@@ -1,10 +1,10 @@
 /**
  * ATR All Flow by class. The user checks FHWA classes and declares them as Bikes, Cars,
- * Duals, HT or TTST. Checked groups are added together, like the TMC Flow Types.
+ * Buses, Duals, HT or TTST. Checked groups are added together, like the TMC Flow Types.
  * A group is { label, classes: ["FHWA1", ...], on }.
  */
 
-export const ATR_CLASS_GROUP_LABELS = ["Bikes", "Cars", "Duals", "HT", "TTST"];
+export const ATR_CLASS_GROUP_LABELS = ["Bikes", "Cars", "Buses", "Duals", "HT", "TTST"];
 
 export function atrClassNumber(key) {
   return Number(String(key || "").replace(/\D/g, "")) || 0;

@@ -51,6 +51,20 @@ export function locPairKey(codeA, codeB) {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
+/**
+ * Loc-code pair plus the N/S/E/W legs. Two dashes between the same locs stay
+ * distinct. Without sides this is the same as locPairKey (one dash per pair).
+ */
+export function locLegPairKey(codeA, fromSide, codeB, toSide) {
+  const a = normLoc(codeA);
+  const b = normLoc(codeB);
+  const from = sanitizeSide(fromSide);
+  const to = sanitizeSide(toSide);
+  if (!a || !b || a === b) return "";
+  if (!from || !to) return locPairKey(a, b);
+  return a < b ? `${a}:${from}|${b}:${to}` : `${b}:${to}|${a}:${from}`;
+}
+
 export function pinLocCode(pin, labels = {}) {
   const fromLabel = normalizeLocIndex(labels?.[pin?.id]);
   if (fromLabel) return fromLabel;
@@ -107,11 +121,11 @@ export function sanitizeCorridorOverrides(raw) {
     if (!row || typeof row !== "object") continue;
     const a = normLoc(row.a);
     const b = normLoc(row.b);
-    const key = locPairKey(a, b);
-    if (!key || seenAdded.has(key)) continue;
-    seenAdded.add(key);
     const fromSide = sanitizeSide(row.fromSide);
     const toSide = sanitizeSide(row.toSide);
+    const key = locLegPairKey(a, fromSide, b, toSide);
+    if (!key || seenAdded.has(key)) continue;
+    seenAdded.add(key);
     const street = sanitizeStreetName(row.street);
     added.push({
       a,
@@ -163,14 +177,27 @@ export function rememberedStreetForPair(overrides, codeA, codeB) {
   return key ? sanitizeStreetName(clean.streets[key]) : "";
 }
 
-export function withRemovedPair(overrides, codeA, codeB, street = "") {
+export function withRemovedPair(overrides, codeA, codeB, street = "", sides = null) {
   const clean = sanitizeCorridorOverrides(overrides);
   const key = locPairKey(codeA, codeB);
   if (!key) return cloneCorridorOverrides(clean);
-  const added = clean.added.filter((row) => locPairKey(row.a, row.b) !== key);
-  // Always record the loc-pair as removed. Dropping it when the last dash was a
-  // user add lets applyCorridorOverrides restore the original auto legs.
-  const removed = [...new Set([...clean.removed, key])];
+  const fromSide = sanitizeSide(sides?.fromSide);
+  const toSide = sanitizeSide(sides?.toSide);
+  const legKey = locLegPairKey(codeA, fromSide, codeB, toSide);
+  const unconnectingAdded = Boolean(fromSide && toSide && clean.added.some(
+    (row) => locLegPairKey(row.a, row.fromSide, row.b, row.toSide) === legKey,
+  ));
+  const added = unconnectingAdded
+    ? clean.added.filter((row) => locLegPairKey(row.a, row.fromSide, row.b, row.toSide) !== legKey)
+    : clean.added.filter((row) => locPairKey(row.a, row.b) !== key);
+  const stillHasPair = added.some((row) => locPairKey(row.a, row.b) === key);
+  const wasRemoved = clean.removed.includes(key);
+  // A vacant-leg extra can leave without killing the original auto dash.
+  const removed = stillHasPair
+    ? clean.removed.filter((item) => item !== key)
+    : (unconnectingAdded && !wasRemoved)
+      ? clean.removed
+      : [...new Set([...clean.removed, key])];
   const name = sanitizeStreetName(street) || sanitizeStreetName(clean.streets[key]);
   const streets = { ...clean.streets };
   if (name) streets[key] = name;
@@ -188,10 +215,11 @@ export function withAddedPair(overrides, spec = {}) {
   const street = sanitizeStreetName(spec.street) || sanitizeStreetName(clean.streets[key]);
   const streets = { ...clean.streets };
   if (street) streets[key] = street;
+  const legKey = locLegPairKey(a, fromSide, b, toSide) || key;
   return {
     removed: clean.removed.filter((item) => item !== key),
     added: [
-      ...clean.added.filter((row) => locPairKey(row.a, row.b) !== key),
+      ...clean.added.filter((row) => locLegPairKey(row.a, row.fromSide, row.b, row.toSide) !== legKey),
       {
         a,
         b,
@@ -232,12 +260,42 @@ function locKeyOfPair(pair, labels) {
   return locPairKey(pinLocCode(pair?.a, labels), pinLocCode(pair?.b, labels));
 }
 
+function pairLegId(pair, labels) {
+  if (!pair?.a || !pair?.b) return "";
+  const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+  return locLegPairKey(
+    pinLocCode(pair.a, labels),
+    sides.fromSide,
+    pinLocCode(pair.b, labels),
+    sides.toSide,
+  ) || locKeyOfPair(pair, labels);
+}
+
 function resolvedSides(pairA, pairB, fromSide, toSide) {
   const inferred = inferApproachSides(pairA, pairB);
   return {
     fromSide: sanitizeSide(fromSide) || inferred.fromSide,
     toSide: sanitizeSide(toSide) || inferred.toSide,
   };
+}
+
+/** True when an added dash is the same loc pair and legs as this auto pair. */
+function addedCoversAutoPair(pair, added, labels) {
+  const locKey = locKeyOfPair(pair, labels);
+  if (!locKey) return false;
+  const autoSides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
+  const autoLeg = locLegPairKey(
+    pinLocCode(pair.a, labels),
+    autoSides.fromSide,
+    pinLocCode(pair.b, labels),
+    autoSides.toSide,
+  );
+  return (added || []).some((row) => {
+    const key = locPairKey(row.a, row.b);
+    if (key !== locKey) return false;
+    if (!row.fromSide || !row.toSide) return true;
+    return locLegPairKey(row.a, row.fromSide, row.b, row.toSide) === autoLeg;
+  });
 }
 
 /**
@@ -249,9 +307,6 @@ function resolvedSides(pairA, pairB, fromSide, toSide) {
 export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels = {}) {
   const { removed, added, streets } = sanitizeCorridorOverrides(overrides);
   const removedSet = new Set(removed);
-  const addedKeys = new Set(
-    added.map((row) => locPairKey(row.a, row.b)).filter(Boolean),
-  );
   const pinByCode = new Map();
   for (const pin of pins || []) {
     const code = pinLocCode(pin, labels);
@@ -264,7 +319,7 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     if (!pair?.a || !pair?.b) continue;
     const locKey = locKeyOfPair(pair, labels);
     if (locKey && removedSet.has(locKey)) continue;
-    if (locKey && addedKeys.has(locKey)) continue;
+    if (addedCoversAutoPair(pair, added, labels)) continue;
     if (locKey && seenLoc.has(locKey)) continue;
     if (locKey) seenLoc.add(locKey);
     out.push(pair);
@@ -277,9 +332,9 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
       const codeB = pinLocCode(pair.b, labels);
       if (!codeA || !codeB) continue;
       const sides = resolvedSides(pair.a, pair.b, pair.approachA, pair.approachB);
-      const locKey = locPairKey(codeA, codeB);
-      map.set(`${codeA}:${sides.fromSide}`, locKey);
-      map.set(`${codeB}:${sides.toSide}`, locKey);
+      const id = pairLegId(pair, labels);
+      map.set(`${codeA}:${sides.fromSide}`, id);
+      map.set(`${codeB}:${sides.toSide}`, id);
     }
     return map;
   };
@@ -289,22 +344,28 @@ export function applyCorridorOverrides(autoPairs, overrides, pins = [], labels =
     const pinB = pinByCode.get(normLoc(row.b));
     if (!pinA || !pinB || pinA.id === pinB.id) continue;
     const locKey = locPairKey(pinLocCode(pinA, labels), pinLocCode(pinB, labels));
-    if (!locKey || seenLoc.has(locKey)) continue;
     const sides = resolvedSides(pinA, pinB, row.fromSide, row.toSide);
+    const legKey = locLegPairKey(
+      pinLocCode(pinA, labels),
+      sides.fromSide,
+      pinLocCode(pinB, labels),
+      sides.toSide,
+    ) || locKey;
+    if (!locKey || !legKey || seenLoc.has(legKey)) continue;
     const occupied = occupy(out);
     const hitA = occupied.get(`${pinLocCode(pinA, labels)}:${sides.fromSide}`);
     const hitB = occupied.get(`${pinLocCode(pinB, labels)}:${sides.toSide}`);
     if (hitA || hitB) {
       const evict = new Set([hitA, hitB].filter(Boolean));
-      out = out.filter((pair) => !evict.has(locKeyOfPair(pair, labels)));
+      out = out.filter((pair) => !evict.has(pairLegId(pair, labels)));
       for (const key of evict) seenLoc.delete(key);
     }
     const street = sanitizeStreetName(row.street) || sanitizeStreetName(streets[locKey]);
-    seenLoc.add(locKey);
+    seenLoc.add(legKey);
     out.push({
       a: pinA,
       b: pinB,
-      key: pinNeighborKey(pinA.id, pinB.id),
+      key: `${pinNeighborKey(pinA.id, pinB.id)}:${sides.fromSide}:${sides.toSide}`,
       dist: haversineMeters(pinA, pinB),
       approachA: sides.fromSide,
       approachB: sides.toSide,

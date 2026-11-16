@@ -7,6 +7,7 @@
 import * as XLSX from "xlsx";
 import { ALG_CLASS_KEYS } from "./algClassReportData.js";
 import { atrEditLoc, tmcEditClassKey } from "./allFlowEditApply.js";
+import { parseEditedCount } from "./allFlowEditPin.js";
 import { atrExportLocationId } from "./allFlowExport.js";
 import { volumeMirrorChanges } from "./allFlowSheets.js";
 import {
@@ -182,8 +183,8 @@ function atrFileFor(files, locationId) {
 function pushChange(changes, entry) {
   if (!entry.file || !entry.interval || !entry.movement) return;
   const from = seriesValue(entry.file, entry.movement, entry.interval, entry.classKey);
-  const to = Number(entry.value);
-  if (from == null || !Number.isFinite(to) || to < 0) return;
+  const to = parseEditedCount(entry.value);
+  if (from == null || to == null) return;
   changes.push({
     study: entry.study,
     loc: entry.loc,
@@ -358,6 +359,87 @@ export async function editsFromAllFlowUpload(file, files = {}, options = {}) {
   return editsFromAllFlowCsv(text, files, options);
 }
 
+const IMPORT_MESSAGES = {
+  notCsv: "Import failed. That is not a CSV file. Choose a CSV exported from Edit data.",
+  empty: "Import failed. That CSV file is empty.",
+  corrupted: "Import failed. That CSV file is corrupted and could not be read.",
+  template: "Import failed. That CSV does not match the Edit data export template. Export from Edit data, change the counts, then import it.",
+  invalidCounts: "Import failed. Counts must be whole numbers, the same as Edit data. Remove decimals, letters, and other characters, then import again.",
+};
+
+function isBlankTable(rows) {
+  return rows.every((row) => row.every((cell) => String(cell || "").trim() === ""));
+}
+
+/** Binary bytes, a broken character, or a quote that never closes. */
+function csvIsCorrupted(text) {
+  if (/[\u0000\uFFFD]/.test(text)) return true;
+  return (text.match(/"/g) || []).length % 2 === 1;
+}
+
+/** A count block names its location or sheet, then reaches a Time header row. */
+function hasCountBlock(rows) {
+  for (let index = 0; index < rows.length; index += 1) {
+    if (!blockStudy(rows, index)) continue;
+    if (readBlockMeta(rows, index).headerIndex < rows.length) return true;
+  }
+  return false;
+}
+
+function isBlankRow(row) {
+  return !row?.length || row.every((cell) => String(cell || "").trim() === "");
+}
+
+function isNewCountBlockRow(row) {
+  const label = headerLabel(row?.[0]);
+  return isTimeHeader(row) || label === "unit type" || label === "sheet" || label === "project id & loc";
+}
+
+/** True when a count cell is not a whole number (decimals, letters, signs, …). Empty is skip, not invalid. */
+function countCellIsInvalid(raw) {
+  const text = String(raw ?? "").trim();
+  return Boolean(text) && parseEditedCount(text) == null;
+}
+
+/** Same whole-number rule as Edit data, on every count cell under a Time header. */
+function csvHasInvalidCounts(rows) {
+  const table = Array.isArray(rows) ? rows : [];
+  let index = 0;
+  while (index < table.length) {
+    if (isBlankRow(table[index]) || !blockStudy(table, index)) {
+      index += 1;
+      continue;
+    }
+    const { headerIndex } = readBlockMeta(table, index);
+    if (headerIndex >= table.length || !isTimeHeader(table[headerIndex])) {
+      index += 1;
+      continue;
+    }
+    const columns = table[headerIndex].slice(1);
+    index = headerIndex + 1;
+    while (index < table.length) {
+      const row = table[index];
+      if (isBlankRow(row) || isNewCountBlockRow(row)) break;
+      for (let position = 0; position < columns.length; position += 1) {
+        if (countCellIsInvalid(row[position + 1])) return true;
+      }
+      index += 1;
+    }
+  }
+  return false;
+}
+
+/** Message for a CSV that cannot be imported, or "" when it can be read. */
+export function csvImportProblem(text) {
+  const source = String(text ?? "");
+  if (csvIsCorrupted(source)) return IMPORT_MESSAGES.corrupted;
+  const rows = parseCsvRows(source);
+  if (isBlankTable(rows)) return IMPORT_MESSAGES.empty;
+  if (!hasCountBlock(rows)) return IMPORT_MESSAGES.template;
+  if (csvHasInvalidCounts(rows)) return IMPORT_MESSAGES.invalidCounts;
+  return "";
+}
+
 /**
  * Read an upload for the UI. Returns the changes plus the message to show, so the
  * spreadsheet and the main map Import report the same way.
@@ -365,14 +447,14 @@ export async function editsFromAllFlowUpload(file, files = {}, options = {}) {
  */
 export async function importResultFromFile(file, files = {}) {
   const name = String(file?.name || "");
-  if (/\.zip$/i.test(name)) {
-    return { ok: false, text: "Unzip that file and import a CSV or Excel sheet." };
-  }
-  if (!/\.(csv|xlsx|xls)$/i.test(name)) {
-    return { ok: false, text: "Choose a CSV or Excel file." };
+  if (!/\.csv$/i.test(name)) {
+    return { ok: false, text: IMPORT_MESSAGES.notCsv };
   }
   try {
-    const changes = await editsFromAllFlowUpload(file, files, { includeUnchanged: true });
+    const text = await readUploadText(file);
+    const problem = csvImportProblem(text);
+    if (problem) return { ok: false, text: problem };
+    const changes = editsFromAllFlowCsv(text, files, { includeUnchanged: true });
     if (!changes.length) {
       return { ok: false, text: "Import failed. No matching counts in that file for this study." };
     }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AllFlowEditExportModal } from "./AllFlowEditExportModal.jsx";
-import { AllFlowImportNotice } from "./AllFlowEditActions.jsx";
+import { AllFlowImportNotice, IMPORTING_MESSAGE } from "./AllFlowEditActions.jsx";
 import { AllFlowSheetGrid } from "./AllFlowSheetGrid.jsx";
 import { AllFlowSheetLegend } from "./AllFlowSheetLegend.jsx";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
@@ -256,7 +256,7 @@ export function AllFlowSheetModal({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    setNotice(null);
+    setNotice({ kind: "busy", text: IMPORTING_MESSAGE });
     const result = await importResultFromFile(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
     if (result.ok) {
       setHistory((prev) => pushDraft(prev, mergeEdits(prev.present, result.changes)));
@@ -327,10 +327,10 @@ export function AllFlowSheetModal({
               type="button"
               className={ghostBtn(d)}
               onClick={() => importRef.current?.click()}
-              disabled={!canImport}
+              disabled={!canImport || notice?.kind === "busy"}
               title={canImport ? "Load counts from an exported CSV or Excel file" : "Export once first, then import the edited file"}
             >
-              Import
+              {notice?.kind === "busy" ? IMPORTING_MESSAGE : "Import"}
             </button>
             <button type="button" className={ghostBtn(d)} onClick={handleUndo} disabled={!canUndoDraft(history)} title="Undo the last change">
               Undo
@@ -409,7 +409,7 @@ export function AllFlowSheetModal({
       <input
         ref={importRef}
         type="file"
-        accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        accept=".csv,text/csv"
         className="sr-only"
         onChange={(event) => { void handleImport(event); }}
       />
