@@ -81,6 +81,26 @@ def test_map_trj_rows_assigns_location_by_zero_based_zone_index() -> None:
     assert [row.loc_id for row in rows] == [zone_zero_loc, zone_one_loc]
 
 
+def test_map_trj_rows_breaks_equal_confidence_ties_by_larger_fhwa_class() -> None:
+    rows = map_trj_parsed_rows(
+        [
+            {
+                "confidence_values": [0.9, 0.9],
+                "trans_objects": [
+                    {
+                        "types": ["FHWA8", "FHWA9"],
+                        "count_value": 1,
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert len(rows[0].trans_objects) == 1
+    assert rows[0].trans_objects[0].types == "FHWA9"
+    assert rows[0].trans_objects[0].confidence_value == 0.9
+
+
 def test_publish_trj_upload_form_writes_dim_then_rust_fact_rows(monkeypatch) -> None:
     pubsub = _FakePubSub()
     captured: dict[str, object] = {}
