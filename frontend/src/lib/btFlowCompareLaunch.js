@@ -39,11 +39,22 @@ function rejectKmzWithMultipleProjectIds(fileName, expectedProjectId = "") {
   };
 }
 
+/** Standalone ATR in the file name (ATR Google Map.kmz), not PATROL or similar. */
+export function kmzFileNameIsAtr(fileName) {
+  return /(^|[^A-Za-z])ATR([^A-Za-z]|$)/i.test(String(fileName || ""));
+}
+
+/** Standalone TMC in the file name (TMC Google Map.kmz). */
+export function kmzFileNameIsTmc(fileName) {
+  return /(^|[^A-Za-z])TMC([^A-Za-z]|$)/i.test(String(fileName || ""));
+}
+
 /**
  * Validate a picked/dropped KMZ/KML for the All Flow pin-source upload modal.
  * Returns { file } on success or { error, errorKind } on failure.
- * errorKind: "project_mismatch" | "missing_project" | "multiple_project_ids" | "not_kmz"
+ * errorKind: "project_mismatch" | "missing_project" | "multiple_project_ids" | "not_kmz" | "wrong_study"
  * Pass matchProjectId: false for an overlay KMZ (confirm-only, any project ID).
+ * TMC picks reject ATR-named files unless allowAtrFile is true.
  */
 export function validateKmzPick(picked, expectedProjectId, options = {}) {
   if (!picked) return { file: null };
@@ -53,6 +64,13 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
       file: null,
       error: 'That file is not a KMZ/KML map (expected ".kmz" or ".kml").',
       errorKind: "not_kmz",
+    };
+  }
+  if (!options.allowAtrFile && kmzFileNameIsAtr(picked.name)) {
+    return {
+      file: null,
+      error: "That file is an ATR KMZ. The TMC upload only accepts a TMC KMZ.",
+      errorKind: "wrong_study",
     };
   }
   const multiId = rejectKmzWithMultipleProjectIds(picked.name, expectedProjectId);
@@ -88,6 +106,7 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
 
 /**
  * ATR Map-controls pick: KMZ/KML only. Do not reuse TMC filename / project-id rules.
+ * Overlay ATR on a TMC study rejects TMC-named files.
  */
 export function validateAtrKmzPick(picked, expectedProjectId = "") {
   if (!picked) return { file: null };
@@ -99,17 +118,25 @@ export function validateAtrKmzPick(picked, expectedProjectId = "") {
       errorKind: "not_kmz",
     };
   }
+  if (kmzFileNameIsTmc(picked.name)) {
+    return {
+      file: null,
+      error: "That file is a TMC KMZ. The ATR upload only accepts an ATR KMZ.",
+      errorKind: "wrong_study",
+    };
+  }
   return rejectKmzWithMultipleProjectIds(picked.name, expectedProjectId) || { file: picked };
 }
 
 /**
  * ATR pick in All Flow. An ATR study opened from a TRJ project only takes an ATR KMZ whose
- * file name carries that project ID. Outside an ATR study any KMZ/KML is accepted.
+ * file name carries that project ID. Overlay ATR on a TMC study rejects TMC-named files.
  */
 export function pickAtrKmz(picked, projectId, atrStudy) {
   if (!atrStudy) return validateAtrKmzPick(picked, projectId);
   return validateKmzPick(picked, projectId, {
     exampleFileName: `${projectId} ATR Google Map.kmz`,
+    allowAtrFile: true,
   });
 }
 
@@ -151,7 +178,8 @@ export function kmzStatusIsMultiProjectIdFlag(status) {
 }
 
 export function kmzToolbarStatusClass(status, dark) {
-  if (kmzStatusIsMultiProjectIdFlag(status)) {
+  const text = String(status || "");
+  if (kmzStatusIsMultiProjectIdFlag(text) || /only accepts an? (TMC|ATR) KMZ/i.test(text)) {
     return dark ? "text-amber-300" : "text-amber-800";
   }
   return dark ? "text-emerald-300/90" : "text-emerald-800";

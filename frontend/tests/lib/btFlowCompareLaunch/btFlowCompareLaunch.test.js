@@ -8,6 +8,8 @@ import {
   uploadAndPlotKmz,
   uploadAndPlotAtrKmz,
   validateKmzPick,
+  kmzFileNameIsAtr,
+  kmzFileNameIsTmc,
   validateAtrKmzPick,
   pickAtrKmz,
   kmzToolbarUploadLocked,
@@ -105,6 +107,25 @@ describe("validateKmzPick", () => {
     expect(dual.file).toBeNull();
     expect(dual.errorKind).toBe("multiple_project_ids");
   });
+
+  it("rejects an ATR KMZ on the TMC upload for two loc sets", () => {
+    expect(kmzFileNameIsAtr("26-770145 ATR Google Map.kmz")).toBe(true);
+    expect(kmzFileNameIsAtr("26-480104_ATR Google Map.kmz")).toBe(true);
+    expect(kmzFileNameIsAtr("26-450017 TMC Google Map.kmz")).toBe(false);
+    const overlay = validateKmzPick(
+      fakeFile("26-770145 ATR Google Map.kmz"),
+      "26-770145",
+      { matchProjectId: false },
+    );
+    expect(overlay.file).toBeNull();
+    expect(overlay.errorKind).toBe("wrong_study");
+    expect(overlay.error).toMatch(/ATR KMZ/i);
+    const other = validateKmzPick(fakeFile("26-450017 ATR stations.kml"), "26-450017");
+    expect(other.file).toBeNull();
+    expect(other.errorKind).toBe("wrong_study");
+    expect(kmzToolbarStatusClass(overlay.error, true)).toMatch(/amber/);
+    expect(validateKmzPick(fakeFile("26-450017 TMC Google Map.kmz"), "26-450017").file).toBeTruthy();
+  });
 });
 
 describe("kmzToolbarUploadLocked", () => {
@@ -159,9 +180,23 @@ describe("validateAtrKmzPick", () => {
 
   it("does not use TMC project-id filename rules", () => {
     const file = fakeFile("26-770145 ATR Google Map.kmz");
-    expect(validateKmzPick(file, "26-770146").errorKind).toBe("project_mismatch");
+    expect(validateKmzPick(file, "26-770146").errorKind).toBe("wrong_study");
     expect(validateAtrKmzPick(file).file).toBe(file);
     expect(validateAtrKmzPick(fakeFile("ATR stations.kml")).file).toBeTruthy();
+  });
+
+  it("rejects a TMC KMZ on the ATR upload for two loc sets", () => {
+    expect(kmzFileNameIsTmc("26-450017 TMC Google Map.kmz")).toBe(true);
+    expect(kmzFileNameIsTmc("26-770145 ATR Google Map.kmz")).toBe(false);
+    const overlay = validateAtrKmzPick(fakeFile("26-450017 TMC Google Map.kmz"), "26-450017");
+    expect(overlay.file).toBeNull();
+    expect(overlay.errorKind).toBe("wrong_study");
+    expect(overlay.error).toMatch(/TMC KMZ/i);
+    const other = pickAtrKmz(fakeFile("26-770145 TMC Google Map.kmz"), "26-770145", false);
+    expect(other.file).toBeNull();
+    expect(other.errorKind).toBe("wrong_study");
+    expect(kmzToolbarStatusClass(overlay.error, true)).toMatch(/amber/);
+    expect(validateAtrKmzPick(fakeFile("26-770145 ATR Google Map.kmz")).file).toBeTruthy();
   });
 });
 
@@ -185,7 +220,7 @@ describe("pickAtrKmz", () => {
     expect(result.errorKind).toBe("missing_project");
   });
 
-  it("keeps accepting any KMZ outside an ATR study", () => {
+  it("keeps accepting an ATR KMZ outside an ATR study", () => {
     const file = fakeFile("26-770146 ATR Google Map.kmz");
     expect(pickAtrKmz(file, "26-770145", false).file).toBe(file);
   });
