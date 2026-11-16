@@ -125,6 +125,7 @@ class Settings(BaseSettings):
     rate_limit_multipart_per_min: int = 300
     rate_limit_metrocount_existing_per_min: int = 300
     rate_limit_gcs_browse_per_min: int = 60
+    rate_limit_gcs_search_per_min: int = 300
     rate_limit_gcs_resolve_per_min: int = 40
     rate_limit_plot_per_min: int = 600
     # Set RATE_LIMIT_DISABLED=true to disable SlowAPI (stress testing). Default false = limits on.

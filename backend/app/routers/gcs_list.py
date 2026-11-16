@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import re
+import zlib
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -13,9 +17,11 @@ from app.text_chars import is_custom_id
 
 router = APIRouter(prefix="/api/gcs", tags=["gcs"])
 logger = logging.getLogger(__name__)
+_TRJ_PROJECT_FOLDER_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{2}-[A-Za-z0-9]{6}(?:-\d{1,4})?(?![A-Za-z0-9])", re.IGNORECASE)
 
 _rl = get_settings()
 _RL_GCS_BROWSE = f"{_rl.rate_limit_gcs_browse_per_min}/minute"
+_RL_GCS_SEARCH = f"{_rl.rate_limit_gcs_search_per_min}/minute"
 _RL_GCS_RESOLVE = f"{_rl.rate_limit_gcs_resolve_per_min}/minute"
 
 
@@ -51,6 +57,19 @@ class GcsFolderSearchResponse(BaseModel):
     prefix: str = Field(default="", description="Listing prefix that was searched")
     folders: list[str] = Field(description="Matching prefixes ending with /")
     folder_trj_summary: dict[str, TrjFolderSummary] = Field(default_factory=dict)
+
+
+class TrjPathSearchMatch(BaseModel):
+    kind: Literal["folder"]
+    name: str
+    path: str
+
+
+class TrjPathSearchPage(BaseModel):
+    prefix: str
+    query: str
+    matches: list[TrjPathSearchMatch] = Field(default_factory=list)
+    next_page_token: str | None = None
 
 
 class ResolveCustomIdResponse(BaseModel):
@@ -104,6 +123,26 @@ def _matches_child_folder_query(parent_prefix: str, child_prefix: str, query: st
     child = _with_trailing_slash(child_prefix)
     relative = child[len(parent):] if parent and child.startswith(parent) else child
     return q in relative.lower() or q in _folder_label(child).lower()
+
+
+def _is_trj_project_folder(folder_name: str) -> bool:
+    return bool(_TRJ_PROJECT_FOLDER_RE.search(str(folder_name or "")))
+
+
+def _encode_trj_search_cursor(cursor: dict) -> str:
+    payload = json.dumps(cursor, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(zlib.compress(payload)).decode("ascii").rstrip("=")
+
+
+def _decode_trj_search_cursor(token: str) -> dict:
+    try:
+        padded = token + ("=" * (-len(token) % 4))
+        value = json.loads(zlib.decompress(base64.urlsafe_b64decode(padded)).decode("utf-8"))
+    except (ValueError, TypeError, zlib.error, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid search page token") from exc
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="Invalid search page token")
+    return value
 
 
 def _child_prefixes(
@@ -306,6 +345,155 @@ def search_trj_folders(
     except Exception as exc:
         logger.exception("search_trj_folders failed")
         raise HTTPException(status_code=502, detail=f"GCS folder search failed: {exc}") from exc
+
+
+@router.get("/search-trj-paths", response_model=TrjPathSearchPage)
+@limiter.limit(_RL_GCS_SEARCH)
+def search_trj_paths(
+    request: Request,
+    query: str = Query(..., min_length=1, max_length=256),
+    prefix: str = Query("", max_length=1024),
+    page_token: str | None = Query(None, max_length=16384),
+    page_size: int = Query(1000, ge=1, le=1000),
+) -> TrjPathSearchPage:
+    """Search folders recursively, stopping at project folders."""
+    q = query.strip().casefold()
+    if not q:
+        raise HTTPException(status_code=400, detail="Search query is required.")
+
+    norm_prefix = _normalize_prefix(prefix, "/")
+    if ".." in norm_prefix.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid prefix")
+
+    if page_token:
+        cursor = _decode_trj_search_cursor(page_token)
+        if cursor.get("root") != norm_prefix or cursor.get("query") != q:
+            raise HTTPException(status_code=400, detail="Search page token does not match this search")
+    else:
+        # A search that starts inside a project stops at that project folder.
+        # Return the project itself when it matches; never list its contents.
+        prefix_parts = [part for part in norm_prefix.split("/") if part]
+        project_index = next(
+            (index for index, part in enumerate(prefix_parts) if _is_trj_project_folder(part)),
+            None,
+        )
+        if project_index is not None:
+            project_name = prefix_parts[project_index]
+            project_path = f"{'/'.join(prefix_parts[:project_index + 1])}/"
+            matches = (
+                [TrjPathSearchMatch(kind="folder", name=project_name, path=project_path)]
+                if q in project_name.casefold()
+                else []
+            )
+            return TrjPathSearchPage(prefix=norm_prefix, query=q, matches=matches)
+        cursor = {
+            "root": norm_prefix,
+            "query": q,
+            "queue": [norm_prefix],
+            "current_prefix": None,
+            "gcs_page_token": None,
+            "visited": [],
+        }
+
+    queue = cursor.get("queue")
+    visited = cursor.get("visited")
+    current_prefix = cursor.get("current_prefix")
+    if (
+        not isinstance(queue, list)
+        or not all(isinstance(item, str) for item in queue)
+        or not isinstance(visited, list)
+        or not all(isinstance(item, str) for item in visited)
+        or (current_prefix is not None and not isinstance(current_prefix, str))
+    ):
+        raise HTTPException(status_code=400, detail="Invalid search page token")
+
+    def is_within_search_root(value: str) -> bool:
+        return (not norm_prefix or value.startswith(norm_prefix)) and ".." not in value.split("/")
+
+    if any(not is_within_search_root(item) for item in queue + visited):
+        raise HTTPException(status_code=400, detail="Invalid search page token")
+    if current_prefix is not None and not is_within_search_root(current_prefix):
+        raise HTTPException(status_code=400, detail="Invalid search page token")
+
+    settings = get_settings()
+    try:
+        client = get_gcs_client()
+        matches: dict[tuple[str, str], TrjPathSearchMatch] = {}
+        pages_scanned = 0
+        max_pages_per_response = 12
+        while pages_scanned < max_pages_per_response:
+            if current_prefix is None:
+                if not queue:
+                    break
+                current_prefix = queue.pop(0)
+                if current_prefix in visited:
+                    current_prefix = None
+                    continue
+                visited.append(current_prefix)
+                cursor["gcs_page_token"] = None
+
+            list_kwargs = {
+                "prefix": current_prefix or None,
+                "delimiter": "/",
+                "page_size": page_size,
+            }
+            gcs_page_token = cursor.get("gcs_page_token")
+            if gcs_page_token:
+                list_kwargs["page_token"] = gcs_page_token
+            iterator = client.list_blobs(settings.gcs_bucket_name, **list_kwargs)
+            next(iter(iterator.pages), None)
+            pages_scanned += 1
+
+            child_prefixes = sorted(str(value) for value in (iterator.prefixes or []))
+            for child_prefix in child_prefixes:
+                if current_prefix and not child_prefix.startswith(current_prefix):
+                    continue
+                relative = child_prefix[len(current_prefix or ""):].strip("/")
+                folder_name = relative.split("/", 1)[0] if relative else ""
+                if not folder_name or folder_name.casefold() == "trajectories_fixed":
+                    continue
+                if "/" in relative:
+                    child_prefix = f"{current_prefix or ''}{folder_name}/"
+                if _is_trj_project_folder(folder_name):
+                    if q in folder_name.casefold():
+                        matches[("folder", child_prefix)] = TrjPathSearchMatch(
+                            kind="folder",
+                            name=folder_name,
+                            path=child_prefix,
+                        )
+                    continue
+
+                if q in folder_name.casefold():
+                    matches[("folder", child_prefix)] = TrjPathSearchMatch(
+                        kind="folder",
+                        name=folder_name,
+                        path=child_prefix,
+                    )
+                if child_prefix not in visited and child_prefix != current_prefix and child_prefix not in queue:
+                    queue.append(child_prefix)
+
+            next_gcs_page_token = iterator.next_page_token
+            if next_gcs_page_token:
+                cursor["gcs_page_token"] = next_gcs_page_token
+            else:
+                current_prefix = None
+                cursor["current_prefix"] = None
+                cursor["gcs_page_token"] = None
+            cursor["current_prefix"] = current_prefix
+            if matches:
+                break
+
+        has_more = current_prefix is not None or bool(queue)
+
+        return TrjPathSearchPage(
+            prefix=norm_prefix,
+            query=q,
+            matches=list(matches.values()),
+            next_page_token=_encode_trj_search_cursor(cursor) if has_more else None,
+        )
+    except Exception as exc:
+        logger.exception("search_trj_paths failed")
+        raise HTTPException(status_code=502, detail=f"TRJ path search failed: {exc}") from exc
 
 
 @router.get("/resolve-custom-id", response_model=ResolveCustomIdResponse)
