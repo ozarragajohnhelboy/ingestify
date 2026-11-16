@@ -116,6 +116,28 @@ export async function saveAllFlowState(projectId, state, { modifiedBy, keepalive
   return data;
 }
 
+/** TMC overlay counts from All Flow Save. ATR counts come back on the ALG fetch. */
+export async function fetchAllFlowEdits(projectId, signal) {
+  const { data } = await api.get("/ops/all-flow-edits", {
+    params: { project_id: projectId },
+    timeout: 60000,
+    signal,
+  });
+  return data;
+}
+
+/** Overwrite deliverable counts with the All Flow working copy. */
+export async function saveAllFlowEdits(projectId, edits, { createdBy } = {}) {
+  const { data } = await api.put("/ops/all-flow-edits", {
+    project_id: projectId,
+    edits: edits || [],
+    created_by: createdBy || undefined,
+  }, {
+    timeout: 120000,
+  });
+  return data;
+}
+
 export async function fetchMcRawFile(transId) {
   const { data } = await api.get(`/ops/metrocount/raw-file/${encodeURIComponent(transId)}`);
   return data;

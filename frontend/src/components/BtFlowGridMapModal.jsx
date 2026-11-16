@@ -96,6 +96,7 @@ export function BtFlowGridMapModal({
   onArrowsChange,
   onHeadingOffsetChange,
   toolsApiRef = null,
+  onSlotEdit = null,
   onSelectedIdsChange = null,
   onBounceIdChange = null,
   /** When false, no drag / place / delete — selection + rotate only. */
@@ -798,6 +799,9 @@ export function BtFlowGridMapModal({
                 angleDeg={normalizeHeadingDeg(headingOffset)}
                 layer="slots"
                 slotValues={slotValues}
+                onSlotCommit={onSlotEdit && pinId
+                  ? (slotKey, raw) => onSlotEdit({ pinId, slotKey, raw, fromMin, toMin, file })
+                  : null}
                 northApproach={northApproach}
                 viewPad={TRAFFIC_FLOW_VIEW_PAD}
                 throughAxis={throughAxis}

@@ -1420,6 +1420,7 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
                           r.minutesKey,
                           "a",
                           raw,
+                          segments[i],
                         )}
                         ariaLabel={`${segments[i]?.headA || "Loc A"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
                       />
@@ -1434,6 +1435,7 @@ const MapIterateSectionTable = memo(function MapIterateSectionTable({
                           r.minutesKey,
                           "b",
                           raw,
+                          segments[i],
                         )}
                         ariaLabel={`${segments[i]?.headB || "Loc B"} at ${minutesToHHMM(intervalMinutes(r.label))}`}
                       />
@@ -3251,6 +3253,7 @@ export default function BtFlowCompareMap({
   iteratePairs,
   iterateAdjByPairKey = {},
   onIterateLocChange,
+  onSlotEdit,
   onIterateBoundChange = null,
   iterateBoundByPinId = {},
   projectId,
@@ -3278,6 +3281,7 @@ export default function BtFlowCompareMap({
   gridMapToolsRef = null,
   viewMode = "legs",
   globalViewOpen = false,
+  globalViewEditActions = null,
   onCloseGlobalView = null,
   onGlobalViewCorridorOverridesChange = null,
   globalViewCellPositions = null,
@@ -5165,6 +5169,7 @@ export default function BtFlowCompareMap({
               if (pinId) setIterateSummaryFocusId(pinId);
             }}
             toolsApiRef={gridMapToolsRef}
+            onSlotEdit={onSlotEdit}
             cameraApiRef={gridCameraRef}
             mapSyncRequest={mapSyncRequest}
             gridVisible={viewMode !== "map"}
@@ -5257,6 +5262,7 @@ export default function BtFlowCompareMap({
             geometryFile={pinGeometryFileMap?.[modalPin.id] || pinFileMap?.[modalPin.id] || null}
             fromMin={fromMin}
             toMin={toMin}
+            onSlotEdit={onSlotEdit}
             savedArrows={pinGridArrowsById?.[modalPin.id] || null}
             savedHeadingOffset={
               gridHeadingOffsetByPinId?.[modalPin.id] != null
@@ -5370,6 +5376,8 @@ export default function BtFlowCompareMap({
           onSchematicLayoutChange={onGlobalViewLayoutChange}
           saveStatus={saveStatus}
           projectId={projectId}
+          onSlotEdit={onSlotEdit}
+          editActions={globalViewEditActions}
           theme={pageTheme}
           d={pageD}
         />

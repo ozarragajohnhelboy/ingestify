@@ -12,6 +12,7 @@ import {
   remapSlotValuesForOrientation,
   sanitizeNorthApproach,
   sanitizeNorthApproachMap,
+  underlyingSlotForDisplay,
 } from "../../../src/lib/locationOrientation.js";
 
 describe("locationOrientation", () => {
@@ -86,6 +87,19 @@ describe("locationOrientation", () => {
     expect(remapped.NT).toBe("946");
     expect(remapSlotValuesForOrientation(slots, "north")).toBe(slots);
   });
+
+  it.each(["north", "east", "south", "west"])(
+    "maps a chip drawn after North is %s back to the slot that holds its count",
+    (north) => {
+      const slotKeys = ["NL", "NT", "EL", "ET", "SL", "ST", "WL", "WT"];
+      const marked = Object.fromEntries(slotKeys.map((key) => [key, `count-${key}`]));
+      const shown = remapSlotValuesForOrientation(marked, north);
+      for (const displayKey of slotKeys) {
+        const underlying = underlyingSlotForDisplay(displayKey, north);
+        expect(shown[displayKey]).toBe(`count-${underlying}`);
+      }
+    },
+  );
 
   it("poses NB arrows on the physical road that is now North", () => {
     expect(physicalCardinalForDisplay("north", "east")).toBe("east");
