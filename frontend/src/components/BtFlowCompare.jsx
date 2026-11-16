@@ -8,7 +8,7 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
 import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
-import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice } from "./AllFlowEditActions.jsx";
+import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice, IMPORTING_MESSAGE } from "./AllFlowEditActions.jsx";
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
@@ -37,7 +37,7 @@ import {
   latestAllFlowClassFiles,
 } from "../lib/btFolderValidation.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
-import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
+import { applyAllFlowEdits, atrEditsByLocation, tmcEditsByObjectName } from "../lib/allFlowEditApply.js";
 import {
   cacheFromSavedEdits,
   editCount,
@@ -730,6 +730,12 @@ export function BtFlowCompareModal({
   }, [result]);
   const tmcFiles = useMemo(() => applyAllFlowEdits(tmcFilesBase, overlayCache), [tmcFilesBase, overlayCache]);
   const atrFiles = useMemo(() => applyAllFlowEdits(atrFilesBase, overlayCache), [atrFilesBase, overlayCache]);
+  // The raw CSV export keeps its template and takes only the edited cells.
+  const tmcExportEdits = useMemo(() => tmcEditsByObjectName(tmcFilesBase, overlayCache), [tmcFilesBase, overlayCache]);
+  const atrExportEdits = useMemo(
+    () => atrEditsByLocation(Array.isArray(atrFilesBase) ? atrFilesBase : [], overlayCache),
+    [atrFilesBase, overlayCache],
+  );
   // An ATR study with no TMC data has no TMC files to match. Overlay KMZ does not change that.
   const atrIsTimeBasis = atrStudy && !tmcFiles.length;
   const files = useMemo(
@@ -2507,6 +2513,8 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     writeStoredEdits(projectId, draft);
     setEditCache(draft);
+    // Typed Iterate values would hide the counts that were just saved.
+    setIterateAdjByPairKey({});
     if (Array.isArray(dropSaved) && dropSaved.length) {
       setSavedEdits((prev) => omitEditKeys(prev, dropSaved));
     }
@@ -2516,7 +2524,7 @@ export function BtFlowCompareModal({
 
   /** Import on the map header: the CSV counts become what All Flow shows. */
   const handleMainImport = useCallback(async (file) => {
-    setImportNotice(null);
+    setImportNotice({ kind: "busy", text: IMPORTING_MESSAGE });
     const loaded = await importResultFromFile(file, { tmcFiles: tmcFilesBase, atrFiles: atrFilesBase || [] });
     if (loaded.ok) handleSaveSheetChanges(mergeEdits(editCache, loaded.changes), loaded.changes);
     setImportNotice({ kind: loaded.ok ? "ok" : "err", text: loaded.text });
@@ -2858,6 +2866,8 @@ export function BtFlowCompareModal({
             atrFiles={Array.isArray(atrFiles) ? atrFiles : []}
             atrProjectId={atrDataProjectId}
             atrStudy={atrStudy}
+            tmcEdits={tmcExportEdits}
+            atrEdits={atrExportEdits}
             destinationPrefix={destinationPrefix}
             projectCode={projectId}
             theme={theme}
@@ -2865,7 +2875,11 @@ export function BtFlowCompareModal({
           />
           {hasSheetData ? (
             <>
-              <AllFlowImportButton onFile={(file) => { void handleMainImport(file); }} d={d} />
+              <AllFlowImportButton
+                onFile={(file) => { void handleMainImport(file); }}
+                busy={importNotice?.kind === "busy"}
+                d={d}
+              />
               <AllFlowEditBar
                 count={editCount(editCache)}
                 onEdit={() => setSheetOpen(true)}

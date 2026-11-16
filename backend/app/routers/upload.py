@@ -398,6 +398,12 @@ class CsvExportGroupsResponse(BaseModel):
     request_id: str
 
 
+class CsvExportEdit(BaseModel):
+    interval: str = Field(..., min_length=1, max_length=40)
+    movement: str = Field(..., min_length=1, max_length=20)
+    value: int = Field(..., ge=0)
+
+
 class CsvExportRequest(BaseModel):
     destination_prefix: str = Field(..., description="GCS prefix used for upload")
     object_names: list[str] = Field(
@@ -410,6 +416,10 @@ class CsvExportRequest(BaseModel):
         ..., min_length=1, description="Vehicle type codes to include, e.g. BT-BIKES"
     )
     project_code: str = ""
+    edits_by_object: dict[str, list[CsvExportEdit]] = Field(
+        default_factory=dict,
+        description="All Flow hand-edited counts per uploaded CSV path",
+    )
 
 
 @router.post("/diff", response_model=UploadDiffResponse)
@@ -709,6 +719,14 @@ async def csv_export_groups(request: Request, body: CsvExportGroupsRequest) -> C
     )
 
 
+def _export_edits_by_object(raw: dict[str, list[CsvExportEdit]]) -> dict[str, list[dict[str, Any]]]:
+    """Edits keyed by the same normalized path the export uses for each file."""
+    return {
+        normalize_plottable_object_path(path): [edit.model_dump() for edit in edits]
+        for path, edits in (raw or {}).items()
+    }
+
+
 @router.post("/csv-export")
 @limiter.limit(_RL_LIMITS)
 def csv_export(request: Request, body: CsvExportRequest) -> Response:
@@ -754,6 +772,7 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
         destination_prefix=prefix,
         object_names=selected_object_names,
         project_code=project_code,
+        edits_by_object=_export_edits_by_object(body.edits_by_object),
     )
     if not included:
         raise _err(

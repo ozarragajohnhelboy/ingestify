@@ -34,7 +34,7 @@ import {
   snapPeriodToAvailableTimes,
   startSlotValues,
 } from "./flowCompareCore.js";
-import { locPairKey, pinLocCode } from "./corridorOverrides.js";
+import { locLegPairKey, locPairKey, pinLocCode } from "./corridorOverrides.js";
 import { iterateSlotOrZero, unionMinutesInRange } from "./iterateIntervalAlign.js";
 import { filterFilesByCountDays, filterFilesByUploadDays } from "./uploadDayScope.js";
 import {
@@ -1015,11 +1015,17 @@ export function buildGlobalViewLayout({
     const b = pinKey(bPin?.id);
     if (!cellKeys.has(a) || !cellKeys.has(b) || a === b) return;
     const key = `${direction}-${a}-${b}`;
-    if (seen.has(key)) return;
+    const recorded = approaches.get(pairKeyOf(a, b)) || {};
+    const sideA = recorded[a] || (direction === "v" ? "south" : "east");
+    const sideB = recorded[b] || (direction === "v" ? "north" : "west");
+    const legs = schematicLegPairKey(a, sideA, b, sideB);
+    // Two corridor pairs between the same locs can land on both H and V. If
+    // they share N/S/E/W legs they are the same dash, not a second percentage.
+    if (seen.has(key) || (legs && seen.has(legs))) return;
     seen.add(key);
+    if (legs) seen.add(legs);
     const cellA = cellByKey.get(a);
     const cellB = cellByKey.get(b);
-    const recorded = approaches.get(pairKeyOf(a, b)) || {};
     links.push({
       key,
       direction,
@@ -1027,8 +1033,8 @@ export function buildGlobalViewLayout({
       bCellKey: b,
       // The leg the dash actually uses. A straight corridor faces the opposite
       // side; an L keeps the real leg, such as south of one loc and west of the other.
-      sideA: recorded[a] || (direction === "v" ? "south" : "east"),
-      sideB: recorded[b] || (direction === "v" ? "north" : "west"),
+      sideA,
+      sideB,
       // False when a blank cell sits between them. Order on the sheet does not
       // matter: a north/south pair can end up with the "north" end lower.
       adjacent: cellsShareSide(direction, cellA, cellB),
@@ -1074,6 +1080,33 @@ export function buildGlobalViewLayout({
 
 function pairEndsKey(a, b) {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+/** Pin/cell pair plus the N/S/E/W legs, so two dashes between the same blocks stay distinct. */
+function schematicLegPairKey(aKey, aSide, bKey, bSide) {
+  const a = String(aKey || "");
+  const b = String(bKey || "");
+  const sideA = String(aSide || "").trim().toLowerCase();
+  const sideB = String(bSide || "").trim().toLowerCase();
+  if (!a || !b || a === b) return "";
+  if (!sideA || !sideB) return pairEndsKey(a, b);
+  return a < b ? `${a}:${sideA}|${b}:${sideB}` : `${b}:${sideB}|${a}:${sideA}`;
+}
+
+export function globalViewLinksShareLegs(links, aKey, aSide, bKey, bSide) {
+  const want = schematicLegPairKey(aKey, aSide, bKey, bSide);
+  if (!want) return false;
+  return (links || []).some((link) => (
+    schematicLegPairKey(link.aCellKey, link.sideA, link.bCellKey, link.sideB) === want
+  ));
+}
+
+function linkMatchesRemovedKey(link, removed) {
+  if (!link?.key) return false;
+  if (removed.has(link.key)) return true;
+  const legacy = `${link.direction}-${link.aCellKey}-${link.bCellKey}`;
+  const legacyFlip = `${link.direction}-${link.bCellKey}-${link.aCellKey}`;
+  return removed.has(legacy) || removed.has(legacyFlip);
 }
 
 function normalizeSchematicCells(cells = []) {
@@ -1446,7 +1479,7 @@ function schematicLinkRecord(first, second, sideA, sideB, extra = {}) {
     ? (Math.abs(second.col - first.col) >= Math.abs(second.row - first.row) ? "h" : "v")
     : (sideA === "east" || sideA === "west" ? "h" : "v");
   return {
-    key: `${direction}-${first.key}-${second.key}`,
+    key: `${direction}-${first.key}-${second.key}-${sideA}-${sideB}`,
     direction,
     aCellKey: first.key,
     bCellKey: second.key,
@@ -1560,6 +1593,21 @@ function schematicLinkUsesLeg(link, cellKey, side) {
   if (!link || !cellKey || !side) return false;
   return (link.aCellKey === cellKey && link.sideA === side)
     || (link.bCellKey === cellKey && link.sideB === side);
+}
+
+function schematicLinkSideKeys(link) {
+  if (!link?.aCellKey || !link?.bCellKey) return [];
+  const sideA = normalizeSide(link.sideA) || (link.direction === "v" ? "south" : "east");
+  const sideB = normalizeSide(link.sideB) || (link.direction === "v" ? "north" : "west");
+  return [`${link.aCellKey}:${sideA}`, `${link.bCellKey}:${sideB}`];
+}
+
+function schematicLinkSharesOccupiedSide(link, occupied) {
+  return schematicLinkSideKeys(link).some((key) => occupied.has(key));
+}
+
+function markSchematicLinkSides(link, occupied) {
+  for (const key of schematicLinkSideKeys(link)) occupied.add(key);
 }
 
 function cellLooksAtr(cell, code) {
@@ -1955,7 +2003,7 @@ export function sanitizeGlobalViewLinks(raw) {
     const fromSide = normalizeSide(row.fromSide);
     const toSide = normalizeSide(row.toSide);
     if (!a || !b || a === b || !fromSide || !toSide) continue;
-    const key = locPairKey(a, b);
+    const key = locLegPairKey(a, fromSide, b, toSide);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     out.push({ a, b, fromSide, toSide });
@@ -1989,7 +2037,7 @@ export function snapshotGlobalViewLinks(layout = {}) {
   for (const link of layout.links || []) {
     const spec = corridorOverrideSpecFromGlobalViewLink(layout, link);
     if (!spec?.a || !spec?.b || !spec.fromSide || !spec.toSide) continue;
-    const key = locPairKey(spec.a, spec.b);
+    const key = locLegPairKey(spec.a, spec.fromSide, spec.b, spec.toSide);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -2221,44 +2269,43 @@ export function applyGlobalViewEdits(layout = {}, {
 } = {}) {
   const nextCells = normalizeSchematicCells(cells || layout.cells || []);
   const removed = new Set(removedKeys || []);
-  const addedByEnds = new Map();
-  for (const pair of added || []) {
-    const ends = pairEndsKey(pair.aCellKey, pair.bCellKey);
-    if (ends) addedByEnds.set(ends, pair);
-  }
-  const kept = [];
+  const allLinks = layout.links || [];
+  const occupiedSides = new Set();
   const seen = new Set();
-  for (const link of layout.links || []) {
-    if (removed.has(link.key)) continue;
-    const ends = pairEndsKey(link.aCellKey, link.bCellKey);
-    const pair = addedByEnds.get(ends);
-    let next = link;
-    if (pair?.sideA && pair?.sideB) {
-      const sideFor = (cellKey) => (
-        cellKey === pair.aCellKey ? pair.sideA
-          : cellKey === pair.bCellKey ? pair.sideB
-            : ""
-      );
-      next = {
-        ...link,
-        sideA: sideFor(link.aCellKey) || link.sideA,
-        sideB: sideFor(link.bCellKey) || link.sideB,
-        manual: true,
-      };
+  const accepted = [];
+  const take = (link) => {
+    const legs = schematicLegPairKey(link.aCellKey, link.sideA, link.bCellKey, link.sideB)
+      || pairEndsKey(link.aCellKey, link.bCellKey);
+    if (legs && seen.has(legs)) return false;
+    if (schematicLinkSharesOccupiedSide(link, occupiedSides)) {
+      const roleLinks = [...allLinks, ...accepted, link];
+      const mates = accepted.some((row) => (
+        globalViewLinksAreDualCorridorMates(link, row, nextCells, roleLinks)
+      ));
+      if (!mates) return false;
     }
-    seen.add(ends);
-    kept.push(next);
-  }
-  const extra = [];
+    if (legs) seen.add(legs);
+    markSchematicLinkSides(link, occupiedSides);
+    accepted.push(link);
+    return true;
+  };
+  // Vacant-leg joins occupy first so they keep the percentage and the auto
+  // dash that already used one of those N/S/E/W sides is dropped.
   for (const pair of added || []) {
     const link = pair.sideA && pair.sideB
       ? makeGlobalViewLinkFromLegs(nextCells, pair.aCellKey, pair.sideA, pair.bCellKey, pair.sideB)
       : makeGlobalViewLink(nextCells, pair.aCellKey, pair.bCellKey);
-    if (!link || seen.has(pairEndsKey(link.aCellKey, link.bCellKey))) continue;
-    seen.add(pairEndsKey(link.aCellKey, link.bCellKey));
-    extra.push(link);
+    if (link) take(link);
   }
-  const links = refreshLinkAdjacent(nextCells, [...kept, ...extra]);
+  for (const link of allLinks) {
+    if (linkMatchesRemovedKey(link, removed)) continue;
+    const legs = schematicLegPairKey(link.aCellKey, link.sideA, link.bCellKey, link.sideB);
+    const matched = legs && added.some((pair) => (
+      schematicLegPairKey(pair.aCellKey, pair.sideA, pair.bCellKey, pair.sideB) === legs
+    ));
+    take(matched ? { ...link, manual: true } : link);
+  }
+  const links = refreshLinkAdjacent(nextCells, accepted);
   return {
     ...layout,
     cells: nextCells,

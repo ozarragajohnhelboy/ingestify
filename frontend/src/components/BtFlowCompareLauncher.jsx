@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
 import { writeBtProjectLocationsCache } from "../lib/btDataVisualLoad.js";
-import { hasLocationsListStreetData, hasKmzPinCoords } from "../lib/flowCompareCore.js";
+import { hasKmzPinCoords } from "../lib/flowCompareCore.js";
 import { openBtFlowCompareStandaloneTab, prefetchBtAllFlowSession } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowFilesCache } from "../lib/btDataVisualLoad.js";
-import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
+import { BtKmzUploadModal } from "./BtKmzUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
  * The button is shown immediately on Analytics (no wait for file load / readiness).
  * Click opens a new tab synchronously (window.open before any await) so popup
  * blockers do not swallow it. Loading happens on that tab.
- * If we already know the project has no KMZ / Locations List, show the upload
- * modal instead.
+ * If we already know the project has no KMZ pin coordinates, show the KMZ
+ * upload modal instead.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const [allFlowReady, setAllFlowReady] = useState(null); // null = unknown
@@ -27,9 +27,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       const payload = await fetchProjectLocations(projectId);
       const locations = payload?.locations;
       if (locations?.length) writeBtProjectLocationsCache(projectId, payload);
-      setAllFlowReady(
-        hasKmzPinCoords(locations) || hasLocationsListStreetData(locations),
-      );
+      setAllFlowReady(hasKmzPinCoords(locations));
     } catch {
       setAllFlowReady(null);
     }
@@ -84,7 +82,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       </button>
 
       {uploadModalOpen ? (
-        <BtLocationsListUploadModal
+        <BtKmzUploadModal
           projectId={projectId}
           files={files}
           onClose={() => {

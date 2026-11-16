@@ -21,7 +21,7 @@ export const BT_FLOW_STATUS_COLUMN_ENABLED = false;
  * All Flow toolbar Grid view (legged schematics). When false, the Grid view
  * button is hidden and the canvas stays on the map.
  */
-export const BT_FLOW_GRID_VIEW_ENABLED = false;
+export const BT_FLOW_GRID_VIEW_ENABLED = true;
 
 /** BT Data Visual — export originally uploaded CSVs, grouped by vehicle type. */
 export const BT_CSV_EXPORT_ENABLED = true;

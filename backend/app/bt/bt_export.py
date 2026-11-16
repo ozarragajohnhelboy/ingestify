@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from app.bt.bt_export_edits import apply_count_edits_to_csv
 from app.bt.bt_parse import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
@@ -259,9 +260,13 @@ def build_csv_export_zip(
     destination_prefix: str,
     object_names: list[str],
     project_code: str = "",
+    edits_by_object: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[bytes, list[str], list[str]]:
     """
     Download each object_name's raw CSV bytes from GCS into a ZIP.
+
+    ``edits_by_object`` lays All Flow hand-edited counts over a file's own
+    cells. The template and every other cell stay as uploaded.
 
     Layout is chosen once per batch (structured nest vs mirror upload paths).
     GCS ``(N)`` is stripped on export basenames only.
@@ -294,6 +299,6 @@ def build_csv_export_zip(
                 project_code=project_code,
                 layout=layout,
             )
-            zf.writestr(arcname, data)
+            zf.writestr(arcname, apply_count_edits_to_csv(data, (edits_by_object or {}).get(object_name) or []))
             included.append(object_name)
     return buffer.getvalue(), included, skipped

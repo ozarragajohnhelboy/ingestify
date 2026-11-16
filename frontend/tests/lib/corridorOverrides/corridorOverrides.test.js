@@ -279,6 +279,80 @@ describe("applyCorridorOverrides", () => {
     expect(result).toHaveLength(1);
     expect(result[0].b.id).toBe("b");
   });
+
+  it("keeps two added dashes between the same locs when the legs differ", () => {
+    const clean = sanitizeCorridorOverrides({
+      added: [
+        { a: "a001", b: "a002", fromSide: "east", toSide: "north" },
+        { a: "a001", b: "a002", fromSide: "west", toSide: "south" },
+        { a: "003", b: "014", fromSide: "east", toSide: "west" },
+        { a: "003", b: "014", fromSide: "south", toSide: "north" },
+      ],
+    });
+    expect(clean.added).toHaveLength(4);
+  });
+
+  it.each([
+    ["a001", "a002"],
+    ["003", "014"],
+  ])("keeps an auto dash and a vacant-leg add between %s and %s", (first, second) => {
+    const pinA = pin("p1", first, 34.07, -118.02);
+    const pinB = pin("p2", second, 34.06, -118.02);
+    const auto = [{
+      a: pinA,
+      b: pinB,
+      key: "p1|p2",
+      approachA: "south",
+      approachB: "north",
+    }];
+    const after = withAddedPair({ removed: [], added: [] }, {
+      a: first,
+      b: second,
+      fromSide: "west",
+      toSide: "south",
+    });
+    const result = applyCorridorOverrides(auto, after, [pinA, pinB], {});
+    expect(result).toHaveLength(2);
+    expect(result.map((row) => `${row.approachA}-${row.approachB}`).sort()).toEqual([
+      "south-north",
+      "west-south",
+    ]);
+  });
+
+  it.each([
+    ["a001", "a002"],
+    ["003", "014"],
+  ])("keeps two vacant-leg dashes on %s–%s and drops the auto dash that shares a side", (first, second) => {
+    const pinA = pin("p1", first, 34.07, -118.02);
+    const pinB = pin("p2", second, 34.06, -118.02);
+    const auto = [{
+      a: pinA,
+      b: pinB,
+      key: "p1|p2",
+      approachA: "south",
+      approachB: "north",
+    }];
+    const addedOrders = [
+      [
+        { a: first, b: second, fromSide: "west", toSide: "south" },
+        { a: first, b: second, fromSide: "east", toSide: "north" },
+      ],
+      [
+        { a: first, b: second, fromSide: "east", toSide: "north" },
+        { a: first, b: second, fromSide: "west", toSide: "south" },
+      ],
+    ];
+    for (const rows of addedOrders) {
+      let overlay = { removed: [], added: [] };
+      for (const row of rows) overlay = withAddedPair(overlay, row);
+      const result = applyCorridorOverrides(auto, overlay, [pinA, pinB], {});
+      expect(result).toHaveLength(2);
+      expect(result.map((row) => `${row.approachA}-${row.approachB}`).sort()).toEqual([
+        "east-north",
+        "west-south",
+      ]);
+    }
+  });
 });
 
 describe("draft mutators", () => {

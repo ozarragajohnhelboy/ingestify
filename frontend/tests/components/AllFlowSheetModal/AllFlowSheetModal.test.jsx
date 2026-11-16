@@ -272,6 +272,23 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
   });
 
+  it("shows Importing until the CSV is read, then the result", async () => {
+    renderModal();
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Export" })).getByRole("button", { name: /^export$/i }));
+    const input = document.querySelector("input[type='file']");
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [{ name: "notes.csv", text: () => pending }] } });
+    });
+    expect(screen.getByRole("status").textContent).toMatch(/Importing/);
+    expect(screen.getByRole("button", { name: /importing/i }).disabled).toBe(true);
+    await act(async () => { release("nothing useful"); });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/does not match the Edit data export template/));
+    expect(screen.getByRole("button", { name: /^import$/i }).disabled).toBe(false);
+  });
+
   it("asks before closing with unsaved edits", () => {
     const { onClose } = renderModal();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));

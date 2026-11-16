@@ -49,6 +49,7 @@ export function flowTypeSelectHint(atrView) {
 
 /** Map teardrop for an ATR station, distinct from TMC blue/yellow. */
 export const ATR_PIN_FILL = "#dc2626";
+export const TMC_PIN_FILL = "#2563eb";
 const ITERATE_PIN_FILL = "#d97706";
 
 export function mapPinFillColor({ inScope = true, checked = false, matched = false, atr = false } = {}) {
@@ -56,7 +57,7 @@ export function mapPinFillColor({ inScope = true, checked = false, matched = fal
   // Iterate selection is yellow for TMC and ATR. Idle ATR with data stays red.
   if (checked) return ITERATE_PIN_FILL;
   if (atr && matched) return ATR_PIN_FILL;
-  return matched ? "#2563eb" : "#eab308";
+  return matched ? TMC_PIN_FILL : "#eab308";
 }
 
 /** ALG report volume files for one ATR pin code (a001). */
@@ -185,6 +186,38 @@ export function atrViewToggleTrackClass(atrView, dark) {
 /** Street View lists ATR stations in the ATR/ADT view and TMC pins everywhere else. */
 export function pinsForStreetView(pins, labels, atrView) {
   return (pins || []).filter((pin) => pinIsAtrStation(pin, labels) === Boolean(atrView));
+}
+
+/** Expanded Street View map pane. Follows the panorama pose, else the pin. */
+export function streetPreviewFollowMapPosition(pose, lat, lng) {
+  const poseLat = pose?.lat;
+  const poseLng = pose?.lng;
+  if (poseLat != null && poseLng != null && Number.isFinite(Number(poseLat)) && Number.isFinite(Number(poseLng))) {
+    return { lat: Number(poseLat), lng: Number(poseLng) };
+  }
+  if (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+    return { lat: Number(lat), lng: Number(lng) };
+  }
+  return null;
+}
+
+/**
+ * Location pins on the Street View follow map. TMC is always blue, ATR is
+ * always red. Pins without coordinates are skipped.
+ */
+export function streetPreviewLocatorPins(pins, labels = {}, displayNames = {}) {
+  const out = [];
+  for (const pin of pins || []) {
+    if (pin?.lat == null || pin?.lng == null) continue;
+    const lat = Number(pin.lat);
+    const lng = Number(pin.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const pinCode = String(labels?.[pin.id] || "").trim();
+    const fill = pinIsAtrStation(pin, labels) ? ATR_PIN_FILL : TMC_PIN_FILL;
+    const title = String(displayNames?.[pin.id] || pinCode || pin?.name || pin?.id || "").trim();
+    out.push({ id: pin.id, lat, lng, fill, title });
+  }
+  return out;
 }
 
 /**

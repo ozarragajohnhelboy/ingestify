@@ -15,6 +15,19 @@ function clampExportPercent(value) {
   return Math.min(100, Math.max(0, n));
 }
 
+/** ALG export payload. Volume and class keep the finished template; only edited cells change. */
+function atrExportPayload(target, kind, editsByLocation) {
+  const edits = editsByLocation?.[target.locationId];
+  return {
+    kind,
+    source: "alg_report",
+    project_id: target.projectId,
+    location_id: target.locationId,
+    run_trans_id: target.runTransId,
+    ...(edits?.length ? { edits } : {}),
+  };
+}
+
 /**
  * All Flow Export. TMC is the uploaded CSV ZIP. ATR is the finished ALG volume
  * template (matched movements, combined counts), plus the class template when
@@ -31,6 +44,10 @@ export function AllFlowExportControl({
   theme,
   d,
   menuPlacement = "down",
+  /** All Flow hand-edited TMC counts per uploaded file, for the raw CSV export. */
+  tmcEdits = null,
+  /** All Flow hand-edited ATR volume and class counts per Location ID, for the ALG export. */
+  atrEdits = null,
 }) {
   const sources = useMemo(
     () => allFlowExportSources({ atrStudy, tmcFiles: files, atrFiles }),
@@ -95,13 +112,7 @@ export function AllFlowExportControl({
       for (const target of targets) {
         for (const kind of kinds) {
           await exportTrjReport(
-            {
-              kind,
-              source: "alg_report",
-              project_id: target.projectId,
-              location_id: target.locationId,
-              run_trans_id: target.runTransId,
-            },
+            atrExportPayload(target, kind, atrEdits),
             undefined,
             {
               onProgress: (p) => {
@@ -126,7 +137,7 @@ export function AllFlowExportControl({
       setBusy(false);
       setProgress(null);
     }
-  }, [atrKinds, busy, selectedKinds, targets]);
+  }, [atrEdits, atrKinds, busy, selectedKinds, targets]);
 
   if (!sources.length) return null;
   if (!BT_CSV_EXPORT_ENABLED && !sources.includes("atr")) return null;
@@ -199,6 +210,7 @@ export function AllFlowExportControl({
               theme={theme}
               d={d}
               embedded
+              editsByObject={tmcEdits}
             />
           ) : null}
 

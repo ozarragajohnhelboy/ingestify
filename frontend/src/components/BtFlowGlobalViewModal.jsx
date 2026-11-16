@@ -65,6 +65,7 @@ import {
   globalViewVacantLegDots,
   hitGlobalViewVacantLeg,
   makeGlobalViewLinkFromLegs,
+  globalViewLinksShareLegs,
   globalViewIntervalRows,
   globalViewPeriodWindow,
   globalViewStatusChipClass,
@@ -576,13 +577,6 @@ function LinkChips({ links, d, onUnconnect, hoverTitle = "" }) {
  * One block: the location code in the middle is editable, so a wrong pairing
  * can be corrected by typing the loc code that really belongs here.
  */
-function linksShareEnds(links, aKey, bKey) {
-  return (links || []).some((link) => (
-    (link.aCellKey === aKey && link.bCellKey === bKey)
-    || (link.aCellKey === bKey && link.bCellKey === aKey)
-  ));
-}
-
 function VacantLegDot({
   dot,
   code,
@@ -1116,6 +1110,10 @@ export function BtFlowGlobalViewModal({
   const [draft, setDraft] = useState(null);
   /** Session-only Loc A/B edits on the Data tab — not saved with All Flow state. */
   const [dataTabAdjByKey, setDataTabAdjByKey] = useState({});
+  // Saved or imported edits change the counts underneath. A typed Loc A/B value would hide them.
+  useEffect(() => {
+    setDataTabAdjByKey((prev) => (Object.keys(prev).length ? {} : prev));
+  }, [files]);
   /** One bound per location on each Data tab card. Another card for the same location keeps its own choice. */
   const [dataTabBoundByCard, setDataTabBoundByCard] = useState({});
   const viewportRef = useRef(null);
@@ -1819,15 +1817,26 @@ export function BtFlowGlobalViewModal({
     const nextRemoved = removedNow.includes(link.key)
       ? removedNow
       : [...removedNow, link.key];
-    const nextAdded = addedNow.filter((pair) => !(
-      (pair.aCellKey === link.aCellKey && pair.bCellKey === link.bCellKey)
-      || (pair.aCellKey === link.bCellKey && pair.bCellKey === link.aCellKey)
+    const nextAdded = addedNow.filter((pair) => !globalViewLinksShareLegs(
+      [link],
+      pair.aCellKey,
+      pair.sideA,
+      pair.bCellKey,
+      pair.sideB,
     ));
     setRemovedLinkKeys(nextRemoved);
     setAddedPairs(nextAdded);
     persistSchematicGraph(cellsNow, nextAdded, nextRemoved);
     const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
-    if (spec) persistCorridorChange(withRemovedPair(corridorOverridesRef.current, spec.a, spec.b, link.street));
+    if (spec) {
+      persistCorridorChange(withRemovedPair(
+        corridorOverridesRef.current,
+        spec.a,
+        spec.b,
+        link.street,
+        { fromSide: spec.fromSide, toSide: spec.toSide },
+      ));
+    }
   };
 
   const connectPair = (link) => {
@@ -1839,9 +1848,7 @@ export function BtFlowGlobalViewModal({
     const cellsNow = schematicCellsRef.current || layoutNow?.cells;
     const occupying = (layoutNow?.links || []).filter((row) => {
       if (!row?.aCellKey || !row?.bCellKey) return false;
-      const sameEnds = (row.aCellKey === link.aCellKey && row.bCellKey === link.bCellKey)
-        || (row.aCellKey === link.bCellKey && row.bCellKey === link.aCellKey);
-      if (sameEnds) return false;
+      if (row.key && link.key && row.key === link.key) return false;
       const legs = [
         [row.aCellKey, row.sideA],
         [row.bCellKey, row.sideB],
@@ -1870,7 +1877,12 @@ export function BtFlowGlobalViewModal({
     let next = corridorOverridesRef.current;
     for (const row of occupying) {
       const occ = corridorOverrideSpecFromGlobalViewLink(layoutNow, row);
-      if (occ) next = withRemovedPair(next, occ.a, occ.b, row.street);
+      if (occ) {
+        next = withRemovedPair(next, occ.a, occ.b, row.street, {
+          fromSide: occ.fromSide,
+          toSide: occ.toSide,
+        });
+      }
     }
     const spec = corridorOverrideSpecFromGlobalViewLink(layoutNow, link);
     if (spec) next = withAddedPair(next, spec);
@@ -1926,7 +1938,13 @@ export function BtFlowGlobalViewModal({
       hover
       && (
         hover.cellKey === drag.fromCellKey
-        || linksShareEnds(editedLinksRef.current, drag.fromCellKey, hover.cellKey)
+        || globalViewLinksShareLegs(
+          editedLinksRef.current,
+          drag.fromCellKey,
+          drag.fromSide,
+          hover.cellKey,
+          hover.side,
+        )
       )
     ) {
       hover = null;
@@ -1970,7 +1988,13 @@ export function BtFlowGlobalViewModal({
     setConnectHoverKeys(null);
     if (!drag.live && !droppedOnOther) return;
     if (!to || to.cellKey === drag.fromCellKey) return;
-    if (linksShareEnds(editedLinksRef.current, drag.fromCellKey, to.cellKey)) return;
+    if (globalViewLinksShareLegs(
+      editedLinksRef.current,
+      drag.fromCellKey,
+      drag.fromSide,
+      to.cellKey,
+      to.side,
+    )) return;
     const link = makeGlobalViewLinkFromLegs(
       displayCellsRef.current,
       drag.fromCellKey,
@@ -2068,6 +2092,11 @@ export function BtFlowGlobalViewModal({
     on
       ? (d ? "border-amber-400/60 bg-amber-500/20 text-amber-100" : "border-amber-400 bg-amber-50 text-amber-800")
       : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-blue-400/50" : "border-slate-300 bg-white text-slate-700 hover:border-blue-400")
+  }`;
+  const intervalsBtnCls = (on) => `rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+    d
+      ? `border-sky-400/60 text-sky-100 hover:bg-sky-500/35 ${on ? "bg-sky-500/35" : "bg-sky-500/20"}`
+      : `border-sky-300 text-sky-800 hover:bg-sky-200 ${on ? "bg-sky-200" : "bg-sky-100"}`
   }`;
   const tabCls = (on) => `rounded-lg border px-3 py-1 text-[11px] font-bold transition-colors ${
     on
@@ -2583,7 +2612,7 @@ export function BtFlowGlobalViewModal({
                     <button
                       type="button"
                       onClick={() => setShowIntervals((prev) => !prev)}
-                      className={toggleCls(showIntervals)}
+                      className={intervalsBtnCls(showIntervals)}
                       aria-pressed={showIntervals}
                     >
                       {showIntervals ? "Hide intervals" : "Show intervals"}

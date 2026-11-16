@@ -34,6 +34,7 @@ describe("AtrClassFlowType", () => {
     expect(screen.getByText("Class 10")).toBeTruthy();
     expect(screen.getByText("Class 13")).toBeTruthy();
     expect(screen.getByLabelText("Declare checked classes as").textContent).not.toMatch(/Volume/);
+    expect(screen.getByRole("option", { name: "Buses" })).toBeTruthy();
   });
 
   it("hides classes that are already declared so another vehicle can use the rest", () => {
