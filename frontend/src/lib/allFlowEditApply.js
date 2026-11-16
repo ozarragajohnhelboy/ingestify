@@ -14,6 +14,7 @@ import {
   toAtrLocIndex,
 } from "./flowCompareCore.js";
 import { editEntries } from "./allFlowEditCache.js";
+import { atrExportLocationId } from "./allFlowExport.js";
 
 /** Same key the planner writes: ATR loc is a001, TMC loc is the padded digits. */
 export function atrEditLoc(file) {
@@ -150,6 +151,77 @@ function patchTmcFile(file, index) {
 function patchFile(file, index) {
   if (!file) return file;
   return isAtrEditFile(file) ? patchAtrFile(file, index) : patchTmcFile(file, index);
+}
+
+/** One uploaded TMC file's edits as {interval, movement, value}, on any loc set. */
+function tmcFileEdits(file, index) {
+  const classKey = tmcEditClassKey(file);
+  const out = [];
+  for (const loc of flowFileLocIndexes(file?.file_name)) {
+    const byMovement = index.get(`tmc|${loc}`)?.get(classKey);
+    for (const [movement, byInterval] of byMovement || []) {
+      for (const [interval, value] of byInterval) out.push({ interval, movement, value });
+    }
+    if (out.length) break;
+  }
+  return out;
+}
+
+/**
+ * Edits grouped by the uploaded file they belong to, so the raw CSV export can
+ * change those cells and keep the rest of the template as uploaded.
+ * @param {object[]} files Uploaded TMC files (raw).
+ * @param {object} cache Edit cache from allFlowEditCache.
+ * @returns {Record<string, {interval:string, movement:string, value:number}[]>}
+ */
+export function tmcEditsByObjectName(files, cache) {
+  const out = {};
+  if (!Array.isArray(files) || !editEntries(cache).length) return out;
+  const index = indexEdits(cache);
+  for (const file of files) {
+    const name = String(file?.object_name || "");
+    if (!name || isAtrEditFile(file)) continue;
+    const edits = tmcFileEdits(file, index);
+    if (edits.length) out[name] = edits;
+  }
+  return out;
+}
+
+/** One ATR file's volume and class edits as {interval, movement, class_key, value}. */
+function atrFileEdits(file, index) {
+  const byClass = atrEditsForFile(file, index);
+  if (!byClass) return [];
+  const out = [];
+  for (const [classKey, byMovement] of byClass) {
+    for (const [movement, byInterval] of byMovement) {
+      for (const [interval, value] of byInterval) {
+        out.push({ interval, movement, class_key: classKey || "", value });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * ATR edits grouped by the Location ID the ALG export uses, so volume and class
+ * workbooks can change those cells and keep the finished ALG template.
+ * @param {object[]} files ATR files (raw).
+ * @param {object} cache Edit cache from allFlowEditCache.
+ * @returns {Record<string, {interval:string, movement:string, class_key:string, value:number}[]>}
+ */
+export function atrEditsByLocation(files, cache) {
+  const out = {};
+  if (!Array.isArray(files) || !editEntries(cache).length) return out;
+  const index = indexEdits(cache);
+  for (const file of files) {
+    if (!file || !isAtrEditFile(file)) continue;
+    const locationId = atrExportLocationId(file);
+    if (!locationId) continue;
+    const edits = atrFileEdits(file, index);
+    if (!edits.length) continue;
+    out[locationId] = (out[locationId] || []).concat(edits);
+  }
+  return out;
 }
 
 /**

@@ -203,6 +203,13 @@ class AlgReportRequest(BaseModel):
     include_class_counts: bool = False
 
 
+class AlgExportEdit(BaseModel):
+    interval: str = Field(..., min_length=1, max_length=40)
+    movement: str = Field(..., min_length=1, max_length=20)
+    class_key: str = Field(default="", max_length=20)
+    value: int = Field(..., ge=0)
+
+
 class TrjExportRequest(BaseModel):
     project_id: str = ""
     location_id: str = ""
@@ -215,6 +222,10 @@ class TrjExportRequest(BaseModel):
     # All Flow ATR uses the finished ALG report; modified volume keeps all raw
     # movement columns and overlays the saved ALG changes on their counts.
     source: str = ""
+    edits: list[AlgExportEdit] = Field(
+        default_factory=list,
+        description="All Flow hand-edited ATR volume and class counts for this location",
+    )
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -688,6 +699,20 @@ _ALG_EXPORT_BUILDERS = {
     "volume": build_alg_volume_report,
     "class": build_alg_class_report,
 }
+
+
+def _alg_export_edits(edits: list[AlgExportEdit] | None) -> list[dict[str, Any]]:
+    return [
+        {
+            "interval": item.interval,
+            "movement": item.movement,
+            "class_key": item.class_key,
+            "value": item.value,
+        }
+        for item in edits or []
+    ]
+
+
 _MODIFIED_EXPORT_BUILDERS = {
     "volume": build_trj_modified_volume_report,
 }
@@ -730,6 +755,8 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
         }
         if source == "modified":
             export_kwargs["location_ids"] = location_ids or ([location_id] if location_id else [])
+        if source in {"alg_report", "alg"} and body.edits:
+            export_kwargs["edits"] = _alg_export_edits(body.edits)
         filename, content, media_type = builder(
             **export_kwargs,
         )

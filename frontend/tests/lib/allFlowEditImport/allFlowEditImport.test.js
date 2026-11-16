@@ -225,16 +225,42 @@ describe("editsFromAllFlowCsv", () => {
 describe("importResultFromFile", () => {
   const files = { tmcFiles: [tmcFile("001"), tmcFile("014")] };
 
-  it("rejects a file that is not CSV or Excel", async () => {
-    const result = await importResultFromFile(new File(["x"], "notes.txt"), files);
-    expect(result).toEqual({ ok: false, text: "Choose a CSV or Excel file." });
+  it.each(["notes.txt", "export.zip", "counts.xlsx", "counts.xls", "counts"])(
+    "rejects %s because it is not a CSV file",
+    async (name) => {
+      const result = await importResultFromFile(new File(["x"], name), files);
+      expect(result.ok).toBe(false);
+      expect(result.text).toMatch(/not a CSV file/);
+    },
+  );
+
+  it.each([
+    ["has no bytes", ""],
+    ["has only spaces and line breaks", "  \n\r\n  \n"],
+    ["has only commas", ",,,\n,,,\n"],
+  ])("rejects an empty CSV (%s)", async (_label, text) => {
+    const result = await importResultFromFile(new File([text], "empty.csv"), files);
+    expect(result).toEqual({ ok: false, text: "Import failed. That CSV file is empty." });
   });
 
-  it("tells the user to unzip a ZIP instead of treating it as a sheet", async () => {
-    const result = await importResultFromFile(new File(["x"], "export.zip"), files);
-    expect(result).toEqual({ ok: false, text: "Unzip that file and import a CSV or Excel sheet." });
+  it.each([
+    ["binary bytes", "Unit Type,Cars\u0000\u0000\nLocation,001\nTime,NT\n"],
+    ["a broken character", "Unit Type,Cars\nLocation,001\nTime,N\uFFFDT\n"],
+    ["a quote that never closes", 'Unit Type,"Cars\nLocation,001\nTime,NT\n5/5/2026 7:00,3\n'],
+  ])("rejects a corrupted CSV (%s)", async (_label, text) => {
+    const result = await importResultFromFile(new File([text], "broken.csv"), files);
+    expect(result).toEqual({ ok: false, text: "Import failed. That CSV file is corrupted and could not be read." });
   });
 
+  it.each([
+    ["plain rows", "nothing,here\n1,2\n"],
+    ["a header with no count block", "Time,NT,ST\n5/5/2026 7:00,3,4\n"],
+    ["a location with no Time header", "Unit Type,Cars\nLocation,001\n"],
+  ])("rejects a CSV outside the export template (%s)", async (_label, text) => {
+    const result = await importResultFromFile(new File([text], "other.csv"), files);
+    expect(result.ok).toBe(false);
+    expect(result.text).toMatch(/does not match the Edit data export template/);
+  });
   it("returns the changes and a success message for a matching export", async () => {
     const exported = tmcFilesCsv([tmcFile("001", [9, 3]), tmcFile("014", [3, 12])]);
     const result = await importResultFromFile(new File([exported], "edited.csv"), files);
@@ -255,9 +281,72 @@ describe("importResultFromFile", () => {
     expect(result.text).toMatch(/^Import succeeded\./);
   });
 
-  it("reports a file with no matching counts", async () => {
-    const result = await importResultFromFile(new File(["nothing,here\n1,2\n"], "other.csv"), files);
+  it("reports a CSV of the right template with no matching counts for this study", async () => {
+    const exported = tmcFilesCsv([tmcFile("077")]);
+    const result = await importResultFromFile(new File([exported], "other-study.csv"), files);
     expect(result.ok).toBe(false);
-    expect(result.text).toMatch(/^Import failed\./);
+    expect(result.text).toMatch(/No matching counts/);
+  });
+
+  it.each([
+    [
+      "TMC",
+      { tmcFiles: [tmcFile("001"), tmcFile("014")] },
+      [
+        "Unit Type:,Cars",
+        "Location:,001",
+        "TIME,NT",
+        "5/5/2026 7:00,9.5",
+      ].join("\n"),
+    ],
+    [
+      "TMC letters",
+      { tmcFiles: [tmcFile("001"), tmcFile("014")] },
+      [
+        "Unit Type:,Cars",
+        "Location:,014",
+        "TIME,NT",
+        "5/5/2026 7:00,abc",
+      ].join("\n"),
+    ],
+    [
+      "ATR volume",
+      { atrFiles: [atrFile("a003", "003"), atrFile("a004", "004")] },
+      [
+        "Project ID & Loc,26-770145-003",
+        "TIME,NT",
+        "5/5/2026 7:00,10.25",
+      ].join("\n"),
+    ],
+    [
+      "ATR class",
+      { atrFiles: [atrFile("a003", "003"), atrFile("a004", "004")] },
+      [
+        "Sheet,NT",
+        "Project ID & Loc,26-770145-004",
+        "TIME,FHWA2,Total",
+        "5/5/2026 7:00,nope,8",
+      ].join("\n"),
+    ],
+  ])("rejects %s counts that Edit data would not accept", async (_label, studyFiles, text) => {
+    const result = await importResultFromFile(new File([text], "edited.csv"), studyFiles);
+    expect(result.ok).toBe(false);
+    expect(result.changes).toBeUndefined();
+    expect(result.text).toMatch(/whole numbers/);
+    expect(result.text).not.toMatch(/No matching counts/);
+  });
+
+  it("rejects a TMC template that mixes a valid count with a letter cell", async () => {
+    const text = [
+      "Unit Type:,Cars",
+      "Location:,001",
+      "TIME,NT",
+      "5/5/2026 7:00,9",
+      "5/5/2026 7:15,xx",
+    ].join("\n");
+    const result = await importResultFromFile(new File([text], "edited.csv"), files);
+    expect(result.ok).toBe(false);
+    expect(result.changes).toBeUndefined();
+    expect(result.text).toMatch(/whole numbers/);
   });
 });

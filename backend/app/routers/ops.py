@@ -5,7 +5,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text as sa_text
 from sqlalchemy.engine import make_url
@@ -17,6 +17,7 @@ from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
 from app.bt.bt_data_visual import catalog_project_count_dates
 from app.bt.bt_paths import normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index
+from app.services.ad_identity import resolve_request_created_by
 from app.services.location_index import (
     filename_matches_loc_index,
     sql_filename_matches_loc_index,
@@ -24,6 +25,7 @@ from app.services.location_index import (
     sql_path_contains_project_location,
 )
 from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+from app.text_chars import normalize_created_by
 from app.trj.alg_saved_report import fetch_project_saved_alg_report
 from app.trj.trj_atr_flow import fetch_project_atr_files
 from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
@@ -1285,7 +1287,7 @@ def get_all_flow_edits(project_id: str) -> AllFlowEditsResponse:
 
 
 @router.put("/all-flow-edits", response_model=AllFlowEditsResponse)
-def put_all_flow_edits(body: AllFlowEditsPutRequest) -> AllFlowEditsResponse:
+def put_all_flow_edits(request: Request, body: AllFlowEditsPutRequest) -> AllFlowEditsResponse:
     """Write edited All Flow counts to tbl_deliv_*. Cancel is a no-op on the client."""
     project_code = str(body.project_id or "").strip()
     if not project_code:
@@ -1302,7 +1304,8 @@ def put_all_flow_edits(body: AllFlowEditsPutRequest) -> AllFlowEditsResponse:
                 conn,
                 project_code=str(project_row[1]),
                 edits=[item.model_dump() for item in body.edits],
-                created_by=(body.created_by or None),
+                # The signed-in editor's name, never a name the browser typed.
+                created_by=resolve_request_created_by(request) or normalize_created_by(body.created_by),
             )
             overlay = load_all_flow_saved_edits(conn, str(project_row[1]))
     except ValueError as exc:

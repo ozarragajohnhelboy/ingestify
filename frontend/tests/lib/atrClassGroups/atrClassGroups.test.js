@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ATR_CLASS_GROUP_LABELS,
   activeAtrClasses,
   atrClassKeysForFiles,
   atrFileForClasses,
@@ -29,6 +30,20 @@ const FILE = {
 };
 
 describe("ATR class groups", () => {
+  it("offers Buses with the other vehicle labels", () => {
+    expect(ATR_CLASS_GROUP_LABELS).toEqual(["Bikes", "Cars", "Buses", "Duals", "HT", "TTST"]);
+  });
+
+  it("keeps a declared Buses group on save", () => {
+    expect(sanitizeAtrClassGroups([
+      { label: "Buses", classes: ["FHWA4"], on: true },
+      { label: "Cars", classes: ["FHWA2"], on: true },
+    ])).toEqual([
+      { label: "Buses", classes: ["FHWA4"], on: true },
+      { label: "Cars", classes: ["FHWA2"], on: true },
+    ]);
+  });
+
   it("lists the classes found in the files in order", () => {
     expect(atrClassKeysForFiles([FILE, { class_keys: ["FHWA13", "FHWA1"] }, {}])).toEqual(["FHWA1", "FHWA2", "FHWA13"]);
   });

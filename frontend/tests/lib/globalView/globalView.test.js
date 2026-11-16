@@ -1606,6 +1606,118 @@ describe("schematic edits", () => {
     expect(globalViewLinkSegments(next.cells, next.links)).toHaveLength(1);
   });
 
+  it.each([
+    ["a001", "a002"],
+    ["001", "014"],
+  ])("keeps a vacant-leg dash after %s and %s are already connected", (first, second) => {
+    const a = { key: "a", pinId: "a", code: first, row: 0, col: 0 };
+    const b = { key: "b", pinId: "b", code: second, row: 1, col: 0 };
+    const layout = {
+      cells: [a, b],
+      links: [{
+        key: "v-a-b",
+        direction: "v",
+        aCellKey: "a",
+        bCellKey: "b",
+        sideA: "south",
+        sideB: "north",
+      }],
+      codeByPinId: { a: first, b: second },
+    };
+    const next = applyGlobalViewEdits(layout, {
+      added: [{ aCellKey: "a", bCellKey: "b", sideA: "west", sideB: "south" }],
+    });
+    expect(next.links).toHaveLength(2);
+    expect(next.links.map((link) => `${link.sideA}-${link.sideB}`).sort()).toEqual([
+      "south-north",
+      "west-south",
+    ]);
+  });
+
+  it.each([
+    ["a001", "a002"],
+    ["003", "014"],
+  ])("keeps one percentage dash per connection on %s and %s", (first, second) => {
+    const a = { key: "a", pinId: "a", code: first, row: 0, col: 0 };
+    const b = { key: "b", pinId: "b", code: second, row: 1, col: 0 };
+    const layout = {
+      cells: [a, b],
+      links: [
+        {
+          key: "v-a-b",
+          direction: "v",
+          aCellKey: "a",
+          bCellKey: "b",
+          sideA: "south",
+          sideB: "north",
+        },
+        {
+          key: "h-a-b",
+          direction: "h",
+          aCellKey: "a",
+          bCellKey: "b",
+          sideA: "east",
+          sideB: "north",
+        },
+      ],
+      codeByPinId: { a: first, b: second },
+    };
+    const next = applyGlobalViewEdits(layout, {
+      added: [
+        { aCellKey: "a", bCellKey: "b", sideA: "east", sideB: "north" },
+        { aCellKey: "a", bCellKey: "b", sideA: "west", sideB: "south" },
+      ],
+    });
+    expect(next.links).toHaveLength(2);
+    expect(next.links.map((link) => `${link.sideA}-${link.sideB}`).sort()).toEqual([
+      "east-north",
+      "west-south",
+    ]);
+    const chips = placeGlobalViewLinkChips(next.cells, next.links);
+    expect(chips).toHaveLength(2);
+  });
+
+  it.each([
+    ["a001", "a002"],
+    ["015", "016"],
+  ])("collapses duplicate H and V dashes that reuse the same legs on %s and %s", (first, second) => {
+    const a = { key: "a", pinId: "a", code: first, row: 0, col: 0 };
+    const b = { key: "b", pinId: "b", code: second, row: 1, col: 0 };
+    const layout = {
+      cells: [a, b],
+      links: [
+        {
+          key: "v-a-b",
+          direction: "v",
+          aCellKey: "a",
+          bCellKey: "b",
+          sideA: "east",
+          sideB: "north",
+        },
+        {
+          key: "h-a-b",
+          direction: "h",
+          aCellKey: "a",
+          bCellKey: "b",
+          sideA: "east",
+          sideB: "north",
+        },
+      ],
+      codeByPinId: { a: first, b: second },
+    };
+    const next = applyGlobalViewEdits(layout, {
+      added: [
+        { aCellKey: "a", bCellKey: "b", sideA: "east", sideB: "north" },
+        { aCellKey: "a", bCellKey: "b", sideA: "west", sideB: "south" },
+      ],
+    });
+    expect(next.links).toHaveLength(2);
+    expect(next.links.map((link) => `${link.sideA}-${link.sideB}`).sort()).toEqual([
+      "east-north",
+      "west-south",
+    ]);
+  });
+
   it("does not offer Connect across a neighbor that is already connected", () => {
     const cells = [
       { key: "a", pinId: "a", code: "006", row: 0, col: 0 },

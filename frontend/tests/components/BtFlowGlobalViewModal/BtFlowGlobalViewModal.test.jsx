@@ -246,6 +246,24 @@ describe("BtFlowGlobalViewModal", () => {
     expect(document.querySelectorAll("[data-loc-match='true']").length).toBeGreaterThan(1);
   });
 
+  it.each([[false, "bg-sky-100"], [true, "bg-sky-500/20"]])(
+    "paints Show intervals light blue (dark mode %s)",
+    (dark, fill) => {
+      const file = {
+        intervals: ["9/12/2024 7:00"],
+        movements: ["ET", "WT"],
+        series: { ET: { values: [100] }, WT: { values: [100] } },
+      };
+      renderModal({ d: dark, pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file } });
+      fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+      const button = screen.getByRole("button", { name: "Show intervals" });
+      expect(button.className).toContain(fill);
+      expect(button.className).toContain("border-sky-");
+      fireEvent.click(button);
+      expect(screen.getByRole("button", { name: "Hide intervals" }).className).toContain("border-sky-");
+    },
+  );
+
   it("flags the connection whose counts do not match on the data tab", () => {
     renderModal();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
@@ -474,6 +492,29 @@ describe("BtFlowGlobalViewModal", () => {
     expect(new Set([added[0].a, added[0].b])).toEqual(new Set(["001", "003"]));
     expect(added[0].fromSide).toBe("south");
     expect(added[0].toSide).toBe("north");
+  });
+
+  it("connects a vacant leg onto a location that already has a dash", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      ],
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    const from = screen.getByRole("button", { name: "Vacant north of Loc 001" });
+    const to = screen.getByRole("button", { name: "Vacant north of Loc 002" });
+    from.setPointerCapture = () => {};
+    from.releasePointerCapture = () => {};
+    fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(to, { pointerId: 1, clientX: 40, clientY: 50, button: 0 });
+    expect(onCorridorOverridesChange).toHaveBeenCalled();
+    const added = onCorridorOverridesChange.mock.calls.at(-1)[0].added;
+    expect(added).toHaveLength(1);
+    expect(new Set([added[0].fromSide, added[0].toSide])).toEqual(new Set(["north"]));
   });
 
   it("saves an unconnect so Grid and Iterate drop the pair", () => {
@@ -851,6 +892,40 @@ describe("BtFlowGlobalViewModal", () => {
       const edit = onSlotEdit.mock.calls[0][0];
       expect(edit).toMatchObject({ pinId: "pin-a", raw: "77" });
       expect(edit.fromMin).toBeLessThan(edit.toMin);
+    });
+
+    it("drops a typed Data tab value when the counts underneath change", () => {
+      const props = {
+        pins: [pinA, pinB],
+        corridorPairs: [corridorPairs[0]],
+        pinFileMap: { "pin-a": editFile, "pin-b": editFile },
+      };
+      const view = renderModal({ ...props, files: [editFile] });
+      fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+      const original = screen.getAllByRole("textbox", { name: /^Loc 001 / })[0].value;
+      const box = screen.getAllByRole("textbox", { name: /^Loc 001 / })[0];
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "77" } });
+      fireEvent.blur(box);
+      expect(screen.getAllByRole("textbox", { name: /^Loc 001 / })[0].value).toBe("77");
+
+      view.rerender(
+        <BtFlowGlobalViewModal
+          open
+          onClose={() => {}}
+          pins={props.pins}
+          labels={labels}
+          cells={cells}
+          nodeSlots={nodeSlots}
+          corridorPairs={props.corridorPairs}
+          pinFileMap={props.pinFileMap}
+          files={[{ ...editFile }]}
+          projectId="P-1"
+          theme={theme}
+          d={false}
+        />,
+      );
+      expect(screen.getAllByRole("textbox", { name: /^Loc 001 / })[0].value).toBe(original);
     });
 
     it("keeps the schematic counts as plain numbers without an edit handler", () => {
