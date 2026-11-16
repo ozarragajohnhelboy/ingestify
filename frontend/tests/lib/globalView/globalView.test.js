@@ -15,7 +15,9 @@ import {
   shiftSchematicCells,
   formatCollectionDateLabel,
   GLOBAL_VIEW_GRID_SIZE,
+  globalViewAvailableTimes,
   globalViewCellsForPeriod,
+  globalViewPeriodWindow,
   globalViewConnectCandidates,
   globalViewConnectCandidatesForKeys,
   globalViewGroupKeys,
@@ -2955,6 +2957,27 @@ describe("globalView collection period", () => {
     expect(globalViewCellsForPeriod(map, "AM")["pin-a"].ET).toBe("1");
     expect(globalViewCellsForPeriod(map, "NOON")["pin-a"].ET).toBe("110");
     expect(globalViewCellsForPeriod(map, "PM")["pin-b"].ET).toBe("1000");
+  });
+
+  it("sums a From–To window on more than one loc set", () => {
+    const amFile = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 8:00"],
+      movements: ["ET"],
+      series: { ET: { values: [1, 2, 4] } },
+    };
+    const pmFile = {
+      intervals: ["3/1/2025 15:00", "3/1/2025 15:15", "3/1/2025 16:00"],
+      movements: ["ET"],
+      series: { ET: { values: [10, 20, 40] } },
+    };
+    expect(globalViewAvailableTimes({ "pin-a": amFile })).toEqual([7 * 60, 7 * 60 + 15, 8 * 60]);
+    expect(globalViewAvailableTimes({ "pin-b": pmFile })).toEqual([15 * 60, 15 * 60 + 15, 16 * 60]);
+    expect(globalViewPeriodWindow({ "pin-a": amFile }, "AM", { from: 7 * 60, to: 7 * 60 + 15 })).toEqual({
+      from: 7 * 60,
+      to: 7 * 60 + 15,
+    });
+    expect(globalViewCellsForPeriod({ "pin-a": amFile }, "AM", { from: 7 * 60, to: 7 * 60 + 15 })["pin-a"].ET).toBe("3");
+    expect(globalViewCellsForPeriod({ "pin-b": pmFile }, "PM", { from: 15 * 60, to: 15 * 60 + 15 })["pin-b"].ET).toBe("30");
   });
 });
 

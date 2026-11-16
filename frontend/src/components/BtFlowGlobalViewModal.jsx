@@ -4,9 +4,14 @@ import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import {
   FLOW_COMPARE_PERIOD_OPTIONS,
+  PERIOD_DEFAULTS,
+  activePeriodsForRange,
   atrThroughSlots,
+  coerceFlowTimeWindow,
   flowCompare,
   isAtrLocIndex,
+  minutesToHHMM,
+  snapPeriodToAvailableTimes,
 } from "../lib/flowCompareCore.js";
 import {
   ITER_BOUNDS,
@@ -53,6 +58,7 @@ import {
   defaultGlobalViewAssignments,
   dropGlobalViewCell,
   formatCollectionDateLabel,
+  globalViewAvailableTimes,
   globalViewCellsForPeriod,
   globalViewCollectionDates,
   globalViewConnectionPaint,
@@ -92,6 +98,8 @@ const EDGE_PAN_MARGIN = 44;
 const EDGE_PAN_STEP = 28;
 /** Empty space on each side of the location grid, so a zoomed-in block is never flush to the viewport. */
 const SHEET_PAD_X = 72;
+/** Empty space above/below the grid so a north/south connection is not tucked under the tools bar. */
+const SHEET_PAD_Y = 72;
 /** Extra inset kept when the user has zoomed in, so panning cannot glue a location to the side. */
 const ZOOM_SIDE_PAD = 48;
 
@@ -194,7 +202,7 @@ function schematicCellCenterOffset(cell, {
 }) {
   return {
     left: SHEET_PAD_X * viewZoom + (cell.col - originCol) * pitchX * viewZoom + (tileWidth * viewZoom) / 2 - viewW / 2,
-    top: (cell.row - originRow) * pitchY * viewZoom + (tileHeight * viewZoom) / 2 - viewH / 2,
+    top: SHEET_PAD_Y * viewZoom + (cell.row - originRow) * pitchY * viewZoom + (tileHeight * viewZoom) / 2 - viewH / 2,
   };
 }
 
@@ -960,6 +968,47 @@ const ConnectionCard = memo(function ConnectionCard({
   );
 });
 
+function GlobalViewTimeRange({ availableTimes, fromMin, toMin, onFromChange, onToChange, d }) {
+  if (!availableTimes.length) return null;
+  const selectCls = `h-7 rounded-md border px-1.5 text-[11px] font-semibold ${
+    d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
+  }`;
+  return (
+    <div className="flex items-center gap-1.5" role="group" aria-label="Time range">
+      <label className="flex items-center gap-1">
+        <span className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>From</span>
+        <select
+          aria-label="From time"
+          className={selectCls}
+          value={fromMin ?? ""}
+          onChange={(event) => onFromChange(event.target.value)}
+        >
+          {availableTimes
+            .filter((t) => toMin == null || t <= toMin)
+            .map((t) => (
+              <option key={`from-${t}`} value={t}>{minutesToHHMM(t)}</option>
+            ))}
+        </select>
+      </label>
+      <label className="flex items-center gap-1">
+        <span className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>To</span>
+        <select
+          aria-label="To time"
+          className={selectCls}
+          value={toMin ?? ""}
+          onChange={(event) => onToChange(event.target.value)}
+        >
+          {availableTimes
+            .filter((t) => fromMin == null || t >= fromMin)
+            .map((t) => (
+              <option key={`to-${t}`} value={t}>{minutesToHHMM(t)}</option>
+            ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function GlobalViewFlowTypeFilter({ types, selectedTypes, onChange, d }) {
   const list = Array.isArray(types) ? types.filter(Boolean) : [];
   if (!list.length || typeof onChange !== "function") return null;
@@ -1052,6 +1101,7 @@ export function BtFlowGlobalViewModal({
   files = [],
   selectedTypes = [],
   flowTypes = [],
+  atrClassHint = "",
   onFlowTypeSelection = null,
   corridorPairs = null,
   atrAxisByPinId = null,
@@ -1074,6 +1124,8 @@ export function BtFlowGlobalViewModal({
   const [dataReady, setDataReady] = useState(false);
   const [showIntervals, setShowIntervals] = useState(false);
   const [period, setPeriod] = useState("AM");
+  const [fromMin, setFromMin] = useState(null);
+  const [toMin, setToMin] = useState(null);
   /** null = not picked yet (every day). [] = the user cleared every day. */
   const [selectedDays, setSelectedDays] = useState(null);
   /** Slot → location corrections typed on the blocks. */
@@ -1177,6 +1229,8 @@ export function BtFlowGlobalViewModal({
     setShowIntervals(false);
     setSelectedDays(null);
     setPeriod("WHOLE_DAY");
+    setFromMin(null);
+    setToMin(null);
     setLocQuery("");
     setStatusFilter("all");
     setZoom(null);
@@ -1297,14 +1351,62 @@ export function BtFlowGlobalViewModal({
     return keepAtrFilesInPinMap(built, pins, labels, pinFileMap);
   }, [dayScope, files, pins, labels, selectedTypes, dayPick, pinFileMap]);
   const hasFiles = Object.keys(viewPinFileMap || {}).length > 0;
-  const periodWindow = useMemo(
-    () => (hasFiles ? globalViewPeriodWindow(viewPinFileMap, period) : { from: 0, to: 24 * 60 }),
-    [hasFiles, viewPinFileMap, period],
+  const availableTimes = useMemo(
+    () => (hasFiles ? globalViewAvailableTimes(viewPinFileMap) : []),
+    [hasFiles, viewPinFileMap],
   );
-  const viewCells = useMemo(
-    () => (hasFiles ? globalViewCellsForPeriod(viewPinFileMap, period) : cells),
-    [hasFiles, viewPinFileMap, period, cells],
-  );
+  const periodWindow = useMemo(() => {
+    if (!hasFiles) return { from: 0, to: 24 * 60 };
+    const custom = Number.isFinite(fromMin) && Number.isFinite(toMin) ? { from: fromMin, to: toMin } : null;
+    return globalViewPeriodWindow(viewPinFileMap, period, custom);
+  }, [hasFiles, viewPinFileMap, period, fromMin, toMin]);
+  const viewCells = useMemo(() => {
+    if (!hasFiles) return cells;
+    const custom = Number.isFinite(fromMin) && Number.isFinite(toMin) ? { from: fromMin, to: toMin } : null;
+    return globalViewCellsForPeriod(viewPinFileMap, period, custom);
+  }, [hasFiles, viewPinFileMap, period, fromMin, toMin, cells]);
+
+  useEffect(() => {
+    if (!availableTimes.length) return;
+    const next = coerceFlowTimeWindow(fromMin, toMin, availableTimes, period);
+    if (next.from !== fromMin) setFromMin(next.from);
+    if (next.to !== toMin) setToMin(next.to);
+  }, [availableTimes, fromMin, toMin, period]);
+
+  const applyPeriod = (nextPeriod) => {
+    setPeriod(nextPeriod);
+    if (!availableTimes.length) return;
+    if (nextPeriod === "WHOLE_DAY") {
+      setFromMin(availableTimes[0]);
+      setToMin(availableTimes[availableTimes.length - 1]);
+      return;
+    }
+    const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
+    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
+    setFromMin(snapped.from);
+    setToMin(snapped.to);
+  };
+
+  const handleFromMinChange = (value) => {
+    const nextFrom = Number(value);
+    let nextTo = toMin;
+    if (nextTo == null || nextFrom > nextTo) nextTo = nextFrom;
+    setFromMin(nextFrom);
+    if (nextTo !== toMin) setToMin(nextTo);
+    const active = activePeriodsForRange(nextFrom, nextTo, availableTimes);
+    setPeriod(active.includes("WHOLE_DAY") ? "WHOLE_DAY" : (active.length === 1 ? active[0] : period));
+  };
+
+  const handleToMinChange = (value) => {
+    const nextTo = Number(value);
+    let nextFrom = fromMin;
+    if (nextFrom == null || nextTo < nextFrom) nextFrom = nextTo;
+    setToMin(nextTo);
+    if (nextFrom !== fromMin) setFromMin(nextFrom);
+    const active = activePeriodsForRange(nextFrom, nextTo, availableTimes);
+    setPeriod(active.includes("WHOLE_DAY") ? "WHOLE_DAY" : (active.length === 1 ? active[0] : period));
+  };
+
   const pinById = useMemo(() => {
     const map = {};
     for (const pin of pins || []) {
@@ -1437,7 +1539,8 @@ export function BtFlowGlobalViewModal({
   const colCount = Math.max(1, dropRect.maxCol - dropRect.minCol + 1);
   const rowCount = Math.max(1, dropRect.maxRow - dropRect.minRow + 1);
   const contentWidth = SHEET_PAD_X * 2 + colCount * pitchX;
-  const contentHeight = rowCount * pitchY;
+  const gridHeight = rowCount * pitchY;
+  const contentHeight = SHEET_PAD_Y * 2 + gridHeight;
   const fitZoom = viewportSize.width > 0 && viewportSize.height > 0
     ? Math.min(
       FIT_MAX,
@@ -1643,7 +1746,7 @@ export function BtFlowGlobalViewModal({
     const rect = el.getBoundingClientRect();
     const zoom = zoomRef.current || 1;
     const x = (clientX - rect.left - panRef.current.x) / zoom - SHEET_PAD_X;
-    const y = (clientY - rect.top - panRef.current.y) / zoom;
+    const y = (clientY - rect.top - panRef.current.y) / zoom - SHEET_PAD_Y;
     const col = Math.round(x / pitchX) + originCol;
     const row = Math.round(y / pitchY) + originRow;
     return { row, col };
@@ -1897,7 +2000,7 @@ export function BtFlowGlobalViewModal({
     const zoom = zoomRef.current || 1;
     return {
       x: (clientX - rect.left - panRef.current.x) / zoom - SHEET_PAD_X,
-      y: (clientY - rect.top - panRef.current.y) / zoom,
+      y: (clientY - rect.top - panRef.current.y) / zoom - SHEET_PAD_Y,
     };
   };
 
@@ -2084,7 +2187,7 @@ export function BtFlowGlobalViewModal({
     scrollWidth: sheetW,
     scrollHeight: sheetH,
     originX: SHEET_PAD_X * viewZoom,
-    originY: 0,
+    originY: SHEET_PAD_Y * viewZoom,
   } : null;
   const showMinimap = tab === "schematic" && minimapOn && scrollBox
     && (scrollBox.scrollWidth > scrollBox.width + 8 || scrollBox.scrollHeight > scrollBox.height + 8);
@@ -2172,27 +2275,31 @@ export function BtFlowGlobalViewModal({
                 hint=""
               />
             ) : null}
-            <GlobalViewFlowTypeFilter
-              types={flowTypes}
-              selectedTypes={selectedTypes}
-              onChange={onFlowTypeSelection}
-              d={d}
-            />
-            <div className="flex items-center gap-1" role="group" aria-label="Count period">
-              {FLOW_COMPARE_PERIOD_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setPeriod(option.id)}
-                  className={tabCls(period === option.id)}
-                  aria-pressed={period === option.id}
-                  title={option.id === "WHOLE_DAY"
-                    ? "Sum every interval from the collection"
-                    : `Show ${option.label} counts`}
-                >
-                  {option.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1" role="group" aria-label="Count period">
+                {FLOW_COMPARE_PERIOD_OPTIONS.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => applyPeriod(option.id)}
+                    className={tabCls(period === option.id)}
+                    aria-pressed={period === option.id}
+                    title={option.id === "WHOLE_DAY"
+                      ? "Sum every interval from the collection"
+                      : `Show ${option.label} counts`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <GlobalViewTimeRange
+                availableTimes={availableTimes}
+                fromMin={fromMin}
+                toMin={toMin}
+                onFromChange={handleFromMinChange}
+                onToChange={handleToMinChange}
+                d={d}
+              />
             </div>
             <button
               type="button"
@@ -2223,9 +2330,30 @@ export function BtFlowGlobalViewModal({
             No locations yet. Load All Flow locations first, then open Global View.
           </div>
         ) : (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${tab === "schematic" ? "" : "hidden"}`}>
-              <div className="mx-3 mt-2 flex w-fit items-center gap-2">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div
+              data-testid="global-view-toolbar"
+              className={`relative z-20 shrink-0 border-b ${theme.divider} ${d ? "bg-[#0e1829]" : "bg-[#eef2f8]"}`}
+            >
+            <div className="flex w-full items-center justify-between gap-3 px-3 py-2 pr-8">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <GlobalViewFlowTypeFilter
+                  types={flowTypes}
+                  selectedTypes={selectedTypes}
+                  onChange={onFlowTypeSelection}
+                  d={d}
+                />
+                {atrClassHint ? (
+                  <p
+                    data-testid="global-view-atr-class-hint"
+                    className={`max-w-xl text-[10px] leading-snug ${theme.textSub}`}
+                  >
+                    {atrClassHint}
+                  </p>
+                ) : null}
+              </div>
+              {tab === "schematic" ? (
+              <div className="flex w-fit shrink-0 items-center gap-2">
               <div
                 data-testid="global-view-zoom"
                 className={`flex w-fit items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-sm ${
@@ -2312,15 +2440,21 @@ export function BtFlowGlobalViewModal({
                 Redo
               </button>
               </div>
-              <p className={`px-3 pt-1 text-[10px] leading-snug ${theme.textSub}`}>
-                {editing
-                  ? "Drag one location. Click a percentage to unconnect. Hold a vacant-side dot and drag it to another vacant dot to connect."
-                  : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
-              </p>
+              ) : null}
+            </div>
+              {tab === "schematic" ? (
+                <p className={`px-3 pb-1.5 text-[10px] leading-snug ${theme.textSub}`}>
+                  {editing
+                    ? "Drag one location. Click a percentage to unconnect. Hold a vacant-side dot and drag it to another vacant dot to connect."
+                    : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
+                </p>
+              ) : null}
+            </div>
+            <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${tab === "schematic" ? "" : "hidden"}`}>
               <div
                 ref={viewportRef}
                 data-testid="global-view-viewport"
-                className="relative min-h-0 min-w-0 flex-1 cursor-grab touch-none select-none overflow-hidden active:cursor-grabbing"
+                className="relative min-h-0 min-w-0 flex-1 cursor-grab touch-none select-none overflow-hidden [clip-path:inset(0)] active:cursor-grabbing"
                 title="Drag to move. Scroll to zoom."
                 onPointerDown={beginPan}
                 onPointerMove={movePan}
@@ -2342,6 +2476,8 @@ export function BtFlowGlobalViewModal({
                     height: contentHeight,
                     paddingLeft: SHEET_PAD_X,
                     paddingRight: SHEET_PAD_X,
+                    paddingTop: SHEET_PAD_Y,
+                    paddingBottom: SHEET_PAD_Y,
                     boxSizing: "border-box",
                     transform: `scale(${viewZoom})`,
                     transformOrigin: "0 0",
@@ -2351,7 +2487,7 @@ export function BtFlowGlobalViewModal({
                   className="relative grid"
                   style={{
                     width: colCount * pitchX,
-                    height: contentHeight,
+                    height: gridHeight,
                     gridTemplateColumns: `repeat(${colCount}, ${tile.width + gutterX}px)`,
                     gridAutoRows: `${tile.height + gutterY}px`,
                   }}
@@ -2359,7 +2495,7 @@ export function BtFlowGlobalViewModal({
                   <svg
                     className="pointer-events-none absolute inset-0 z-0 overflow-visible"
                     width={colCount * pitchX}
-                    height={contentHeight}
+                    height={gridHeight}
                     overflow="visible"
                     aria-hidden="true"
                   >
@@ -2639,7 +2775,11 @@ export function BtFlowGlobalViewModal({
                         boundByPin={boundByPinId || {}}
                         onBoundChange={handleDataTabBoundChange}
                         periodWindow={periodWindow}
-                        periodLabel={FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"}
+                        periodLabel={
+                          Number.isFinite(periodWindow.from) && Number.isFinite(periodWindow.to)
+                            ? `${minutesToHHMM(periodWindow.from)} – ${minutesToHHMM(periodWindow.to)}`
+                            : FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"
+                        }
                         showIntervals={showIntervals}
                         dataTabAdjByKey={dataTabAdjByKey}
                         onDataTabCellChange={handleDataTabCellChange}

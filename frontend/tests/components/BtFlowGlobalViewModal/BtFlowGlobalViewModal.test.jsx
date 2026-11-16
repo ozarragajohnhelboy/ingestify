@@ -838,6 +838,27 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
   });
 
+  it("lets the user pick From and To times next to the period tabs", () => {
+    const file = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 15:00"],
+      movements: ["ET", "WT"],
+      series: {
+        ET: { values: [100, 10, 40] },
+        WT: { values: [100, 10, 40] },
+      },
+    };
+    renderModal({
+      pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
+    });
+    const from = screen.getByRole("combobox", { name: "From time" });
+    const to = screen.getByRole("combobox", { name: "To time" });
+    fireEvent.change(from, { target: { value: String(7 * 60 + 15) } });
+    expect(from.value).toBe(String(7 * 60 + 15));
+    fireEvent.click(screen.getByRole("button", { name: "PM" }));
+    expect(from.value).toBe(String(15 * 60));
+    expect(to.value).toBe(String(15 * 60));
+  });
+
   describe("hand-edited counts", () => {
     const editFile = {
       intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
@@ -1038,6 +1059,34 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("checkbox", { name: "Volume" }).checked).toBe(true);
     expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
     expect(screen.getByRole("checkbox", { name: "HT" }).checked).toBe(false);
+  });
+
+  it("keeps Flow Type checkboxes on the left of the zoom tools", () => {
+    renderModal({
+      flowTypes: ["Volume", "Cars"],
+      selectedTypes: ["Volume"],
+      onFlowTypeSelection: vi.fn(),
+    });
+    const types = screen.getByRole("group", { name: "Flow Type" });
+    const zoom = screen.getByTestId("global-view-zoom");
+    expect(types.parentElement.parentElement).toBe(zoom.parentElement.parentElement);
+    expect(zoom.parentElement.parentElement.className).toMatch(/pr-8/);
+    const toolbar = screen.getByTestId("global-view-toolbar");
+    const viewport = screen.getByTestId("global-view-viewport");
+    expect(toolbar.className).toMatch(/shrink-0/);
+    expect(viewport.contains(toolbar)).toBe(false);
+    expect(screen.getByRole("button", { name: "Edit mode" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Redo" })).toBeTruthy();
+  });
+
+  it("notes when ATR class files have no declared combination", () => {
+    renderModal({
+      flowTypes: ["Volume", "Cars"],
+      selectedTypes: ["Volume", "Cars"],
+      onFlowTypeSelection: vi.fn(),
+      atrClassHint: "ATR location counts stay on Volume until classes are declared as a vehicle type.",
+    });
+    expect(screen.getByTestId("global-view-atr-class-hint").textContent).toMatch(/stay on Volume/i);
   });
 
   it("uses the same Flow Type selection as All Flow", () => {
