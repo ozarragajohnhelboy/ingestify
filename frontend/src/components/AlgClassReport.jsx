@@ -31,8 +31,8 @@ function decisionButtonClass(active, tone, d) {
 function DecisionButtons({ row, decision, onDecide, readOnly, d }) {
   if (!hasManualCount(row.manualCounts)) return null;
   const buttons = [
-    { id: "accepted", tone: "accept", idle: "Accept", done: "Accepted" },
-    { id: "rejected", tone: "reject", idle: "Reject", done: "Rejected" },
+    { id: "accepted", tone: "accept", idle: "Use manual counts", done: "Manual counts used" },
+    { id: "rejected", tone: "reject", idle: "Leave as is", done: "Left as is" },
   ];
   return (
     <div className="flex items-center justify-center gap-0.5">
@@ -41,7 +41,7 @@ function DecisionButtons({ row, decision, onDecide, readOnly, d }) {
           key={button.id}
           type="button"
           disabled={readOnly}
-          aria-label={`${button.idle} manual counts for ${row.dateTime}`}
+          aria-label={`${button.idle} for ${row.dateTime}`}
           aria-pressed={decision === button.id}
           onClick={() => onDecide(row, button.id)}
           className={`rounded border px-1 py-0.5 text-[8px] font-semibold leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${decisionButtonClass(decision === button.id, button.tone, d)}`}
