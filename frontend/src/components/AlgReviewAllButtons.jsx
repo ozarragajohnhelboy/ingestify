@@ -9,7 +9,7 @@ function allButtonClass(tone, d) {
     : "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100";
 }
 
-/** Accept all / Reject all for the ALG report rows that still have a manual count. */
+/** Apply the manual values or leave the algorithm values for rows with manual counts. */
 export default function AlgReviewAllButtons({ disabled, onAcceptAll, onRejectAll, d }) {
   return (
     <div className="flex items-center gap-2">
@@ -19,7 +19,7 @@ export default function AlgReviewAllButtons({ disabled, onAcceptAll, onRejectAll
         onClick={onAcceptAll}
         className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${allButtonClass("accept", d)}`}
       >
-        Accept all
+        Use all manual counts
       </button>
       <button
         type="button"
@@ -27,7 +27,7 @@ export default function AlgReviewAllButtons({ disabled, onAcceptAll, onRejectAll
         onClick={onRejectAll}
         className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${allButtonClass("reject", d)}`}
       >
-        Reject all
+        Leave all as is
       </button>
     </div>
   );

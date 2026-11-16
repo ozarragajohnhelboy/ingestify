@@ -34,17 +34,17 @@ describe("AlgClassReport", () => {
     expect(screen.getByText("10/15/2026 6:45")).toBeTruthy();
   });
 
-  it("offers Accept and Reject only on a row that has manual counts", () => {
+  it("offers Use manual counts and Leave as is only on a row that has manual counts", () => {
     const onDecide = vi.fn();
     renderReport({ onDecide });
-    expect(screen.queryByLabelText("Accept manual counts for 10/15/2026 6:45")).toBeNull();
-    fireEvent.click(screen.getByLabelText("Accept manual counts for 10/15/2026 6:30"));
+    expect(screen.queryByLabelText("Use manual counts for 10/15/2026 6:45")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Use manual counts for 10/15/2026 6:30"));
     expect(onDecide).toHaveBeenCalledWith("NT", expect.objectContaining({ key: "2026-10-15T06:30:00" }), "accepted");
   });
 
   it("marks the decided row", () => {
     renderReport({ decisions: { "006|NT|2026-10-15T06:30:00": "rejected" } });
-    expect(screen.getByLabelText("Reject manual counts for 10/15/2026 6:30").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByLabelText("Leave as is for 10/15/2026 6:30").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps Difference and Percentage off the table and shows them on a manual-count hover", () => {
@@ -58,7 +58,7 @@ describe("AlgClassReport", () => {
     expect(screen.getByTitle("Difference 1 · Percentage 11.1%").textContent).toBe("9");
   });
 
-  it("highlights a row that still needs Accept or Reject", () => {
+  it("highlights a row that still needs a review decision", () => {
     renderReport();
     expect(screen.getByText("10/15/2026 6:30").closest("tr").className).toContain("bg-yellow-100");
     expect(screen.getByText("10/15/2026 6:45").closest("tr").className).not.toContain("bg-yellow-100");
@@ -76,7 +76,7 @@ describe("AlgClassReport", () => {
     fireEvent.click(checkbox);
     expect(checkbox.checked).toBe(true);
     expect(screen.getByText("10/15/2026 6:30")).toBeTruthy();
-    expect(screen.getByLabelText("Accept manual counts for 10/15/2026 6:30")).toBeTruthy();
+    expect(screen.getByLabelText("Use manual counts for 10/15/2026 6:30")).toBeTruthy();
     expect(screen.queryByText("10/15/2026 6:45")).toBeNull();
 
     fireEvent.click(checkbox);
@@ -107,19 +107,19 @@ describe("AlgClassReport", () => {
     expect(screen.getByText("10/15/2026 6:45")).toBeTruthy();
   });
 
-  it("accepts or rejects every class row with a manual count", () => {
+  it("applies the selected action to every class row with a manual count", () => {
     const onDecideAll = vi.fn();
     renderReport({ onDecideAll });
-    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use all manual counts" }));
     expect(onDecideAll).toHaveBeenCalledWith("accepted");
-    fireEvent.click(screen.getByRole("button", { name: "Reject all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave all as is" }));
     expect(onDecideAll).toHaveBeenCalledWith("rejected");
   });
 
-  it("locks Accept and Reject on a saved report", () => {
+  it("locks review buttons on a saved report", () => {
     renderReport({ readOnly: true });
-    expect(screen.getByLabelText("Accept manual counts for 10/15/2026 6:30").disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Accept all" })).toBeNull();
+    expect(screen.getByLabelText("Use manual counts for 10/15/2026 6:30").disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Use all manual counts" })).toBeNull();
   });
 
   it("maximizes to the full screen and closes back to normal", () => {
