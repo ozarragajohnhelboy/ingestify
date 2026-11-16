@@ -1357,8 +1357,8 @@ export default function RawUploadWorkspace({
                   <input
                     type="search"
                     value={u.trjSearchTerm}
-                    onChange={(event) => u.setTrjSearchTerm(event.target.value)}
-                    placeholder="Search project folders"
+                    onChange={(event) => u.onTrjSearchTermChange(event.target.value)}
+                    placeholder="Search folders or project IDs"
                     autoComplete="off"
                     className={`${u.inputCls} text-sm`}
                   />
@@ -1368,7 +1368,9 @@ export default function RawUploadWorkspace({
                     Selected:{" "}
                     <span className="font-mono break-all">
                       {u.trjSourcePrefixes.length === 1
-                        ? u.trjSourcePrefixes[0]
+                        ? u.trjSearchSelectionActive
+                          ? u.trjFolderLabel(u.trjSourcePrefixes[0])
+                          : u.trjSourcePrefixes[0]
                         : `${u.trjSourcePrefixes.length} folders`}
                     </span>
                     {u.trjSourcePrefixes.length > 1 ? (
@@ -1383,7 +1385,64 @@ export default function RawUploadWorkspace({
                   </div>
                 ) : null}
                 <div className={`max-h-52 overflow-y-auto rounded-lg border border-slate-500/20 themed-scroll ${u.d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                  {u.trjBrowse.status === "loading" ? (
+                  {u.trjSearchTerm.trim() ? (
+                    <>
+                      {u.trjSearchResults.length > 0 ? (
+                        <ul className="divide-y divide-slate-500/20">
+                          {u.trjSearchResults.map((match) => {
+                            const selected = u.trjFolderSelected(match.path) || u.trjFolderPending(match.path);
+                            return (
+                              <li key={`${match.kind}:${match.path}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className={`flex items-center gap-2 text-sm font-semibold ${u.theme.text}`}>
+                                    <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-blue-400">Folder</span>
+                                    <span className="truncate">{match.name}</span>
+                                  </div>
+                                  <p className={`mt-0.5 break-all text-xs ${u.theme.textMuted}`} title={match.path}>
+                                    {match.path}
+                                  </p>
+                                </div>
+                                <label className={`shrink-0 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border ${
+                                  selected
+                                    ? u.d
+                                      ? "border-emerald-500/70 bg-emerald-950/50"
+                                      : "border-emerald-400 bg-emerald-50"
+                                    : u.d
+                                      ? "border-[#1e3052] hover:border-blue-500/60"
+                                      : "border-slate-300 hover:border-slate-400"
+                                }`} title={selected ? "Selected source" : "Select this result"}>
+                                  <input
+                                    type="checkbox"
+                                    checked={selected}
+                                    onChange={() => u.onToggleTrjFolderPending(match.path)}
+                                    className="h-4 w-4 cursor-pointer accent-blue-500"
+                                    aria-label={`Select ${match.kind} ${match.path}`}
+                                  />
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                      {u.trjSearchLoading ? (
+                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
+                          {u.trjSearchResults.length ? "Searching for more matches..." : "Searching..."}
+                        </p>
+                      ) : u.trjSearchError ? (
+                        <p className={`px-3 py-2 text-sm ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                          {u.trjSearchError}
+                        </p>
+                      ) : u.trjSearchStopped ? null : !u.trjSearchStarted ? (
+                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Searching...</p>
+                      ) : u.trjSearchResults.length ? (
+                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
+                          {u.trjSearchResults.length} matches found.
+                        </p>
+                      ) : (
+                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>No matching TRJ files or folders found.</p>
+                      )}
+                    </>
+                  ) : u.trjBrowse.status === "loading" ? (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
                   ) : u.trjBrowseFolders.length > 0 ? (
                     <ul className="divide-y divide-slate-500/20">

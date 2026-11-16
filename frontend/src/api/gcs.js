@@ -31,3 +31,16 @@ export const browseGcs = (prefix = "", signal, includeTrjSummary = false, maxRes
  */
 export const searchTrjFolders = (query, prefix = "", signal) =>
   api.get("/gcs/search-trj-folders", { params: { query, prefix }, signal }).then((r) => r.data);
+
+/**
+ * Search one page of matching folders and project IDs under a GCS prefix.
+ * @param {string} query
+ * @param {string} prefix
+ * @param {string|null} pageToken
+ * @param {AbortSignal} [signal]
+ */
+export const searchTrjPaths = (query, prefix = "", pageToken = null, signal) =>
+  api.get("/gcs/search-trj-paths", {
+    params: { query, prefix, page_token: pageToken || undefined, page_size: 1000 },
+    signal,
+  }).then((r) => r.data);
