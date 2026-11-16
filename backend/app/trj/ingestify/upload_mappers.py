@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import uuid
 from typing import Any
 
@@ -49,14 +50,15 @@ def map_trj_parsed_rows(
                     )
                 )
         if trans_objects:
-            # One trajectory/job_txn_id represents one vehicle. When the TRJ
-            # labels it with multiple classes, persist only the class with the
-            # highest aligned confidence. max() keeps the first class on ties.
+            # A trajectory represents one vehicle. Keep the class with the
+            # highest confidence. If confidence is tied, keep the higher FHWA
+            # class number. Keep the first class if both values are tied.
             best_object = max(
                 trans_objects,
                 key=lambda item: (
                     item.confidence_value is not None,
                     item.confidence_value if item.confidence_value is not None else float("-inf"),
+                    _fhwa_class_number(item.types) if item.confidence_value is not None else -1,
                 ),
             )
             trans_objects = [best_object]
@@ -126,6 +128,14 @@ def _unique_type_code_tokens(types: Any) -> list[str]:
         if token not in tokens:
             tokens.append(token)
     return tokens
+
+
+def _fhwa_class_number(type_code: str | None) -> int:
+    match = re.fullmatch(r"FHWA\s*(\d+)", str(type_code or "").strip(), re.IGNORECASE)
+    if not match:
+        return -1
+    number = int(match.group(1))
+    return number if 1 <= number <= 13 else -1
 
 
 def _confidence_values(value: Any) -> list[float]:
