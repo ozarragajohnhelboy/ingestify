@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AllFlowEditExportModal } from "./AllFlowEditExportModal.jsx";
-import { AllFlowImportNotice, IMPORTING_MESSAGE } from "./AllFlowEditActions.jsx";
+import {
+  AllFlowImportNotice,
+  IMPORTING_MESSAGE,
+  RESET_MESSAGE,
+  SAVE_FAILED_MESSAGE,
+  SAVED_MESSAGE,
+  SAVING_MESSAGE,
+} from "./AllFlowEditActions.jsx";
 import { AllFlowSheetGrid } from "./AllFlowSheetGrid.jsx";
 import { AllFlowSheetLegend } from "./AllFlowSheetLegend.jsx";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
@@ -50,20 +57,12 @@ function ghostBtn(d) {
   }`;
 }
 
-function ExpandIcon({ expanded }) {
-  return expanded ? (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-      <polyline points="4 14 10 14 10 20" />
-      <polyline points="20 10 14 10 14 4" />
-      <line x1="14" y1="10" x2="21" y2="3" />
-      <line x1="3" y1="21" x2="10" y2="14" />
-    </svg>
-  ) : (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-      <polyline points="15 3 21 3 21 9" />
-      <polyline points="9 21 3 21 3 15" />
-      <line x1="21" y1="3" x2="14" y2="10" />
-      <line x1="3" y1="21" x2="10" y2="14" />
+function OpenInNewTabIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M14 3h7v7" />
+      <path d="M10 14L21 3" />
+      <path d="M21 14v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6" />
     </svg>
   );
 }
@@ -185,25 +184,38 @@ export function AllFlowSheetModal({
   atrFilesBase,
   savedEdits,
   initialEdits,
+  initialLocKey = "",
+  initialSheetId = "",
+  initialStudyIsAtr,
+  initialImportMatches,
   projectId,
   versionStudy,
+  mode = "modal",
   onSaveChanges,
   onClose,
+  onNotice,
+  onOpenInNewTab,
   d,
   theme,
 }) {
+  const standalone = mode === "tab";
   const [history, setHistory] = useState(() => createDraftHistory(initialEdits));
   const draft = history.present;
-  const [locKey, setLocKey] = useState("");
-  const [sheetId, setSheetId] = useState("");
-  const [studyIsAtr, setStudyIsAtr] = useState(Boolean(atrStudy));
-  const [expanded, setExpanded] = useState(false);
+  const [baseline, setBaseline] = useState(initialEdits);
+  const [locKey, setLocKey] = useState(initialLocKey);
+  const [sheetId, setSheetId] = useState(initialSheetId);
+  const [studyIsAtr, setStudyIsAtr] = useState(
+    initialStudyIsAtr == null ? Boolean(atrStudy) : Boolean(initialStudyIsAtr),
+  );
   const [exportOpen, setExportOpen] = useState(false);
   const [exportError, setExportError] = useState("");
   const [notice, setNotice] = useState(null);
+  const [saveBusy, setSaveBusy] = useState(false);
   const [discardAsk, setDiscardAsk] = useState(false);
   const [canImport, setCanImport] = useState(() => hasExportedVersion(projectId, versionStudy));
-  const [importMatches, setImportMatches] = useState([]);
+  const [importMatches, setImportMatches] = useState(() => (
+    Array.isArray(initialImportMatches) ? initialImportMatches : []
+  ));
   const importRef = useRef(null);
 
   const overlay = useMemo(
@@ -228,8 +240,46 @@ export function AllFlowSheetModal({
     [args, activeLoc],
   );
   const sheet = sheets.find((item) => item.id === sheetId) || sheets[0] || null;
-  const dirty = !sameEdits(draft, initialEdits);
+  const dirty = !sameEdits(draft, baseline);
   const clearNotice = useCallback(() => setNotice(null), []);
+  useEffect(() => {
+    if (!standalone || !dirty) return undefined;
+    const onBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [standalone, dirty]);
+  const handleSaveChangesClick = useCallback(async () => {
+    if (saveBusy) return;
+    setSaveBusy(true);
+    setNotice({ kind: "busy", text: SAVING_MESSAGE });
+    try {
+      await Promise.resolve(onSaveChanges(draft, importMatches));
+      if (standalone) {
+        setBaseline(draft);
+        setImportMatches([]);
+        setNotice({ kind: "ok", text: SAVED_MESSAGE });
+        return;
+      }
+      onNotice?.({ kind: "ok", text: SAVED_MESSAGE });
+      onClose();
+    } catch {
+      setNotice({ kind: "err", text: SAVE_FAILED_MESSAGE });
+    } finally {
+      setSaveBusy(false);
+    }
+  }, [draft, importMatches, onClose, onNotice, onSaveChanges, saveBusy, standalone]);
+  const handleOpenInNewTab = useCallback(() => {
+    onOpenInNewTab?.({
+      draft,
+      importMatches,
+      locKey: activeLoc,
+      sheetId: sheet?.id || "",
+      studyIsAtr: activeAtr,
+    });
+  }, [activeAtr, activeLoc, draft, importMatches, onOpenInNewTab, sheet]);
   useEffect(() => {
     setCanImport(hasExportedVersion(projectId, studyVersion));
   }, [projectId, studyVersion]);
@@ -247,10 +297,21 @@ export function AllFlowSheetModal({
   }, []);
   const handleUndo = useCallback(() => setHistory(undoDraft), []);
   const handleRedo = useCallback(() => setHistory(redoDraft), []);
-  const handleReset = useCallback(() => {
-    setHistory((prev) => pushDraft(prev, {}));
-    setImportMatches([]);
-  }, []);
+  const handleReset = useCallback(async () => {
+    if (saveBusy) return;
+    setSaveBusy(true);
+    try {
+      await Promise.resolve(onSaveChanges({}, []));
+      setHistory((prev) => pushDraft(prev, {}));
+      setImportMatches([]);
+      setBaseline({});
+      setNotice({ kind: "ok", text: RESET_MESSAGE });
+    } catch {
+      setNotice({ kind: "err", text: SAVE_FAILED_MESSAGE });
+    } finally {
+      setSaveBusy(false);
+    }
+  }, [onSaveChanges, saveBusy]);
 
   const handleImport = useCallback(async (event) => {
     const file = event.target.files?.[0];
@@ -299,7 +360,7 @@ export function AllFlowSheetModal({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-[1350] flex ${expanded ? "" : "items-center justify-center p-3"}`}
+      className={`fixed inset-0 z-[1350] flex ${standalone ? "" : "items-center justify-center p-3"}`}
       style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
       role="presentation"
     >
@@ -307,9 +368,9 @@ export function AllFlowSheetModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="all-flow-sheet-title"
-        data-expanded={expanded ? "true" : "false"}
+        data-expanded={standalone ? "true" : "false"}
         className={`flex flex-col overflow-hidden border shadow-2xl ${
-          expanded
+          standalone
             ? "h-full w-full rounded-none"
             : "h-[94vh] w-[96vw] max-w-[1680px] rounded-2xl"
         } ${theme.card}`}
@@ -338,29 +399,32 @@ export function AllFlowSheetModal({
             <button type="button" className={ghostBtn(d)} onClick={handleRedo} disabled={!canRedoDraft(history)} title="Redo the change you undid">
               Redo
             </button>
-            <button type="button" className={ghostBtn(d)} onClick={handleReset} disabled={editCount(draft) === 0} title="Clear every edit">
+            <button type="button" className={ghostBtn(d)} onClick={() => { void handleReset(); }} disabled={editCount(draft) === 0 || saveBusy} title="Clear every edit">
               Reset
             </button>
             <button
               type="button"
               className="rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={!canSave}
-              onClick={() => { onSaveChanges(draft, importMatches); onClose(); }}
+              disabled={!canSave || saveBusy}
+              onClick={() => { void handleSaveChangesClick(); }}
             >
-              Save changes
+              {saveBusy ? SAVING_MESSAGE : "Save changes"}
             </button>
+            {standalone || !onOpenInNewTab ? null : (
+              <button
+                type="button"
+                aria-label="Open in new tab"
+                title="Open in new tab"
+                className={ghostBtn(d)}
+                onClick={handleOpenInNewTab}
+              >
+                <OpenInNewTabIcon />
+              </button>
+            )}
             <button
               type="button"
-              aria-label={expanded ? "Exit full view" : "Expand"}
-              title={expanded ? "Exit full view" : "Expand"}
-              className={ghostBtn(d)}
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              <ExpandIcon expanded={expanded} />
-            </button>
-            <button
-              type="button"
-              aria-label="Close"
+              aria-label={standalone ? "Close tab" : "Close"}
+              title={standalone ? "Close tab" : "Close"}
               className={ghostBtn(d)}
               onClick={() => { if (dirty) setDiscardAsk(true); else onClose(); }}
             >

@@ -5061,7 +5061,7 @@ export default function BtFlowCompareMap({
                 displayName={pinDisplayNames?.[pin.id] ?? ""}
                 pinCode={labels[pin.id] ?? ""}
                 inScope={pin.inScope !== false}
-                checked={selectedKeys.includes(pin.id)}
+                checked={Boolean(iterateMode && selectedKeys.includes(pin.id))}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 iterateMode={iterateMode}
                 isOpen={openPinIds.has(pin.id)}

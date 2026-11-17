@@ -8,7 +8,13 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
 import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
-import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice, IMPORTING_MESSAGE } from "./AllFlowEditActions.jsx";
+import {
+  AllFlowEditBar,
+  AllFlowImportButton,
+  AllFlowImportNotice,
+  DELIVERABLE_SAVED_MESSAGE,
+  IMPORTING_MESSAGE,
+} from "./AllFlowEditActions.jsx";
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
@@ -27,7 +33,13 @@ import {
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
 import { writeBtAllFlowStateCache } from "../lib/btDataVisualLoad.js";
-import { buildAllFlowStatePayload, hydrateAllFlowState, savedKmzDataProjects } from "../lib/allFlowState.js";
+import {
+  buildAllFlowStatePayload,
+  hydrateAllFlowState,
+  iteratePinIdsFromSavedKeys,
+  iteratePinKeysForState,
+  savedKmzDataProjects,
+} from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
 import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
 import { sanitizeNorthApproach } from "../lib/locationOrientation.js";
@@ -51,6 +63,13 @@ import {
 import { versionStudyLabel } from "../lib/allFlowEditExport.js";
 import { importResultFromFile } from "../lib/allFlowEditImport.js";
 import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
+import {
+  EDIT_TAB_FOCUS,
+  dropEditTabPayload,
+  focusAllFlowEditTab,
+  launchEditTabFromAllFlow,
+  postEditTab,
+} from "../lib/allFlowEditTab.js";
 import { buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   cloneCorridorOverrides,
@@ -683,6 +702,34 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
+function editTabPayload({
+  atrView,
+  tmcFilesBase,
+  atrFilesBase,
+  savedEdits,
+  snapshot,
+  projectId,
+  versionStudy,
+  d,
+  theme,
+}) {
+  return {
+    atrStudy: atrView,
+    tmcFilesBase,
+    atrFilesBase,
+    savedEdits,
+    initialEdits: snapshot.draft,
+    importMatches: snapshot.importMatches,
+    locKey: snapshot.locKey,
+    sheetId: snapshot.sheetId,
+    studyIsAtr: snapshot.studyIsAtr,
+    projectId,
+    versionStudy,
+    d,
+    theme,
+  };
+}
+
 
 /* ─── Modal ─────────────────────────────────────────────────────────── */
 export function BtFlowCompareModal({
@@ -717,6 +764,9 @@ export function BtFlowCompareModal({
   /** Deliverable overlay from the last Save. Session edits sit on top. */
   const [savedEdits, setSavedEdits] = useState({});
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetTabToken, setSheetTabToken] = useState("");
+  const sheetTabStopRef = useRef(null);
+  const saveSheetRef = useRef(null);
   const [editSaveOpen, setEditSaveOpen] = useState(false);
   const [editSaveBusy, setEditSaveBusy] = useState(false);
   const [editSaveError, setEditSaveError] = useState("");
@@ -1367,24 +1417,17 @@ export function BtFlowCompareModal({
         setNodeKeys(hydrated.nodeKeys);
         setPinGridArrowsById(hydrated.pinGridArrowsById || {});
         setIterateAdjByPairKey({});
-        // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
+        // Iterate starts off. Keep the saved loc codes in the stash so turning
+        // Iterate on restores them — do not paint pins yellow on reopen.
         const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
           ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
           : [];
-        if (savedSel.length) {
-          const keyToId = new Map();
-          hydrated.mapPins.forEach((p) => {
-            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
-            if (code) keyToId.set(code, p.id);
-          });
-          setSelectedKeys(
-            savedSel
-              .map((k) => keyToId.get(normalizeLocIndex(k) || String(k || "").trim()))
-              .filter(Boolean),
-          );
-        } else {
-          setSelectedKeys([]);
-        }
+        setSelectedKeys([]);
+        iterateSelectionStashRef.current = iteratePinIdsFromSavedKeys(
+          savedSel,
+          hydrated.mapPins,
+          hydrated.labels,
+        );
         syncReleasedPinCodes([]);
         if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
           const remapped = remapSelectedFlowTypes(hydrated.ui.selected_types, types);
@@ -2321,9 +2364,10 @@ export function BtFlowCompareModal({
       to_min: toMin,
       active_periods: activePeriods,
       view_mode: viewMode === "map" ? "map" : "legs",
-      selected_pin_keys: selectedKeys
-        .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
-        .filter(Boolean),
+      selected_pin_keys: iteratePinKeysForState(
+        iterateMode ? selectedKeys : iterateSelectionStashRef.current,
+        labels,
+      ),
       grid_heading_offset_by_pin_key: Object.fromEntries(
         Object.entries(gridHeadingOffsetByPinId)
           .map(([id, off]) => {
@@ -2448,6 +2492,7 @@ export function BtFlowCompareModal({
     atrVolumeOn,
     atrClassGroups,
     selectedKeys,
+    iterateMode,
     fromMin,
     toMin,
     activePeriods,
@@ -2519,6 +2564,51 @@ export function BtFlowCompareModal({
       setSavedEdits((prev) => omitEditKeys(prev, dropSaved));
     }
   }, [projectId]);
+  saveSheetRef.current = handleSaveSheetChanges;
+
+  const handleEditDataClick = useCallback(() => {
+    if (sheetTabToken) {
+      focusAllFlowEditTab();
+      postEditTab(sheetTabToken, { type: EDIT_TAB_FOCUS });
+      return;
+    }
+    setSheetOpen(true);
+  }, [sheetTabToken]);
+
+  const handleOpenSheetInNewTab = useCallback((snapshot) => {
+    sheetTabStopRef.current?.();
+    const { token, stop } = launchEditTabFromAllFlow(
+      editTabPayload({
+        atrView,
+        tmcFilesBase,
+        atrFilesBase,
+        savedEdits,
+        snapshot,
+        projectId,
+        versionStudy: versionStudyLabel(atrStudy),
+        d,
+        theme,
+      }),
+      {
+        onSave: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
+        onClosed: () => {
+          dropEditTabPayload(token);
+          setSheetTabToken("");
+          sheetTabStopRef.current = null;
+        },
+      },
+    );
+    sheetTabStopRef.current = () => {
+      stop();
+      dropEditTabPayload(token);
+    };
+    setSheetTabToken(token);
+    setSheetOpen(false);
+  }, [atrFilesBase, atrStudy, atrView, d, projectId, savedEdits, theme, tmcFilesBase]);
+
+  useEffect(() => () => {
+    sheetTabStopRef.current?.();
+  }, []);
 
   const clearImportNotice = useCallback(() => setImportNotice(null), []);
 
@@ -2544,9 +2634,12 @@ export function BtFlowCompareModal({
       setEditCache({});
       setAtrFiles(null);
       setEditSaveOpen(false);
+      setImportNotice({ kind: "ok", text: DELIVERABLE_SAVED_MESSAGE });
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      setEditSaveError(typeof detail === "string" && detail.trim() ? detail : "Could not save edited counts.");
+      const text = typeof detail === "string" && detail.trim() ? detail : "Could not save edited counts.";
+      setEditSaveError(text);
+      setImportNotice({ kind: "err", text });
     } finally {
       setEditSaveBusy(false);
     }
@@ -2882,7 +2975,7 @@ export function BtFlowCompareModal({
               />
               <AllFlowEditBar
                 count={editCount(editCache)}
-                onEdit={() => setSheetOpen(true)}
+                onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
                 d={d}
               />
@@ -3012,7 +3105,7 @@ export function BtFlowCompareModal({
               <AllFlowEditBar
                 count={editCount(editCache)}
                 compact
-                onEdit={() => setSheetOpen(true)}
+                onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
                 d={isPage ? true : d}
               />
@@ -3047,6 +3140,8 @@ export function BtFlowCompareModal({
           projectId={projectId}
           versionStudy={versionStudy}
           onSaveChanges={handleSaveSheetChanges}
+          onOpenInNewTab={handleOpenSheetInNewTab}
+          onNotice={setImportNotice}
           onClose={() => setSheetOpen(false)}
           d={d}
           theme={theme}

@@ -2961,7 +2961,7 @@ export function BtFlowLegsView({
                 toggleSummary(pin.id, force);
               }}
               onSelectApproach={(approach) => selectApproachArrows(pin.id, approach)}
-              iterateChecked={selectedKeys.includes(pin.id)}
+              iterateChecked={Boolean(iterateMode && selectedKeys.includes(pin.id))}
               onIterateChange={(on) => toggleNodeSelection?.(pin.id, on)}
               iterateMode={iterateMode}
               onIterateFocus={onIterateFocus}

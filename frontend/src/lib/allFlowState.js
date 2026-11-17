@@ -245,3 +245,26 @@ export function hydrateAllFlowState(state, atrStudy) {
     ui: state.ui && typeof state.ui === "object" ? state.ui : null,
   };
 }
+
+/**
+ * Saved Iterate loc codes → current pin ids. Used as a stash while Iterate is off
+ * so a reopen does not paint pins yellow.
+ */
+export function iteratePinIdsFromSavedKeys(savedKeys, mapPins, labels) {
+  if (!Array.isArray(savedKeys) || !savedKeys.length) return [];
+  const keyToId = new Map();
+  for (const pin of mapPins || []) {
+    const code = normalizeLocIndex(labels?.[pin.id] || pin.locationKey || "");
+    if (code) keyToId.set(code, pin.id);
+  }
+  return savedKeys
+    .map((key) => keyToId.get(normalizeLocIndex(key) || String(key || "").trim()))
+    .filter(Boolean);
+}
+
+/** Pin ids → loc codes for All Flow ui.selected_pin_keys. */
+export function iteratePinKeysForState(pinIds, labels) {
+  return (pinIds || [])
+    .map((id) => normalizeLocIndex(labels?.[id] || "") || String(labels?.[id] || "").trim())
+    .filter(Boolean);
+}

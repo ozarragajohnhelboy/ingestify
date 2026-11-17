@@ -3,6 +3,8 @@ import {
   ALL_FLOW_STATE_VERSION,
   buildAllFlowStatePayload,
   hydrateAllFlowState,
+  iteratePinIdsFromSavedKeys,
+  iteratePinKeysForState,
   pinPersistenceKey,
   savedKmzDataProjects,
 } from "../../../src/lib/allFlowState.js";
@@ -157,5 +159,18 @@ describe("allFlowState", () => {
     expect(hydrateAllFlowState(null)).toBeNull();
     expect(hydrateAllFlowState({ pins: [] })).toBeNull();
     expect(hydrateAllFlowState({ pins: [{ pin_key: "001" }] })).toBeNull();
+  });
+
+  it("maps saved Iterate loc codes to pin ids on more than one loc set", () => {
+    const tmcLabels = { "pin-001": "001", "pin-014": "014" };
+    const tmcPins = [{ id: "pin-001", locationKey: "001" }, { id: "pin-014", locationKey: "014" }];
+    expect(iteratePinIdsFromSavedKeys(["001", "014"], tmcPins, tmcLabels)).toEqual(["pin-001", "pin-014"]);
+    expect(iteratePinKeysForState(["pin-001", "pin-014"], tmcLabels)).toEqual(["001", "014"]);
+
+    const atrLabels = { "pin-a001": "a001", "pin-a003": "a003" };
+    const atrPins = [{ id: "pin-a001", locationKey: "atr:a001" }, { id: "pin-a003", locationKey: "atr:a003" }];
+    expect(iteratePinIdsFromSavedKeys(["a001"], atrPins, atrLabels)).toEqual(["pin-a001"]);
+    expect(iteratePinKeysForState(["pin-a003"], atrLabels)).toEqual(["a003"]);
+    expect(iteratePinIdsFromSavedKeys([], tmcPins, tmcLabels)).toEqual([]);
   });
 });
