@@ -89,6 +89,27 @@ describe("IntersectionSchematic slot editing", () => {
 });
 
 describe("IntersectionSchematic ATR leg letters", () => {
+  it("shows only N/E/S/W choices when a compass picker is open, on two loc sets", () => {
+    renderAtr({ axis: "ns" });
+    fireEvent.click(screen.getByLabelText(/^N — click to set/));
+    expect(screen.getByLabelText("Set this leg to N")).toBeTruthy();
+    expect(screen.getByLabelText("Set this leg to W")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^N — click to set/ })).toBeNull();
+    cleanup();
+    render(
+      <IntersectionSchematic
+        locCode="001"
+        sides={["north", "south", "east", "west"]}
+        onSetNorthApproach={() => {}}
+        d={false}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText(/^W — click to set/));
+    expect(screen.getByLabelText("Set this leg to E")).toBeTruthy();
+    expect(screen.getByLabelText("Set this leg to S")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^W — click to set/ })).toBeNull();
+  });
+
   it("lets a north–south ATR leg be relabeled like a TMC leg, and the other end follows", () => {
     const onSet = renderAtr({ axis: "ns" });
     pickLetter("N", "W");

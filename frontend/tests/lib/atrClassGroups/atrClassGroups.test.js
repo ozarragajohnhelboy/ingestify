@@ -9,6 +9,8 @@ import {
   toggleAtrClassGroup,
   undeclaredAtrClassKeys,
   sanitizeAtrClassGroups,
+  defaultAtrClassGroups,
+  atrClassGroupsOrDefault,
 } from "../../../src/lib/atrClassGroups.js";
 import { atrFileForIterate, atrFileForPin } from "../../../src/lib/atrView.js";
 import { filterFilesByCountDays, inspectCountDayScope } from "../../../src/lib/uploadDayScope.js";
@@ -98,6 +100,32 @@ describe("ATR class groups", () => {
       { label: "HT", classes: ["FHWA5"], on: true },
     ]);
     expect(sanitizeAtrClassGroups(null)).toEqual([]);
+  });
+
+  it("declares default Cars / Buses / Duals / TTST from the classes in two loc sets", () => {
+    const full = defaultAtrClassGroups([
+      "FHWA1", "FHWA2", "FHWA3", "FHWA4", "FHWA5", "FHWA6", "FHWA7",
+      "FHWA8", "FHWA9", "FHWA10", "FHWA11", "FHWA12", "FHWA13",
+    ]);
+    expect(full).toEqual([
+      { label: "Cars", classes: ["FHWA1", "FHWA2", "FHWA3"], on: true },
+      { label: "Buses", classes: ["FHWA4"], on: true },
+      { label: "Duals", classes: ["FHWA5", "FHWA6", "FHWA7"], on: true },
+      { label: "TTST", classes: ["FHWA8", "FHWA9", "FHWA10", "FHWA11", "FHWA12", "FHWA13"], on: true },
+    ]);
+
+    const partial = defaultAtrClassGroups(["FHWA2", "FHWA4", "FHWA9"]);
+    expect(partial).toEqual([
+      { label: "Cars", classes: ["FHWA2"], on: true },
+      { label: "Buses", classes: ["FHWA4"], on: true },
+      { label: "TTST", classes: ["FHWA9"], on: true },
+    ]);
+    expect(defaultAtrClassGroups([])).toEqual([]);
+    const kept = [{ label: "HT", classes: ["FHWA5"], on: true }];
+    expect(atrClassGroupsOrDefault(kept, ["FHWA1", "FHWA5"])).toBe(kept);
+    expect(atrClassGroupsOrDefault([], ["FHWA1"])).toEqual([
+      { label: "Cars", classes: ["FHWA1"], on: true },
+    ]);
   });
 
   it("leaves declared classes out of the next declare", () => {

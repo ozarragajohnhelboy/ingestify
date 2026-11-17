@@ -110,7 +110,7 @@ export const ALL_LEG_SIDES = ["north", "south", "east", "west"];
 const UNCONFIRMED_LEG_OPACITY = 0.2;
 
 /** How far past the road tip the N/S/E/W letter sits (px along the arm). */
-const LEG_TIP_LABEL_EXTRA_PX = 52;
+const LEG_TIP_LABEL_EXTRA_PX = 40;
 /**
  * Confirm checkbox sits past the letter box (52 + half label + gap + half box)
  * so a disabled-leg check never covers N/S/E/W.
@@ -215,11 +215,15 @@ function LegTipLabel({
   return (
     <g
       transform={`translate(${at.x} ${at.y})`}
-      style={{ pointerEvents: editable ? "auto" : "none", cursor: editable ? "pointer" : "default" }}
+      style={{
+        pointerEvents: editable ? "auto" : "none",
+        cursor: editable ? "pointer" : "default",
+        outline: "none",
+      }}
       data-no-pan="1"
       data-cardinal-edit={editable ? "1" : undefined}
-      role={editable ? "button" : undefined}
-      tabIndex={editable ? 0 : undefined}
+      role={editable && !pickerOpen ? "button" : undefined}
+      tabIndex={editable && !pickerOpen ? 0 : undefined}
       aria-label={`${shown} — click to set this leg's compass letter`}
       aria-expanded={editable ? pickerOpen : undefined}
       onPointerDown={(e) => {
@@ -242,27 +246,31 @@ function LegTipLabel({
     >
       <g transform={`rotate(${rot})`}>
         <title>{editable ? "Set compass letter — other letters follow" : shown}</title>
-        <rect
-          x={-w / 2}
-          y={-h / 2}
-          width={w}
-          height={h}
-          rx={6}
-          fill={d ? "#0b1730" : "#ffffff"}
-          stroke={pickerOpen ? "#2563eb" : (d ? "#64748b" : "#334155")}
-          strokeWidth={pickerOpen ? 2.25 : 1.75}
-        />
-        <text
-          x={0}
-          y={5}
-          textAnchor="middle"
-          fill={d ? "#e2e8f0" : "#0f172a"}
-          fontSize="13"
-          fontWeight="800"
-          fontFamily="system-ui,sans-serif"
-        >
-          {shown}
-        </text>
+        {pickerOpen ? null : (
+          <>
+            <rect
+              x={-w / 2}
+              y={-h / 2}
+              width={w}
+              height={h}
+              rx={6}
+              fill={d ? "#0b1730" : "#ffffff"}
+              stroke={d ? "#64748b" : "#334155"}
+              strokeWidth="1.75"
+            />
+            <text
+              x={0}
+              y={5}
+              textAnchor="middle"
+              fill={d ? "#e2e8f0" : "#0f172a"}
+              fontSize="13"
+              fontWeight="800"
+              fontFamily="system-ui,sans-serif"
+            >
+              {shown}
+            </text>
+          </>
+        )}
         {pickerOpen && editable ? (
           <g>
             {CARDINAL_PICKER.map((opt) => {

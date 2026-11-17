@@ -53,7 +53,7 @@ export { PIN_MAP_ZOOM, GRID_ARROW_SIZE, SVG_SIZE, GRID_MAP_VIEW_PX, defaultGridA
 
 const MAP_ROTATE_FILL = Math.SQRT2;
 /** Extra SVG units around the 400 schematic so the N/E/S/W plus is not clipped. */
-const TRAFFIC_FLOW_VIEW_PAD = 96;
+const TRAFFIC_FLOW_VIEW_PAD = 52;
 
 const PIN_MAP_OPTIONS = {
   disableDefaultUI: true,
@@ -654,7 +654,7 @@ export function BtFlowGridMapModal({
 
   return (
     <aside
-      className={`pointer-events-auto absolute inset-y-2 right-2 z-[1200] flex w-[min(100%-1rem,22rem)] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
+      className={`pointer-events-auto absolute inset-y-2 right-2 z-[1200] flex w-[min(100%-1rem,30rem)] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
       style={{ isolation: "isolate" }}
       role="complementary"
       aria-labelledby="bt-flow-grid-map-title"
@@ -697,6 +697,7 @@ export function BtFlowGridMapModal({
 
       <div className={`shrink-0 border-b px-3 py-2.5 ${d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-100"}`}>
         <div
+          data-testid="traffic-flow-schematic"
           className={`relative mx-auto aspect-square w-full overflow-hidden rounded-xl border shadow-inner ${
             d ? "border-[#1e3052]" : "border-slate-300"
           }`}
@@ -890,7 +891,12 @@ export function BtFlowGridMapModal({
         </div>
       </div>
 
-      <div className={`relative z-10 min-h-0 flex-1 overflow-y-auto px-3 py-2.5 ${d ? "bg-[#0e1829]" : "bg-[#f4f7fb]"}`}>
+      <div
+        data-testid="traffic-flow-summary"
+        className={`themed-scroll relative z-10 min-h-0 flex-1 overflow-y-auto px-3 py-2.5 ${
+          d ? "themed-scroll--dark bg-[#0e1829]" : "themed-scroll--light bg-[#f4f7fb]"
+        }`}
+      >
         {file && fromMin != null && toMin != null ? (
           <div>
             <p className={`mb-2 text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
