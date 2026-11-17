@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { RESET_MESSAGE, SAVE_FAILED_MESSAGE, SAVED_MESSAGE, SAVING_MESSAGE } from "@/components/AllFlowEditActions.jsx";
 import { AllFlowSheetModal } from "@/components/AllFlowSheetModal.jsx";
 import { downloadCsv } from "@/lib/allFlowEditExport.js";
 import { tmcFileCsv } from "@/lib/allFlowExport.js";
@@ -124,12 +125,14 @@ describe("AllFlowSheetModal", () => {
     expect(screen.queryByRole("tab", { name: "Peds_Peds" })).toBeNull();
   });
 
-  it("TMC: a typed cell updates the sheet, Reset brings the upload back", () => {
-    renderModal();
+  it("TMC: a typed cell updates the sheet, Reset brings the upload back", async () => {
+    const { onSaveChanges } = renderModal();
     typeCell("5/5/2026 7:00 NT", "9");
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
     fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
-    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("3");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("3"));
+    expect(screen.getByRole("status").textContent).toMatch(RESET_MESSAGE);
+    expect(onSaveChanges).toHaveBeenCalledWith({}, []);
   });
 
   it("Undo and Redo step through the edits one at a time", () => {
@@ -159,7 +162,7 @@ describe("AllFlowSheetModal", () => {
     expect(redo.disabled).toBe(true);
   });
 
-  it("a new edit after Undo drops the redo steps, and Reset can be undone", () => {
+  it("a new edit after Undo drops the redo steps, and Reset can be undone", async () => {
     renderModal();
     typeCell("5/5/2026 7:00 NT", "9");
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
@@ -167,7 +170,7 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByRole("button", { name: /^redo$/i }).disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
-    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("4");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("4"));
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("6");
   });
@@ -208,20 +211,23 @@ describe("AllFlowSheetModal", () => {
     expect(cell.value).toBe("1235");
   });
 
-  it("Save changes hands the draft to the view and closes", () => {
-    const { onSaveChanges, onClose } = renderModal();
+  it("Save changes hands the draft to the view and closes", async () => {
+    const onNotice = vi.fn();
+    const { onSaveChanges, onClose } = renderModal({ onNotice });
     typeCell("5/5/2026 7:15 NT", "8");
     fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onSaveChanges).toHaveBeenCalledTimes(1);
     const draft = onSaveChanges.mock.calls[0][0];
     expect(Object.values(draft)).toEqual([
       expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", interval: INTERVALS[1], value: 8, original: 4 }),
     ]);
-    expect(onClose).toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith({ kind: "ok", text: SAVED_MESSAGE });
   });
 
-  it("has no A B C column letters and can expand to full view", () => {
-    renderModal();
+  it("has no A B C column letters and opens the sheet in a new tab", () => {
+    const onOpenInNewTab = vi.fn();
+    renderModal({ onOpenInNewTab });
     const grid = screen.getByTestId("sheet-grid");
     expect(within(grid).queryByText("A")).toBeNull();
     expect(within(grid).queryByText("B")).toBeNull();
@@ -231,10 +237,88 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByTestId("sheet-head").className).toMatch(/sticky/);
     expect(screen.getByTestId("sheet-col-head").textContent).toMatch(/TIME/);
     expect(screen.getByRole("dialog", { name: "Edit data" }).getAttribute("data-expanded")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+    expect(onOpenInNewTab).toHaveBeenCalledTimes(1);
+    const snapshot = onOpenInNewTab.mock.calls[0][0];
+    expect(snapshot.locKey).toBe("001");
+    expect(Object.values(snapshot.draft)).toEqual([
+      expect.objectContaining({ loc: "001", movement: "NT", interval: INTERVALS[0], value: 9 }),
+    ]);
+  });
+
+  it("keeps the sheet open in a tab after Save changes, on more than one loc", async () => {
+    const handlers = renderModal({
+      mode: "tab",
+      tmcFilesBase: [cars("001"), cars("014", [20, 30])],
+    });
     expect(screen.getByRole("dialog", { name: "Edit data" }).getAttribute("data-expanded")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Exit full view" }));
-    expect(screen.getByRole("dialog", { name: "Edit data" }).getAttribute("data-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
+    expect(screen.getByRole("button", { name: SAVING_MESSAGE }).disabled).toBe(true);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(SAVED_MESSAGE));
+    expect(handlers.onSaveChanges).toHaveBeenCalledTimes(1);
+    expect(handlers.onClose).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "014" } });
+    typeCell("5/5/2026 7:00 NT", "21");
+    fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(handlers.onSaveChanges).toHaveBeenCalledTimes(2));
+    expect(handlers.onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+    expect(handlers.onClose).toHaveBeenCalledTimes(1);
+    typeCell("5/5/2026 7:15 NT", "22");
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+    expect(handlers.onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
+    expect(handlers.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("Reset applies empty counts without Save changes, in the modal and in a tab", async () => {
+    const modal = renderModal();
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+    await waitFor(() => expect(modal.onSaveChanges).toHaveBeenCalledWith({}, []));
+    expect(modal.onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(modal.onClose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const tab = renderModal({
+      mode: "tab",
+      tmcFilesBase: [cars("001"), cars("014", [20, 30])],
+    });
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+    await waitFor(() => expect(tab.onSaveChanges).toHaveBeenCalledWith({}, []));
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "014" } });
+    typeCell("5/5/2026 7:00 NT", "21");
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+    await waitFor(() => expect(tab.onSaveChanges).toHaveBeenCalledTimes(2));
+    expect(tab.onSaveChanges.mock.calls[1]).toEqual([{}, []]);
+    expect(tab.onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+    expect(tab.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps typed counts when Reset cannot apply to All Flow", async () => {
+    const onSaveChanges = vi.fn(() => Promise.reject(new Error("offline")));
+    renderModal({ mode: "tab", onSaveChanges });
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(SAVE_FAILED_MESSAGE));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("9");
+    expect(onSaveChanges).toHaveBeenCalledWith({}, []);
+  });
+
+  it("shows a failed Save changes notice when All Flow does not take the draft", async () => {
+    const onSaveChanges = vi.fn(() => Promise.reject(new Error("offline")));
+    renderModal({ mode: "tab", onSaveChanges });
+    typeCell("5/5/2026 7:00 NT", "9");
+    fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
+    expect(screen.getByRole("button", { name: SAVING_MESSAGE })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(SAVE_FAILED_MESSAGE));
+    expect(screen.getByRole("button", { name: /^save changes$/i }).disabled).toBe(false);
   });
 
   it("exports every sheet as CSV, then allows Import", async () => {

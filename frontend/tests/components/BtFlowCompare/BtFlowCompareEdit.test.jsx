@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { fetchBtAtrFlow, saveAllFlowEdits } from "@/api/ops.js";
 import { readStoredEdits } from "@/lib/allFlowEditCache.js";
+import { DELIVERABLE_SAVED_MESSAGE, SAVED_MESSAGE } from "@/components/AllFlowEditActions.jsx";
 import { tmcFileCsv } from "@/lib/allFlowExport.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
@@ -185,11 +186,29 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(SAVED_MESSAGE));
     await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("15"));
     expect(saveAllFlowEdits).not.toHaveBeenCalled();
     expect(Object.keys(readStoredEdits("26-010051"))).toHaveLength(1);
     expect(screen.getByTestId("edit-data-count").textContent).toBe("1");
     expect(screen.getByRole("button", { name: /^save$/i })).toBeTruthy();
+  });
+
+  it("Reset applies to All Flow without Save changes", async () => {
+    renderCompare();
+    await addPinWithCounts();
+    const dialog = openSheet();
+    typeCell(dialog, "5/13/2026 7:00 NT", "8");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("15"));
+
+    const again = openSheet();
+    fireEvent.click(within(again).getByRole("button", { name: /^reset$/i }));
+    await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("10"));
+    expect(screen.getByRole("dialog", { name: "Edit data" })).toBeTruthy();
+    expect(readStoredEdits("26-010051")).toEqual({});
+    expect(screen.queryByTestId("edit-data-count")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull();
   });
 
   it("closing without saving drops the typed edit after a confirm", async () => {
@@ -225,6 +244,7 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     await waitFor(() => expect(saveAllFlowEdits).toHaveBeenCalledTimes(1));
     const [, edits] = vi.mocked(saveAllFlowEdits).mock.calls[0];
     expect(edits).toEqual([expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", value: 8 })]);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(DELIVERABLE_SAVED_MESSAGE));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull());
     expect(readStoredEdits("26-010051")).toEqual({});
     expect(screen.getByTestId("st").textContent).toBe("15");

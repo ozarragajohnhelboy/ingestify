@@ -69,6 +69,11 @@ export function AllFlowEditBar({ count = 0, onEdit, onSave, d, compact = false }
 }
 
 export const IMPORTING_MESSAGE = "Importing…";
+export const SAVING_MESSAGE = "Saving…";
+export const SAVED_MESSAGE = "Saved to All Flow.";
+export const SAVE_FAILED_MESSAGE = "Could not save. All Flow is not open.";
+export const RESET_MESSAGE = "Reset. Typed counts were cleared.";
+export const DELIVERABLE_SAVED_MESSAGE = "Saved. Deliverable counts were updated.";
 export const IMPORT_OK_NOTICE_MS = 5000;
 export const IMPORT_ERR_NOTICE_MS = 8000;
 

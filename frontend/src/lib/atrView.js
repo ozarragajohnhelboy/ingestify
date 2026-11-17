@@ -172,6 +172,12 @@ export function atrViewToggleLabelClass(atrView, dark) {
   return dark ? "text-yellow-300" : "text-yellow-600";
 }
 
+/** Active side uses the switch color. The other side stays muted. */
+export function atrViewSideLabelClass(sideIsAtr, atrView, dark) {
+  if (Boolean(sideIsAtr) === Boolean(atrView)) return atrViewToggleLabelClass(atrView, dark);
+  return dark ? "text-slate-400" : "text-slate-500";
+}
+
 export function atrViewToggleTrackClass(atrView, dark) {
   if (atrView) {
     return dark

@@ -1,12 +1,14 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App.jsx";
+import { AllFlowEditTabPage } from "./components/AllFlowEditTabPage.jsx";
 import { BtFlowCompareStandalonePage } from "./components/BtFlowCompareStandalonePage.jsx";
 import {
   applyBtFlowCompareAuth,
   consumeBtFlowCompareStandaloneData,
   readBtFlowCompareStandaloneToken,
 } from "./lib/btFlowCompareLaunch.js";
+import { readAllFlowEditTabToken } from "./lib/allFlowEditTab.js";
 import "./index.css";
 import { startIngestifyTabResponder } from "./lib/ingestifyTabs.js";
 import { readThemeIsDark } from "./lib/themePreference.js";
@@ -17,7 +19,8 @@ document.documentElement.classList.toggle("app-light", !bootstrapTheme);
 document.body.style.backgroundColor = bootstrapTheme ? "#070d1a" : "#e2e9f2";
 document.body.style.color = bootstrapTheme ? "#c8dff8" : "#1e293b";
 
-const flowCompareToken = readBtFlowCompareStandaloneToken();
+const editTabToken = readAllFlowEditTabToken();
+const flowCompareToken = editTabToken ? null : readBtFlowCompareStandaloneToken();
 const flowCompareData = flowCompareToken ? consumeBtFlowCompareStandaloneData(flowCompareToken) : null;
 
 // New tab opens with noopener → empty sessionStorage. Restore JWT before any /api call
@@ -27,19 +30,25 @@ if (flowCompareData?.authToken) {
 }
 
 // The Ingestify tab answers when an All Flow tab asks if it is still open.
-if (!flowCompareToken) startIngestifyTabResponder();
+if (!flowCompareToken && !editTabToken) startIngestifyTabResponder();
 
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    {flowCompareToken ? (
+function bootTree() {
+  if (editTabToken) return <AllFlowEditTabPage token={editTabToken} />;
+  if (flowCompareToken) {
+    return (
       <BtFlowCompareStandalonePage
         projectId={flowCompareData?.projectId || ""}
         files={flowCompareData?.files || []}
         loadAllLocations={Boolean(flowCompareData?.loadAllLocations)}
         atrStudy={Boolean(flowCompareData?.atrStudy)}
       />
-    ) : (
-      <App />
-    )}
+    );
+  }
+  return <App />;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(
+  <React.StrictMode>
+    {bootTree()}
   </React.StrictMode>
 );

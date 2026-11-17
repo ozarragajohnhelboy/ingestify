@@ -630,3 +630,35 @@ export function consumeBtFlowCompareStandaloneData(token) {
     return null;
   }
 }
+
+/**
+ * Persist All Flow handoff and return the URL for this tab.
+ * Edit data uses this when All Flow is gone: this tab becomes that project.
+ */
+export function allFlowStandaloneHref({
+  projectId,
+  files,
+  loadAllLocations = true,
+  atrStudy = false,
+} = {}, href = window.location.href) {
+  const token = newToken();
+  const loadAll = Boolean(loadAllLocations);
+  try {
+    pruneExpiredHandoffs(localStorage);
+    persistBtFlowCompareHandoff(
+      token,
+      buildBtFlowCompareHandoffPayload({ projectId, files, loadAllLocations: loadAll, atrStudy }),
+    );
+  } catch {
+    persistBtFlowCompareHandoff(
+      token,
+      buildBtFlowCompareHandoffPayload({ projectId, files: [], loadAllLocations: true, atrStudy }),
+    );
+  }
+  const url = new URL(href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set(FLOW_COMPARE_PARAM, "1");
+  url.searchParams.set(TOKEN_PARAM, token);
+  return url.toString();
+}

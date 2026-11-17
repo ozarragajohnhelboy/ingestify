@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
+  allFlowStandaloneHref,
   openBtFlowCompareStandaloneTab,
   readBtFlowCompareStandaloneToken,
   consumeBtFlowCompareStandaloneData,
@@ -470,5 +471,19 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     expect(data.atrStudy).toBe(true);
     expect(data.files).toEqual([]);
     expect(data.loadAllLocations).toBe(false);
+  });
+
+  it("builds a same-tab All Flow URL for more than one project", () => {
+    const tmcHref = allFlowStandaloneHref({ projectId: "26-120066", loadAllLocations: true });
+    const atrHref = allFlowStandaloneHref({ projectId: "26-770145", atrStudy: true, loadAllLocations: false });
+    const tmcUrl = new URL(tmcHref, "http://localhost/");
+    const atrUrl = new URL(atrHref, "http://localhost/");
+    expect(tmcUrl.searchParams.get("btFlowCompare")).toBe("1");
+    expect(consumeBtFlowCompareStandaloneData(readBtFlowCompareStandaloneToken(tmcUrl.search))).toEqual(
+      expect.objectContaining({ projectId: "26-120066", loadAllLocations: true, atrStudy: false }),
+    );
+    expect(consumeBtFlowCompareStandaloneData(readBtFlowCompareStandaloneToken(atrUrl.search))).toEqual(
+      expect.objectContaining({ projectId: "26-770145", loadAllLocations: false, atrStudy: true }),
+    );
   });
 });

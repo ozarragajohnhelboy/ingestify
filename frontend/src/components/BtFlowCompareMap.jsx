@@ -60,7 +60,7 @@ import {
   TMC_PIN_FILL,
   atrProjectIdFromKmzName,
   atrViewToggleLabel,
-  atrViewToggleLabelClass,
+  atrViewSideLabelClass,
   atrViewToggleTrackClass,
   mapPinFillColor,
   pinsForStreetView,
@@ -2993,8 +2993,8 @@ function FlowCompareMapSidebar({
 
   const atrViewToggle = (
     <div className="flex items-center gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wide ${atrViewToggleLabelClass(atrView, d)}`}>
-        {atrViewToggleLabel(atrView)}
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${atrViewSideLabelClass(false, atrView, d)}`}>
+        {atrViewToggleLabel(false)}
       </span>
       <FiltersSectionToggle
         on={atrView}
@@ -3005,6 +3005,9 @@ function FlowCompareMapSidebar({
         titleOn="Back to the TMC view"
         titleOff="Show the ATR/ADT view"
       />
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${atrViewSideLabelClass(true, atrView, d)}`}>
+        {atrViewToggleLabel(true)}
+      </span>
     </div>
   );
 
@@ -5061,7 +5064,7 @@ export default function BtFlowCompareMap({
                 displayName={pinDisplayNames?.[pin.id] ?? ""}
                 pinCode={labels[pin.id] ?? ""}
                 inScope={pin.inScope !== false}
-                checked={selectedKeys.includes(pin.id)}
+                checked={Boolean(iterateMode && selectedKeys.includes(pin.id))}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 iterateMode={iterateMode}
                 isOpen={openPinIds.has(pin.id)}
