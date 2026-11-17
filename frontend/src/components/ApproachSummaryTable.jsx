@@ -2,61 +2,66 @@ import { useEffect, useRef, useState } from "react";
 import {
   approachMovementSummary,
   boundFigureLegend,
+  boundFigureTurnSwatches,
   FIGURE_BOUND_ALL,
   FIGURE_BOUND_ALL_LABEL,
   formatPinSlotValue,
   isFigureBoundAll,
 } from "../lib/pinDirectionList.js";
 
+function FigureLegendTurns({ turns, d }) {
+  if (!turns?.length) return null;
+  return (
+    <ul
+      data-testid="figure-legend-turns"
+      className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-0.5"
+    >
+      {turns.map((t) => (
+        <li key={t.code} className="flex min-w-0 items-center gap-1.5 text-[11px]">
+          <span
+            className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm"
+            style={{ background: t.color }}
+            aria-hidden
+          />
+          <span className="font-mono font-bold tabular-nums">{t.code}</span>
+          <span className={d ? "text-slate-400" : "text-slate-500"}>{t.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function BoundFigureLegend({ bound, northApproach, d }) {
+  const boxCls = `mt-2.5 rounded-md border px-2 py-2 ${
+    d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-50"
+  }`;
+  const titleCls = `text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`;
+  const bodyCls = `mt-1 text-[11px] leading-snug ${d ? "text-slate-200" : "text-slate-700"}`;
   if (isFigureBoundAll(bound)) {
     return (
-      <div
-        className={`mt-2.5 rounded-md border px-2 py-2 ${
-          d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-50"
-        }`}
-      >
-        <p className={`text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
-          Figure legend
-        </p>
-        <p className={`mt-1 text-[11px] leading-snug ${d ? "text-slate-200" : "text-slate-700"}`}>
+      <div className={boxCls}>
+        <p className={titleCls}>Figure legend</p>
+        <p className={bodyCls}>
           Highlighted arrows on the figure are{" "}
           <span className="font-bold">all bounds</span>
           {" "}(NB, SB, EB, WB).
         </p>
+        <FigureLegendTurns turns={boundFigureTurnSwatches()} d={d} />
       </div>
     );
   }
   const legend = boundFigureLegend(bound, northApproach);
   if (!legend) return null;
   return (
-    <div
-      className={`mt-2.5 rounded-md border px-2 py-2 ${
-        d ? "border-[#1e3052] bg-[#07111f]" : "border-slate-200 bg-slate-50"
-      }`}
-    >
-      <p className={`text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
-        Figure legend
-      </p>
-      <p className={`mt-1 text-[11px] leading-snug ${d ? "text-slate-200" : "text-slate-700"}`}>
+    <div className={boxCls}>
+      <p className={titleCls}>Figure legend</p>
+      <p className={bodyCls}>
         Highlighted arrows on the figure are{" "}
         <span className="font-bold">{legend.bound}</span>
         {" "}({legend.travelName}), entering from the{" "}
         <span className="font-bold">{legend.entryLetter}</span> leg.
       </p>
-      <ul className="mt-1.5 space-y-0.5">
-        {legend.turns.map((t) => (
-          <li key={t.code} className="flex items-center gap-2 text-[11px]">
-            <span
-              className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm"
-              style={{ background: t.color }}
-              aria-hidden
-            />
-            <span className="font-mono font-bold tabular-nums">{t.code}</span>
-            <span className={d ? "text-slate-400" : "text-slate-500"}>{t.label}</span>
-          </li>
-        ))}
-      </ul>
+      <FigureLegendTurns turns={legend.turns} d={d} />
     </div>
   );
 }
@@ -201,9 +206,22 @@ export function ApproachSummaryTable({
         })}
       </div>
 
+      {figureMode && bound == null ? (
+        <p
+          data-testid="bound-select-hint"
+          className={`mb-2 text-[11px] leading-snug ${d ? "text-slate-300" : "text-slate-600"}`}
+        >
+          Click the bound buttons to view the traffic flow count data.
+        </p>
+      ) : null}
+
+      <div
+        data-testid={allSelected ? "bound-all-tables" : undefined}
+        className={allSelected ? "grid grid-cols-2 gap-2" : undefined}
+      >
       {tables.map((row) => (
         row?.turns?.length ? (
-          <div key={row.bound} className={allSelected ? "mb-2 last:mb-0" : ""}>
+          <div key={row.bound} className={allSelected ? "min-w-0" : ""}>
             {allSelected ? (
               <p className={`mb-1 text-[10px] font-bold uppercase tracking-wide ${d ? "text-slate-400" : "text-slate-500"}`}>
                 {row.bound}
@@ -215,7 +233,7 @@ export function ApproachSummaryTable({
                   {row.turns.map((t) => (
                     <th
                       key={`h-${row.bound}-${t.code}`}
-                      className={`border font-semibold ${cellPad} ${
+                      className={`border font-semibold ${allSelected ? "px-1 py-0.5 text-[10px]" : cellPad} ${
                         d ? "border-[#1e3052] text-slate-300" : "border-slate-200 text-slate-600"
                       }`}
                     >
@@ -229,7 +247,7 @@ export function ApproachSummaryTable({
                   {row.turns.map((t) => (
                     <td
                       key={`v-${row.bound}-${t.code}`}
-                      className={`border ${cellPad} ${
+                      className={`border ${allSelected ? "px-1 py-0.5 text-[10px]" : cellPad} ${
                         d ? "border-[#1e3052] text-amber-200" : "border-slate-200 text-slate-900"
                       }`}
                     >
@@ -242,6 +260,7 @@ export function ApproachSummaryTable({
           </div>
         ) : null
       ))}
+      </div>
 
       {showFigureLegend && bound ? (
         <BoundFigureLegend bound={allSelected ? FIGURE_BOUND_ALL : (active?.approach || bound)} northApproach={northApproach} d={d} />

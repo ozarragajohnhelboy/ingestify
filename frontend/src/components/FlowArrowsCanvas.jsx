@@ -17,11 +17,11 @@ export const GRID_ARROW_SIZE = 42;
 export const APPROACH_ARM = 108;
 export const SVG_SIZE = 400;
 /**
- * On-screen width of the traffic-flow mini map (panel is 22rem minus px-3).
+ * On-screen width of the traffic-flow mini map (panel is 30rem minus px-3).
  * Ties one SVG unit to a fixed ground distance at PIN_MAP_ZOOM, so the main
  * map can redraw the same arrows and scale them with its own zoom.
  */
-export const GRID_MAP_VIEW_PX = 328;
+export const GRID_MAP_VIEW_PX = 456;
 
 export const APPROACH_BASE = {
   north: { x: 200, y: 200 + APPROACH_ARM },
