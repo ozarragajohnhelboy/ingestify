@@ -12,7 +12,12 @@ import { AllFlowEditBar, AllFlowImportButton, AllFlowImportNotice, IMPORTING_MES
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
-import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
+import {
+  activeAtrClasses,
+  atrClassGroupsOrDefault,
+  atrClassKeysForFiles,
+  sanitizeAtrClassGroups,
+} from "../lib/atrClassGroups.js";
 import {
   ATR_VOLUME_TYPE,
   allFlowFilterStudy,
@@ -808,6 +813,7 @@ export function BtFlowCompareModal({
 
   const [atrVolumeOn, setAtrVolumeOn] = useState(true);
   const [atrClassGroups, setAtrClassGroups] = useState([]);
+  const skipAtrClassDefaultRef = useRef(false);
   const atrClassKeys = useMemo(() => atrClassKeysForFiles(atrFiles), [atrFiles]);
   const atrClasses = useMemo(() => activeAtrClasses(atrClassGroups), [atrClassGroups]);
   const [atrLoadError, setAtrLoadError] = useState("");
@@ -866,6 +872,14 @@ export function BtFlowCompareModal({
       });
     return () => { cancelled = true; };
   }, [open, atrFiles, atrDataProjectId]);
+
+  useEffect(() => {
+    if (skipAtrClassDefaultRef.current || !atrClassKeys.length) return;
+    const next = atrClassGroupsOrDefault(atrClassGroups, atrClassKeys);
+    if (next === atrClassGroups || !next.length) return;
+    setAtrClassGroups(next);
+    setAtrVolumeOn(false);
+  }, [atrClassGroups, atrClassKeys]);
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -1315,6 +1329,9 @@ export function BtFlowCompareModal({
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
+    skipAtrClassDefaultRef.current = false;
+    setAtrClassGroups([]);
+    setAtrVolumeOn(true);
     setSelectedAtrDays(null);
     setSelectedTmcDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
@@ -1397,7 +1414,11 @@ export function BtFlowCompareModal({
           setAtrVolumeOn(hydrated.ui.atr_volume_on);
         }
         if (Array.isArray(hydrated.ui?.atr_class_groups)) {
-          setAtrClassGroups(sanitizeAtrClassGroups(hydrated.ui.atr_class_groups));
+          const savedGroups = sanitizeAtrClassGroups(hydrated.ui.atr_class_groups);
+          if (savedGroups.length) {
+            skipAtrClassDefaultRef.current = true;
+            setAtrClassGroups(savedGroups);
+          }
         }
         if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
           setFromMin(hydrated.ui.from_min);
@@ -1634,6 +1655,7 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     // Cars-only loc edits would keep 7:00 / 7:15 (and later clocks) on Cars after Select All.
     setIterateAdjByPairKey({});
+    if (!(next || []).length) skipAtrClassDefaultRef.current = true;
     setAtrClassGroups(next);
   }, []);
 

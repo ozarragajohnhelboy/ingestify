@@ -56,6 +56,41 @@ export function undeclaredAtrClassKeys(classKeys, groups) {
   return (classKeys || []).filter((key) => !taken.has(key));
 }
 
+/** FHWA buckets used when All Flow opens an ATR class study with nothing declared yet. */
+export const ATR_DEFAULT_CLASS_GROUPS = [
+  { label: "Cars", numbers: [1, 2, 3] },
+  { label: "Buses", numbers: [4] },
+  { label: "Duals", numbers: [5, 6, 7] },
+  { label: "TTST", numbers: [8, 9, 10, 11, 12, 13] },
+];
+
+/**
+ * Declare the default groups from the classes actually in the files.
+ * Missing classes are skipped, so a study without 8–13 has no TTST group.
+ * Existing groups are left alone — Reset and × stay in the UI.
+ */
+export function defaultAtrClassGroups(classKeys) {
+  const available = classKeys || [];
+  if (!available.length) return [];
+  const groups = [];
+  for (const bucket of ATR_DEFAULT_CLASS_GROUPS) {
+    const classes = [];
+    for (const number of bucket.numbers) {
+      const key = available.find((item) => atrClassNumber(item) === number);
+      if (key) classes.push(key);
+    }
+    if (!classes.length) continue;
+    groups.push({ label: bucket.label, classes: sortedClasses(classes), on: true });
+  }
+  return groups;
+}
+
+/** Fill defaults only when nothing is declared yet. */
+export function atrClassGroupsOrDefault(groups, classKeys) {
+  if ((groups || []).length) return groups;
+  return defaultAtrClassGroups(classKeys);
+}
+
 const SAVED_CLASS_KEY = /^FHWA([1-9]|1[0-3])$/;
 
 /** Drop junk so All Flow only persists real declared groups. */
