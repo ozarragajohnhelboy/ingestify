@@ -72,6 +72,13 @@ class TrjPathSearchPage(BaseModel):
     next_page_token: str | None = None
 
 
+class TrjPathSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=256)
+    prefix: str = Field("", max_length=1024)
+    page_token: str | None = Field(None, max_length=16384)
+    page_size: int = Field(1000, ge=1, le=1000)
+
+
 class ResolveCustomIdResponse(BaseModel):
     """Resolve a custom folder id (e.g. 164164) under moved-from-storage/<project>/..."""
 
@@ -347,16 +354,17 @@ def search_trj_folders(
         raise HTTPException(status_code=502, detail=f"GCS folder search failed: {exc}") from exc
 
 
-@router.get("/search-trj-paths", response_model=TrjPathSearchPage)
+@router.post("/search-trj-paths", response_model=TrjPathSearchPage)
 @limiter.limit(_RL_GCS_SEARCH)
 def search_trj_paths(
     request: Request,
-    query: str = Query(..., min_length=1, max_length=256),
-    prefix: str = Query("", max_length=1024),
-    page_token: str | None = Query(None, max_length=16384),
-    page_size: int = Query(1000, ge=1, le=1000),
+    payload: TrjPathSearchRequest,
 ) -> TrjPathSearchPage:
     """Search folders recursively, stopping at project folders."""
+    query = payload.query
+    prefix = payload.prefix
+    page_token = payload.page_token
+    page_size = payload.page_size
     q = query.strip().casefold()
     if not q:
         raise HTTPException(status_code=400, detail="Search query is required.")

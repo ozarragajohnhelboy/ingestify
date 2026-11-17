@@ -95,7 +95,7 @@ def test_recursive_search_returns_project_folder_without_listing_its_contents(mo
         {
             "type": "http",
             "http_version": "1.1",
-            "method": "GET",
+            "method": "POST",
             "scheme": "http",
             "path": "/api/gcs/search-trj-paths",
             "raw_path": b"/api/gcs/search-trj-paths",
@@ -109,10 +109,7 @@ def test_recursive_search_returns_project_folder_without_listing_its_contents(mo
     endpoint = getattr(gcs_list.search_trj_paths, "__wrapped__", gcs_list.search_trj_paths)
     result = endpoint(
         request,
-        query="26-240035",
-        prefix="",
-        page_token=None,
-        page_size=1000,
+        payload=gcs_list.TrjPathSearchRequest(query="26-240035"),
     )
 
     assert [(match.name, match.path) for match in result.matches] == [
