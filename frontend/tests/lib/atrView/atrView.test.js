@@ -18,6 +18,7 @@ import {
   keepAtrFilesInPinMap,
   atrViewToggleLabel,
   atrViewToggleLabelClass,
+  atrViewSideLabelClass,
   atrViewToggleTrackClass,
   flowTypeIsSelected,
   flowTypeSelectHint,
@@ -69,6 +70,15 @@ describe("atrView", () => {
     expect(atrViewToggleTrackClass(false, true)).toMatch(/bg-yellow-500/);
     expect(atrViewToggleLabelClass(true, true)).toMatch(/text-red/);
     expect(atrViewToggleLabelClass(false, true)).toMatch(/text-yellow/);
+  });
+
+  it("colors only the active TMC or ATR/ADT label", () => {
+    expect(atrViewSideLabelClass(false, false, true)).toMatch(/text-yellow/);
+    expect(atrViewSideLabelClass(true, false, true)).toMatch(/text-slate/);
+    expect(atrViewSideLabelClass(true, true, true)).toMatch(/text-red/);
+    expect(atrViewSideLabelClass(false, true, true)).toMatch(/text-slate/);
+    expect(atrViewSideLabelClass(false, false, false)).toMatch(/text-yellow/);
+    expect(atrViewSideLabelClass(true, true, false)).toMatch(/text-red/);
   });
 
   it("names the one ATR flow type Volume", () => {
