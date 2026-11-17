@@ -40,7 +40,11 @@ export const searchTrjFolders = (query, prefix = "", signal) =>
  * @param {AbortSignal} [signal]
  */
 export const searchTrjPaths = (query, prefix = "", pageToken = null, signal) =>
-  api.get("/gcs/search-trj-paths", {
-    params: { query, prefix, page_token: pageToken || undefined, page_size: 1000 },
+  api.post("/gcs/search-trj-paths", {
+    query,
+    prefix,
+    page_token: pageToken || undefined,
+    page_size: 1000,
+  }, {
     signal,
   }).then((r) => r.data);

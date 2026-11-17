@@ -351,6 +351,21 @@ const APPROACH_TRAVEL_NAME = {
  * Close-view Data Summary ↔ figure mapping for the selected bound.
  * WB → westbound arrows (WL/WT/WR/WU), entering from the east leg.
  */
+/** L / T / R / U color key shared by every bound, including All. */
+export function boundFigureTurnSwatches() {
+  return TURN_ORDER.map((turn) => {
+    const template = TURN_TEMPLATE[turn];
+    const meta = ARROW_TEMPLATE_META[template] || { label: turn, color: "#64748b" };
+    return {
+      turn,
+      code: turn,
+      template,
+      label: meta.label,
+      color: meta.color,
+    };
+  });
+}
+
 export function boundFigureLegend(boundOrApproach, northPhysical) {
   const raw = String(boundOrApproach || "").trim();
   const approach = BOUND_TO_APPROACH[raw.toUpperCase()]

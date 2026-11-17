@@ -18,7 +18,12 @@ import {
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
-import { activeAtrClasses, atrClassKeysForFiles, sanitizeAtrClassGroups } from "../lib/atrClassGroups.js";
+import {
+  activeAtrClasses,
+  atrClassGroupsOrDefault,
+  atrClassKeysForFiles,
+  sanitizeAtrClassGroups,
+} from "../lib/atrClassGroups.js";
 import {
   ATR_VOLUME_TYPE,
   allFlowFilterStudy,
@@ -28,7 +33,9 @@ import {
   atrFilesForCountDays,
   atrIteratePanelSections,
   flowTypeIsSelected,
+  globalViewAtrClassHint,
   globalViewFlowTypes,
+  reconcileGlobalViewFlowTypeToggle,
   globalViewSelectedFlowTypes,
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
@@ -858,6 +865,7 @@ export function BtFlowCompareModal({
 
   const [atrVolumeOn, setAtrVolumeOn] = useState(true);
   const [atrClassGroups, setAtrClassGroups] = useState([]);
+  const skipAtrClassDefaultRef = useRef(false);
   const atrClassKeys = useMemo(() => atrClassKeysForFiles(atrFiles), [atrFiles]);
   const atrClasses = useMemo(() => activeAtrClasses(atrClassGroups), [atrClassGroups]);
   const [atrLoadError, setAtrLoadError] = useState("");
@@ -916,6 +924,14 @@ export function BtFlowCompareModal({
       });
     return () => { cancelled = true; };
   }, [open, atrFiles, atrDataProjectId]);
+
+  useEffect(() => {
+    if (skipAtrClassDefaultRef.current || !atrClassKeys.length) return;
+    const next = atrClassGroupsOrDefault(atrClassGroups, atrClassKeys);
+    if (next === atrClassGroups || !next.length) return;
+    setAtrClassGroups(next);
+    setAtrVolumeOn(false);
+  }, [atrClassGroups, atrClassKeys]);
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -1365,6 +1381,9 @@ export function BtFlowCompareModal({
     setFromMin(null);
     setToMin(null);
     setSelectedTypes([]);
+    skipAtrClassDefaultRef.current = false;
+    setAtrClassGroups([]);
+    setAtrVolumeOn(true);
     setSelectedAtrDays(null);
     setSelectedTmcDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
@@ -1440,7 +1459,11 @@ export function BtFlowCompareModal({
           setAtrVolumeOn(hydrated.ui.atr_volume_on);
         }
         if (Array.isArray(hydrated.ui?.atr_class_groups)) {
-          setAtrClassGroups(sanitizeAtrClassGroups(hydrated.ui.atr_class_groups));
+          const savedGroups = sanitizeAtrClassGroups(hydrated.ui.atr_class_groups);
+          if (savedGroups.length) {
+            skipAtrClassDefaultRef.current = true;
+            setAtrClassGroups(savedGroups);
+          }
         }
         if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
           setFromMin(hydrated.ui.from_min);
@@ -1677,6 +1700,7 @@ export function BtFlowCompareModal({
     skipApplyPinDataRef.current = false;
     // Cars-only loc edits would keep 7:00 / 7:15 (and later clocks) on Cars after Select All.
     setIterateAdjByPairKey({});
+    if (!(next || []).length) skipAtrClassDefaultRef.current = true;
     setAtrClassGroups(next);
   }, []);
 
@@ -1691,33 +1715,42 @@ export function BtFlowCompareModal({
   }, []);
 
   const hasTmc = Boolean(tmcFiles.length);
+  const hasAtr = Boolean(Array.isArray(atrFiles) && atrFiles.length);
   const globalViewTypes = useMemo(() => globalViewFlowTypes({
     tmcTypes: hasTmc ? types : [],
     atrStudy,
     hasTmc,
+    hasAtr,
     atrClassKeys,
     atrClassGroups,
-  }), [hasTmc, types, atrStudy, atrClassKeys, atrClassGroups]);
+  }), [hasTmc, hasAtr, types, atrStudy, atrClassKeys, atrClassGroups]);
   const globalViewSelected = useMemo(() => globalViewSelectedFlowTypes({
     flowTypes: globalViewTypes,
     tmcSelected: selectedTypes,
     atrVolumeOn,
     atrClassGroups,
   }), [globalViewTypes, selectedTypes, atrVolumeOn, atrClassGroups]);
+  const globalViewClassHint = useMemo(
+    () => globalViewAtrClassHint({ atrClassKeys, atrClassGroups, atrVolumeOn }),
+    [atrClassKeys, atrClassGroups, atrVolumeOn],
+  );
   const handleGlobalViewFlowTypeSelection = useCallback((next) => {
-    const applied = applyGlobalViewFlowTypeSelection(next, {
+    const reconciled = reconcileGlobalViewFlowTypeToggle(
+      globalViewSelected,
+      next,
+      (atrClassGroups || []).map((group) => group.label),
+    );
+    const applied = applyGlobalViewFlowTypeSelection(reconciled, {
       tmcTypes: types,
       atrStudy,
       atrClassKeys,
       atrClassGroups,
     });
     if (applied.volumeOn !== undefined) handleAtrVolumeToggle(applied.volumeOn);
-    if (applied.groups) {
-      handleAtrClassGroupsChange(applied.groups);
-      if (applied.groups.some((group) => group.on)) handleAtrVolumeToggle(false);
-    }
+    if (applied.groups) handleAtrClassGroupsChange(applied.groups);
     if (hasTmc) handleFlowTypeSelection(applied.selectedTypes);
   }, [
+    globalViewSelected,
     types,
     atrStudy,
     atrClassKeys,
@@ -3081,6 +3114,7 @@ export function BtFlowCompareModal({
             files={files}
             selectedTypes={globalViewSelected}
             flowTypes={globalViewTypes}
+            atrClassHint={globalViewClassHint}
             onFlowTypeSelection={handleGlobalViewFlowTypeSelection}
             flowTypeSelected={flowTypeIsSelected({
               atrView,

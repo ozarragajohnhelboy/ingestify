@@ -4,6 +4,7 @@ import {
   AUTO_PLOT_ARROW_TEMPLATES,
   approachMovementSummary,
   boundFigureLegend,
+  boundFigureTurnSwatches,
   buildGridMapArrowRows,
   isEphemeralBoundRevealLayout,
   liveTravelApproaches,
@@ -257,6 +258,8 @@ describe("bike flow arrows", () => {
     expect(legend.entryLetter).toBe("E");
     expect(legend.turns.map((t) => t.code)).toEqual(["WL", "WT", "WR", "WU"]);
     expect(legend.turns.find((t) => t.turn === "T")?.color).toBe("#2563eb");
+    expect(boundFigureTurnSwatches().map((t) => t.code)).toEqual(["L", "T", "R", "U"]);
+    expect(boundFigureTurnSwatches().find((t) => t.turn === "T")?.color).toBe("#2563eb");
     expect(boundFigureLegend("north").bound).toBe("NB");
     const remapped = boundFigureLegend("NB", "east");
     expect(remapped.bound).toBe("NB");
