@@ -246,7 +246,6 @@ export function useTrjUpload({
   const [trjSearchLoading, setTrjSearchLoading] = useState(false);
   const [trjSearchStarted, setTrjSearchStarted] = useState(false);
   const [trjSearchStopped, setTrjSearchStopped] = useState(false);
-  const [trjSearchError, setTrjSearchError] = useState("");
   const trjSearchAbortRef = useRef(null);
   const trjSearchDebounceRef = useRef(null);
   const [trjLocalMode, setTrjLocalMode] = useState(false);
@@ -684,7 +683,6 @@ export function useTrjUpload({
       setTrjSearchLoading(false);
       setTrjSearchStarted(false);
       setTrjSearchStopped(false);
-      setTrjSearchError("");
       return undefined;
     }
 
@@ -695,7 +693,6 @@ export function useTrjUpload({
     setTrjSearchLoading(false);
     setTrjSearchStarted(false);
     setTrjSearchStopped(false);
-    setTrjSearchError("");
 
     trjSearchDebounceRef.current = window.setTimeout(() => {
       trjSearchDebounceRef.current = null;
@@ -722,7 +719,6 @@ export function useTrjUpload({
         if (!cancelled && !controller.signal.aborted) setTrjSearchLoading(false);
       })().catch((err) => {
         if (cancelled || controller.signal.aborted || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
-        setTrjSearchError(err?.response?.data?.detail || err?.message || "Could not search GCS.");
         setTrjSearchLoading(false);
       });
     }, 2000);
@@ -1690,7 +1686,6 @@ export function useTrjUpload({
     trjSearchLoading,
     trjSearchStarted,
     trjSearchStopped,
-    trjSearchError,
     trjBrowseFolders,
     trjBrowseMessage,
     trjFolderSummaryLoading,

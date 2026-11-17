@@ -27,7 +27,9 @@ import {
   atrFilesForCountDays,
   atrIteratePanelSections,
   flowTypeIsSelected,
+  globalViewAtrClassHint,
   globalViewFlowTypes,
+  reconcileGlobalViewFlowTypeToggle,
   globalViewSelectedFlowTypes,
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
@@ -1670,33 +1672,42 @@ export function BtFlowCompareModal({
   }, []);
 
   const hasTmc = Boolean(tmcFiles.length);
+  const hasAtr = Boolean(Array.isArray(atrFiles) && atrFiles.length);
   const globalViewTypes = useMemo(() => globalViewFlowTypes({
     tmcTypes: hasTmc ? types : [],
     atrStudy,
     hasTmc,
+    hasAtr,
     atrClassKeys,
     atrClassGroups,
-  }), [hasTmc, types, atrStudy, atrClassKeys, atrClassGroups]);
+  }), [hasTmc, hasAtr, types, atrStudy, atrClassKeys, atrClassGroups]);
   const globalViewSelected = useMemo(() => globalViewSelectedFlowTypes({
     flowTypes: globalViewTypes,
     tmcSelected: selectedTypes,
     atrVolumeOn,
     atrClassGroups,
   }), [globalViewTypes, selectedTypes, atrVolumeOn, atrClassGroups]);
+  const globalViewClassHint = useMemo(
+    () => globalViewAtrClassHint({ atrClassKeys, atrClassGroups, atrVolumeOn }),
+    [atrClassKeys, atrClassGroups, atrVolumeOn],
+  );
   const handleGlobalViewFlowTypeSelection = useCallback((next) => {
-    const applied = applyGlobalViewFlowTypeSelection(next, {
+    const reconciled = reconcileGlobalViewFlowTypeToggle(
+      globalViewSelected,
+      next,
+      (atrClassGroups || []).map((group) => group.label),
+    );
+    const applied = applyGlobalViewFlowTypeSelection(reconciled, {
       tmcTypes: types,
       atrStudy,
       atrClassKeys,
       atrClassGroups,
     });
     if (applied.volumeOn !== undefined) handleAtrVolumeToggle(applied.volumeOn);
-    if (applied.groups) {
-      handleAtrClassGroupsChange(applied.groups);
-      if (applied.groups.some((group) => group.on)) handleAtrVolumeToggle(false);
-    }
+    if (applied.groups) handleAtrClassGroupsChange(applied.groups);
     if (hasTmc) handleFlowTypeSelection(applied.selectedTypes);
   }, [
+    globalViewSelected,
     types,
     atrStudy,
     atrClassKeys,
@@ -3010,6 +3021,7 @@ export function BtFlowCompareModal({
             files={files}
             selectedTypes={globalViewSelected}
             flowTypes={globalViewTypes}
+            atrClassHint={globalViewClassHint}
             onFlowTypeSelection={handleGlobalViewFlowTypeSelection}
             flowTypeSelected={flowTypeIsSelected({
               atrView,

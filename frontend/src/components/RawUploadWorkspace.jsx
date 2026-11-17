@@ -17,6 +17,7 @@ import {
   savedAlgClassState,
   withSavedAlgClassSheets,
 } from "../lib/algClassReportData.js";
+import { trjSearchStatusMessage } from "../lib/trjSearchStatus.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
 import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
@@ -1424,23 +1425,17 @@ export default function RawUploadWorkspace({
                           })}
                         </ul>
                       ) : null}
-                      {u.trjSearchLoading ? (
-                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
-                          {u.trjSearchResults.length ? "Searching for more matches..." : "Searching..."}
-                        </p>
-                      ) : u.trjSearchError ? (
-                        <p className={`px-3 py-2 text-sm ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                          {u.trjSearchError}
-                        </p>
-                      ) : u.trjSearchStopped ? null : !u.trjSearchStarted ? (
-                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Searching...</p>
-                      ) : u.trjSearchResults.length ? (
-                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
-                          {u.trjSearchResults.length} matches found.
-                        </p>
-                      ) : (
-                        <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>No matching TRJ files or folders found.</p>
-                      )}
+                      {(() => {
+                        const message = trjSearchStatusMessage({
+                          loading: u.trjSearchLoading,
+                          started: u.trjSearchStarted,
+                          stopped: u.trjSearchStopped,
+                          resultCount: u.trjSearchResults.length,
+                        });
+                        return message ? (
+                          <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>{message}</p>
+                        ) : null;
+                      })()}
                     </>
                   ) : u.trjBrowse.status === "loading" ? (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>

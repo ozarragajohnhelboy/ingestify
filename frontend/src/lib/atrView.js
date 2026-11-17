@@ -248,24 +248,54 @@ function uniqueLabels(list) {
   return out;
 }
 
+function atrClassStudyActive(atrClassKeys) {
+  return Boolean((atrClassKeys || []).length);
+}
+
 /**
- * Checkboxes at the top of Global View.
+ * Checkboxes on Global View.
  * ATR volume: Volume. ATR volume + TMC: Volume then TMC types.
- * ATR class: declared groups. ATR class + TMC: TMC types, then extra declared labels.
+ * ATR class: Volume, then TMC types, then extra declared labels.
  */
 export function globalViewFlowTypes({
   tmcTypes = [],
   atrStudy = false,
   hasTmc = false,
+  hasAtr = false,
   atrClassKeys = [],
   atrClassGroups = [],
 } = {}) {
   const tmc = hasTmc ? uniqueLabels(tmcTypes) : [];
   const declared = uniqueLabels((atrClassGroups || []).map((group) => group.label));
-  const classStudy = Boolean(atrStudy && (atrClassKeys || []).length);
-  if (!atrStudy) return tmc;
-  if (classStudy) return hasTmc ? uniqueLabels([...tmc, ...declared]) : declared;
-  return hasTmc ? uniqueLabels([ATR_VOLUME_TYPE, ...tmc]) : [ATR_VOLUME_TYPE];
+  const classStudy = atrClassStudyActive(atrClassKeys);
+  const atrOn = Boolean(atrStudy || hasAtr || classStudy || declared.length);
+  if (!atrOn) return tmc;
+  const volume = [ATR_VOLUME_TYPE];
+  if (classStudy || declared.length) return uniqueLabels([...volume, ...tmc, ...declared]);
+  return uniqueLabels([...volume, ...tmc]);
+}
+
+/** Shown when ATR class files exist but Volume still owns the ATR boxes. */
+export function globalViewAtrClassHint({
+  atrClassKeys = [],
+  atrClassGroups = [],
+  atrVolumeOn = false,
+} = {}) {
+  if (!atrClassStudyActive(atrClassKeys)) return "";
+  const declared = (atrClassGroups || []).some((group) => (group?.classes || []).length);
+  if (!declared) return "ATR location counts stay on Volume until classes are declared as a vehicle type.";
+  if (atrVolumeOn) {
+    return "ATR location counts stay on Volume while Volume is checked. Uncheck Volume to follow TMC vehicle types.";
+  }
+  return "";
+}
+
+/**
+ * Volume stays independent of TMC vehicle types. ATR class groups follow those
+ * types only after applyGlobalViewFlowTypeSelection sees Volume unchecked.
+ */
+export function reconcileGlobalViewFlowTypeToggle(_previous, next, _groupLabels = []) {
+  return uniqueLabels(next);
 }
 
 /** Which of those Global View checkboxes are on. */
@@ -286,7 +316,8 @@ export function globalViewSelectedFlowTypes({
 
 /**
  * Split a Global View checkbox change into Volume, TMC types, and declared class groups.
- * Volume is only written for an ATR volume study. Class studies leave Volume alone.
+ * Volume checked: TMC types change TMC only; ATR boxes stay on Volume.
+ * Volume unchecked: ATR class groups follow the same vehicle types as TMC.
  */
 export function applyGlobalViewFlowTypeSelection(next, {
   tmcTypes = [],
@@ -295,13 +326,19 @@ export function applyGlobalViewFlowTypeSelection(next, {
   atrClassGroups = [],
 } = {}) {
   const list = uniqueLabels(next);
-  const classStudy = Boolean(atrStudy && (atrClassKeys || []).length);
+  const classStudy = atrClassStudyActive(atrClassKeys);
+  const groups = atrClassGroups || [];
   const tmcSet = new Set(tmcTypes || []);
+  const atrOn = Boolean(atrStudy || classStudy);
+  const volumeChecked = list.includes(ATR_VOLUME_TYPE);
   return {
-    volumeOn: classStudy || !atrStudy ? undefined : list.includes(ATR_VOLUME_TYPE),
+    volumeOn: atrOn ? volumeChecked : undefined,
     selectedTypes: list.filter((type) => type !== ATR_VOLUME_TYPE && tmcSet.has(type)),
     groups: classStudy
-      ? (atrClassGroups || []).map((group) => ({ ...group, on: list.includes(group.label) }))
+      ? groups.map((group) => ({
+          ...group,
+          on: volumeChecked ? false : list.includes(group.label),
+        }))
       : undefined,
   };
 }

@@ -3567,8 +3567,8 @@ export function globalViewStreamLabels(bound) {
   };
 }
 
-/** Minutes included by the AM / Noon / PM / Whole day control. */
-export function globalViewPeriodWindow(pinFileMap = {}, periodId = "WHOLE_DAY") {
+/** Interval-start minutes present in the Global View files. */
+export function globalViewAvailableTimes(pinFileMap = {}) {
   const times = [];
   for (const file of Object.values(pinFileMap || {})) {
     for (const label of file?.intervals || []) {
@@ -3576,7 +3576,21 @@ export function globalViewPeriodWindow(pinFileMap = {}, periodId = "WHOLE_DAY") 
       if (mins != null) times.push(mins);
     }
   }
-  const available = [...new Set(times)].sort((a, b) => a - b);
+  return [...new Set(times)].sort((a, b) => a - b);
+}
+
+/** Minutes included by the AM / Noon / PM / Whole day control, or a From–To pick. */
+export function globalViewPeriodWindow(pinFileMap = {}, periodId = "WHOLE_DAY", custom = null) {
+  const available = globalViewAvailableTimes(pinFileMap);
+  const customFrom = custom?.from;
+  const customTo = custom?.to;
+  if (customFrom != null && customTo != null && Number.isFinite(Number(customFrom)) && Number.isFinite(Number(customTo))) {
+    const from = Number(customFrom);
+    const to = Number(customTo);
+    if (!available.length) return { from, to };
+    const snapped = snapPeriodToAvailableTimes(from, to, available);
+    return { from: snapped.from, to: snapped.to };
+  }
   let from = available[0] ?? 0;
   let to = available[available.length - 1] ?? (24 * 60);
   const preset = PERIOD_DEFAULTS[periodId];
@@ -3688,8 +3702,8 @@ export function buildGlobalViewPinFileMap(pins = [], labels = {}, files = [], {
  * In/Out slot totals for one period. Whole day sums every interval; AM, Noon,
  * and PM use the same windows as the All Flow period presets.
  */
-export function globalViewCellsForPeriod(pinFileMap = {}, periodId = "WHOLE_DAY") {
-  const { from, to } = globalViewPeriodWindow(pinFileMap, periodId);
+export function globalViewCellsForPeriod(pinFileMap = {}, periodId = "WHOLE_DAY", custom = null) {
+  const { from, to } = globalViewPeriodWindow(pinFileMap, periodId, custom);
   const cells = {};
   for (const [pinId, file] of Object.entries(pinFileMap || {})) {
     if (!file) continue;

@@ -5,6 +5,8 @@ import {
   TMC_PIN_FILL,
   ATR_VOLUME_TYPE,
   applyGlobalViewFlowTypeSelection,
+  globalViewAtrClassHint,
+  reconcileGlobalViewFlowTypeToggle,
   atrFileForIterate,
   atrFileForPin,
   atrIteratePanelSections,
@@ -302,14 +304,56 @@ describe("atrView", () => {
       atrStudy: true,
       atrClassKeys: ["FHWA2", "FHWA5"],
       atrClassGroups: groups,
-    })).toEqual(["Cars", "Duals"]);
+    })).toEqual(["Volume", "Cars", "Duals"]);
     expect(globalViewFlowTypes({
       atrStudy: true,
       hasTmc: true,
       tmcTypes: ["Bikes", "Cars", "HT"],
       atrClassKeys: ["FHWA2", "FHWA5"],
       atrClassGroups: groups,
-    })).toEqual(["Bikes", "Cars", "HT", "Duals"]);
+    })).toEqual(["Volume", "Bikes", "Cars", "HT", "Duals"]);
+    expect(globalViewFlowTypes({
+      hasTmc: true,
+      hasAtr: true,
+      tmcTypes: ["Bikes", "Cars"],
+      atrClassKeys: ["FHWA4", "FHWA9"],
+      atrClassGroups: [{ label: "Buses", classes: ["FHWA4"], on: true }],
+    })).toEqual(["Volume", "Bikes", "Cars", "Buses"]);
+  });
+
+  it("notes that ATR counts stay on Volume until a class combination exists", () => {
+    expect(globalViewAtrClassHint({
+      atrClassKeys: ["FHWA2", "FHWA5"],
+      atrClassGroups: [],
+    })).toMatch(/stay on Volume/i);
+    expect(globalViewAtrClassHint({
+      atrClassKeys: ["FHWA9"],
+      atrClassGroups: [{ label: "TTST", classes: ["FHWA9"], on: true }],
+      atrVolumeOn: true,
+    })).toMatch(/Uncheck Volume to follow TMC/i);
+    expect(globalViewAtrClassHint({
+      atrClassKeys: ["FHWA9"],
+      atrClassGroups: [{ label: "TTST", classes: ["FHWA9"], on: true }],
+    })).toBe("");
+    expect(globalViewAtrClassHint({ atrClassKeys: [] })).toBe("");
+  });
+
+  it("keeps Volume on when a vehicle type is checked, on two loc sets", () => {
+    expect(reconcileGlobalViewFlowTypeToggle(
+      ["Volume", "Cars"],
+      ["Volume", "Cars", "Duals"],
+      ["Cars", "Duals"],
+    )).toEqual(["Volume", "Cars", "Duals"]);
+    expect(reconcileGlobalViewFlowTypeToggle(
+      ["Volume", "Bikes"],
+      ["Volume", "Bikes", "TTST"],
+      ["TTST"],
+    )).toEqual(["Volume", "Bikes", "TTST"]);
+    expect(reconcileGlobalViewFlowTypeToggle(
+      ["Volume", "Cars", "Buses"],
+      ["Cars", "Buses"],
+      ["Cars", "Buses"],
+    )).toEqual(["Cars", "Buses"]);
   });
 
   it("checks Volume, TMC types, and declared groups independently in the Global View header", () => {
@@ -341,18 +385,49 @@ describe("atrView", () => {
       selectedTypes: ["Cars"],
       groups: undefined,
     });
+    expect(applyGlobalViewFlowTypeSelection(["Volume", "Cars", "Duals"], {
+      tmcTypes: ["Bikes", "Cars", "HT"],
+      atrStudy: true,
+      atrClassKeys: ["FHWA2", "FHWA5"],
+      atrClassGroups: groups,
+    })).toEqual({
+      volumeOn: true,
+      selectedTypes: ["Cars"],
+      groups: [
+        { label: "Cars", classes: ["FHWA2"], on: false },
+        { label: "Duals", classes: ["FHWA5"], on: false },
+      ],
+    });
     expect(applyGlobalViewFlowTypeSelection(["Cars", "Duals"], {
       tmcTypes: ["Bikes", "Cars", "HT"],
       atrStudy: true,
       atrClassKeys: ["FHWA2", "FHWA5"],
       atrClassGroups: groups,
     })).toEqual({
-      volumeOn: undefined,
+      volumeOn: false,
       selectedTypes: ["Cars"],
       groups: [
         { label: "Cars", classes: ["FHWA2"], on: true },
         { label: "Duals", classes: ["FHWA5"], on: true },
       ],
+    });
+    expect(applyGlobalViewFlowTypeSelection(["Volume", "Cars", "Buses"], {
+      tmcTypes: ["Bikes", "Cars"],
+      atrClassKeys: ["FHWA4"],
+      atrClassGroups: [{ label: "Buses", classes: ["FHWA4"], on: true }],
+    })).toEqual({
+      volumeOn: true,
+      selectedTypes: ["Cars"],
+      groups: [{ label: "Buses", classes: ["FHWA4"], on: false }],
+    });
+    expect(applyGlobalViewFlowTypeSelection(["Cars", "Buses"], {
+      tmcTypes: ["Bikes", "Cars"],
+      atrClassKeys: ["FHWA4"],
+      atrClassGroups: [{ label: "Buses", classes: ["FHWA4"], on: false }],
+    })).toEqual({
+      volumeOn: false,
+      selectedTypes: ["Cars"],
+      groups: [{ label: "Buses", classes: ["FHWA4"], on: true }],
     });
   });
 });
