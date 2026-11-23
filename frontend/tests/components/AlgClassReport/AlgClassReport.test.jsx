@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import AlgClassReport from "@/components/AlgClassReport.jsx";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import AlgClassReport, { ClassEditingPanel } from "@/components/AlgClassReport.jsx";
+import { applyAlgClassPercentageEdit } from "@/lib/algClassPercentageEdit.js";
 
 const theme = { text: "", textSub: "", textMuted: "", cardInner: "" };
 
@@ -42,20 +43,385 @@ describe("AlgClassReport", () => {
     expect(onDecide).toHaveBeenCalledWith("NT", expect.objectContaining({ key: "2026-10-15T06:30:00" }), "accepted");
   });
 
+  function renderPanel(props = {}) {
+    return render(
+      <ClassEditingPanel sections={[]} onApply={vi.fn()} onUndo={vi.fn()} readOnly={false} d={false} theme={theme} {...props} />,
+    );
+  }
+
+  function pickClasses(basis = "FHWA3", target = "FHWA2") {
+    fireEvent.change(screen.getByLabelText("Class"), { target: { value: basis } });
+    fireEvent.change(screen.getByLabelText("Apply edits to"), { target: { value: target } });
+  }
+
+  it("applies a whole-count percentage edit from the editing panel", () => {
+    const onApplyClassEdit = vi.fn();
+    const onUndo = vi.fn();
+    const onDraftChange = vi.fn();
+    const earlierEdit = { basisClass: "FHWA1", targetClass: "FHWA2", startTime: "", endTime: "", percentage: 50, formula: "+" };
+    renderPanel({ onApply: onApplyClassEdit, onUndo, onDraftChange, appliedEdits: [earlierEdit] });
+    expect(screen.getByRole("form", { name: "Editing Panel" })).toBeTruthy();
+    expect(screen.queryByLabelText("Formula")).toBeNull();
+    expect(screen.queryByLabelText("Decimal")).toBeNull();
+    expect(screen.getByLabelText("Class").value).toBe("");
+    expect(screen.getByLabelText("Apply edits to").value).toBe("");
+    expect(screen.getByLabelText("Class").options[0].textContent).toBe("---");
+    expect(screen.getByRole("button", { name: "Apply edits" }).disabled).toBe(true);
+    expect(screen.getByText("%")).toBeTruthy();
+
+    pickClasses();
+    expect(screen.getByRole("img", { name: "FHWA3 goes down" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "FHWA2 goes up" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "10" } });
+    expect(screen.getByText(
+      "Moves 10% of FHWA3 into FHWA2, rounded to the nearest whole count: FHWA3 goes down and FHWA2 goes up by the same number. Applies to all times.",
+    )).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move" }).getAttribute("aria-pressed")).toBe("true");
+    expect(onDraftChange).toHaveBeenLastCalledWith({
+      mode: "move", basisClass: "FHWA3", targetClass: "FHWA2", startTime: "", endTime: "", percentage: "10",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply edits" }));
+
+    expect(onApplyClassEdit).toHaveBeenCalledWith({
+      basisClass: "FHWA3",
+      targetClass: "FHWA2",
+      startTime: "",
+      endTime: "",
+      percentage: 10,
+      formula: "+",
+    });
+    expect(screen.getByText("Moved 50% of FHWA1 into FHWA2.")).toBeTruthy();
+    expect(screen.getByLabelText("Class").value).toBe("");
+    expect(onDraftChange).toHaveBeenLastCalledWith({
+      mode: "move", basisClass: "", targetClass: "", startTime: "", endTime: "", percentage: "",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Undo edits" }));
+    expect(onUndo).toHaveBeenCalledOnce();
+    expect(screen.getByText("The last edit was undone.")).toBeTruthy();
+  });
+
+  it("adjusts one class by a signed percentage without Apply edits to or the − and + badges", () => {
+    const onApply = vi.fn();
+    const onDraftChange = vi.fn();
+    renderPanel({ onApply, onDraftChange });
+    pickClasses("FHWA2", "FHWA3");
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "50" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Adjust" }));
+    expect(screen.getByRole("button", { name: "Adjust" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByLabelText("Apply edits to")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    // Switching modes keeps the class but clears the percentage, which means something else in Adjust.
+    expect(screen.getByLabelText("Class").value).toBe("FHWA2");
+    expect(screen.getByLabelText("Percentage").value).toBe("");
+    expect(screen.getByLabelText("Time range start")).toBeTruthy();
+    expect(screen.getByLabelText("Time range end")).toBeTruthy();
+    expect(screen.getByText(/a negative number lowers FHWA2, a positive number raises it/)).toBeTruthy();
+
+    const apply = screen.getByRole("button", { name: "Apply edits" });
+    // Any percentage works in Adjust, however large.
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "600" } });
+    expect(apply.disabled).toBe(false);
+    expect(screen.getByText(/^Raises FHWA2 by 600%/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "-50" } });
+    expect(screen.getByText(
+      "Lowers FHWA2 by 50%, rounded to the nearest whole count. No other class changes. Applies to all times.",
+    )).toBeTruthy();
+    expect(onDraftChange).toHaveBeenLastCalledWith({
+      mode: "adjust", basisClass: "FHWA2", targetClass: "", startTime: "", endTime: "", percentage: "-50",
+    });
+    fireEvent.click(apply);
+    expect(onApply).toHaveBeenCalledWith({
+      basisClass: "FHWA2", targetClass: "", startTime: "", endTime: "", percentage: -50, formula: "adjust",
+    });
+    // The mode stays on Adjust for the next edit.
+    expect(screen.getByRole("button", { name: "Adjust" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByLabelText("Class").value).toBe("");
+
+    fireEvent.change(screen.getByLabelText("Class"), { target: { value: "FHWA5" } });
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "20" } });
+    expect(screen.getByText(/^Raises FHWA5 by 20%/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(screen.getByLabelText("Apply edits to").value).toBe("");
+    expect(screen.getByRole("img", { name: "FHWA5 goes down" })).toBeTruthy();
+  });
+
+  it("lists every applied edit, one line each, and drops the last line on undo", () => {
+    const sections = [{
+      sheetName: "NT",
+      rows: ["04:00", "04:45"].map((time) => ({ key: `2026-09-23T${time}:00`, dateTime: `9/23/2026 ${time.replace(/^0/, "")}` })),
+    }];
+    const first = { basisClass: "FHWA1", targetClass: "FHWA2", startTime: "", endTime: "", percentage: 50, formula: "+" };
+    const second = {
+      basisClass: "FHWA3", targetClass: "FHWA4", startTime: "2026-09-23T04:00:00", endTime: "2026-09-23T04:45:00", percentage: 20, formula: "+",
+    };
+    const view = renderPanel({ sections, appliedEdits: [first] });
+    expect(screen.getByRole("list", { name: "Applied edits" }).textContent).toBe("Moved 50% of FHWA1 into FHWA2.");
+
+    view.rerender(
+      <ClassEditingPanel sections={sections} onApply={vi.fn()} onUndo={vi.fn()} appliedEdits={[first, second]} readOnly={false} d={false} theme={theme} />,
+    );
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Moved 50% of FHWA1 into FHWA2.",
+      "Moved 20% of FHWA3 into FHWA4, from 9/23/2026 4:00 to 9/23/2026 4:45.",
+    ]);
+
+    // Move and Adjust edits share one list, in the order they were applied.
+    const lowered = { basisClass: "FHWA2", targetClass: "", startTime: "", endTime: "", percentage: -50, formula: "adjust" };
+    const raised = { ...lowered, basisClass: "FHWA5", startTime: "2026-09-23T04:45:00", percentage: 20 };
+    view.rerender(
+      <ClassEditingPanel sections={sections} onApply={vi.fn()} onUndo={vi.fn()} appliedEdits={[first, second, lowered, raised]} readOnly={false} d={false} theme={theme} />,
+    );
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Moved 50% of FHWA1 into FHWA2.",
+      "Moved 20% of FHWA3 into FHWA4, from 9/23/2026 4:00 to 9/23/2026 4:45.",
+      "Lowered FHWA2 by 50%.",
+      "Raised FHWA5 by 20%, from 9/23/2026 4:45 onward.",
+    ]);
+
+    view.rerender(
+      <ClassEditingPanel sections={sections} onApply={vi.fn()} onUndo={vi.fn()} appliedEdits={[]} readOnly={false} d={false} theme={theme} />,
+    );
+    expect(screen.queryByRole("list", { name: "Applied edits" })).toBeNull();
+  });
+
+  it("cancels the draft edit and clears the preview when the panel closes", () => {
+    const onDraftChange = vi.fn();
+    const view = renderPanel({ onDraftChange });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    pickClasses();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Class").value).toBe("");
+    expect(screen.getByLabelText("Apply edits to").value).toBe("");
+    expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ basisClass: "", targetClass: "" }));
+    view.unmount();
+    expect(onDraftChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("keeps the editing panel's end times at or after the chosen start", () => {
+    const sections = [{
+      sheetName: "NT",
+      rows: ["06:00", "06:15", "06:30", "06:45"].map((time) => ({
+        key: `2026-09-23T${time}:00`,
+        dateTime: `9/23/2026 ${time.replace(/^0/, "")}`,
+      })),
+    }];
+    renderPanel({ sections });
+    pickClasses();
+    const start = screen.getByLabelText("Time range start");
+    const end = screen.getByLabelText("Time range end");
+    const endOptions = () => Array.from(end.options).map((option) => option.textContent);
+
+    fireEvent.change(end, { target: { value: "2026-09-23T06:15:00" } });
+    fireEvent.change(start, { target: { value: "2026-09-23T06:30:00" } });
+    expect(endOptions()).toEqual(["Latest time", "9/23/2026 6:30", "9/23/2026 6:45"]);
+    expect(end.value).toBe("");
+
+    fireEvent.change(end, { target: { value: "2026-09-23T06:45:00" } });
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "5" } });
+    expect(screen.getByText(/Applies from 9\/23\/2026 6:30 to 9\/23\/2026 6:45\./)).toBeTruthy();
+  });
+
+  it("disables Apply edits until both classes differ and the percentage is 0 to 100", () => {
+    renderPanel();
+    const apply = screen.getByRole("button", { name: "Apply edits" });
+    expect(screen.getByRole("button", { name: "Undo edits" }).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "20" } });
+    expect(apply.disabled).toBe(true);
+    expect(screen.getByText("Pick the class to take counts from (−) and the class to add them to (+).")).toBeTruthy();
+    pickClasses();
+    expect(apply.disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "150" } });
+    expect(apply.disabled).toBe(true);
+    expect(screen.getByText("The percentage must be from 0 to 100.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Percentage"), { target: { value: "20" } });
+    fireEvent.change(screen.getByLabelText("Apply edits to"), { target: { value: "FHWA3" } });
+    expect(apply.disabled).toBe(true);
+    expect(screen.getByText("Pick two different FHWA classes.")).toBeTruthy();
+  });
+
+  it("previews the draft edit in EDIT PANEL columns and shows only Algorithm Counts", () => {
+    const counted = {
+      ...location,
+      source_intervals: [{ interval_start: "2026-10-15T06:30:00", class_counts: { NT: { FHWA2: 8, FHWA3: 31 } } }],
+    };
+    const draft = { basisClass: "FHWA3", targetClass: "FHWA2", startTime: "", endTime: "", percentage: "5" };
+    const view = renderReport({ location: counted, previewEdit: draft });
+
+    expect(screen.getByRole("columnheader", { name: "Algorithm Counts" }).colSpan).toBe(13);
+    for (const label of ["Manual Counts", "Difference", "Percentage", "Action"]) {
+      expect(screen.queryByRole("columnheader", { name: label })).toBeNull();
+    }
+    const editPanel = screen.getByRole("columnheader", { name: "Edit panel" });
+    expect(editPanel.colSpan).toBe(3);
+    expect(editPanel.textContent).toContain("5%");
+    expect(screen.getByRole("columnheader", { name: "FHWA3 −" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "FHWA2 +" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Counts moved" })).toBeTruthy();
+    expect(screen.getByText(/^Preview: EDIT PANEL shows the counts after the edit/)).toBeTruthy();
+
+    const row = screen.getByText("10/15/2026 6:30").closest("tr");
+    expect(row.cells.length).toBe(17);
+    expect([row.cells[2].textContent, row.cells[3].textContent]).toEqual(["8", "31"]);
+    // Each changed class reads as a sum: old count (muted, not struck out), the signed change, then the new count.
+    const [basisCell, targetCell, movedCell] = Array.from(row.cells).slice(14);
+    expect(basisCell.textContent).toBe("31−2=29");
+    expect(basisCell.title).toBe("FHWA3: 31 −2 = 29");
+    expect(within(basisCell).getByText("31").className).toContain("text-slate-400");
+    expect(within(basisCell).getByText("−2").className).toContain("text-rose-600");
+    expect(within(basisCell).getByText("29").className).toContain("font-bold");
+    expect(targetCell.textContent).toBe("8+2=10");
+    expect(targetCell.title).toBe("FHWA2: 8 +2 = 10");
+    expect(within(targetCell).getByText("+2").className).toContain("text-emerald-600");
+    expect(row.querySelector("s")).toBeNull();
+    expect(movedCell.textContent).toBe("2");
+    expect(row.className).not.toContain("bg-yellow-100");
+    expect(screen.queryByLabelText("Use manual counts for 10/15/2026 6:30")).toBeNull();
+
+    view.rerender(
+      <AlgClassReport
+        location={counted}
+        decisions={{}}
+        onDecide={vi.fn()}
+        previewEdit={{ ...draft, startTime: "2026-10-15T06:45:00" }}
+        d={false}
+        theme={theme}
+        border=""
+      />,
+    );
+    // Only rows inside the chosen time range stay visible while previewing.
+    expect(screen.queryByText("10/15/2026 6:30")).toBeNull();
+    const inside = screen.getByText("10/15/2026 6:45").closest("tr");
+    // Nothing moves out of an empty class, so the counts show plainly with no change.
+    expect(Array.from(inside.cells).slice(14).map((cell) => cell.textContent)).toEqual(["0", "0", "0"]);
+
+    view.rerender(
+      <AlgClassReport
+        location={counted}
+        decisions={{}}
+        onDecide={vi.fn()}
+        previewEdit={{ ...draft, startTime: "2026-10-16T00:00:00" }}
+        d={false}
+        theme={theme}
+        border=""
+      />,
+    );
+    expect(screen.getByText("No class rows in the selected time range.")).toBeTruthy();
+
+    view.rerender(
+      <AlgClassReport location={counted} decisions={{}} onDecide={vi.fn()} previewEdit={null} d={false} theme={theme} border="" />,
+    );
+    expect(screen.queryByRole("columnheader", { name: "Edit panel" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Manual Counts" })).toBeTruthy();
+    expect(screen.getByLabelText("Use manual counts for 10/15/2026 6:30")).toBeTruthy();
+  });
+
+  it("previews an Adjust draft in two EDIT PANEL columns: the class and its signed change", () => {
+    const counted = {
+      ...location,
+      source_intervals: [{ interval_start: "2026-10-15T06:30:00", class_counts: { NT: { FHWA2: 8, FHWA3: 31 } } }],
+    };
+    renderReport({
+      location: counted,
+      previewEdit: { mode: "adjust", basisClass: "FHWA3", targetClass: "", startTime: "", endTime: "", percentage: "-50" },
+    });
+
+    const editPanel = screen.getByRole("columnheader", { name: "Edit panel" });
+    expect(editPanel.colSpan).toBe(2);
+    expect(editPanel.textContent).toContain("−50%");
+    // FHWA3 heads both its Algorithm Counts column and the EDIT PANEL column, which has no − or + mark.
+    const classHeaders = screen.getAllByRole("columnheader", { name: "FHWA3" });
+    expect(classHeaders).toHaveLength(2);
+    expect(classHeaders[1].title).toMatch(/^FHWA3 after the edit/);
+    expect(screen.getByRole("columnheader", { name: "Counts changed" })).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: "Counts moved" })).toBeNull();
+
+    const row = screen.getByText("10/15/2026 6:30").closest("tr");
+    expect(row.cells.length).toBe(16);
+    const [classCell, changedCell] = Array.from(row.cells).slice(14);
+    // 50% of 31 is 15.5, which rounds to 16 removed.
+    expect(classCell.textContent).toBe("31−16=15");
+    expect(classCell.title).toBe("FHWA3: 31 −16 = 15");
+    expect(changedCell.textContent).toBe("−16");
+  });
+
+  it("previews a half-picked draft with a blank class and no counts moved", () => {
+    renderReport({ previewEdit: { basisClass: "FHWA2", targetClass: "", startTime: "", endTime: "", percentage: "" } });
+    expect(screen.getByRole("columnheader", { name: "Edit panel" }).textContent).toContain("—%");
+    expect(screen.getByRole("columnheader", { name: "--- +" })).toBeTruthy();
+    const row = screen.getByText("10/15/2026 6:30").closest("tr");
+    expect(Array.from(row.cells).slice(14).map((cell) => cell.textContent)).toEqual(["8", "", ""]);
+  });
+
+  it("updates Algorithm Counts and highlights the edited FHWA columns", () => {
+    const editedLocation = applyAlgClassPercentageEdit({
+      ...location,
+      source_intervals: [{
+        interval_start: "2026-10-15T06:30:00",
+        class_counts: { NT: { FHWA2: 8, FHWA3: 31 } },
+      }],
+    }, {
+      basisClass: "FHWA3",
+      targetClass: "FHWA2",
+      percentage: 5,
+      formula: "+",
+    });
+    renderReport({ location: editedLocation });
+
+    const cells = screen.getByText("10/15/2026 6:30").closest("tr").cells;
+    expect(cells[2].textContent).toBe("10");
+    expect(cells[3].textContent).toBe("29");
+    expect(cells[28].textContent).toBe("-1");
+    expect(cells[41].textContent).toBe("-11.1%");
+    expect(screen.getByTitle("Algorithm Counts FHWA2").className).toContain("bg-yellow-200");
+    expect(cells[2].className).toContain("bg-yellow-100");
+    expect(cells[3].className).toContain("bg-yellow-100");
+  });
+
   it("marks the decided row", () => {
     renderReport({ decisions: { "006|NT|2026-10-15T06:30:00": "rejected" } });
     expect(screen.getByLabelText("Leave as is for 10/15/2026 6:30").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("keeps Difference and Percentage off the table and shows them on a manual-count hover", () => {
+  it("shows Difference and Percentage for all 13 classes", () => {
     renderReport();
-    expect(screen.getByText("Algorithm Counts")).toBeTruthy();
-    expect(screen.getByText("Manual Counts")).toBeTruthy();
-    expect(screen.getAllByText("FHWA1").length).toBe(2);
-    expect(screen.getAllByText("FHWA13").length).toBe(2);
-    expect(screen.queryByText("Difference")).toBeNull();
-    expect(screen.queryByText("Percentage")).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Algorithm Counts" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Manual Counts" })).toBeTruthy();
+    expect(screen.getAllByText("FHWA1").length).toBe(4);
+    expect(screen.getAllByText("FHWA13").length).toBe(4);
+    expect(screen.getByRole("columnheader", { name: "Difference" }).colSpan).toBe(13);
+    expect(screen.getByRole("columnheader", { name: "Percentage" }).colSpan).toBe(13);
+    const cells = screen.getByText("10/15/2026 6:30").closest("tr").cells;
+    expect(cells[28].textContent).toBe("1");
+    expect(cells[41].textContent).toBe("11.1%");
     expect(screen.getByTitle("Difference 1 · Percentage 11.1%").textContent).toBe("9");
+  });
+
+  it("leaves missing manual comparisons blank and handles zero and negative differences", () => {
+    renderReport({ location: {
+      ...location,
+      source_intervals: [{ interval_start: "2026-10-15T06:30:00", class_counts: { NT: { FHWA1: 4, FHWA2: 12 } } }],
+      class_sheets: [{ ...location.class_sheets[0], manualCounts: { "2026-10-15T06:30": { FHWA1: 0, FHWA2: 9 } } }],
+    } });
+    const cells = screen.getByText("10/15/2026 6:30").closest("tr").cells;
+    expect(cells[27].textContent).toBe("-4");
+    expect(cells[40].textContent).toBe("");
+    expect(cells[28].textContent).toBe("-3");
+    expect(cells[41].textContent).toBe("-33.3%");
+    expect(cells[29].textContent).toBe("");
+    expect(cells[42].textContent).toBe("");
+    const emptyCells = screen.getByText("10/15/2026 6:45").closest("tr").cells;
+    expect(Array.from(emptyCells).slice(27, 53).every((cell) => cell.textContent === "")).toBe(true);
+  });
+
+  it.each(["accepted", "rejected"])("preserves the original comparison after a row is %s", (decision) => {
+    renderReport({ decisions: { "006|NT|2026-10-15T06:30:00": decision } });
+    const cells = screen.getByText("10/15/2026 6:30").closest("tr").cells;
+    expect(cells[2].textContent).toBe(decision === "accepted" ? "9" : "8");
+    expect(cells[28].textContent).toBe("1");
+    expect(cells[41].textContent).toBe("11.1%");
   });
 
   it("highlights a row that still needs a review decision", () => {
@@ -66,6 +432,58 @@ describe("AlgClassReport", () => {
     cleanup();
     renderReport({ decisions: { "006|NT|2026-10-15T06:30:00": "accepted" } });
     expect(screen.getByText("10/15/2026 6:30").closest("tr").className).not.toContain("bg-yellow-100");
+  });
+
+  it("hides and restores each column group without hiding Time or review actions", () => {
+    renderReport();
+    for (const label of ["Algorithm Counts", "Manual Counts", "Difference", "Percentage"]) {
+      const toggle = screen.getByRole("button", { name: `${label} columns` });
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      expect(screen.queryByRole("columnheader", { name: label })).toBeNull();
+    }
+    const row = screen.getByText("10/15/2026 6:30").closest("tr");
+    expect(row.cells.length).toBe(2);
+    expect(screen.getByLabelText("Use manual counts for 10/15/2026 6:30")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reset columns" }));
+    expect(row.cells.length).toBe(54);
+  });
+
+  it("filters class ranges independently and retains filters in full-screen mode", () => {
+    renderReport();
+    fireEvent.change(screen.getByLabelText("Difference FHWA to"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Difference FHWA from"), { target: { value: "2" } });
+    expect(screen.getByRole("columnheader", { name: "Difference" }).colSpan).toBe(2);
+    expect(screen.getByRole("columnheader", { name: "Algorithm Counts" }).colSpan).toBe(13);
+    expect(screen.queryByTitle("Difference FHWA1")).toBeNull();
+    expect(screen.getByTitle("Difference FHWA2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Maximize" }));
+    expect(screen.getByLabelText("Difference FHWA from").value).toBe("2");
+    fireEvent.click(screen.getByRole("button", { name: "Difference columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("columnheader", { name: "Difference" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Difference columns" }));
+    expect(screen.getByRole("columnheader", { name: "Difference" }).colSpan).toBe(2);
+  });
+
+  it("accepts integer FHWA limits, repairs reversed ranges, and restores cleared inputs on blur", () => {
+    renderReport();
+    const from = screen.getByLabelText("Difference FHWA from");
+    const to = screen.getByLabelText("Difference FHWA to");
+    fireEvent.change(to, { target: { value: "3" } });
+    fireEvent.change(from, { target: { value: "5" } });
+    expect(to.value).toBe("5");
+    expect(screen.getByRole("columnheader", { name: "Difference" }).colSpan).toBe(1);
+    fireEvent.change(from, { target: { value: "" } });
+    fireEvent.blur(from);
+    expect(from.value).toBe("5");
+    fireEvent.change(to, { target: { value: "99" } });
+    fireEvent.blur(to);
+    expect(to.value).toBe("13");
+    fireEvent.change(from, { target: { value: "2.5" } });
+    fireEvent.blur(from);
+    expect(from.value).toBe("5");
   });
 
   it("filters to rows with manual counts and restores every row when unchecked", () => {

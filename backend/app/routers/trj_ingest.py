@@ -6,7 +6,7 @@ import logging
 import uuid
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -309,12 +309,24 @@ class AlgReportSaveInterval(BaseModel):
     review_decision: str | None = None
 
 
+class AlgClassPercentageEdit(BaseModel):
+    """A Move edit ("+"/"-": 0–100% of basis_class into target_class) or an Adjust edit
+    ("adjust": basis_class alone raised or lowered by any signed percentage). Ranges are checked in alg_class_save."""
+
+    basis_class: str = Field(..., min_length=1)
+    target_class: str | None = None
+    percentage: float
+    formula: Literal["+", "-", "adjust"]
+
+
 class AlgClassSaveInterval(BaseModel):
     interval_start: datetime
     movement: str = Field(..., min_length=1)
     original_trj_movement: str | None = None
     original_class_counts: dict[str, int] = Field(..., min_length=1)
+    algorithm_class_counts: dict[str, int] | None = None
     manual_class_counts: dict[str, int | None] = Field(default_factory=dict)
+    applied_class_edits: list[AlgClassPercentageEdit] = Field(default_factory=list)
     class_counts: dict[str, int] = Field(..., min_length=1)
     review_decision: str | None = None
 

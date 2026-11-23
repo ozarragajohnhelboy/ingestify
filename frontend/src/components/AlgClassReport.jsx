@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { Minus, Plus } from "lucide-react";
 import {
   ALG_CLASS_KEYS,
   algClassDecisionKey,
@@ -6,10 +7,19 @@ import {
   algClassSections,
 } from "../lib/algClassReportData.js";
 import { algDifference, algPercentage, hasManualCount } from "../lib/algReportBatch.js";
+import {
+  ALG_CLASS_ADJUST_FORMULA,
+  algClassDraftIsAdjust,
+  algClassDraftPercentage,
+  algClassEditPreview,
+  algClassRowInRange,
+} from "../lib/algClassPercentageEdit.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
+import AlgColumnsPanel, { algPanelColors } from "./AlgColumnsPanel.jsx";
+import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 
-const COLUMN_GROUPS = ["Algorithm Counts", "Manual Counts"];
+const CLASS_KEYS_BY_GROUP = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS]));
 
 function cellText(value) {
   if (value === "" || value == null) return "";
@@ -53,27 +63,87 @@ function DecisionButtons({ row, decision, onDecide, readOnly, d }) {
   );
 }
 
-function ClassHeader({ border, theme }) {
+function previewTone(d) {
+  return d ? "bg-sky-500/10" : "bg-sky-50";
+}
+
+function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
   const group = `border-b border-r ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`;
+  const previewSub = `min-w-[3.75rem] border-b border-r ${border} px-1 py-0.5 text-center text-[8px] font-semibold ${previewTone(d)}`;
   return (
     <thead className={`sticky top-0 z-10 ${theme.cardInner}`}>
       <tr>
-        <th rowSpan={2} className={`min-w-[6.5rem] ${group}`}>TIME</th>
-        {COLUMN_GROUPS.map((name) => (
-          <th key={name} colSpan={ALG_CLASS_KEYS.length} className={group}>{name}</th>
+        <th rowSpan={2} className={`sticky left-0 z-20 min-w-[6.5rem] ${theme.cardInner} ${group}`}>TIME</th>
+        {ALG_REPORT_COLUMN_GROUPS.filter(({ id }) => columns[id].length).map(({ id, label }) => (
+          <th key={id} colSpan={columns[id].length} className={group}>{label}</th>
         ))}
-        <th rowSpan={2} className={`min-w-[5rem] border-b border-l ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Action</th>
+        {preview ? (
+          <th colSpan={preview.adjust ? 2 : 3} aria-label="Edit panel" className={`${group} ${previewTone(d)}`}>
+            <span className="inline-flex items-center gap-1.5">
+              Edit panel
+              <span
+                title={preview.adjust ? "Percentage the class changes by" : "Percentage being moved"}
+                className={`rounded px-1 text-[9px] font-bold normal-case tracking-normal ${d ? "bg-amber-400/25 text-amber-100" : "bg-yellow-200 text-yellow-950"}`}
+              >
+                {preview.percentLabel}
+              </span>
+            </span>
+          </th>
+        ) : (
+          <th rowSpan={2} className={`sticky right-0 z-20 min-w-[10rem] ${theme.cardInner} border-b border-l ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Action</th>
+        )}
       </tr>
       <tr>
-        {COLUMN_GROUPS.flatMap((name) => ALG_CLASS_KEYS.map((classKey) => (
+        {ALG_REPORT_COLUMN_GROUPS.flatMap(({ id, label }) => columns[id].map((classKey) => (
           <th
-            key={`${name}-${classKey}`}
-            title={`${name} ${classKey}`}
-            className={`min-w-[2.4rem] border-b border-r ${border} px-0.5 py-0.5 text-center text-[8px] font-semibold ${theme.textMuted}`}
+            key={`${id}-${classKey}`}
+            title={`${label} ${classKey}`}
+            className={`min-w-[2.4rem] border-b border-r ${border} px-0.5 py-0.5 text-center text-[8px] font-semibold ${
+              id === "algorithm" && editedClassKeys.has(classKey)
+                ? (d ? "bg-amber-400/20 text-amber-100" : "bg-yellow-200 text-yellow-950")
+                : theme.textMuted
+            }`}
           >
             {classKey}
           </th>
         )))}
+        {preview?.adjust ? (
+          <>
+            <th
+              title={`${preview.basisClass || "Class"} after the edit: Algorithm Counts plus or minus the counts changed`}
+              className={`${previewSub} ${theme.textMuted}`}
+            >
+              {preview.basisClass || "---"}
+            </th>
+            <th
+              title={`${preview.percentLabel} of ${preview.basisClass || "the class"}, rounded to the nearest whole count`}
+              className={`${previewSub} ${theme.textMuted}`}
+            >
+              Counts changed
+            </th>
+          </>
+        ) : preview ? (
+          <>
+            <th
+              title={`${preview.basisClass || "Class"} after the edit: Algorithm Counts minus the counts moved`}
+              className={`${previewSub} ${d ? "text-rose-300" : "text-rose-700"}`}
+            >
+              {preview.basisClass || "---"} −
+            </th>
+            <th
+              title={`${preview.targetClass || "Apply edits to"} after the edit: Algorithm Counts plus the counts moved`}
+              className={`${previewSub} ${d ? "text-emerald-300" : "text-emerald-700"}`}
+            >
+              {preview.targetClass || "---"} +
+            </th>
+            <th
+              title={`${preview.percentLabel} of ${preview.basisClass || "the class"}, rounded to the nearest whole count`}
+              className={`${previewSub} ${theme.textMuted}`}
+            >
+              Counts moved
+            </th>
+          </>
+        ) : null}
       </tr>
     </thead>
   );
@@ -91,16 +161,79 @@ function pendingRowClass(pending, d) {
   return d ? "bg-amber-300/15" : "bg-yellow-100";
 }
 
-function ClassRow({ row, decision, onDecide, readOnly, d, border }) {
+function signedCount(delta) {
+  return delta > 0 ? `+${cellText(delta)}` : `−${cellText(-delta)}`;
+}
+
+/** A count the draft edit changes, written as a sum: old count (muted), the change, then the new count (e.g. 81 −8 = 73). */
+function ChangedCount({ before, after, delta, d }) {
+  if (after === "" || after == null) return "";
+  if (!delta) return cellText(after);
+  const muted = d ? "text-slate-500" : "text-slate-400";
+  const deltaTone = delta > 0
+    ? (d ? "text-emerald-300" : "text-emerald-600")
+    : (d ? "text-rose-300" : "text-rose-600");
+  return (
+    <span className="inline-flex items-baseline justify-center gap-1 whitespace-nowrap">
+      <span className={muted}>{cellText(before)}</span>
+      <span className={`font-bold ${deltaTone}`}>{signedCount(delta)}</span>
+      <span className={muted}>=</span>
+      <span className="font-bold">{cellText(after)}</span>
+    </span>
+  );
+}
+
+function changeTitle(classKey, before, after, delta) {
+  if (!classKey || !delta) return undefined;
+  return `${classKey}: ${cellText(before)} ${signedCount(delta)} = ${cellText(after)}`;
+}
+
+function PreviewCells({ result, row, preview, cell, d }) {
+  const tone = `${cell} ${previewTone(d)}`;
+  if (!result) {
+    return Array.from({ length: preview.adjust ? 2 : 3 }, (_, index) => <td key={index} className={tone} />);
+  }
+  // `change` is the basis class's signed change ("" until the edit is complete); a Move target gains the opposite.
+  const change = typeof result.change === "number" ? result.change : 0;
+  const changes = [{ classKey: preview.basisClass, before: row.counts[preview.basisClass], after: result.basis, delta: change }];
+  if (!preview.adjust) {
+    changes.push({ classKey: preview.targetClass, before: row.counts[preview.targetClass], after: result.target, delta: -change });
+  }
+  let total = "";
+  if (result.change !== "") {
+    if (!change) total = "0";
+    else total = preview.adjust ? signedCount(change) : cellText(-change);
+  }
+  return (
+    <>
+      {changes.map(({ classKey, before, after, delta }, index) => (
+        <td key={index} className={tone} title={changeTitle(classKey, before, after, delta)}>
+          <ChangedCount before={before} after={after} delta={delta} d={d} />
+        </td>
+      ))}
+      <td className={`${tone} font-semibold`}>{total}</td>
+    </>
+  );
+}
+
+function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, border, columns, editedClassKeys, preview }) {
   const cell = `border-b border-r ${border} px-0.5 py-1 text-center tabular-nums text-[9px]`;
-  const pending = hasManualCount(row.manualCounts) && !decision;
+  // While previewing, review decisions are hidden: Apply edits clears them and edits the TRJ counts.
+  const pending = !preview && hasManualCount(row.manualCounts) && !decision;
+  // Frozen cells need opaque backgrounds so scrolling counts cannot show through.
+  const frozenBackground = pending ? (d ? "bg-[#2d3028]" : "bg-yellow-100") : theme.cardInner;
   return (
     <tr className={pendingRowClass(pending, d)}>
-      <td className={`whitespace-nowrap border-b border-r ${border} px-1 py-1 text-center font-mono text-[9px]`}>{row.dateTime}</td>
-      {ALG_CLASS_KEYS.map((classKey) => (
-        <td key={`alg-${classKey}`} className={cell}>{cellText(algClassDisplayCount(row, classKey, decision))}</td>
+      <td className={`sticky left-0 z-[1] ${frozenBackground} whitespace-nowrap border-b border-r ${border} px-1 py-1 text-center font-mono text-[9px]`}>{row.dateTime}</td>
+      {columns.algorithm.map((classKey) => (
+        <td
+          key={`alg-${classKey}`}
+          className={`${cell} ${editedClassKeys.has(classKey) ? (d ? "bg-amber-400/20 text-amber-100" : "bg-yellow-100") : ""}`}
+        >
+          {cellText(preview ? row.counts[classKey] : algClassDisplayCount(row, classKey, decision))}
+        </td>
       ))}
-      {ALG_CLASS_KEYS.map((classKey) => (
+      {columns.manual.map((classKey) => (
         <td
           key={`manual-${classKey}`}
           className={cell}
@@ -109,27 +242,46 @@ function ClassRow({ row, decision, onDecide, readOnly, d, border }) {
           {cellText(row.manualCounts[classKey])}
         </td>
       ))}
-      <td className={`border-b border-l ${border} px-0.5 py-0.5`}>
-        <DecisionButtons row={row} decision={decision} onDecide={onDecide} readOnly={readOnly} d={d} />
-      </td>
+      {columns.difference.map((classKey) => (
+        <td key={`difference-${classKey}`} className={cell}>
+          {cellText(algDifference(row.manualCounts[classKey], row.counts[classKey]))}
+        </td>
+      ))}
+      {columns.percentage.map((classKey) => (
+        <td key={`percentage-${classKey}`} className={cell}>
+          {algPercentage(row.manualCounts[classKey], row.counts[classKey])}
+        </td>
+      ))}
+      {preview ? (
+        <PreviewCells result={preview.rowPreview(sheetName, row)} row={row} preview={preview} cell={cell} d={d} />
+      ) : (
+        <td className={`sticky right-0 z-[1] ${frozenBackground} border-b border-l ${border} px-0.5 py-0.5`}>
+          <DecisionButtons row={row} decision={decision} onDecide={onDecide} readOnly={readOnly} d={d} />
+        </td>
+      )}
     </tr>
   );
 }
 
-function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls }) {
+function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls, columns, editedClassKeys, preview }) {
   return (
     <div className={`${heightCls} overflow-auto rounded-lg border ${border}`}>
-      <table className={`w-max min-w-full border-collapse border ${border} ${theme.text}`}>
-        <ClassHeader border={border} theme={theme} />
+      <table className={`w-max min-w-full border-separate border-spacing-0 ${theme.text}`}>
+        <ClassHeader border={border} theme={theme} columns={columns} editedClassKeys={editedClassKeys} preview={preview} d={d} />
         <tbody>
           {section.rows.map((row) => (
             <ClassRow
               key={row.key}
               row={row}
+              sheetName={section.sheetName}
+              preview={preview}
               decision={decisions[algClassDecisionKey(locationId, section.sheetName, row.key)]}
               onDecide={(target, next) => onDecide(section.sheetName, target, next)}
               readOnly={readOnly}
               d={d}
+              theme={theme}
+              columns={columns}
+              editedClassKeys={editedClassKeys}
               border={border}
             />
           ))}
@@ -139,18 +291,28 @@ function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d
   );
 }
 
+function emptyFilterText(manualOnly, inRange) {
+  if (manualOnly && inRange) return "No class rows with manual counts in the selected time range.";
+  return manualOnly ? "No class rows with manual counts to show." : "No class rows in the selected time range.";
+}
+
 function ClassSections({ sections, location, heightCls, showManualCountsOnly, showManualCountsFilter, ...tableProps }) {
-  const visibleSections = showManualCountsFilter && showManualCountsOnly
+  const manualOnly = showManualCountsFilter && showManualCountsOnly;
+  const inRange = tableProps.preview?.inRange;
+  const filtering = manualOnly || Boolean(inRange);
+  const visibleSections = filtering
     ? sections.map((section) => ({
       ...section,
-      rows: section.rows.filter((row) => hasManualCount(row.manualCounts)),
+      rows: section.rows.filter((row) => (
+        (!manualOnly || hasManualCount(row.manualCounts)) && (!inRange || inRange(row))
+      )),
     })).filter((section) => section.rows.length > 0)
     : sections;
 
-  if (showManualCountsFilter && showManualCountsOnly && !visibleSections.length) {
+  if (filtering && !visibleSections.length) {
     return (
       <p className={`py-6 text-center text-sm ${tableProps.theme.textSub}`}>
-        No class rows with manual counts to show.
+        {emptyFilterText(manualOnly, inRange)}
       </p>
     );
   }
@@ -189,6 +351,269 @@ function MaximizeButton({ label, onClick, d }) {
   );
 }
 
+function rangePhrase(startLabel, endLabel) {
+  if (!startLabel && !endLabel) return "";
+  if (!endLabel) return `from ${startLabel} onward`;
+  if (!startLabel) return `up to ${endLabel}`;
+  return startLabel === endLabel ? `at ${startLabel} only` : `from ${startLabel} to ${endLabel}`;
+}
+
+function editRangeText(startLabel, endLabel) {
+  return `Applies ${rangePhrase(startLabel, endLabel) || "to all times"}.`;
+}
+
+/** Fixed (non-editable) marker showing whether a class is reduced or increased by the edit. */
+function SignBadge({ sign, label, d }) {
+  const Icon = sign === "-" ? Minus : Plus;
+  const tone = sign === "-"
+    ? (d ? "bg-rose-500/20 text-rose-300" : "bg-rose-100 text-rose-700")
+    : (d ? "bg-emerald-500/20 text-emerald-300" : "bg-emerald-100 text-emerald-700");
+  return (
+    <span role="img" aria-label={label} title={label} className={`inline-flex h-5 w-5 items-center justify-center rounded-full ${tone}`}>
+      <Icon size={13} strokeWidth={3} aria-hidden="true" />
+    </span>
+  );
+}
+
+const EDIT_MODES = [
+  { id: "move", label: "Move", title: "Move part of one class into another class" },
+  { id: "adjust", label: "Adjust", title: "Raise or lower one class by a percentage" },
+];
+
+function signedPercent(percentage) {
+  if (percentage > 0) return `+${percentage}%`;
+  if (percentage < 0) return `−${-percentage}%`;
+  return "0%";
+}
+
+function adjustNote(basisClass, percentage, rangeText) {
+  if (percentage === 0) return `0% leaves ${basisClass} unchanged.`;
+  const verb = percentage < 0 ? "Lowers" : "Raises";
+  return `${verb} ${basisClass} by ${Math.abs(percentage)}%, rounded to the nearest whole count. No other class changes. ${rangeText}`;
+}
+
+/**
+ * Edits Algorithm Counts for the chosen time range, rounded to the nearest whole count. Two modes:
+ * Move takes a percentage (0–100) of one FHWA class and adds it to another;
+ * Adjust raises or lowers one class by a signed percentage (any number; it never goes below 0) and changes no other class.
+ * `onDraftChange` receives the edit being typed (or null once the panel closes) so the
+ * class table can preview it before Apply edits. `appliedEdits` are the location's applied
+ * edits of both modes, oldest first; each is listed under the panel and Undo removes the last one.
+ */
+export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, appliedEdits = [], readOnly, d, theme }) {
+  const id = useId();
+  const [mode, setMode] = useState("move");
+  const [basisClass, setBasisClass] = useState("");
+  const [targetClass, setTargetClass] = useState("");
+  const [startTime, setStartTime] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const [percentage, setPercentage] = useState("");
+  const [undone, setUndone] = useState(false);
+  const hasEdits = appliedEdits.length > 0;
+  const adjust = mode === "adjust";
+
+  useEffect(() => {
+    onDraftChange?.({ mode, basisClass, targetClass: adjust ? "" : targetClass, startTime, endTime, percentage });
+  }, [onDraftChange, mode, adjust, basisClass, targetClass, startTime, endTime, percentage]);
+  useEffect(() => () => onDraftChange?.(null), [onDraftChange]);
+  const { border, input } = algPanelColors(d);
+  const times = [...new Set(sections.flatMap((section) => section.rows.map((row) => row.key)))].sort();
+  const labelByTime = new Map(sections.flatMap((section) => section.rows.map((row) => [row.key, row.dateTime])));
+  const timeLabel = (time) => (time ? labelByTime.get(time) || time : "");
+  // The end can never be earlier than the chosen start.
+  const endTimes = startTime ? times.filter((time) => time >= startTime) : times;
+  const numberPercentage = algClassDraftPercentage({ mode, percentage });
+  const percentageValid = numberPercentage !== null;
+  const bothClasses = Boolean(basisClass && targetClass);
+  const sameClass = bothClasses && basisClass === targetClass;
+  const classesValid = adjust ? Boolean(basisClass) : bothClasses && !sameClass;
+  const valid = !readOnly && classesValid && percentageValid && !(startTime && endTime && startTime > endTime);
+  const dirty = Boolean(basisClass || (!adjust && targetClass) || startTime || endTime || percentage !== "");
+  const rangeText = editRangeText(timeLabel(startTime), timeLabel(endTime));
+
+  let note;
+  if (adjust) {
+    if (!basisClass) note = "Pick the class to raise or lower.";
+    else if (percentage === "") note = `Enter a percentage: a negative number lowers ${basisClass}, a positive number raises it.`;
+    else if (!percentageValid) note = "Enter a number for the percentage.";
+    else note = adjustNote(basisClass, numberPercentage, rangeText);
+  } else if (!bothClasses) note = "Pick the class to take counts from (−) and the class to add them to (+).";
+  else if (sameClass) note = "Pick two different FHWA classes.";
+  else if (percentage === "") note = `Enter a percentage from 0 to 100 to move part of ${basisClass} into ${targetClass}.`;
+  else if (!percentageValid) note = "The percentage must be from 0 to 100.";
+  else note = `Moves ${numberPercentage}% of ${basisClass} into ${targetClass}, rounded to the nearest whole count: ${basisClass} goes down and ${targetClass} goes up by the same number. ${rangeText}`;
+
+  const changeStart = (value) => {
+    setStartTime(value);
+    if (value && endTime && endTime < value) setEndTime("");
+  };
+
+  // The percentage means something different in each mode, so switching clears it (and Apply edits to).
+  const changeMode = (next) => {
+    if (next === mode) return;
+    setMode(next);
+    setTargetClass("");
+    setPercentage("");
+  };
+
+  // Clearing the draft also ends the table's EDIT PANEL preview.
+  const clearDraft = () => {
+    setBasisClass("");
+    setTargetClass("");
+    setStartTime("");
+    setEndTime("");
+    setPercentage("");
+  };
+
+  // The mode stays after Apply edits so several edits of the same kind can follow each other.
+  const apply = (event) => {
+    event.preventDefault();
+    if (!valid) return;
+    onApply({
+      basisClass,
+      targetClass: adjust ? "" : targetClass,
+      startTime,
+      endTime,
+      percentage: numberPercentage,
+      formula: adjust ? ALG_CLASS_ADJUST_FORMULA : "+",
+    });
+    clearDraft();
+    setUndone(false);
+  };
+
+  const appliedEditText = (edit) => {
+    const range = rangePhrase(timeLabel(edit.startTime), timeLabel(edit.endTime));
+    const when = range ? `, ${range}` : "";
+    if (algClassDraftIsAdjust(edit)) {
+      const verb = edit.percentage < 0 ? "Lowered" : "Raised";
+      return `${verb} ${edit.basisClass} by ${Math.abs(edit.percentage)}%${when}.`;
+    }
+    return `Moved ${edit.percentage}% of ${edit.basisClass} into ${edit.targetClass}${when}.`;
+  };
+
+  const label = `text-xs font-semibold ${theme.text}`;
+  const control = `w-full rounded border px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${border} ${input}`;
+  const classOptions = [
+    <option key="none" value="">---</option>,
+    ...ALG_CLASS_KEYS.map((key) => <option key={key} value={key}>{key}</option>),
+  ];
+
+  return (
+    <form
+      onSubmit={apply}
+      aria-label="Editing Panel"
+      className={`h-full w-full max-w-[29rem] rounded-xl border p-2 ${border} ${theme.cardInner}`}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>Editing panel</h3>
+          <div role="group" aria-label="Edit mode" className={`inline-flex overflow-hidden rounded border ${border}`}>
+            {EDIT_MODES.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={mode === option.id}
+                title={option.title}
+                onClick={() => changeMode(option.id)}
+                disabled={readOnly}
+                className={`px-2 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  mode === option.id
+                    ? "bg-blue-900 text-white"
+                    : `${theme.textSub} ${d ? "hover:bg-white/5" : "hover:bg-slate-100"}`
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onUndo();
+            setUndone(true);
+          }}
+          disabled={!hasEdits || readOnly}
+          className="text-xs font-semibold text-blue-500 hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
+        >
+          Undo edits
+        </button>
+      </div>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_1.25rem] items-center gap-x-2 gap-y-1.5">
+        <label htmlFor={`${id}-basis`} className={label}>Class</label>
+        <select id={`${id}-basis`} value={basisClass} onChange={(event) => setBasisClass(event.target.value)} className={control} disabled={readOnly}>
+          {classOptions}
+        </select>
+        {adjust ? <span aria-hidden="true" /> : <SignBadge sign="-" label={`${basisClass || "Class"} goes down`} d={d} />}
+
+        <span className={`${label} self-start pt-1`}>Time range</span>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <select aria-label="Time range start" title="Start time" value={startTime} onChange={(event) => changeStart(event.target.value)} className={control} disabled={readOnly}>
+            <option value="">Earliest time</option>
+            {times.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}
+          </select>
+          <select aria-label="Time range end" title="End time" value={endTime} onChange={(event) => setEndTime(event.target.value)} className={control} disabled={readOnly}>
+            <option value="">Latest time</option>
+            {endTimes.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}
+          </select>
+        </div>
+        <span aria-hidden="true" />
+
+        {adjust ? null : (
+          <>
+            <label htmlFor={`${id}-target`} className={label}>Apply edits to</label>
+            <select id={`${id}-target`} value={targetClass} onChange={(event) => setTargetClass(event.target.value)} className={control} disabled={readOnly}>
+              {classOptions}
+            </select>
+            <SignBadge sign="+" label={`${targetClass || "Apply edits to"} goes up`} d={d} />
+          </>
+        )}
+
+        <label htmlFor={`${id}-percentage`} className={label}>Percentage</label>
+        <input
+          id={`${id}-percentage`}
+          type="number"
+          min={adjust ? undefined : 0}
+          max={adjust ? undefined : 100}
+          step="any"
+          placeholder={adjust ? "e.g. -50 or 20" : "0–100"}
+          value={percentage}
+          onChange={(event) => setPercentage(event.target.value)}
+          className={control}
+          disabled={readOnly}
+        />
+        <span className={`text-center text-xs font-semibold ${theme.text}`} aria-hidden="true">%</span>
+      </div>
+      <p className={`mt-2 text-[11px] italic ${theme.textSub}`} aria-live="polite">{note}</p>
+      {hasEdits ? (
+        <ul aria-label="Applied edits" className={`mt-1 space-y-0.5 text-[11px] ${d ? "text-emerald-400" : "text-emerald-700"}`}>
+          {appliedEdits.map((edit, index) => <li key={index}>{appliedEditText(edit)}</li>)}
+        </ul>
+      ) : null}
+      {undone ? <p className={`mt-1 text-[11px] ${theme.textSub}`} role="status">The last edit was undone.</p> : null}
+      <div className="mt-2 flex items-center gap-3">
+        <button
+          type="submit"
+          disabled={!valid}
+          className="rounded bg-blue-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Apply edits
+        </button>
+        {dirty ? (
+          <button
+            type="button"
+            onClick={clearDraft}
+            disabled={readOnly}
+            className="text-xs font-semibold text-blue-500 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
 function ClassToolbar({
   sections,
   readOnly,
@@ -200,9 +625,11 @@ function ClassToolbar({
   showManualCountsOnly,
   onShowManualCountsOnlyChange,
   showManualCountsFilter,
+  previewing,
 }) {
   const canDecideAll = Boolean(onDecideAll)
     && !readOnly
+    && !previewing
     && sections.some((section) => section.rows.some((row) => hasManualCount(row.manualCounts)));
   return (
     <div className="mb-2 flex items-center justify-between gap-3">
@@ -229,7 +656,12 @@ function ClassToolbar({
   );
 }
 
-/** Class tab of the ALG report: one table per Class sheet (movement) of the selected location. */
+/**
+ * Class tab of the ALG report: one table per Class sheet (movement) of the selected location.
+ * While `previewEdit` (the Editing Panel's draft) has a class picked, only Algorithm Counts and
+ * an EDIT PANEL group (class −, apply-to +, counts moved) are shown, so the analyst sees the
+ * edit before Apply edits.
+ */
 export default function AlgClassReport({
   location,
   decisions,
@@ -237,13 +669,43 @@ export default function AlgClassReport({
   onDecideAll,
   readOnly = false,
   showManualCountsFilter = true,
+  columnFilters,
+  onColumnFiltersChange,
+  showColumnsPanel = true,
+  previewEdit = null,
   d,
   theme,
   border,
 }) {
   const [maximized, setMaximized] = useState(false);
   const [showManualCountsOnly, setShowManualCountsOnly] = useState(false);
+  const [localColumnFilters, setLocalColumnFilters] = useState({});
+  const filters = columnFilters ?? localColumnFilters;
+  const setFilters = onColumnFiltersChange ?? setLocalColumnFilters;
+  const preview = useMemo(() => {
+    if (!previewEdit?.basisClass && !previewEdit?.targetClass) return null;
+    const adjust = algClassDraftIsAdjust(previewEdit);
+    const percentage = algClassDraftPercentage(previewEdit);
+    const { startTime = "", endTime = "" } = previewEdit;
+    let percentLabel = "—%";
+    if (percentage !== null) percentLabel = adjust ? signedPercent(percentage) : `${percentage}%`;
+    return {
+      adjust,
+      basisClass: previewEdit.basisClass,
+      targetClass: adjust ? "" : previewEdit.targetClass,
+      percentLabel,
+      rowPreview: algClassEditPreview(location, previewEdit),
+      // Only the rows the edit will touch are shown while a time range is chosen.
+      inRange: startTime || endTime ? (row) => algClassRowInRange(row, startTime, endTime) : null,
+    };
+  }, [location, previewEdit]);
+  const columns = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [
+    id, preview && id !== "algorithm" ? [] : algVisibleColumnKeys(filters, id, ALG_CLASS_KEYS),
+  ]));
   const sections = useMemo(() => algClassSections(location), [location]);
+  const editedClassKeys = new Set(sections.flatMap((section) => section.rows.flatMap((row) => (
+    (row.appliedClassEdits || []).flatMap((edit) => [edit.basis_class, edit.target_class].filter(Boolean))
+  ))));
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -268,6 +730,9 @@ export default function AlgClassReport({
     border,
     showManualCountsOnly,
     showManualCountsFilter,
+    columns,
+    editedClassKeys,
+    preview,
   };
   const toolbar = {
     sections,
@@ -277,17 +742,21 @@ export default function AlgClassReport({
     showManualCountsOnly,
     onShowManualCountsOnlyChange: setShowManualCountsOnly,
     showManualCountsFilter,
+    previewing: Boolean(preview),
   };
   if (!maximized) {
     return (
       <div>
+        {showColumnsPanel ? <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div> : null}
         <ClassToolbar
           {...toolbar}
           maximizeLabel="Maximize"
           onMaximize={() => setMaximized(true)}
           leading={(
             <span className={`text-[11px] ${theme.textSub}`}>
-              Hover a manual count for its difference and percentage.
+              {preview
+                ? "Preview: EDIT PANEL shows the counts after the edit. Apply edits updates Algorithm Counts."
+                : "Difference = Manual − Algorithm. Percentage = Difference / Manual."}
             </span>
           )}
         />
@@ -309,6 +778,7 @@ export default function AlgClassReport({
         leading={<h2 className={`text-base font-bold ${theme.text}`}>Class report · {location.location_id}</h2>}
       />
       <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div>
         <ClassSections {...shared} heightCls="max-h-[calc(100vh-8rem)]" />
       </div>
     </div>

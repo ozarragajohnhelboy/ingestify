@@ -40,8 +40,10 @@ function classIntervalForSave(location, section, row, decisions) {
       interval_start: algClass15MinuteBucket(row.key) || row.key,
       movement,
       original_trj_movement: originalTrjMovement,
-      original_class_counts: { ...row.counts },
+      original_class_counts: { ...(row.originalCounts || row.counts) },
+      algorithm_class_counts: { ...row.counts },
       manual_class_counts: manual,
+      applied_class_edits: row.appliedClassEdits || [],
       class_counts: Object.fromEntries(
         ALG_CLASS_KEYS.map((classKey) => [classKey, Number(algClassDisplayCount(row, classKey, decision)) || 0]),
       ),

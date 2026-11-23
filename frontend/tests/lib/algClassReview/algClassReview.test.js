@@ -5,11 +5,13 @@ import {
   algClassDecisionKey,
   algClassPendingCount,
   applyAlgClassToVolume,
+  buildAlgClassReportRows,
   classDecisionsForAll,
   savedAlgClassState,
   withSavedAlgClassSheets,
 } from "../../../src/lib/algClassReportData.js";
 import { classIntervalsForAlgSave } from "../../../src/lib/algClassSave.js";
+import { applyAlgClassPercentageEdit } from "../../../src/lib/algClassPercentageEdit.js";
 import { algCompareCount, intervalsForAlgSave, nextAlgLocationId, reviewProgress } from "../../../src/lib/algReportBatch.js";
 
 const BUCKET = "2026-10-15T06:30:00";
@@ -48,6 +50,45 @@ describe("class review changes the volume", () => {
     const rejected = location();
     expect(applyAlgClassToVolume(rejected, { [key]: "rejected" })).toBe(rejected);
     expect(applyAlgClassToVolume(rejected, {})).toBe(rejected);
+  });
+
+  it("shifts the volume by what an Adjust edit added or removed, unless the row is accepted", () => {
+    const lowered = applyAlgClassPercentageEdit(location(), {
+      basisClass: "FHWA2",
+      targetClass: "",
+      percentage: -100,
+      formula: "adjust",
+    });
+    // FHWA2 goes from 3 to 0, so NT's class total, and its volume, drop by 3.
+    for (const decisions of [{}, { [key]: "rejected" }]) {
+      const next = applyAlgClassToVolume(lowered, decisions);
+      expect(next.intervals[0].movement_counts).toEqual({ NT: 1, ST: 9 });
+      expect(next.intervals[0].original_algorithm_counts).toEqual({ NT: 4, ST: 9 });
+    }
+    // An accepted row's volume is still its class sum with the manual counts.
+    expect(applyAlgClassToVolume(lowered, { [key]: "accepted" }).intervals[0].movement_counts.NT).toBe(7);
+
+    const built = intervalsForAlgSave(lowered, {}, { [key]: "rejected" });
+    expect(built.intervals[0].movement_counts).toEqual({ NT: 1, ST: 9 });
+    expect(built.intervals[0].original_algorithm_counts).toEqual({ NT: 4, ST: 9 });
+    const { classIntervals } = classIntervalsForAlgSave(lowered, { [key]: "rejected" });
+    expect(classIntervals[0].class_counts).toMatchObject({ FHWA1: 1, FHWA2: 0 });
+    expect(classIntervals[0].applied_class_edits).toEqual([{
+      basis_class: "FHWA2",
+      target_class: null,
+      percentage: -100,
+      formula: "adjust",
+    }]);
+  });
+
+  it("keeps the volume after a Move edit, which does not change the class total", () => {
+    const moved = applyAlgClassPercentageEdit(location(), {
+      basisClass: "FHWA2",
+      targetClass: "FHWA1",
+      percentage: 34,
+      formula: "+",
+    });
+    expect(applyAlgClassToVolume(moved, { [key]: "rejected" })).toBe(moved);
   });
 
   it("compares the manual count with the shown volume in class mode", () => {
@@ -94,6 +135,34 @@ describe("class save and saved view", () => {
   it("keeps the TRJ class counts when the row is rejected", () => {
     const { classIntervals } = classIntervalsForAlgSave(location(), { [key]: "rejected" });
     expect(classIntervals[0].class_counts.FHWA2).toBe(3);
+  });
+
+  it("saves edited counts separately from the original algorithm counts", () => {
+    const edited = applyAlgClassPercentageEdit(location(), {
+      basisClass: "FHWA2",
+      targetClass: "FHWA1",
+      percentage: 34,
+      formula: "+",
+    });
+    const { classIntervals } = classIntervalsForAlgSave(edited, { [key]: "rejected" });
+
+    expect(classIntervals[0].original_class_counts).toMatchObject({ FHWA1: 1, FHWA2: 3 });
+    // 34% of 3 is 1.02, which rounds to 1 moved.
+    expect(classIntervals[0].class_counts).toMatchObject({ FHWA1: 2, FHWA2: 2 });
+    expect(classIntervals[0].applied_class_edits).toEqual([{
+      basis_class: "FHWA2",
+      target_class: "FHWA1",
+      percentage: 34,
+      formula: "+",
+    }]);
+
+    const saved = savedAlgClassState({
+      location_id: "006",
+      class_intervals: classIntervals,
+    });
+    const savedRows = buildAlgClassReportRows([], saved.classSheets[0]);
+    expect(savedRows[0].counts).toMatchObject({ FHWA1: 2, FHWA2: 2 });
+    expect(savedRows[0].originalCounts).toMatchObject({ FHWA1: 1, FHWA2: 3 });
   });
 
   it("rejects a manual class count that is not a whole number", () => {
