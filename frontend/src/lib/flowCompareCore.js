@@ -208,6 +208,62 @@ export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
   return overlapping.length ? overlapping : ["AM"];
 }
 
+/**
+ * Move adjacent All Flow period boundaries together so the ranges stay ordered
+ * on consecutive available intervals without overlapping each other.
+ */
+export function adjustFlowPeriodRanges(currentRanges, periodId, side, value, availableTimes = []) {
+  if (!Array.isArray(availableTimes) || availableTimes.length < 4) return null;
+  const indexOf = (time, fallback) => {
+    const index = availableTimes.indexOf(time);
+    return index >= 0 ? index : fallback;
+  };
+  let amFrom = indexOf(currentRanges.AM?.from, 0);
+  let amTo = indexOf(currentRanges.AM?.to, amFrom);
+  let noonFrom = indexOf(currentRanges.NOON?.from, amTo + 1);
+  let noonTo = indexOf(currentRanges.NOON?.to, noonFrom);
+  let pmFrom = indexOf(currentRanges.PM?.from, noonTo + 1);
+  const pmTo = indexOf(currentRanges.PM?.to, availableTimes.length - 1);
+  const chosen = indexOf(Number(value), 0);
+  const last = availableTimes.length - 1;
+
+  amFrom = Math.max(0, Math.min(amFrom, last));
+  if (periodId === "AM" && side === "to") {
+    amTo = Math.max(amFrom, Math.min(chosen, last - 3));
+    noonFrom = amTo + 1;
+    noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+    pmFrom = noonTo + 1;
+  } else if (periodId === "NOON" && side === "from") {
+    noonFrom = Math.max(amFrom + 1, Math.min(chosen, last - 2));
+    amTo = noonFrom - 1;
+    noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+    pmFrom = noonTo + 1;
+  } else if (periodId === "NOON" && side === "to") {
+    noonTo = Math.max(amFrom + 2, Math.min(chosen, last - 1));
+    amTo = Math.min(amTo, noonTo - 1);
+    noonFrom = amTo + 1;
+    pmFrom = noonTo + 1;
+  } else if (periodId === "PM" && side === "from") {
+    pmFrom = Math.max(amFrom + 3, Math.min(chosen, pmTo));
+    noonTo = pmFrom - 1;
+    if (amTo + 1 > noonTo) amTo = noonTo - 1;
+    noonFrom = amTo + 1;
+  } else {
+    return null;
+  }
+
+  // Keep each range ordered and put adjacent ranges on consecutive intervals.
+  amTo = Math.max(amFrom, Math.min(amTo, last - 3));
+  noonFrom = amTo + 1;
+  noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+  pmFrom = noonTo + 1;
+  return {
+    AM: { from: availableTimes[amFrom], to: availableTimes[amTo] },
+    NOON: { from: availableTimes[noonFrom], to: availableTimes[noonTo] },
+    PM: { from: availableTimes[pmFrom], to: availableTimes[Math.max(pmFrom, pmTo)] },
+  };
+}
+
 /** @deprecated Use activePeriodsForRange — kept for tests expecting a single closest preset. */
 export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
   const active = activePeriodsForRange(fromMin, toMin, availableTimes);
