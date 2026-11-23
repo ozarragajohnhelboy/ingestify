@@ -188,7 +188,7 @@ describe("BtFlowCompareModal ATR/ADT view", () => {
 
     expect(await screen.findByRole("checkbox", { name: "Volume" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
-    expect(screen.getByText("Period")).toBeTruthy();
+    expect(screen.getByText("Time Period")).toBeTruthy();
     expect(screen.getByText("From")).toBeTruthy();
     expect(screen.getByText("To")).toBeTruthy();
     expect(await screen.findByText(/Upload the ATR KMZ/i)).toBeTruthy();
@@ -273,7 +273,7 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
     expect(screen.getByTestId("flow-compare-map").getAttribute("data-flow-type-selected")).toBe("no");
     expect(screen.queryByRole("checkbox", { name: "Volume" })).toBeNull();
-    expect(screen.getByText("Period").closest("fieldset").disabled).toBe(true);
+    expect(screen.getByText("Time Period").closest("fieldset").disabled).toBe(true);
   });
 
   it("keeps the ALG times after switching to the TMC tools", async () => {
