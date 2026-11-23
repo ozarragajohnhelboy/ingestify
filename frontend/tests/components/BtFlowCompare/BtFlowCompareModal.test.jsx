@@ -189,8 +189,8 @@ describe("BtFlowCompareModal ATR/ADT view", () => {
     expect(await screen.findByRole("checkbox", { name: "Volume" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
     expect(screen.getByText("Time Period")).toBeTruthy();
-    expect(screen.getByText("From")).toBeTruthy();
-    expect(screen.getByText("To")).toBeTruthy();
+    expect(screen.getByLabelText("AM from")).toBeTruthy();
+    expect(screen.getByLabelText("AM to")).toBeTruthy();
     expect(await screen.findByText(/Upload the ATR KMZ/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
