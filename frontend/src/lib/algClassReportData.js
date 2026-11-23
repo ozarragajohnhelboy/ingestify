@@ -78,6 +78,18 @@ function algClassCountsForSheet(trjIntervals, classSheet, trjMovement) {
   return algClassCountsByBucket(trjIntervals, trjMovement);
 }
 
+function algClassOriginalCountsForSheet(trjIntervals, classSheet, trjMovement) {
+  if (classSheet?.originalTrjCounts) return new Map(Object.entries(classSheet.originalTrjCounts));
+  const byBucket = new Map();
+  for (const interval of Array.isArray(trjIntervals) ? trjIntervals : []) {
+    const bucket = algClass15MinuteBucket(interval?.interval_start);
+    const counts = interval?.original_class_counts_by_movement?.[trjMovement]
+      || interval?.class_counts?.[trjMovement];
+    if (bucket && counts) byBucket.set(bucket, counts);
+  }
+  return byBucket;
+}
+
 /**
  * The TRJ movement a Class sheet reads. The sheet is named by the movement shown on Algorithm Counts,
  * which can be relabeled from the TRJ movement with the direction picker.
@@ -96,10 +108,25 @@ export function buildAlgClassReportRows(trjIntervals, classSheet, trjMovement = 
   const rows = algClassRowsFromSheet(classSheet?.intervals, classSheet?.manualCounts);
   if (!movement) return [];
   const countsByBucket = algClassCountsForSheet(trjIntervals, classSheet, movement);
+  const originalCountsByBucket = algClassOriginalCountsForSheet(trjIntervals, classSheet, movement);
+  const editsByBucket = new Map();
+  for (const interval of Array.isArray(trjIntervals) ? trjIntervals : []) {
+    const bucket = algClass15MinuteBucket(interval?.interval_start);
+    const edits = interval?.applied_class_edits_by_movement?.[movement];
+    if (bucket && edits) editsByBucket.set(bucket, edits);
+  }
+  for (const [bucket, edits] of Object.entries(classSheet?.appliedClassEdits || {})) {
+    editsByBucket.set(bucket, edits);
+  }
   for (const [bucket, row] of rows) {
     const classCounts = countsByBucket.get(bucket);
     if (!classCounts) continue;
     for (const key of ALG_CLASS_KEYS) row.counts[key] = Number(classCounts[key]) || 0;
+    const originalCounts = originalCountsByBucket.get(bucket) || classCounts;
+    row.originalCounts = Object.fromEntries(
+      ALG_CLASS_KEYS.map((key) => [key, Number(originalCounts[key]) || 0]),
+    );
+    row.appliedClassEdits = editsByBucket.get(bucket) || [];
   }
   return [...rows.values()].sort((left, right) => left.key.localeCompare(right.key));
 }
@@ -160,41 +187,72 @@ export function algClassPendingCount(location, decisions) {
   return pending;
 }
 
-function acceptedClassTotals(location, decisions) {
-  const totals = new Map();
+function sumClassCounts(counts) {
+  return ALG_CLASS_KEYS.reduce((total, classKey) => total + (Number(counts?.[classKey]) || 0), 0);
+}
+
+/** How much the applied class edits added to (or removed from) a row's class total. Move edits net to 0. */
+export function algClassEditVolumeChange(row) {
+  return row?.originalCounts ? sumClassCounts(row.counts) - sumClassCounts(row.originalCounts) : 0;
+}
+
+/**
+ * How the class review sets each movement's volume, keyed by `MOVEMENT|bucket`:
+ * `{ total }` for an accepted row (the sum of its classes), or `{ change }` for any other row
+ * whose class edits changed its class total (the TRJ volume shifts by the same amount).
+ */
+function classVolumeRules(location, decisions) {
+  const rules = new Map();
   for (const section of algClassSections(location)) {
     const movement = String(section.sheetName).trim().toUpperCase();
     for (const row of section.rows) {
+      const key = `${movement}|${row.key}`;
       const decided = decisions?.[algClassDecisionKey(location.location_id, section.sheetName, row.key)];
-      if (decided === "accepted") totals.set(`${movement}|${row.key}`, algClassRowTotal(row, "accepted"));
+      if (decided === "accepted") {
+        rules.set(key, { total: algClassRowTotal(row, "accepted") });
+        continue;
+      }
+      const change = algClassEditVolumeChange(row);
+      if (change) rules.set(key, { change });
     }
   }
-  return totals;
+  return rules;
 }
 
-/** The volume an accepted class row sets for a movement at this time, or undefined if that row was not accepted. */
-export function acceptedClassVolume(location, decisions, movement, timestamp) {
+function volumeFromRule(rule, original) {
+  if (rule.total !== undefined) return rule.total;
+  return Math.max(0, (Number(original) || 0) + rule.change);
+}
+
+/**
+ * The volume the class review sets for a movement at this time, or undefined when it keeps the TRJ volume.
+ * `original` is the TRJ volume, which edits that add or remove counts shift.
+ */
+export function algClassReviewVolume(location, decisions, movement, timestamp, original) {
   const bucket = algClass15MinuteBucket(timestamp);
   if (!bucket) return undefined;
-  return acceptedClassTotals(location, decisions).get(`${String(movement || "").trim().toUpperCase()}|${bucket}`);
+  const rule = classVolumeRules(location, decisions).get(`${String(movement || "").trim().toUpperCase()}|${bucket}`);
+  return rule ? volumeFromRule(rule, original) : undefined;
 }
 
 /**
  * The volume follows the class review: an accepted class row sets its movement's count at that time to the
- * sum of its classes. Rejected and undecided rows keep the TRJ volume. The TRJ count stays as the original.
+ * sum of its classes. Other rows keep the TRJ volume, shifted by whatever Adjust edits added or removed, so
+ * the classes and the volume always agree. The TRJ count stays as the original.
  */
 export function applyAlgClassToVolume(location, decisions) {
   if (!location?.class_sheets?.length) return location;
-  const totals = acceptedClassTotals(location, decisions);
-  if (!totals.size) return location;
+  const rules = classVolumeRules(location, decisions);
+  if (!rules.size) return location;
   const intervals = (location.intervals || []).map((interval) => {
     const bucket = algClass15MinuteBucket(interval.interval_start);
     const counts = { ...interval.movement_counts };
+    const originals = interval.original_algorithm_counts || interval.movement_counts || {};
     let changed = false;
     for (const movement of Object.keys(counts)) {
-      const total = totals.get(`${String(movement).trim().toUpperCase()}|${bucket}`);
-      if (total === undefined) continue;
-      counts[movement] = total;
+      const rule = rules.get(`${String(movement).trim().toUpperCase()}|${bucket}`);
+      if (!rule) continue;
+      counts[movement] = volumeFromRule(rule, originals[movement]);
       changed = true;
     }
     if (!changed) return interval;
@@ -231,7 +289,11 @@ export function savedAlgClassState(location) {
     sheet.manualCounts[bucket] = Object.fromEntries(
       Object.entries(item.manual_class_counts || {}).map(([key, value]) => [key, value ?? ""]),
     );
-    sheet.trjCounts[bucket] = item.original_class_counts || {};
+    sheet.trjCounts[bucket] = item.algorithm_class_counts || item.original_class_counts || {};
+    sheet.originalTrjCounts ||= {};
+    sheet.originalTrjCounts[bucket] = item.original_class_counts || {};
+    sheet.appliedClassEdits ||= {};
+    sheet.appliedClassEdits[bucket] = item.applied_class_edits || [];
     sheets.set(item.movement, sheet);
     if (item.review_decision) {
       decisions[algClassDecisionKey(location.location_id, item.movement, bucket)] = item.review_decision;

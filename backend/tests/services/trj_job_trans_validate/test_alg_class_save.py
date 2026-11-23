@@ -39,6 +39,120 @@ def test_normalize_keeps_manual_for_accepted_and_trj_for_rejected() -> None:
     assert normalize_class_intervals([rejected])[0]["class_counts"] == {"FHWA2": 8, "FHWA5": 1}
 
 
+def test_normalize_applies_whole_count_class_edits_to_original_counts() -> None:
+    original = {f"FHWA{i}": 0 for i in range(1, 14)}
+    original.update({"FHWA2": 4, "FHWA3": 31})
+    edited = dict(original, FHWA2=6, FHWA3=29)
+    row = _class_row(
+        original_class_counts=original,
+        manual_class_counts={},
+        class_counts=edited,
+        review_decision="rejected",
+        applied_class_edits=[{
+            "basis_class": "FHWA3",
+            "target_class": "FHWA2",
+            "percentage": 5,
+            "formula": "+",
+        }],
+    )
+    normalized = normalize_class_intervals([row])[0]
+    assert normalized["original_class_counts"]["FHWA3"] == 31
+    assert normalized["algorithm_class_counts"]["FHWA3"] == 29
+    assert normalized["class_counts"]["FHWA3"] == 29
+    assert normalized["applied_class_edits"] == row["applied_class_edits"]
+
+    with pytest.raises(ValueError, match="edited Algorithm Counts"):
+        normalize_class_intervals([dict(row, algorithm_class_counts=original)])
+
+    with pytest.raises(ValueError, match="do not match"):
+        normalize_class_intervals([_class_row(
+            original_class_counts=original,
+            manual_class_counts={},
+            class_counts=original,
+            review_decision="rejected",
+            applied_class_edits=row["applied_class_edits"],
+        )])
+
+
+@pytest.mark.parametrize(
+    ("basis", "percentage", "moved"),
+    [
+        (31, 5, 2),  # 1.55 rounds up
+        (29, 5, 1),  # 1.45 rounds down (rounding up would move 2)
+        (10, 25, 3),  # 2.5: halves round up, not to even
+        (31, 1, 0),  # 0.31 moves nothing
+    ],
+)
+def test_class_edits_round_to_the_nearest_whole_count(basis: int, percentage: int, moved: int) -> None:
+    original = {f"FHWA{i}": 0 for i in range(1, 14)}
+    original["FHWA3"] = basis
+    edited = dict(original, FHWA2=moved, FHWA3=basis - moved)
+    row = _class_row(
+        original_class_counts=original,
+        manual_class_counts={},
+        class_counts=edited,
+        review_decision="rejected",
+        applied_class_edits=[{"basis_class": "FHWA3", "target_class": "FHWA2", "percentage": percentage, "formula": "+"}],
+    )
+    assert normalize_class_intervals([row])[0]["algorithm_class_counts"] == edited
+
+
+def _adjust_row(basis: int, percentage: float, adjusted: int, edit_changes: dict | None = None) -> dict:
+    original = {f"FHWA{i}": 0 for i in range(1, 14)}
+    original["FHWA3"] = basis
+    edited = dict(original, FHWA3=adjusted)
+    edit = {"basis_class": "FHWA3", "target_class": None, "percentage": percentage, "formula": "adjust"}
+    edit.update(edit_changes or {})
+    return _class_row(
+        original_class_counts=original,
+        manual_class_counts={},
+        class_counts=edited,
+        review_decision="rejected",
+        applied_class_edits=[edit],
+    )
+
+
+@pytest.mark.parametrize(
+    ("basis", "percentage", "adjusted"),
+    [
+        (31, 20, 37),  # +6.2 rounds to +6
+        (31, -50, 15),  # -15.5: halves round away from zero, the same 16 a Move of 50% takes
+        (29, -5, 28),  # -1.45 rounds to -1
+        (10, -25, 7),  # -2.5 rounds to -3
+        (31, -100, 0),
+        (31, -250, 0),  # lowering past 100% empties the class
+        (4, 500, 24),
+        (4, 1000, 44),
+    ],
+)
+def test_adjust_edits_raise_or_lower_one_class_by_a_signed_percentage(basis: int, percentage: float, adjusted: int) -> None:
+    row = _adjust_row(basis, percentage, adjusted)
+    normalized = normalize_class_intervals([row])[0]
+    assert normalized["algorithm_class_counts"] == row["class_counts"]
+    assert normalized["original_class_counts"]["FHWA3"] == basis
+
+
+@pytest.mark.parametrize(
+    "edit_changes",
+    [
+        {"target_class": "FHWA2"},
+        {"percentage": float("inf")},
+        {"basis_class": "BIKE"},
+    ],
+)
+def test_adjust_edits_reject_a_target_class_or_a_percentage_that_is_not_finite(edit_changes: dict) -> None:
+    with pytest.raises(ValueError, match="adjust edit is invalid"):
+        normalize_class_intervals([_adjust_row(31, -50, 15, edit_changes)])
+
+
+def test_adjust_edit_shifts_the_volume_of_a_row_that_keeps_the_algorithm_counts() -> None:
+    # FHWA3 drops from 31 to 15, so the WT volume drops by 16 too.
+    classes = normalize_class_intervals([_adjust_row(31, -50, 15)])
+    check_class_volume(_volume(84, 100), classes)
+    with pytest.raises(ValueError, match="volume does not match"):
+        check_class_volume(_volume(100, 100), classes)
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -147,8 +261,10 @@ def test_saved_rows_group_back_into_class_intervals() -> None:
         "movement_changed": False,
         "original_trj_movement": "WT",
         "class_counts": {"FHWA2": 9, "FHWA5": 1},
+        "algorithm_class_counts": {"FHWA2": 8},
         "original_class_counts": {"FHWA2": 8},
         "manual_class_counts": {"FHWA2": 9},
+        "applied_class_edits": [],
         "review_decision": "accepted",
     }]
 

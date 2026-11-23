@@ -8,18 +8,20 @@ import { buildMcFileDataQuality } from "./mcAnalytics/useMcAnalyticsData.js";
 import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AlgReportModal from "./AlgReportModal.jsx";
-import AlgClassReport from "./AlgClassReport.jsx";
+import AlgClassReport, { ClassEditingPanel } from "./AlgClassReport.jsx";
 import AlgColumnsPanel from "./AlgColumnsPanel.jsx";
 import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 import {
   ALG_CLASS_KEYS,
   algClassDecisionKey,
+  algClassSections,
   applyAlgClassToVolume,
   classDecisionsForAll,
   savedAlgClassState,
   withSavedAlgClassSheets,
 } from "../lib/algClassReportData.js";
+import { applyAlgClassPercentageEdits, applyAlgClassPercentageEdit } from "../lib/algClassPercentageEdit.js";
 import { trjSearchStatusMessage } from "../lib/trjSearchStatus.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
@@ -572,6 +574,9 @@ export default function RawUploadWorkspace({
   const [algManualByLocation, setAlgManualByLocation] = useState({});
   const [selectedAlgLocationId, setSelectedAlgLocationId] = useState("");
   const [algReviewDecisions, setAlgReviewDecisions] = useState({});
+  const [algClassEditsByLocation, setAlgClassEditsByLocation] = useState({});
+  // The Editing Panel's unapplied edit, previewed in the class table's EDIT PANEL columns.
+  const [algClassDraftEdit, setAlgClassDraftEdit] = useState(null);
   const [algReviewMessage, setAlgReviewMessage] = useState("");
   const [algDirectionPairs, setAlgDirectionPairs] = useState(readAlgDirectionPairs);
   const [algReportTab, setAlgReportTab] = useState("volume");
@@ -587,11 +592,12 @@ export default function RawUploadWorkspace({
     () => algLocationList(activeAlgReportResult).map((location) => {
       const directionKey = algDirectionSelectionKey(u.projectId, location);
       const shown = remapAlgLocation(location, algDirectionPairs[directionKey]);
-      return algReportViewingSaved
+      const edited = algReportViewingSaved
         ? withSavedAlgClassSheets(shown)
-        : applyAlgClassToVolume(shown, algReviewDecisions);
+        : applyAlgClassPercentageEdits(shown, algClassEditsByLocation[location.location_id] || []);
+      return algReportViewingSaved ? edited : applyAlgClassToVolume(edited, algReviewDecisions);
     }),
-    [activeAlgReportResult, algDirectionPairs, algReportViewingSaved, algReviewDecisions, u.projectId],
+    [activeAlgReportResult, algClassEditsByLocation, algDirectionPairs, algReportViewingSaved, algReviewDecisions, u.projectId],
   );
   const selectedAlgLocation = algLocations.find((location) => location.location_id === selectedAlgLocationId)
     || algLocations[0]
@@ -731,6 +737,7 @@ export default function RawUploadWorkspace({
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions(decisions);
+    setAlgClassEditsByLocation({});
     setSelectedAlgLocationId(locations[0].location_id);
     setAlgReviewMessage("");
   };
@@ -752,6 +759,7 @@ export default function RawUploadWorkspace({
     setAlgReportPageOpen(true);
     setAlgManualByLocation(manuals);
     setAlgReviewDecisions({});
+    setAlgClassEditsByLocation({});
     setAlgReportTab("volume");
     setAlgVolumeManualCountsOnly(false);
     setSelectedAlgLocationId(reports?.[0]?.locationId || "");
@@ -835,6 +843,32 @@ export default function RawUploadWorkspace({
 
   const handleAlgClassDecideAll = (decision) => {
     applyAlgReviewPatch(classDecisionsForAll(selectedAlgLocation, decision));
+  };
+
+  const handleAlgClassPercentageEdit = (edit) => {
+    if (!selectedAlgLocation || algReportViewingSaved || algDirectionLocked) return;
+    applyAlgClassPercentageEdit(selectedAlgLocation, edit);
+    setAlgClassEditsByLocation((current) => ({
+      ...current,
+      [selectedAlgLocation.location_id]: [...(current[selectedAlgLocation.location_id] || []), edit],
+    }));
+    setAlgReviewDecisions((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith(`${selectedAlgLocation.location_id}|`)),
+    ));
+    setAlgReviewMessage("");
+  };
+
+  const handleUndoAlgClassPercentageEdit = () => {
+    const locationId = selectedAlgLocation?.location_id;
+    if (!locationId || !algClassEditsByLocation[locationId]?.length) return;
+    setAlgClassEditsByLocation((current) => ({
+      ...current,
+      [locationId]: (current[locationId] || []).slice(0, -1),
+    }));
+    setAlgReviewDecisions((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith(`${locationId}|`)),
+    ));
+    setAlgReviewMessage("");
   };
 
   const handleAlgReportFinish = async () => {
@@ -999,14 +1033,31 @@ export default function RawUploadWorkspace({
                 />
               ) : null}
               </div>
-              <AlgColumnsPanel
-                filters={algClassTabActive ? algClassColumnFilters : algVolumeColumnFilters}
-                onChange={algClassTabActive ? setAlgClassColumnFilters : setAlgVolumeColumnFilters}
-                keysByGroup={algClassTabActive ? Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS])) : algKeysByGroup}
-                kind={algClassTabActive ? "Class" : "Volume"}
-                d={u.d}
-                theme={u.theme}
-              />
+              <div className={algClassTabActive && !algReportViewingSaved
+                ? "grid min-w-0 items-stretch gap-3 xl:grid-cols-[repeat(2,minmax(0,29rem))]"
+                : ""}>
+                <AlgColumnsPanel
+                  filters={algClassTabActive ? algClassColumnFilters : algVolumeColumnFilters}
+                  onChange={algClassTabActive ? setAlgClassColumnFilters : setAlgVolumeColumnFilters}
+                  keysByGroup={algClassTabActive ? Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS])) : algKeysByGroup}
+                  kind={algClassTabActive ? "Class" : "Volume"}
+                  d={u.d}
+                  theme={u.theme}
+                />
+                {algClassTabActive && !algReportViewingSaved ? (
+                  <ClassEditingPanel
+                    key={selectedAlgLocation?.location_id}
+                    sections={algClassSections(selectedAlgLocation)}
+                    onApply={handleAlgClassPercentageEdit}
+                    onUndo={handleUndoAlgClassPercentageEdit}
+                    onDraftChange={setAlgClassDraftEdit}
+                    appliedEdits={algClassEditsByLocation[selectedAlgLocation?.location_id] || []}
+                    readOnly={algDirectionLocked}
+                    d={u.d}
+                    theme={u.theme}
+                  />
+                ) : null}
+              </div>
               </div>
               {algClassTabActive ? (
                 <div className={algDirectionLocked ? "opacity-60" : ""}>
@@ -1020,6 +1071,7 @@ export default function RawUploadWorkspace({
                   columnFilters={algClassColumnFilters}
                   onColumnFiltersChange={setAlgClassColumnFilters}
                   showColumnsPanel={false}
+                  previewEdit={algReportViewingSaved ? null : algClassDraftEdit}
                   d={u.d}
                   theme={u.theme}
                   border={algTableBorder}

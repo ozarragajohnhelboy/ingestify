@@ -22,10 +22,17 @@ function FhwaInput({ value, onChange, ...props }) {
   />;
 }
 
+/** Border and input colors shared by the ALG side panels (Columns panel, Editing Panel). */
+export function algPanelColors(d) {
+  return {
+    border: d ? "border-[#2b4b76]" : "border-[#c5d0de]",
+    input: d ? "bg-[#081423] text-slate-100" : "bg-[#f4f7fb] text-slate-800",
+  };
+}
+
 /** Controls presentation only; review, totals and saved data use the complete report. */
 export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, d, theme }) {
-  const border = d ? "border-[#2b4b76]" : "border-[#c5d0de]";
-  const input = d ? "bg-[#081423] text-slate-100" : "bg-[#f4f7fb] text-slate-800";
+  const { border, input } = algPanelColors(d);
   return (
     <section aria-label={`${kind} columns panel`} className={`w-full max-w-[29rem] rounded-xl border p-2 ${border} ${theme.cardInner}`}>
       <div className="mb-1.5 flex items-center justify-between gap-3">
