@@ -8,6 +8,7 @@ Accepting a class row also sets that movement's volume, so the saved volume must
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -62,6 +63,73 @@ def _expected_final(original: dict[str, int], manual: dict[str, int | None], dec
     }
 
 
+ADJUST_FORMULA = "adjust"
+
+
+def _class_edit_amount(count: int, percentage: float) -> int:
+    """Percentage of a class count rounded to the nearest whole count, halves rounding away from zero.
+
+    Uses floor(|x| + 0.5) with the sign of x rather than round() (which rounds halves to even)
+    so the saved counts match the ALG report's frontend preview exactly.
+    """
+    exact = count * percentage / 100
+    return int(math.copysign(math.floor(abs(exact) + 0.5), exact))
+
+
+def _apply_adjust_edit(updated: dict[str, int], edit: dict[str, Any], percentage: float, movement: str) -> None:
+    """Raise or lower one class by any signed percentage. No other class changes and it never goes below 0."""
+    basis_class = str(edit.get("basis_class") or "").strip().upper()
+    if (
+        basis_class not in FHWA_CLASS_KEYS
+        or str(edit.get("target_class") or "").strip()
+        or not math.isfinite(percentage)
+    ):
+        raise ValueError(f"{movement} class adjust edit is invalid.")
+    if basis_class not in updated:
+        raise ValueError(f"{movement} class adjust edit must use an FHWA class in the original counts.")
+    updated[basis_class] += max(_class_edit_amount(updated[basis_class], percentage), -updated[basis_class])
+
+
+def _apply_class_edits(
+    original: dict[str, int],
+    edits: list[dict[str, Any]],
+    movement: str,
+) -> dict[str, int]:
+    updated = dict(original)
+    for edit in edits:
+        basis_class = str(edit.get("basis_class") or "").strip().upper()
+        target_class = str(edit.get("target_class") or "").strip().upper()
+        formula = edit.get("formula")
+        try:
+            percentage = float(edit.get("percentage"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{movement} class edit percentage is not a number.") from exc
+        if formula == ADJUST_FORMULA:
+            _apply_adjust_edit(updated, edit, percentage, movement)
+            continue
+        if (
+            basis_class not in FHWA_CLASS_KEYS
+            or target_class not in FHWA_CLASS_KEYS
+            or basis_class == target_class
+            or formula not in {"+", "-"}
+            or not math.isfinite(percentage)
+            or percentage < 0
+            or percentage > 100
+        ):
+            raise ValueError(f"{movement} class edit is invalid.")
+        if basis_class not in updated or target_class not in updated:
+            raise ValueError(f"{movement} class edit must include both FHWA classes in the original counts.")
+        amount = _class_edit_amount(updated[basis_class], percentage)
+        amount = min(amount, updated[basis_class] if formula == "+" else updated[target_class])
+        if formula == "+":
+            updated[basis_class] -= amount
+            updated[target_class] += amount
+        else:
+            updated[basis_class] += amount
+            updated[target_class] -= amount
+    return updated
+
+
 def _normalize_class_interval(item: dict[str, Any]) -> dict[str, Any]:
     movement = str(item.get("movement") or "").strip().upper()
     if not movement:
@@ -75,11 +143,20 @@ def _normalize_class_interval(item: dict[str, Any]) -> dict[str, Any]:
     original = _class_counts(item.get("original_class_counts"), f"{movement} TRJ class")
     manual = _class_counts(item.get("manual_class_counts"), f"{movement} manual class", allow_blank=True)
     final = _class_counts(item.get("class_counts"), f"{movement} saved class")
+    applied_edits = item.get("applied_class_edits") or []
     if not original or set(final) != set(original):
         raise ValueError("Each ALG class interval must save every class it has a TRJ count for.")
     if any(value is not None for value in manual.values()) and decision is None:
         raise ValueError("Class rows with manual counts must be accepted or rejected before saving.")
-    if final != _expected_final(original, manual, decision):
+    edited = _apply_class_edits(original, applied_edits, movement)
+    supplied_edited = item.get("algorithm_class_counts")
+    if supplied_edited is not None and _class_counts(
+        supplied_edited,
+        f"{movement} edited algorithm class",
+    ) != edited:
+        raise ValueError(f"Saved {movement} edited Algorithm Counts do not match the applied edits.")
+    expected = _expected_final(edited, manual, decision)
+    if final != expected:
         raise ValueError(f"Saved {movement} class counts do not match their review decision.")
     return {
         "interval_start": _interval_start(item.get("interval_start")),
@@ -87,7 +164,9 @@ def _normalize_class_interval(item: dict[str, Any]) -> dict[str, Any]:
         "original_trj_movement": original_trj_movement,
         "movement_changed": original_trj_movement != movement,
         "original_class_counts": original,
+        "algorithm_class_counts": edited,
         "manual_class_counts": manual,
+        "applied_class_edits": applied_edits,
         "class_counts": final,
         "review_decision": decision,
     }
@@ -116,8 +195,16 @@ def _alg_slot(value: datetime) -> datetime:
     return datetime(value.year, value.month, value.day, rounded // 60, rounded % 60) + timedelta(days=extra_days)
 
 
+def _class_total(counts: dict[str, int | None]) -> int:
+    return sum(int(count or 0) for count in counts.values())
+
+
 def check_class_volume(volume_intervals: list[dict[str, Any]], class_intervals: list[dict[str, Any]]) -> None:
-    """An accepted class row sets its movement's volume to the sum of its classes. Others keep the TRJ volume."""
+    """An accepted class row sets its movement's volume to the sum of its classes.
+
+    Other rows keep the TRJ volume, shifted by whatever their class edits added or removed
+    (Adjust edits change a class total; Move edits do not), so the classes and volume agree.
+    """
     volume_by_time = {_alg_slot(item["interval_start"]): item for item in volume_intervals}
     for row in class_intervals:
         volume = volume_by_time.get(_alg_slot(row["interval_start"]))
@@ -125,12 +212,13 @@ def check_class_volume(volume_intervals: list[dict[str, Any]], class_intervals: 
             continue
         saved = int(volume["movement_counts"][row["movement"]])
         if row["review_decision"] == "accepted":
-            expected = sum(int(count or 0) for count in row["class_counts"].values())
+            expected = _class_total(row["class_counts"])
         else:
             original = volume["original_algorithm_counts"].get(row["movement"])
             if original is None:
                 continue
-            expected = int(original)
+            edit_change = _class_total(row["algorithm_class_counts"]) - _class_total(row["original_class_counts"])
+            expected = max(0, int(original) + edit_change)
         if saved != expected:
             raise ValueError(f"Saved {row['movement']} volume does not match its class review.")
 
@@ -173,7 +261,9 @@ def class_rows_for_save(
                 "movement_changed": row["movement_changed"],
                 "original_trj_movement": row["original_trj_movement"],
                 "original_class_counts": row["original_class_counts"],
+                "algorithm_class_counts": row["algorithm_class_counts"],
                 "manual_class_counts": row["manual_class_counts"],
+                "applied_class_edits": row["applied_class_edits"],
                 "review_decision": row["review_decision"],
             },
             ensure_ascii=False,
@@ -249,8 +339,12 @@ def saved_class_intervals_from_rows(rows: list[tuple[Any, ...]]) -> list[dict[st
                 "movement_changed": bool(payload.get("movement_changed", False)),
                 "original_trj_movement": payload.get("original_trj_movement") or movement,
                 "class_counts": {},
+                "algorithm_class_counts": payload.get("algorithm_class_counts")
+                or payload.get("original_class_counts")
+                or {},
                 "original_class_counts": payload.get("original_class_counts") or {},
                 "manual_class_counts": payload.get("manual_class_counts") or {},
+                "applied_class_edits": payload.get("applied_class_edits") or [],
                 "review_decision": payload.get("review_decision"),
             },
         )

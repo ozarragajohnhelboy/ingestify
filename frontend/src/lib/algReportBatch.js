@@ -1,6 +1,6 @@
 import { parseDeliverableIdsFromFileName } from "./uploadClassification.js";
 import { locationIdsFromText } from "./trjLocationIds.js";
-import { acceptedClassVolume, algClass15MinuteBucket, algClassPendingCount } from "./algClassReportData.js";
+import { algClass15MinuteBucket, algClassPendingCount, algClassReviewVolume } from "./algClassReportData.js";
 
 export function locationIdFromAlgFileName(fileName) {
   return parseDeliverableIdsFromFileName(fileName).locationId || "";
@@ -529,7 +529,7 @@ export function intervalsForAlgSave(location, manualCounts, decisions) {
       originalAlgorithmCounts[movement] = original;
       manual[movement] = manualValue;
       const classTotal = classReview
-        ? acceptedClassVolume(location, decisions, movement, row.interval?.interval_start || row.key)
+        ? algClassReviewVolume(location, decisions, movement, row.interval?.interval_start || row.key, original)
         : undefined;
       movementCounts[movement] = algSaveMovementCount(
         classReview,
