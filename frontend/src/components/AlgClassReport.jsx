@@ -8,8 +8,10 @@ import {
 import { algDifference, algPercentage, hasManualCount } from "../lib/algReportBatch.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
+import AlgColumnsPanel from "./AlgColumnsPanel.jsx";
+import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 
-const COLUMN_GROUPS = ["Algorithm Counts", "Manual Counts"];
+const CLASS_KEYS_BY_GROUP = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS]));
 
 function cellText(value) {
   if (value === "" || value == null) return "";
@@ -53,22 +55,22 @@ function DecisionButtons({ row, decision, onDecide, readOnly, d }) {
   );
 }
 
-function ClassHeader({ border, theme }) {
+function ClassHeader({ border, theme, columns }) {
   const group = `border-b border-r ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`;
   return (
     <thead className={`sticky top-0 z-10 ${theme.cardInner}`}>
       <tr>
-        <th rowSpan={2} className={`min-w-[6.5rem] ${group}`}>TIME</th>
-        {COLUMN_GROUPS.map((name) => (
-          <th key={name} colSpan={ALG_CLASS_KEYS.length} className={group}>{name}</th>
+        <th rowSpan={2} className={`sticky left-0 z-20 min-w-[6.5rem] ${theme.cardInner} ${group}`}>TIME</th>
+        {ALG_REPORT_COLUMN_GROUPS.filter(({ id }) => columns[id].length).map(({ id, label }) => (
+          <th key={id} colSpan={columns[id].length} className={group}>{label}</th>
         ))}
-        <th rowSpan={2} className={`min-w-[5rem] border-b border-l ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Action</th>
+        <th rowSpan={2} className={`sticky right-0 z-20 min-w-[10rem] ${theme.cardInner} border-b border-l ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Action</th>
       </tr>
       <tr>
-        {COLUMN_GROUPS.flatMap((name) => ALG_CLASS_KEYS.map((classKey) => (
+        {ALG_REPORT_COLUMN_GROUPS.flatMap(({ id, label }) => columns[id].map((classKey) => (
           <th
-            key={`${name}-${classKey}`}
-            title={`${name} ${classKey}`}
+            key={`${id}-${classKey}`}
+            title={`${label} ${classKey}`}
             className={`min-w-[2.4rem] border-b border-r ${border} px-0.5 py-0.5 text-center text-[8px] font-semibold ${theme.textMuted}`}
           >
             {classKey}
@@ -91,16 +93,18 @@ function pendingRowClass(pending, d) {
   return d ? "bg-amber-300/15" : "bg-yellow-100";
 }
 
-function ClassRow({ row, decision, onDecide, readOnly, d, border }) {
+function ClassRow({ row, decision, onDecide, readOnly, d, theme, border, columns }) {
   const cell = `border-b border-r ${border} px-0.5 py-1 text-center tabular-nums text-[9px]`;
   const pending = hasManualCount(row.manualCounts) && !decision;
+  // Frozen cells need opaque backgrounds so scrolling counts cannot show through.
+  const frozenBackground = pending ? (d ? "bg-[#2d3028]" : "bg-yellow-100") : theme.cardInner;
   return (
     <tr className={pendingRowClass(pending, d)}>
-      <td className={`whitespace-nowrap border-b border-r ${border} px-1 py-1 text-center font-mono text-[9px]`}>{row.dateTime}</td>
-      {ALG_CLASS_KEYS.map((classKey) => (
+      <td className={`sticky left-0 z-[1] ${frozenBackground} whitespace-nowrap border-b border-r ${border} px-1 py-1 text-center font-mono text-[9px]`}>{row.dateTime}</td>
+      {columns.algorithm.map((classKey) => (
         <td key={`alg-${classKey}`} className={cell}>{cellText(algClassDisplayCount(row, classKey, decision))}</td>
       ))}
-      {ALG_CLASS_KEYS.map((classKey) => (
+      {columns.manual.map((classKey) => (
         <td
           key={`manual-${classKey}`}
           className={cell}
@@ -109,18 +113,28 @@ function ClassRow({ row, decision, onDecide, readOnly, d, border }) {
           {cellText(row.manualCounts[classKey])}
         </td>
       ))}
-      <td className={`border-b border-l ${border} px-0.5 py-0.5`}>
+      {columns.difference.map((classKey) => (
+        <td key={`difference-${classKey}`} className={cell}>
+          {cellText(algDifference(row.manualCounts[classKey], row.counts[classKey]))}
+        </td>
+      ))}
+      {columns.percentage.map((classKey) => (
+        <td key={`percentage-${classKey}`} className={cell}>
+          {algPercentage(row.manualCounts[classKey], row.counts[classKey])}
+        </td>
+      ))}
+      <td className={`sticky right-0 z-[1] ${frozenBackground} border-b border-l ${border} px-0.5 py-0.5`}>
         <DecisionButtons row={row} decision={decision} onDecide={onDecide} readOnly={readOnly} d={d} />
       </td>
     </tr>
   );
 }
 
-function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls }) {
+function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls, columns }) {
   return (
     <div className={`${heightCls} overflow-auto rounded-lg border ${border}`}>
-      <table className={`w-max min-w-full border-collapse border ${border} ${theme.text}`}>
-        <ClassHeader border={border} theme={theme} />
+      <table className={`w-max min-w-full border-separate border-spacing-0 ${theme.text}`}>
+        <ClassHeader border={border} theme={theme} columns={columns} />
         <tbody>
           {section.rows.map((row) => (
             <ClassRow
@@ -130,6 +144,8 @@ function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d
               onDecide={(target, next) => onDecide(section.sheetName, target, next)}
               readOnly={readOnly}
               d={d}
+              theme={theme}
+              columns={columns}
               border={border}
             />
           ))}
@@ -237,12 +253,21 @@ export default function AlgClassReport({
   onDecideAll,
   readOnly = false,
   showManualCountsFilter = true,
+  columnFilters,
+  onColumnFiltersChange,
+  showColumnsPanel = true,
   d,
   theme,
   border,
 }) {
   const [maximized, setMaximized] = useState(false);
   const [showManualCountsOnly, setShowManualCountsOnly] = useState(false);
+  const [localColumnFilters, setLocalColumnFilters] = useState({});
+  const filters = columnFilters ?? localColumnFilters;
+  const setFilters = onColumnFiltersChange ?? setLocalColumnFilters;
+  const columns = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [
+    id, algVisibleColumnKeys(filters, id, ALG_CLASS_KEYS),
+  ]));
   const sections = useMemo(() => algClassSections(location), [location]);
 
   useEffect(() => {
@@ -268,6 +293,7 @@ export default function AlgClassReport({
     border,
     showManualCountsOnly,
     showManualCountsFilter,
+    columns,
   };
   const toolbar = {
     sections,
@@ -281,13 +307,14 @@ export default function AlgClassReport({
   if (!maximized) {
     return (
       <div>
+        {showColumnsPanel ? <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div> : null}
         <ClassToolbar
           {...toolbar}
           maximizeLabel="Maximize"
           onMaximize={() => setMaximized(true)}
           leading={(
             <span className={`text-[11px] ${theme.textSub}`}>
-              Hover a manual count for its difference and percentage.
+              Difference = Manual − original Algorithm. Percentage = Difference / Manual.
             </span>
           )}
         />
@@ -309,6 +336,7 @@ export default function AlgClassReport({
         leading={<h2 className={`text-base font-bold ${theme.text}`}>Class report · {location.location_id}</h2>}
       />
       <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div>
         <ClassSections {...shared} heightCls="max-h-[calc(100vh-8rem)]" />
       </div>
     </div>

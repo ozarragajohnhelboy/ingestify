@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import AlgClassReport from "./AlgClassReport.jsx";
+import AlgColumnsPanel from "./AlgColumnsPanel.jsx";
+import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import {
   algDifference,
@@ -12,7 +14,7 @@ import {
   rowsForAlgLocation,
   savedManualCounts,
 } from "../lib/algReportBatch.js";
-import { savedAlgClassState } from "../lib/algClassReportData.js";
+import { ALG_CLASS_KEYS, savedAlgClassState } from "../lib/algClassReportData.js";
 
 function headCls(d) {
   return `min-w-[3.5rem] border-b border-r ${d ? "border-slate-700" : "border-slate-300"} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${
@@ -74,23 +76,24 @@ function ReviewCell({ row, d }) {
   );
 }
 
-function SavedRow({ row, movements, d }) {
+function SavedRow({ row, columns, d }) {
   return (
     <tr>
       <td className={`${cellCls(d)} font-mono text-xs`}>{formatAlgIntervalStart(row.key)}</td>
-      {movements.map((movement) => <AlgorithmCell key={`a-${movement}`} row={row} movement={movement} d={d} />)}
-      {movements.map((movement) => (
+      {columns.algorithm.map((movement) => <AlgorithmCell key={`a-${movement}`} row={row} movement={movement} d={d} />)}
+      {columns.manual.map((movement) => (
         <td key={`m-${movement}`} className={cellCls(d)}>{row.manual?.[movement] ?? ""}</td>
       ))}
-      {movements.map((movement) => <DifferenceCell key={`d-${movement}`} row={row} movement={movement} d={d} />)}
-      {movements.map((movement) => <PercentageCell key={`p-${movement}`} row={row} movement={movement} d={d} />)}
+      {columns.difference.map((movement) => <DifferenceCell key={`d-${movement}`} row={row} movement={movement} d={d} />)}
+      {columns.percentage.map((movement) => <PercentageCell key={`p-${movement}`} row={row} movement={movement} d={d} />)}
       <ReviewCell row={row} d={d} />
     </tr>
   );
 }
 
-function SavedTable({ location, d, theme }) {
+function SavedTable({ location, d, theme, filters }) {
   const movements = location.movements || [];
+  const columns = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, algVisibleColumnKeys(filters, id, movements)]));
   const rows = useMemo(
     () => rowsForAlgLocation(location.intervals, savedManualCounts(location)),
     [location],
@@ -101,21 +104,17 @@ function SavedTable({ location, d, theme }) {
         <thead className={`sticky top-0 ${theme.cardInner}`}>
           <tr>
             <th rowSpan={2} className={headCls(d)}>TIME</th>
-            <th colSpan={movements.length} className={headCls(d)}>Algorithm Counts</th>
-            <th colSpan={movements.length} className={headCls(d)}>Manual Counts</th>
-            <th colSpan={movements.length} className={headCls(d)}>Difference</th>
-            <th colSpan={movements.length} className={headCls(d)}>Percentage</th>
+            {ALG_REPORT_COLUMN_GROUPS.filter(({ id }) => columns[id].length).map(({ id, label }) => (
+              <th key={id} colSpan={columns[id].length} className={headCls(d)}>{label}</th>
+            ))}
             <th rowSpan={2} className={headCls(d)}>Review</th>
           </tr>
           <tr>
-            <MovementHeads group="a" movements={movements} d={d} />
-            <MovementHeads group="m" movements={movements} d={d} />
-            <MovementHeads group="d" movements={movements} d={d} />
-            <MovementHeads group="p" movements={movements} d={d} />
+            {ALG_REPORT_COLUMN_GROUPS.map(({ id }) => <MovementHeads key={id} group={id} movements={columns[id]} d={d} />)}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => <SavedRow key={row.key} row={row} movements={movements} d={d} />)}
+          {rows.map((row) => <SavedRow key={row.key} row={row} columns={columns} d={d} />)}
         </tbody>
       </table>
     </div>
@@ -127,6 +126,8 @@ export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
   const locations = algLocationList(report);
   const [pickedId, setPickedId] = useState("");
   const [activeTab, setActiveTab] = useState("volume");
+  const [volumeFilters, setVolumeFilters] = useState({});
+  const [classFilters, setClassFilters] = useState({});
   useEffect(() => {
     setPickedId("");
   }, [locationId]);
@@ -153,6 +154,8 @@ export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
   }
   return (
     <div className="space-y-3">
+      <div className="grid items-start gap-5 lg:grid-cols-[20rem_minmax(0,1fr)]">
+      <div className="space-y-3">
       <label className={`flex max-w-xs flex-col gap-1 text-sm ${theme.text}`}>
         <span className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
         <select
@@ -179,6 +182,15 @@ export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
           d={d}
         />
       ) : null}
+      </div>
+      <AlgColumnsPanel
+        filters={hasClassData && activeTab === "class" ? classFilters : volumeFilters}
+        onChange={hasClassData && activeTab === "class" ? setClassFilters : setVolumeFilters}
+        keysByGroup={Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, hasClassData && activeTab === "class" ? ALG_CLASS_KEYS : location.movements || []]))}
+        kind={hasClassData && activeTab === "class" ? "Class" : "Volume"}
+        d={d} theme={theme}
+      />
+      </div>
       {hasClassData && activeTab === "class" ? (
         <AlgClassReport
           location={savedClassLocation}
@@ -186,12 +198,15 @@ export function AlgReportSavedTable({ report, d, theme, locationId = "" }) {
           onDecide={() => {}}
           readOnly
           showManualCountsFilter={false}
+          columnFilters={classFilters}
+          onColumnFiltersChange={setClassFilters}
+          showColumnsPanel={false}
           d={d}
           theme={theme}
           border={d ? "border-slate-700" : "border-slate-300"}
         />
       ) : (
-        <SavedTable location={location} d={d} theme={theme} />
+        <SavedTable location={location} d={d} theme={theme} filters={volumeFilters} />
       )}
     </div>
   );
