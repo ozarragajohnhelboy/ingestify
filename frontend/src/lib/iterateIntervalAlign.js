@@ -1,7 +1,7 @@
 /**
  * Iterate / Global View Data: ATR and TMC often do not share a clock.
- * Align on the union of interval minutes in the From–To window. A study
- * that has no row at that minute counts as 0, not a dropped row.
+ * Align interval minutes over the common available range. A source that has
+ * no row at a minute inside that range counts as 0, not a dropped row.
  */
 
 import { minutesToHHMM } from "./flowCompareCore.js";
@@ -34,6 +34,28 @@ export function unionMinutesInRange(sources, fromMin, toMin) {
     });
   }
   return [...set].sort((a, b) => a - b);
+}
+
+/** Sorted union of interval minutes within the overlap of every source's range. */
+export function minutesInCommonRange(sources) {
+  if (!Array.isArray(sources) || !sources.length) return [];
+  let commonStart = -Infinity;
+  let commonEnd = Infinity;
+  for (const source of sources) {
+    let sourceStart = Infinity;
+    let sourceEnd = -Infinity;
+    eachMinute(source, (minute) => {
+      if (!Number.isFinite(minute)) return;
+      sourceStart = Math.min(sourceStart, minute);
+      sourceEnd = Math.max(sourceEnd, minute);
+    });
+    if (sourceStart === Infinity) return [];
+    commonStart = Math.max(commonStart, sourceStart);
+    commonEnd = Math.min(commonEnd, sourceEnd);
+  }
+  return commonStart <= commonEnd
+    ? unionMinutesInRange(sources, commonStart, commonEnd)
+    : [];
 }
 
 /** Interval label from the first source that has that minute. */
