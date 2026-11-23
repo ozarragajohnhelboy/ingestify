@@ -297,6 +297,76 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(fetchBtAtrFlow).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps TMC time edits out of ATR and restores each view's own times", async () => {
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: "atr:a001", loc_index: "a001", code: "a001", location_key: "atr:a001", lat: 29.9, lng: -95.1 }],
+        ui: { from_min: 7 * 60, to_min: 7 * 60 + 30, active_periods: ["AM"] },
+      },
+    });
+    const atrIntervals = Array.from({ length: 96 }, (_, index) => {
+      const minutes = index * 15;
+      return `5/5/2026 ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+    });
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({
+      ok: true,
+      files: [{
+        ...alg,
+        intervals: atrIntervals,
+        series: { NT: { values: atrIntervals.map(() => 4) }, ST: { values: atrIntervals.map(() => 1) } },
+      }],
+    });
+    const tmcIntervals = Array.from({ length: 48 }, (_, index) => {
+      const minutes = 7 * 60 + index * 15;
+      return `5/5/2026 ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+    });
+    const tmcFile = {
+      file_name: "26-990001 Cars-001.csv",
+      object_name: "Flowed/CSV/26-990001 Cars-001.csv",
+      loc_index: "001",
+      movements: ["NL"],
+      intervals: tmcIntervals,
+      series: { NL: { values: tmcIntervals.map(() => 1) } },
+    };
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [tmcFile] }}
+        projectId="26-990001"
+        theme={theme}
+        d={false}
+        atrStudy
+      />,
+    );
+
+    await screen.findByRole("checkbox", { name: "Volume" });
+    await waitFor(() => {
+      expect(screen.getByLabelText("AM from").value).toBe("0");
+      expect(screen.getByLabelText("AM to").value).toBe(String(9 * 60 + 45));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    await screen.findByRole("checkbox", { name: "Cars" });
+    await waitFor(() => {
+      expect(screen.getByLabelText("AM from").value).toBe(String(7 * 60));
+      expect(screen.getByLabelText("AM to").value).toBe(String(7 * 60 + 30));
+    });
+    fireEvent.change(screen.getByLabelText("AM to"), { target: { value: String(10 * 60) } });
+    expect(screen.getByLabelText("Noon from").value).toBe(String(10 * 60 + 15));
+
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    await screen.findByRole("checkbox", { name: "Volume" });
+    await waitFor(() => {
+      expect(screen.getByLabelText("AM from").value).toBe("0");
+      expect(screen.getByLabelText("AM to").value).toBe(String(9 * 60 + 45));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    await screen.findByRole("checkbox", { name: "Cars" });
+    await waitFor(() => expect(screen.getByLabelText("AM to").value).toBe(String(10 * 60)));
+  });
+
   it("shows why the TMC data did not load", async () => {
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
     render(

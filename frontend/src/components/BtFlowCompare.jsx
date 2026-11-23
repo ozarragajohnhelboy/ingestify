@@ -809,6 +809,7 @@ export function BtFlowCompareModal({
     [atrFiles],
   );
   const filterStudy = allFlowFilterStudy({ atrView, atrFiles, tmcFiles });
+  const timeStudy = atrView ? "atr" : "tmc";
   const dayScope = filterStudy === "atr" ? atrDayScope : tmcDayScope;
   /** null = not synced yet (select all / restore). [] = user cleared every day. */
   const [selectedAtrDays, setSelectedAtrDays] = useState(null);
@@ -874,7 +875,7 @@ export function BtFlowCompareModal({
     () => atrFilesForCountDays(atrFiles, selectedAtrDays, atrDayScope),
     [atrFiles, selectedAtrDays, atrDayScope],
   );
-  const toolFiles = filterStudy === "atr" ? scopedAtrFiles : scopedFiles;
+  const toolFiles = timeStudy === "atr" ? scopedAtrFiles : scopedFiles;
   const availableTimes = useMemo(() => {
     const set = new Set();
     for (const f of toolFiles || [])
@@ -953,10 +954,30 @@ export function BtFlowCompareModal({
     });
     return formatCollectionDateLabel(globalViewCollectionDates(source));
   }, [dayScope, selectedUploadDays, scopedFiles, scopedAtrFiles, selectedTypes, filterStudy]);
-  const [activePeriods, setActivePeriods] = useState(["AM"]);
-  const [fromMin, setFromMin] = useState(null);
-  const [toMin, setToMin] = useState(null);
-  const [periodRangeOverrides, setPeriodRangeOverrides] = useState({});
+  const [timeRangesByStudy, setTimeRangesByStudy] = useState({
+    tmc: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+    atr: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+  });
+  const currentTimeRanges = timeRangesByStudy[timeStudy] || {
+    activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {},
+  };
+  const { activePeriods, fromMin, toMin, periodRangeOverrides } = currentTimeRanges;
+  const updateCurrentTimeRanges = useCallback((update) => {
+    setTimeRangesByStudy((previous) => {
+      const current = previous[timeStudy] || {
+        activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {},
+      };
+      const next = typeof update === "function" ? update(current) : { ...current, ...update };
+      return { ...previous, [timeStudy]: next };
+    });
+  }, [timeStudy]);
+  const setActivePeriods = useCallback((value) => updateCurrentTimeRanges({ activePeriods: value }), [updateCurrentTimeRanges]);
+  const setFromMin = useCallback((value) => updateCurrentTimeRanges({ fromMin: value }), [updateCurrentTimeRanges]);
+  const setToMin = useCallback((value) => updateCurrentTimeRanges({ toMin: value }), [updateCurrentTimeRanges]);
+  const setPeriodRangeOverrides = useCallback(
+    (value) => updateCurrentTimeRanges({ periodRangeOverrides: value }),
+    [updateCurrentTimeRanges],
+  );
   const [cells, setCells] = useState({});
   const [labels, setLabels] = useState({});
   const [mapPins, setMapPins] = useState([]);
@@ -1379,10 +1400,10 @@ export function BtFlowCompareModal({
     syncReleasedPinCodes([]);
     clearUndoStack();
     setShowClearConfirm(false);
-    setActivePeriods(["AM"]);
-    setFromMin(null);
-    setToMin(null);
-    setPeriodRangeOverrides({});
+    setTimeRangesByStudy({
+      tmc: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+      atr: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+    });
     setSelectedTypes([]);
     skipAtrClassDefaultRef.current = false;
     setAtrClassGroups([]);
@@ -1468,12 +1489,26 @@ export function BtFlowCompareModal({
             setAtrClassGroups(savedGroups);
           }
         }
-        if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
-          setFromMin(hydrated.ui.from_min);
-          setToMin(hydrated.ui.to_min);
-        }
-        if (Array.isArray(hydrated.ui?.active_periods) && hydrated.ui.active_periods.length) {
-          setActivePeriods(hydrated.ui.active_periods);
+        const savedFromMin = hydrated.ui?.from_min;
+        const savedToMin = hydrated.ui?.to_min;
+        const savedActivePeriods = hydrated.ui?.active_periods;
+        if (
+          (Number.isFinite(savedFromMin) && Number.isFinite(savedToMin))
+          || (Array.isArray(savedActivePeriods) && savedActivePeriods.length)
+        ) {
+          // Saved All Flow ranges belong to TMC; ATR uses its own intervals and time settings.
+          setTimeRangesByStudy((previous) => ({
+            ...previous,
+            tmc: {
+              ...previous.tmc,
+              ...(Number.isFinite(savedFromMin) && Number.isFinite(savedToMin)
+                ? { fromMin: savedFromMin, toMin: savedToMin }
+                : {}),
+              ...(Array.isArray(savedActivePeriods) && savedActivePeriods.length
+                ? { activePeriods: savedActivePeriods }
+                : {}),
+            },
+          }));
         }
         const savedHeadings = hydrated.ui?.grid_heading_offset_by_pin_key;
         if (savedHeadings && typeof savedHeadings === "object") {
@@ -1578,31 +1613,7 @@ export function BtFlowCompareModal({
     const next = coerceFlowTimeWindow(fromMin, toMin, availableTimes, periodId);
     if (next.from !== fromMin) setFromMin(next.from);
     if (next.to !== toMin) setToMin(next.to);
-  }, [availableTimes, fromMin, toMin, activePeriods]);
-
-  const selectedDaysKey = Array.isArray(selectedUploadDays) ? selectedUploadDays.join("|") : "";
-  const availableTimesRef = useRef(availableTimes);
-  availableTimesRef.current = availableTimes;
-  const activePeriodsRef = useRef(activePeriods);
-  activePeriodsRef.current = activePeriods;
-  // Changing the selected collection date restores the selected period's preset window.
-  useEffect(() => {
-    const times = availableTimesRef.current;
-    if (!dayScope.showPicker || !times.length) return;
-    setPeriodRangeOverrides({});
-    const periodId = activePeriodsRef.current.includes("WHOLE_DAY")
-      ? "WHOLE_DAY"
-      : (activePeriodsRef.current[0] || "AM");
-    if (periodId === "WHOLE_DAY") {
-      setFromMin(times[0]);
-      setToMin(times[times.length - 1]);
-      return;
-    }
-    const want = PERIOD_DEFAULTS[periodId] || PERIOD_DEFAULTS.AM;
-    const snapped = snapPeriodToAvailableTimes(want.from, want.to, times);
-    setFromMin(snapped.from);
-    setToMin(snapped.to);
-  }, [selectedDaysKey, dayScope.showPicker]);
+  }, [availableTimes, fromMin, toMin, activePeriods, setFromMin, setToMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
@@ -1794,10 +1805,13 @@ export function BtFlowCompareModal({
     const days = Array.isArray(next) ? next : [];
     if (filterStudy === "atr") setSelectedAtrDays(days);
     else setSelectedTmcDays(days);
+    setPeriodRangeOverrides({});
+    setFromMin(null);
+    setToMin(null);
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
-  }, [filterStudy]);
+  }, [filterStudy, setFromMin, setPeriodRangeOverrides, setToMin]);
 
   useEffect(() => {
     if (!mapPins.length) return;
@@ -2795,7 +2809,7 @@ export function BtFlowCompareModal({
             const range = periodRangeForRow(p.id);
             const selected = selectedPeriodId === p.id;
             return (
-              <div key={p.id} className="grid grid-cols-[68px_minmax(0,1fr)_12px_minmax(0,1fr)] items-center gap-1.5">
+              <div key={p.id} className="grid grid-cols-[56px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-1">
                 <label className={`flex cursor-pointer items-center gap-1.5 text-[11px] font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>
                   <input
                     type="radio"
