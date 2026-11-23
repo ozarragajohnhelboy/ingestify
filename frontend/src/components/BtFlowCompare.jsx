@@ -122,7 +122,7 @@ import {
   iterateDisplaySide,
   iterateChosenBoundsConnect,
   iterateDisplayedDif,
-  iteratePanelSections,
+  iteratePanelSectionsForPair,
   iterateMacroEnd,
   iterateMixedSlots,
   iterateStreamSlots,
@@ -130,8 +130,8 @@ import {
 } from "../lib/iterateDirectionCompare.js";
 import {
   iterateIntervalLabel,
+  minutesInCommonRange,
   iterateSlotOrZero,
-  unionMinutesInRange,
 } from "../lib/iterateIntervalAlign.js";
 import {
   useVisualViewportBox,
@@ -2213,10 +2213,12 @@ export function BtFlowCompareModal({
 
   const buildChainSections = useCallback((orderedPins, boundByPinId, corridorPairs) => {
     const files = orderedPins.map((p) => (
-      atrView ? atrFileForIterate(pinFileMap[p.id]) : pinFileMap[p.id]
+      isAtrLocIndex(labels[p.id])
+        ? atrFileForIterate(pinFileMap[p.id])
+        : pinFileMap[p.id]
     ));
     const maps = files.map(buildIntervalMap);
-    const minutes = unionMinutesInRange(maps, fromMin, toMin);
+    const minutes = minutesInCommonRange(maps);
 
     const sections = [];
     const locationNotices = [];
@@ -2246,7 +2248,9 @@ export function BtFlowCompareModal({
       } else if (!boundsConnect) {
         boundNotices.push(`Note: ${headA} ${boundByPinId[pinA.id]} and ${headB} ${boundByPinId[pinB.id]} should not be compared directly.`);
       }
-      const streams = atrView
+      const atrA = isAtrLocIndex(labels[pinA.id]);
+      const atrB = isAtrLocIndex(labels[pinB.id]);
+      const streams = atrA && atrB
         ? atrIteratePanelSections(
           boundByPinId[pinA.id],
           boundByPinId[pinB.id],
@@ -2254,12 +2258,14 @@ export function BtFlowCompareModal({
           sideA,
           sideB,
         )
-        : iteratePanelSections(
+        : iteratePanelSectionsForPair(
           boundByPinId[pinA.id],
           boundByPinId[pinB.id],
           boundsConnect,
           sideA,
           sideB,
+          atrA,
+          atrB,
         );
       for (const stream of streams) {
         const boundColA = stream.turnPair ? (stream.boundBySide?.[sideA] || stream.boundA) : stream.boundA;
@@ -2309,11 +2315,11 @@ export function BtFlowCompareModal({
       }
     }
     return { sections, locationNotices, boundNotices, unlinkedPinIds };
-  }, [atrView, pinFileMap, fromMin, toMin, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
+  }, [pinFileMap, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
 
   const iterateChains = useMemo(() => {
     if (!iterateMode) return [];
-    if (fromMin == null || toMin == null || deferredSelectedSet.size < 2) return [];
+    if (deferredSelectedSet.size < 2) return [];
 
     const selectedPins = mapPins.filter(
       (pin) => deferredSelectedSet.has(pin.id) && pinFileMap[pin.id],
@@ -2395,7 +2401,7 @@ export function BtFlowCompareModal({
       locationNotices: built.locationNotices,
       boundNotices: built.boundNotices,
     }];
-  }, [iterateMode, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs, iterateCorridorPairs, northApproachByPinId]);
+  }, [iterateMode, mapPins, pinFileMap, pinDisplayNames, pinMatchName, buildChainSections, deferredSelectedSet, effectiveCorridorOverrides, labels, iterateBoundByPinId, drawnCorridorPairs, iterateCorridorPairs, northApproachByPinId]);
 
   // Drop saved file-stem pin titles so the map chip shows the location code.
   useEffect(() => {
