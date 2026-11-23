@@ -955,6 +955,7 @@ export function BtFlowCompareModal({
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
+  const [periodRangeOverrides, setPeriodRangeOverrides] = useState({});
   const [cells, setCells] = useState({});
   const [labels, setLabels] = useState({});
   const [mapPins, setMapPins] = useState([]);
@@ -1380,6 +1381,7 @@ export function BtFlowCompareModal({
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
+    setPeriodRangeOverrides({});
     setSelectedTypes([]);
     skipAtrClassDefaultRef.current = false;
     setAtrClassGroups([]);
@@ -1556,11 +1558,17 @@ export function BtFlowCompareModal({
       setToMin(availableTimes[availableTimes.length - 1]);
       return;
     }
+    const override = periodRangeOverrides[nextPeriod];
+    if (override) {
+      setFromMin(override.from);
+      setToMin(override.to);
+      return;
+    }
     const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
     const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
     setFromMin(snapped.from);
     setToMin(snapped.to);
-  }, [availableTimes]);
+  }, [availableTimes, periodRangeOverrides]);
 
   // Fill From/To once interval times exist, and again if a saved minute is not in that list.
   useEffect(() => {
@@ -1576,12 +1584,11 @@ export function BtFlowCompareModal({
   availableTimesRef.current = availableTimes;
   const activePeriodsRef = useRef(activePeriods);
   activePeriodsRef.current = activePeriods;
-  // Picking a count date must re-open that day's period window. Otherwise a
-  // leftover 6:00–6:00 from the catalog stub stays selected and the totals look
-  // like one interval instead of the AM/Noon/PM range.
+  // Changing the selected collection date restores the selected period's preset window.
   useEffect(() => {
     const times = availableTimesRef.current;
     if (!dayScope.showPicker || !times.length) return;
+    setPeriodRangeOverrides({});
     const periodId = activePeriodsRef.current.includes("WHOLE_DAY")
       ? "WHOLE_DAY"
       : (activePeriodsRef.current[0] || "AM");
@@ -1600,27 +1607,91 @@ export function BtFlowCompareModal({
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
   }, [availableTimes]);
 
-  const handleFromMinChange = useCallback((value) => {
-    skipApplyPinDataRef.current = false;
-    const nextFrom = Number(value);
-    let nextTo = toMin;
-    // Allow From === To (single interval). Only bump To when From moves past it.
-    if (nextTo == null || nextFrom > nextTo) {
-      nextTo = nextFrom;
-    }
-    setFromMin(nextFrom);
-    if (nextTo !== toMin) setToMin(nextTo);
-    syncActivePeriodsFromRange(nextFrom, nextTo);
-  }, [availableTimes, syncActivePeriodsFromRange, toMin]);
+  const selectedPeriodId = activePeriods.includes("WHOLE_DAY")
+    ? "WHOLE_DAY"
+    : (activePeriods[0] || "AM");
 
-  const handleToMinChange = useCallback((value) => {
+  const periodRangeForRow = useCallback((periodId) => {
+    if (selectedPeriodId === periodId) return { from: fromMin, to: toMin };
+    if (periodId === "WHOLE_DAY") {
+      return { from: availableTimes[0] ?? null, to: availableTimes[availableTimes.length - 1] ?? null };
+    }
+    if (periodRangeOverrides[periodId]) return periodRangeOverrides[periodId];
+    const preset = PERIOD_DEFAULTS[periodId] || PERIOD_DEFAULTS.AM;
+    return availableTimes.length
+      ? snapPeriodToAvailableTimes(preset.from, preset.to, availableTimes)
+      : { from: null, to: null };
+  }, [selectedPeriodId, availableTimes, fromMin, toMin, periodRangeOverrides]);
+
+  const handlePeriodBoundaryChange = useCallback((periodId, side, value) => {
+    if (availableTimes.length < 4) return;
+    const ranges = {
+      AM: periodRangeForRow("AM"),
+      NOON: periodRangeForRow("NOON"),
+      PM: periodRangeForRow("PM"),
+    };
+    const indexOf = (time, fallback) => {
+      const index = availableTimes.indexOf(time);
+      return index >= 0 ? index : fallback;
+    };
+    let amFrom = indexOf(ranges.AM.from, 0);
+    let amTo = indexOf(ranges.AM.to, amFrom);
+    let noonFrom = indexOf(ranges.NOON.from, amTo + 1);
+    let noonTo = indexOf(ranges.NOON.to, noonFrom);
+    let pmFrom = indexOf(ranges.PM.from, noonTo + 1);
+    const pmTo = indexOf(ranges.PM.to, availableTimes.length - 1);
+    const chosen = indexOf(Number(value), 0);
+
+    const last = availableTimes.length - 1;
+    amFrom = Math.max(0, Math.min(amFrom, last));
+    if (periodId === "AM" && side === "to") {
+      amTo = Math.max(amFrom, Math.min(chosen, last - 3));
+      noonFrom = amTo + 1;
+      noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+      pmFrom = noonTo + 1;
+    } else if (periodId === "NOON" && side === "from") {
+      noonFrom = Math.max(amFrom + 1, Math.min(chosen, last - 2));
+      amTo = noonFrom - 1;
+      noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+      pmFrom = noonTo + 1;
+    } else if (periodId === "NOON" && side === "to") {
+      noonTo = Math.max(amFrom + 2, Math.min(chosen, last - 1));
+      amTo = Math.min(amTo, noonTo - 1);
+      noonFrom = amTo + 1;
+      pmFrom = noonTo + 1;
+    } else if (periodId === "PM" && side === "from") {
+      pmFrom = Math.max(amFrom + 3, Math.min(chosen, pmTo));
+      noonTo = pmFrom - 1;
+      if (amTo + 1 > noonTo) amTo = noonTo - 1;
+      noonFrom = amTo + 1;
+    }
+    // Keep each range ordered and put adjacent ranges on consecutive intervals.
+    amTo = Math.max(amFrom, Math.min(amTo, last - 3));
+    noonFrom = amTo + 1;
+    noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+    pmFrom = noonTo + 1;
+    const nextRanges = {
+      AM: { from: availableTimes[amFrom], to: availableTimes[amTo] },
+      NOON: { from: availableTimes[noonFrom], to: availableTimes[noonTo] },
+      PM: { from: availableTimes[pmFrom], to: availableTimes[Math.max(pmFrom, pmTo)] },
+    };
+    const selectedRange = nextRanges[periodId];
+    if (!selectedRange?.from && selectedRange?.from !== 0) return;
+
     skipApplyPinDataRef.current = false;
-    const nextTo = Number(value);
-    // Allow To === From so a single timestamp (e.g. 7:00–7:00) can be inspected.
-    if (fromMin != null && nextTo < fromMin) return;
-    setToMin(nextTo);
-    syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
-  }, [syncActivePeriodsFromRange, fromMin]);
+    setActivePeriods([periodId]);
+    setPeriodRangeOverrides(nextRanges);
+    setFromMin(selectedRange.from);
+    setToMin(selectedRange.to);
+  }, [availableTimes, periodRangeForRow]);
+
+  const handlePeriodFromChange = useCallback((periodId, value) => {
+    handlePeriodBoundaryChange(periodId, "from", value);
+  }, [handlePeriodBoundaryChange]);
+
+  const handlePeriodToChange = useCallback((periodId, value) => {
+    handlePeriodBoundaryChange(periodId, "to", value);
+  }, [handlePeriodBoundaryChange]);
 
   const hasFlowCompareFiles = useMemo(() => {
     if (atrStudy) return true;
@@ -2761,43 +2832,63 @@ export function BtFlowCompareModal({
   const sidebarFilters = (
     <fieldset disabled={tmcToolsLocked} className={`m-0 min-w-0 space-y-3 border-0 p-0 ${tmcToolsLocked ? "opacity-50" : ""}`}>
       <div className="flex flex-col gap-1.5">
-        <span className={labelCls}>Period</span>
-        <div className={`flex flex-wrap overflow-hidden rounded-lg border shadow-sm ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
-          {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => applyPeriodPreset(p.id)}
-              className={`flex-1 px-2 py-1.5 text-xs font-semibold transition-all ${
-                activePeriods.includes(p.id)
-                  ? "bg-blue-600 text-white shadow-inner"
-                  : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
+        <span className={labelCls}>Time Period</span>
+        <div className="space-y-1.5">
+          {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => {
+            const range = periodRangeForRow(p.id);
+            const selected = selectedPeriodId === p.id;
+            return (
+              <div key={p.id} className="grid grid-cols-[68px_minmax(0,1fr)_12px_minmax(0,1fr)] items-center gap-1.5">
+                <label className={`flex cursor-pointer items-center gap-1.5 text-[11px] font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>
+                  <input
+                    type="radio"
+                    name="all-flow-peak-period"
+                    value={p.id}
+                    checked={selected}
+                    onChange={() => applyPeriodPreset(p.id)}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  <span>{p.id === "WHOLE_DAY" ? "Whole Collection Hours" : p.label}</span>
+                </label>
+                {p.id === "WHOLE_DAY" ? (
+                  <span className={`col-span-3 px-2 text-[11px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    {range.from != null && range.to != null
+                      ? `${minutesToHHMM(range.from)} – ${minutesToHHMM(range.to)}`
+                      : "—"}
+                  </span>
+                ) : (
+                  <>
+                    <select
+                      aria-label={`${p.label} from`}
+                      disabled={p.id === "AM"}
+                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm ${p.id === "AM" ? "cursor-not-allowed opacity-60" : ""}`}
+                      value={range.from ?? ""}
+                      onChange={(e) => handlePeriodFromChange(p.id, e.target.value)}
+                    >
+                      <option value="" disabled>Select</option>
+                      {availableTimes
+                        .filter((time) => range.to == null || time <= range.to)
+                        .map((time) => <option key={time} value={time}>{minutesToHHMM(time)}</option>)}
+                    </select>
+                    <span className={`text-center text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>–</span>
+                    <select
+                      aria-label={`${p.label} to`}
+                      disabled={p.id === "PM"}
+                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm ${p.id === "PM" ? "cursor-not-allowed opacity-60" : ""}`}
+                      value={range.to ?? ""}
+                      onChange={(e) => handlePeriodToChange(p.id, e.target.value)}
+                    >
+                      <option value="" disabled>Select</option>
+                      {availableTimes
+                        .filter((time) => range.from == null || time >= range.from)
+                        .map((time) => <option key={time} value={time}>{minutesToHHMM(time)}</option>)}
+                    </select>
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <label className="flex flex-col gap-1.5">
-          <span className={labelCls}>From</span>
-          <select className={`${selectCls} shadow-sm`} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
-            {availableTimes
-              .filter((t) => toMin == null || t <= toMin)
-              .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1.5">
-          <span className={labelCls}>To</span>
-          <select className={`${selectCls} shadow-sm`} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
-            {availableTimes
-              .filter((t) => fromMin == null || t >= fromMin)
-              .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
-          </select>
-        </label>
       </div>
 
       {dayScope.showPicker || (isPage && !countDatesReady) ? (
