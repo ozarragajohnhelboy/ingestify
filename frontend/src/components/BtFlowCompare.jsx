@@ -27,7 +27,6 @@ import {
 import {
   ATR_VOLUME_TYPE,
   allFlowFilterStudy,
-  applyGlobalViewFlowTypeSelection,
   atrFileForIterate,
   atrFileForPin,
   atrFilesForCountDays,
@@ -35,7 +34,6 @@ import {
   flowTypeIsSelected,
   globalViewAtrClassHint,
   globalViewFlowTypes,
-  reconcileGlobalViewFlowTypeToggle,
   globalViewSelectedFlowTypes,
 } from "../lib/atrView.js";
 import { fetchAllFlowStateCached } from "../lib/btFlowCompareLaunch.js";
@@ -70,6 +68,13 @@ import {
 import { versionStudyLabel } from "../lib/allFlowEditExport.js";
 import { importResultFromFile } from "../lib/allFlowEditImport.js";
 import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
+import {
+  allFlowStartViewMode,
+  launchAllFlowViewTab,
+  leaveAllFlowViewTab,
+  sanitizeAllFlowViewMode,
+  startAllFlowViewHostResponder,
+} from "../lib/allFlowViewTab.js";
 import {
   EDIT_TAB_FOCUS,
   dropEditTabPayload,
@@ -599,7 +604,7 @@ function IterateView({ iterateChains, hasSelection, theme, d }) {
   if (!hasSelection) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        Turn on Iterate Mode, then click two or more locations to compare.
+        Left-click two or more locations on Map View to compare.
       </p>
     );
   }
@@ -756,7 +761,9 @@ export function BtFlowCompareModal({
   atrStudy = false,
   onTmcDataProjectChange = null,
   tmcNote = "",
+  initialViewMode = "",
 }) {
+  const isViewTab = Boolean(sanitizeAllFlowViewMode(initialViewMode));
   const isPage = variant === "page";
   const viewport = useVisualViewportBox({ lockOverflow: isPage });
   const canvasTheme = useMemo(() => getUploadTheme(true), []);
@@ -998,14 +1005,14 @@ export function BtFlowCompareModal({
   const [northApproachByPinId, setNorthApproachByPinId] = useState({});
   /** Imperative API from legs view (place / rotate / delete arrows). */
   const gridMapToolsRef = useRef(null);
-  /** Main canvas: Google "map" first (pin before legs), or "legs". */
-  const [viewMode, setViewMode] = useState("map");
-  const shownViewMode = BT_FLOW_GRID_VIEW_ENABLED ? viewMode : "map";
-  /** Global View overlay: every location plus its connection comparisons. */
-  const [globalViewOpen, setGlobalViewOpen] = useState(false);
-  /** When on, pin/leg clicks toggle Iterate selection instead of opening details. */
+  /** Main canvas: Global View first, then Map View, then Grid view. */
+  const [viewMode, setViewMode] = useState(() => allFlowStartViewMode(initialViewMode));
+  const shownViewMode = BT_FLOW_GRID_VIEW_ENABLED
+    ? viewMode
+    : (viewMode === "legs" ? "global" : viewMode);
+  /** When on, pin clicks toggle Iterate selection. Map View only. */
   const [iterateMode, setIterateMode] = useState(false);
-  /** Selection restored when Iterate Mode is turned back on. */
+  /** Selection restored when Map View is shown again. */
   const iterateSelectionStashRef = useRef([]);
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
   const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
@@ -1199,7 +1206,7 @@ export function BtFlowCompareModal({
   }, []);
 
   const handleViewModeChange = useCallback((next) => {
-    if (next === "map" && connectionEditMode) {
+    if (next !== "legs" && connectionEditMode) {
       const snapshot = cloneCorridorOverrides(draftCorridorOverrides);
       setSavedCorridorOverrides(snapshot);
       setDraftCorridorOverrides(snapshot);
@@ -1207,7 +1214,12 @@ export function BtFlowCompareModal({
       setConnectionSel(emptyConnectionEdit());
     }
     setViewMode(next);
-  }, [connectionEditMode, draftCorridorOverrides]);
+    if (next === "map") {
+      if (!iterateMode) handleIterateModeChange(true);
+    } else if (iterateMode) {
+      handleIterateModeChange(false);
+    }
+  }, [connectionEditMode, draftCorridorOverrides, iterateMode, handleIterateModeChange]);
 
   const clearPinFlowData = useCallback((pinId) => {
     setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
@@ -1388,6 +1400,7 @@ export function BtFlowCompareModal({
     setGlobalViewCellPositions({});
     setConnectionEditMode(false);
     setConnectionSel(emptyConnectionEdit());
+    setViewMode(allFlowStartViewMode(initialViewMode));
     setIterateMode(false);
     iterateSelectionStashRef.current = [];
     setHydratedFromDb(false);
@@ -1460,17 +1473,20 @@ export function BtFlowCompareModal({
         setNodeKeys(hydrated.nodeKeys);
         setPinGridArrowsById(hydrated.pinGridArrowsById || {});
         setIterateAdjByPairKey({});
-        // Iterate starts off. Keep the saved loc codes in the stash so turning
-        // Iterate on restores them — do not paint pins yellow on reopen.
+        // Map View always iterates. Restore saved pin selection only on the map
+        // so Grid view does not paint pins yellow on reopen.
         const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
           ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
           : [];
-        setSelectedKeys([]);
-        iterateSelectionStashRef.current = iteratePinIdsFromSavedKeys(
+        const restoredSel = iteratePinIdsFromSavedKeys(
           savedSel,
           hydrated.mapPins,
           hydrated.labels,
         );
+        iterateSelectionStashRef.current = restoredSel;
+        // Host All Flow always opens on Global View. A view-child tab keeps its URL view.
+        setIterateMode(false);
+        setSelectedKeys([]);
         syncReleasedPinCodes([]);
         if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
           const remapped = remapSelectedFlowTypes(hydrated.ui.selected_types, types);
@@ -1549,9 +1565,7 @@ export function BtFlowCompareModal({
         } else {
           setNorthApproachByPinId({});
         }
-        if (hydrated.ui?.view_mode === "map" || hydrated.ui?.view_mode === "legs") {
-          setViewMode(hydrated.ui.view_mode);
-        }
+        setViewMode(allFlowStartViewMode(initialViewMode));
         const loadedOverrides = sanitizeCorridorOverrides(hydrated.ui?.corridor_overrides);
         setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
         setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
@@ -1773,33 +1787,6 @@ export function BtFlowCompareModal({
     () => globalViewAtrClassHint({ atrClassKeys, atrClassGroups, atrVolumeOn }),
     [atrClassKeys, atrClassGroups, atrVolumeOn],
   );
-  const handleGlobalViewFlowTypeSelection = useCallback((next) => {
-    const reconciled = reconcileGlobalViewFlowTypeToggle(
-      globalViewSelected,
-      next,
-      (atrClassGroups || []).map((group) => group.label),
-    );
-    const applied = applyGlobalViewFlowTypeSelection(reconciled, {
-      tmcTypes: types,
-      atrStudy,
-      atrClassKeys,
-      atrClassGroups,
-    });
-    if (applied.volumeOn !== undefined) handleAtrVolumeToggle(applied.volumeOn);
-    if (applied.groups) handleAtrClassGroupsChange(applied.groups);
-    if (hasTmc) handleFlowTypeSelection(applied.selectedTypes);
-  }, [
-    globalViewSelected,
-    types,
-    atrStudy,
-    atrClassKeys,
-    atrClassGroups,
-    hasTmc,
-    handleAtrVolumeToggle,
-    handleAtrClassGroupsChange,
-    handleFlowTypeSelection,
-  ]);
-
   const handleUploadDaysChange = useCallback((next) => {
     skipApplyPinDataRef.current = false;
     const days = Array.isArray(next) ? next : [];
@@ -2444,7 +2431,7 @@ export function BtFlowCompareModal({
       from_min: fromMin,
       to_min: toMin,
       active_periods: activePeriods,
-      view_mode: viewMode === "map" ? "map" : "legs",
+      view_mode: viewMode === "legs" ? "legs" : viewMode === "map" ? "map" : "global",
       selected_pin_keys: iteratePinKeysForState(
         iterateMode ? selectedKeys : iterateSelectionStashRef.current,
         labels,
@@ -2535,11 +2522,20 @@ export function BtFlowCompareModal({
       if (saved === false) saved = await persistAllFlowNow();
       if (saved === false) return;
       onClose?.();
+      if (isViewTab) {
+        void leaveAllFlowViewTab({ projectId, atrStudy });
+        return;
+      }
       if (isPage) void leaveAllFlowTab();
     } finally {
       closingAllFlowRef.current = false;
     }
-  }, [isPage, onClose, persistAllFlowNow]);
+  }, [atrStudy, isPage, isViewTab, onClose, persistAllFlowNow, projectId]);
+
+  useEffect(() => {
+    if (!open || isViewTab) return undefined;
+    return startAllFlowViewHostResponder();
+  }, [open, isViewTab]);
 
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
@@ -2586,7 +2582,8 @@ export function BtFlowCompareModal({
 
   const globalViewWasOpenRef = useRef(false);
   useEffect(() => {
-    if (globalViewOpen) {
+    const on = shownViewMode === "global";
+    if (on) {
       globalViewWasOpenRef.current = true;
       return undefined;
     }
@@ -2594,7 +2591,7 @@ export function BtFlowCompareModal({
     globalViewWasOpenRef.current = false;
     void persistAllFlowNow();
     return undefined;
-  }, [globalViewOpen, persistAllFlowNow]);
+  }, [shownViewMode, persistAllFlowNow]);
 
   useEffect(() => {
     const flush = () => {
@@ -2655,6 +2652,15 @@ export function BtFlowCompareModal({
     }
     setSheetOpen(true);
   }, [sheetTabToken]);
+
+  const handleOpenViewTab = useCallback((view) => {
+    launchAllFlowViewTab(view, {
+      projectId,
+      files: [],
+      loadAllLocations: true,
+      atrStudy,
+    });
+  }, [atrStudy, projectId]);
 
   const handleOpenSheetInNewTab = useCallback((snapshot) => {
     sheetTabStopRef.current?.();
@@ -3035,8 +3041,6 @@ export function BtFlowCompareModal({
               toolsApiRef={gridMapToolsRef}
               viewMode={shownViewMode}
               onViewModeChange={handleViewModeChange}
-              iterateMode={iterateMode}
-              onIterateModeChange={handleIterateModeChange}
               selectedCount={selectedKeys.length}
               onClearSelectedPins={handleClearSelectedPins}
               connectionEditMode={connectionEditMode}
@@ -3049,8 +3053,6 @@ export function BtFlowCompareModal({
               onCancelConnections={handleCancelConnections}
               onResetConnections={handleResetConnections}
               connectionHint={connectionEditHint(connectionSel)}
-              globalViewOpen={globalViewOpen}
-              onGlobalViewOpenChange={setGlobalViewOpen}
             />
           </div>
         </div>
@@ -3181,9 +3183,7 @@ export function BtFlowCompareModal({
             pinBalanceFileMap={pinBalanceFileMap}
             files={files}
             selectedTypes={globalViewSelected}
-            flowTypes={globalViewTypes}
             atrClassHint={globalViewClassHint}
-            onFlowTypeSelection={handleGlobalViewFlowTypeSelection}
             flowTypeSelected={flowTypeIsSelected({
               atrView,
               volumeOn: atrVolumeOn,
@@ -3202,21 +3202,11 @@ export function BtFlowCompareModal({
             setNorthApproachByPinId={setNorthApproachByPinId}
             gridMapToolsRef={gridMapToolsRef}
             viewMode={shownViewMode}
-            globalViewOpen={globalViewOpen}
-            globalViewEditActions={hasSheetData ? (
-              <AllFlowEditBar
-                count={editCount(editCache)}
-                compact
-                onEdit={handleEditDataClick}
-                onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
-                d={isPage ? true : d}
-              />
-            ) : null}
-            onCloseGlobalView={() => setGlobalViewOpen(false)}
+            countPeriod={selectedPeriodId}
+            countDays={selectedUploadDays}
             onGlobalViewCorridorOverridesChange={handleGlobalViewCorridorOverrides}
             globalViewCellPositions={globalViewCellPositions}
             onGlobalViewLayoutChange={handleGlobalViewLayoutChange}
-            saveStatus={saveStatus}
             skipAutoPinAll={hydratedFromDb}
             atrView={atrView}
             onAtrViewChange={handleAtrViewChange}
@@ -3224,6 +3214,7 @@ export function BtFlowCompareModal({
             atrStudy={atrStudy}
             onSkipAtrKmz={handleCloseAllFlow}
             onTmcDataProjectChange={handleTmcDataProjectChange}
+            onOpenViewTab={isViewTab ? null : handleOpenViewTab}
             theme={isPage ? canvasTheme : theme}
             d={isPage ? true : d}
             shellTheme={theme}

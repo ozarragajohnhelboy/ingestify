@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
 import { leaveAllFlowTab } from "@/lib/ingestifyTabs.js";
+import { leaveAllFlowViewTab } from "@/lib/allFlowViewTab.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
@@ -30,6 +31,15 @@ vi.mock("@/api/ops.js", () => ({
 vi.mock("@/lib/ingestifyTabs.js", () => ({
   leaveAllFlowTab: vi.fn(() => Promise.resolve("closed")),
 }));
+
+vi.mock("@/lib/allFlowViewTab.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    leaveAllFlowViewTab: vi.fn(() => Promise.resolve("closed")),
+    startAllFlowViewHostResponder: () => () => {},
+  };
+});
 
 vi.mock("@/lib/visualViewportBox.js", () => ({
   useVisualViewportBox: () => ({ width: 1200, height: 800, offsetTop: 0, offsetLeft: 0 }),
@@ -417,6 +427,66 @@ describe("BtFlowCompareModal ATR study", () => {
   });
 });
 
+describe("BtFlowCompareModal default view", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it.each([
+    ["map", "26-010051", "001"],
+    ["legs", "26-430168", "015"],
+  ])("opens on Global View even when the saved layout was %s", async (savedView, projectId, loc) => {
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: loc, loc_index: loc, code: loc, lat: 34.07, lng: -118.02 }],
+        ui: { view_mode: savedView },
+      },
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [] }}
+        projectId={projectId}
+        theme={theme}
+        d={false}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
+    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /^map view$/i }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it.each([
+    ["map", "26-010051", "001", /^map view$/i],
+    ["legs", "26-430168", "015", /^grid view$/i],
+  ])("keeps a %s view-child tab on that canvas after hydrate", async (view, projectId, loc, name) => {
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: loc, loc_index: loc, code: loc, lat: 34.07, lng: -118.02 }],
+        ui: { view_mode: "global" },
+      },
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [] }}
+        projectId={projectId}
+        theme={theme}
+        d={false}
+        variant="page"
+        initialViewMode={view}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
+    expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
 describe("BtFlowCompareModal close control", () => {
   afterEach(() => {
     cleanup();
@@ -466,6 +536,32 @@ describe("BtFlowCompareModal close control", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
     await waitFor(() => {
       expect(leaveAllFlowTab).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("closes a view-child tab against host All Flow, not Ingestify", async () => {
+    vi.mocked(leaveAllFlowTab).mockClear();
+    vi.mocked(leaveAllFlowViewTab).mockClear();
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+        initialViewMode="map"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
+    await waitFor(() => {
+      expect(leaveAllFlowViewTab).toHaveBeenCalledTimes(1);
+    });
+    expect(leaveAllFlowTab).not.toHaveBeenCalled();
+    expect(leaveAllFlowViewTab.mock.calls[0][0]).toEqual({
+      projectId: "26-010051",
+      atrStudy: false,
     });
   });
 

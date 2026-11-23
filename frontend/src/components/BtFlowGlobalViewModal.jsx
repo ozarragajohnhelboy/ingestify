@@ -1,17 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 import { InlineEditableCount } from "./InlineEditableCount.jsx";
 import {
   FLOW_COMPARE_PERIOD_OPTIONS,
-  PERIOD_DEFAULTS,
-  activePeriodsForRange,
   atrThroughSlots,
   coerceFlowTimeWindow,
   flowCompare,
   isAtrLocIndex,
   minutesToHHMM,
-  snapPeriodToAvailableTimes,
 } from "../lib/flowCompareCore.js";
 import {
   ITER_BOUNDS,
@@ -35,7 +31,6 @@ import {
 import { BT_FLOW_STATUS_COLUMN_ENABLED } from "../lib/featureFlags.js";
 import { ATR_VOLUME_TYPE, keepAtrFilesInPinMap } from "../lib/atrView.js";
 import { inspectCountDayScope } from "../lib/uploadDayScope.js";
-import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import {
   GLOBAL_VIEW_GOOD,
   applyGlobalViewCellPositions,
@@ -57,10 +52,8 @@ import {
   buildGlobalViewPinFileMap,
   defaultGlobalViewAssignments,
   dropGlobalViewCell,
-  formatCollectionDateLabel,
   globalViewAvailableTimes,
   globalViewCellsForPeriod,
-  globalViewCollectionDates,
   globalViewConnectionPaint,
   globalViewDrawnLinks,
   globalViewGutterX,
@@ -82,6 +75,7 @@ import {
   placeGlobalViewLinkChips,
 } from "../lib/globalView.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
+import { OpenInNewTabButton } from "./OpenInNewTabButton.jsx";
 
 const TILE = { width: 172, height: 156 };
 /** Fixed pitch so the block under a location is the one in the same column. */
@@ -968,120 +962,6 @@ const ConnectionCard = memo(function ConnectionCard({
   );
 });
 
-function GlobalViewTimeRange({ availableTimes, fromMin, toMin, onFromChange, onToChange, d }) {
-  if (!availableTimes.length) return null;
-  const selectCls = `h-7 rounded-md border px-1.5 text-[11px] font-semibold ${
-    d ? "border-[#1e3052] bg-[#0b1730] text-slate-100" : "border-slate-300 bg-white text-slate-800"
-  }`;
-  return (
-    <div className="flex items-center gap-1.5" role="group" aria-label="Time range">
-      <label className="flex items-center gap-1">
-        <span className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>From</span>
-        <select
-          aria-label="From time"
-          className={selectCls}
-          value={fromMin ?? ""}
-          onChange={(event) => onFromChange(event.target.value)}
-        >
-          {availableTimes
-            .filter((t) => toMin == null || t <= toMin)
-            .map((t) => (
-              <option key={`from-${t}`} value={t}>{minutesToHHMM(t)}</option>
-            ))}
-        </select>
-      </label>
-      <label className="flex items-center gap-1">
-        <span className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>To</span>
-        <select
-          aria-label="To time"
-          className={selectCls}
-          value={toMin ?? ""}
-          onChange={(event) => onToChange(event.target.value)}
-        >
-          {availableTimes
-            .filter((t) => fromMin == null || t >= fromMin)
-            .map((t) => (
-              <option key={`to-${t}`} value={t}>{minutesToHHMM(t)}</option>
-            ))}
-        </select>
-      </label>
-    </div>
-  );
-}
-
-function GlobalViewFlowTypeFilter({ types, selectedTypes, onChange, d }) {
-  const list = Array.isArray(types) ? types.filter(Boolean) : [];
-  if (!list.length || typeof onChange !== "function") return null;
-  const selected = new Set(Array.isArray(selectedTypes) ? selectedTypes : []);
-  const boxCls = (on) => `flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
-    on
-      ? (d ? "border-blue-500/50 bg-blue-500/15 text-blue-100" : "border-blue-300 bg-blue-50 text-blue-700")
-      : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300" : "border-slate-300 bg-white text-slate-600")
-  }`;
-  const setSelected = (next) => onChange(list.filter((type) => next.has(type)));
-  return (
-    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Flow Type">
-      {list.map((type) => (
-        <label key={type} className={boxCls(selected.has(type))}>
-          <input
-            type="checkbox"
-            className="h-3.5 w-3.5 shrink-0 rounded accent-blue-600"
-            checked={selected.has(type)}
-            onChange={(event) => {
-              const next = new Set(selected);
-              if (event.target.checked) next.add(type);
-              else next.delete(type);
-              setSelected(next);
-            }}
-          />
-          {type}
-        </label>
-      ))}
-    </div>
-  );
-}
-
-/** Same corner as the Iterate panel (bottom-right of the map). */
-const GLOBAL_VIEW_CHIP_ANCHOR = { right: 64, bottom: 12 };
-
-function GlobalViewRestoreChip({ onRestore, theme }) {
-  const [bottom, setBottom] = useState(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
-
-  useLayoutEffect(() => {
-    const place = () => {
-      const iterate = document.querySelector("[data-iterate-minimized]");
-      if (!iterate) {
-        setBottom(GLOBAL_VIEW_CHIP_ANCHOR.bottom);
-        return;
-      }
-      const rect = iterate.getBoundingClientRect();
-      setBottom(Math.max(GLOBAL_VIEW_CHIP_ANCHOR.bottom, window.innerHeight - rect.top + 8));
-    };
-    place();
-    const observer = new MutationObserver(place);
-    observer.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", place);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", place);
-    };
-  }, []);
-
-  return (
-    <button
-      type="button"
-      onClick={onRestore}
-      className={`pointer-events-auto fixed z-[1300] flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-2xl ${theme.card} ${theme.text}`}
-      style={{ right: GLOBAL_VIEW_CHIP_ANCHOR.right, bottom }}
-      title="Restore Global View"
-      aria-label="Restore Global View"
-    >
-      <span>Global View</span>
-      <span aria-hidden>▲</span>
-    </button>
-  );
-}
-
 /**
  * All Flow Global View (DEV-351): a Schematic tab with connected locations
  * packed into corridor rows, and a Data tab with one flagged comparison table
@@ -1089,7 +969,6 @@ function GlobalViewRestoreChip({ onRestore, theme }) {
  */
 export function BtFlowGlobalViewModal({
   open = false,
-  onClose = null,
   pins = [],
   labels = {},
   pinDisplayNames = {},
@@ -1100,23 +979,22 @@ export function BtFlowGlobalViewModal({
   boundByPinId = null,
   files = [],
   selectedTypes = [],
-  flowTypes = [],
   atrClassHint = "",
-  onFlowTypeSelection = null,
   corridorPairs = null,
   atrAxisByPinId = null,
   corridorOverrides = null,
   onCorridorOverridesChange = null,
   savedSchematicLayout = null,
   onSchematicLayoutChange = null,
-  saveStatus = "",
-  projectId = "",
   onSlotEdit = null,
-  editActions = null,
+  countFromMin = null,
+  countToMin = null,
+  countPeriod = null,
+  countDays = undefined,
+  onOpenInNewTab = null,
   theme,
   d,
 }) {
-  const [minimized, setMinimized] = useState(false);
   const [locQuery, setLocQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [tab, setTab] = useState("schematic");
@@ -1126,8 +1004,6 @@ export function BtFlowGlobalViewModal({
   const [period, setPeriod] = useState("AM");
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
-  /** null = not picked yet (every day). [] = the user cleared every day. */
-  const [selectedDays, setSelectedDays] = useState(null);
   /** Slot → location corrections typed on the blocks. */
   const [overrides, setOverrides] = useState({});
   /** Dragged schematic positions. null = still the auto lattice. */
@@ -1187,12 +1063,6 @@ export function BtFlowGlobalViewModal({
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
   const handleGlobalViewKey = useCallback((event) => {
-    if (event.key === "Escape") {
-      // The map is in use. Escape must not close Global View while it is minimized.
-      if (minimized) return;
-      onClose?.();
-      return;
-    }
     const mod = event.ctrlKey || event.metaKey;
     if (!mod) return;
     const tag = event.target?.tagName;
@@ -1213,7 +1083,7 @@ export function BtFlowGlobalViewModal({
       event.preventDefault();
       redoRef.current();
     }
-  }, [minimized, onClose, editing]);
+  }, [editing]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -1223,11 +1093,9 @@ export function BtFlowGlobalViewModal({
 
   useEffect(() => {
     if (open) return;
-    setMinimized(false);
     setTab("schematic");
     setDataReady(false);
     setShowIntervals(false);
-    setSelectedDays(null);
     setPeriod("WHOLE_DAY");
     setFromMin(null);
     setToMin(null);
@@ -1335,11 +1203,7 @@ export function BtFlowGlobalViewModal({
     return base;
   }, [editedLayout, overrides]);
   const dayScope = useMemo(() => inspectCountDayScope(files), [files]);
-  useEffect(() => {
-    if (!open || !dayScope.showPicker) return;
-    setSelectedDays((prev) => (prev == null ? prev : prev.filter((day) => dayScope.days.includes(day))));
-  }, [open, dayScope.showPicker, dayScope.days.join("|")]);
-  const dayPick = selectedDays == null ? dayScope.days : selectedDays;
+  const dayPick = countDays == null ? dayScope.days : countDays;
   const viewPinFileMap = useMemo(() => {
     if (!dayScope.showPicker || !files.length) return pinFileMap;
     const built = buildGlobalViewPinFileMap(pins, labels, files, {
@@ -1355,16 +1219,19 @@ export function BtFlowGlobalViewModal({
     () => (hasFiles ? globalViewAvailableTimes(viewPinFileMap) : []),
     [hasFiles, viewPinFileMap],
   );
+  const rangeFrom = Number.isFinite(countFromMin) ? countFromMin : fromMin;
+  const rangeTo = Number.isFinite(countToMin) ? countToMin : toMin;
+  const periodId = countPeriod || period;
   const periodWindow = useMemo(() => {
     if (!hasFiles) return { from: 0, to: 24 * 60 };
-    const custom = Number.isFinite(fromMin) && Number.isFinite(toMin) ? { from: fromMin, to: toMin } : null;
-    return globalViewPeriodWindow(viewPinFileMap, period, custom);
-  }, [hasFiles, viewPinFileMap, period, fromMin, toMin]);
+    const custom = Number.isFinite(rangeFrom) && Number.isFinite(rangeTo) ? { from: rangeFrom, to: rangeTo } : null;
+    return globalViewPeriodWindow(viewPinFileMap, periodId, custom);
+  }, [hasFiles, viewPinFileMap, periodId, rangeFrom, rangeTo]);
   const viewCells = useMemo(() => {
     if (!hasFiles) return cells;
-    const custom = Number.isFinite(fromMin) && Number.isFinite(toMin) ? { from: fromMin, to: toMin } : null;
-    return globalViewCellsForPeriod(viewPinFileMap, period, custom);
-  }, [hasFiles, viewPinFileMap, period, fromMin, toMin, cells]);
+    const custom = Number.isFinite(rangeFrom) && Number.isFinite(rangeTo) ? { from: rangeFrom, to: rangeTo } : null;
+    return globalViewCellsForPeriod(viewPinFileMap, periodId, custom);
+  }, [hasFiles, viewPinFileMap, periodId, rangeFrom, rangeTo, cells]);
 
   useEffect(() => {
     if (!availableTimes.length) return;
@@ -1373,40 +1240,6 @@ export function BtFlowGlobalViewModal({
     if (next.to !== toMin) setToMin(next.to);
   }, [availableTimes, fromMin, toMin, period]);
 
-  const applyPeriod = (nextPeriod) => {
-    setPeriod(nextPeriod);
-    if (!availableTimes.length) return;
-    if (nextPeriod === "WHOLE_DAY") {
-      setFromMin(availableTimes[0]);
-      setToMin(availableTimes[availableTimes.length - 1]);
-      return;
-    }
-    const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
-    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
-    setFromMin(snapped.from);
-    setToMin(snapped.to);
-  };
-
-  const handleFromMinChange = (value) => {
-    const nextFrom = Number(value);
-    let nextTo = toMin;
-    if (nextTo == null || nextFrom > nextTo) nextTo = nextFrom;
-    setFromMin(nextFrom);
-    if (nextTo !== toMin) setToMin(nextTo);
-    const active = activePeriodsForRange(nextFrom, nextTo, availableTimes);
-    setPeriod(active.includes("WHOLE_DAY") ? "WHOLE_DAY" : (active.length === 1 ? active[0] : period));
-  };
-
-  const handleToMinChange = (value) => {
-    const nextTo = Number(value);
-    let nextFrom = fromMin;
-    if (nextFrom == null || nextTo < nextFrom) nextFrom = nextTo;
-    setToMin(nextTo);
-    if (nextFrom !== fromMin) setFromMin(nextFrom);
-    const active = activePeriodsForRange(nextFrom, nextTo, availableTimes);
-    setPeriod(active.includes("WHOLE_DAY") ? "WHOLE_DAY" : (active.length === 1 ? active[0] : period));
-  };
-
   const pinById = useMemo(() => {
     const map = {};
     for (const pin of pins || []) {
@@ -1414,12 +1247,6 @@ export function BtFlowGlobalViewModal({
     }
     return map;
   }, [pins]);
-  const collectionLabel = useMemo(() => {
-    const picked = !dayScope.showPicker ? dayScope.days : dayPick;
-    const dates = picked.map((day) => dayScope.dateByDay?.[day]).filter(Boolean);
-    if (dates.length) return formatCollectionDateLabel(dates);
-    return formatCollectionDateLabel(globalViewCollectionDates(viewPinFileMap));
-  }, [dayScope, dayPick, viewPinFileMap]);
   const links = useMemo(
     () => buildGlobalViewLinks({ layout: editedLayout, assignments, cells: viewCells, nodeSlots }),
     [editedLayout, assignments, viewCells, nodeSlots],
@@ -1524,7 +1351,7 @@ export function BtFlowGlobalViewModal({
       el.removeEventListener("wheel", onWheel);
       observer?.disconnect();
     };
-  }, [open, minimized]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || tab !== "schematic") return;
@@ -1534,7 +1361,7 @@ export function BtFlowGlobalViewModal({
     const height = el.clientHeight;
     if (!width || !height) return;
     setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-  }, [open, tab, minimized]);
+  }, [open, tab]);
 
   const colCount = Math.max(1, dropRect.maxCol - dropRect.minCol + 1);
   const rowCount = Math.max(1, dropRect.maxRow - dropRect.minRow + 1);
@@ -2191,11 +2018,6 @@ export function BtFlowGlobalViewModal({
   } : null;
   const showMinimap = tab === "schematic" && minimapOn && scrollBox
     && (scrollBox.scrollWidth > scrollBox.width + 8 || scrollBox.scrollHeight > scrollBox.height + 8);
-  const toggleCls = (on) => `rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-    on
-      ? (d ? "border-amber-400/60 bg-amber-500/20 text-amber-100" : "border-amber-400 bg-amber-50 text-amber-800")
-      : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-blue-400/50" : "border-slate-300 bg-white text-slate-700 hover:border-blue-400")
-  }`;
   const intervalsBtnCls = (on) => `rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
     d
       ? `border-sky-400/60 text-sky-100 hover:bg-sky-500/35 ${on ? "bg-sky-500/35" : "bg-sky-500/20"}`
@@ -2207,127 +2029,15 @@ export function BtFlowGlobalViewModal({
       : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-300 hover:border-blue-400/50" : "border-slate-300 bg-white text-slate-700 hover:border-blue-400")
   }`;
 
-  if (minimized) {
-    return createPortal(
-      <GlobalViewRestoreChip onRestore={() => setMinimized(false)} theme={theme} />,
-      document.body,
-    );
-  }
-
-  return createPortal(
+  return (
     <div
-      className="fixed inset-0 z-[1300] flex"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bt-flow-global-view-title"
+      className={`flex h-full min-h-0 w-full flex-col overflow-hidden ${theme.card}`}
+      role="region"
+      aria-label="Global View"
     >
-      <div
-        className={`flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden ${theme.card}`}
-      >
-        <div className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 ${theme.divider}`}>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 id="bt-flow-global-view-title" className={`text-sm font-bold tracking-tight ${theme.text}`}>
-                Global View
-              </h2>
-              {saveStatus ? (
-                <span
-                  data-testid="global-view-save-status"
-                  className={`text-[11px] font-medium ${
-                    saveStatus === "error"
-                      ? "text-red-500"
-                      : saveStatus === "saving"
-                        ? (d ? "text-slate-400" : "text-slate-500")
-                        : saveStatus === "saved"
-                          ? (d ? "text-emerald-400" : "text-emerald-600")
-                          : (d ? "text-slate-500" : "text-slate-400")
-                  }`}
-                  title="Global View edits autosave with All Flow"
-                >
-                  {saveStatus === "saving"
-                    ? "Saving…"
-                    : saveStatus === "saved"
-                      ? "Saved"
-                      : saveStatus === "error"
-                        ? "Save failed"
-                        : ""}
-                </span>
-              ) : null}
-            </div>
-            <p className={`mt-0.5 text-[11px] ${theme.textSub}`}>
-              {projectId ? `Project ${projectId} · ` : ""}
-              {collectionLabel ? `Date of collection: ${collectionLabel} · ` : ""}
-              {`${summary.locations} location${summary.locations === 1 ? "" : "s"} · `}
-              {`${summary.connections} connection${summary.connections === 1 ? "" : "s"}`}
-              {BT_FLOW_STATUS_COLUMN_ENABLED ? ` · ${summary.review} needing review` : ""}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <LocationSearchField value={locQuery} onChange={setLocQuery} onConfirm={confirmLocationSearch} d={d} />
-            {dayScope.showPicker ? (
-              <UploadDayPicker
-                days={dayScope.days}
-                selectedDays={dayPick}
-                onChange={(next) => setSelectedDays(Array.isArray(next) ? next : [])}
-                theme={theme}
-                d={d}
-                compact
-                hint=""
-              />
-            ) : null}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1" role="group" aria-label="Count period">
-                {FLOW_COMPARE_PERIOD_OPTIONS.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => applyPeriod(option.id)}
-                    className={tabCls(period === option.id)}
-                    aria-pressed={period === option.id}
-                    title={option.id === "WHOLE_DAY"
-                      ? "Sum every interval from the collection"
-                      : `Show ${option.label} counts`}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-              <GlobalViewTimeRange
-                availableTimes={availableTimes}
-                fromMin={fromMin}
-                toMin={toMin}
-                onFromChange={handleFromMinChange}
-                onToChange={handleToMinChange}
-                d={d}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setMinimized(true)}
-              className={toggleCls(false)}
-              title="Minimize"
-              aria-label="Minimize Global View"
-            >
-              <span aria-hidden>▼</span>
-              Minimize
-            </button>
-            <button
-              type="button"
-              onClick={() => onClose?.()}
-              className={`flex h-7 w-7 items-center justify-center rounded-md text-sm font-bold transition-colors ${
-                d ? "text-slate-300 hover:bg-[#122447] hover:text-slate-100" : "text-slate-500 hover:bg-slate-100 hover:text-slate-700"
-              }`}
-              aria-label="Close Global View"
-              title="Close"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
         {summary.locations === 0 ? (
           <div className={`flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs ${theme.textSub}`}>
-            No locations yet. Load All Flow locations first, then open Global View.
+            No locations yet. Load All Flow locations first.
           </div>
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -2337,12 +2047,7 @@ export function BtFlowGlobalViewModal({
             >
             <div className="flex w-full items-center justify-between gap-3 px-3 py-2 pr-8">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <GlobalViewFlowTypeFilter
-                  types={flowTypes}
-                  selectedTypes={selectedTypes}
-                  onChange={onFlowTypeSelection}
-                  d={d}
-                />
+                <LocationSearchField value={locQuery} onChange={setLocQuery} onConfirm={confirmLocationSearch} d={d} />
                 {atrClassHint ? (
                   <p
                     data-testid="global-view-atr-class-hint"
@@ -2352,8 +2057,10 @@ export function BtFlowGlobalViewModal({
                   </p>
                 ) : null}
               </div>
-              {tab === "schematic" ? (
+              {tab === "schematic" || onOpenInNewTab ? (
               <div className="flex w-fit shrink-0 items-center gap-2">
+              {tab === "schematic" ? (
+              <>
               <div
                 data-testid="global-view-zoom"
                 className={`flex w-fit items-center overflow-hidden rounded-lg border text-[11px] font-semibold shadow-sm ${
@@ -2439,6 +2146,19 @@ export function BtFlowGlobalViewModal({
               >
                 Redo
               </button>
+              </>
+              ) : null}
+              {onOpenInNewTab ? (
+                <OpenInNewTabButton
+                  onClick={onOpenInNewTab}
+                  iconSize={14}
+                  className={`rounded-lg border px-2.5 py-1 shadow-sm ${
+                    d
+                      ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-white/10"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                />
+              ) : null}
               </div>
               ) : null}
             </div>
@@ -2778,7 +2498,7 @@ export function BtFlowGlobalViewModal({
                         periodLabel={
                           Number.isFinite(periodWindow.from) && Number.isFinite(periodWindow.to)
                             ? `${minutesToHHMM(periodWindow.from)} – ${minutesToHHMM(periodWindow.to)}`
-                            : FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === period)?.label || "Whole day"
+                            : FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === periodId)?.label || "Whole day"
                         }
                         showIntervals={showIntervals}
                         dataTabAdjByKey={dataTabAdjByKey}
@@ -2794,10 +2514,7 @@ export function BtFlowGlobalViewModal({
                 )}
               </div>
             ) : null}
-            <div className={`flex shrink-0 items-center border-t px-4 py-2 ${theme.divider}`}>
-              <div className="flex min-w-0 flex-1 items-center justify-start">
-                {editActions}
-              </div>
+            <div className={`flex shrink-0 items-center justify-center border-t px-4 py-2 ${theme.divider}`}>
               <div role="tablist" aria-label="Global View parts" className="flex items-center gap-2">
                 <button
                   type="button"
@@ -2823,12 +2540,9 @@ export function BtFlowGlobalViewModal({
                   {BT_FLOW_STATUS_COLUMN_ENABLED && summary.review > 0 ? `Data (${summary.review})` : "Data"}
                 </button>
               </div>
-              <div className="min-w-0 flex-1" aria-hidden="true" />
             </div>
           </div>
         )}
-      </div>
-    </div>,
-    document.body,
+    </div>
   );
 }

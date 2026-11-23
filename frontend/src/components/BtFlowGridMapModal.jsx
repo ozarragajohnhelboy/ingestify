@@ -47,6 +47,7 @@ import {
   resolveGridArrowLayout,
 } from "./FlowArrowsCanvas.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
+import { PinComparePercentages } from "./PinComparePercentages.jsx";
 
 // Re-export for BtFlowCompareMap / PinFlowArrows consumers.
 export { PIN_MAP_ZOOM, GRID_ARROW_SIZE, SVG_SIZE, GRID_MAP_VIEW_PX, defaultGridArrowLayout };
@@ -109,6 +110,7 @@ export function BtFlowGridMapModal({
   onFigureBoundSelect = null,
   northApproach = null,
   onSetNorthApproach = null,
+  comparisonGroups = [],
   theme,
   d,
 }) {
@@ -916,6 +918,15 @@ export function BtFlowGridMapModal({
                 onFigureBoundSelect?.(next);
               }}
             />
+            {!exactMap ? (
+              <PinComparePercentages
+                pinId={pinId}
+                pinLabel={locLabel}
+                comparisonGroups={comparisonGroups}
+                northApproach={northApproach}
+                d={d}
+              />
+            ) : null}
           </div>
         ) : (
           <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
