@@ -24,6 +24,7 @@ import {
   flowFileLocIndexes,
   isFlowCompareFile,
   isFlowCompareSkipType,
+  normalizeClassificationTypeKey,
   toAtrLocIndex,
 } from "./flowCompareCore.js";
 
@@ -40,6 +41,34 @@ function isTmcSidebarTypeFile(file) {
   if (!hasSeries(file) || !isFlowCompareFile(file)) return false;
   const type = detectFlowType(file.file_name);
   return Boolean(type) && !isFlowCompareSkipType(type);
+}
+
+/**
+ * Flow Type filter for the sheets: { tmcTypes, pedsOn, atrVolumeOn, atrClasses }.
+ * With a filter only what is checked in the sidebar gets a sheet. Without one,
+ * every sheet of the study stays (the export keeps the full deliverable).
+ */
+function tmcTypeChecked(file, filter) {
+  if (!filter) return true;
+  const key = tmcEditClassKey(file);
+  return (filter.tmcTypes || []).some((type) => normalizeClassificationTypeKey(type) === key);
+}
+
+function isTmcSheetFile(file, filter) {
+  if (!hasSeries(file)) return false;
+  if (!isFlowCompareFile(file)) return Boolean(filter?.pedsOn);
+  return isTmcSidebarTypeFile(file) && tmcTypeChecked(file, filter);
+}
+
+function atrClassChecked(filter, classKey) {
+  return !filter || (filter.atrClasses || []).includes(classKey);
+}
+
+function atrFileHasSheets(file, filter) {
+  if (!filter) return true;
+  if (filter.atrVolumeOn) return true;
+  if (!hasClassSeries(file)) return false;
+  return presentClassKeys(file).some((classKey) => atrClassChecked(filter, classKey));
 }
 
 function upper(value) {
@@ -208,12 +237,14 @@ function atrDirectionSheet(file, projectId, movement, classKeys) {
   };
 }
 
-function atrSheets(file, projectId) {
+function atrSheets(file, projectId, filter) {
   if (!hasClassSeries(file)) return [atrTotalsSheet(file, projectId, false)];
-  const classKeys = presentClassKeys(file);
+  if (filter?.atrVolumeOn) return [atrTotalsSheet(file, projectId, true)];
+  const classKeys = presentClassKeys(file).filter((classKey) => atrClassChecked(filter, classKey));
   const directions = orderedMovements(Object.keys(file.class_series))
     .map((movement) => atrDirectionSheet(file, projectId, movement, classKeys));
-  return [...directions, atrTotalsSheet(file, projectId, true)];
+  // Totals sums every class, so a class pick shows only its own direction sheets.
+  return filter ? directions : [...directions, atrTotalsSheet(file, projectId, true)];
 }
 
 function withDistinctLabels(sheets) {
@@ -230,12 +261,12 @@ function byLocKey(a, b) {
 }
 
 /** One entry per location of this study, on any loc set. */
-export function sheetLocations({ atrStudy = false, tmcFiles, atrFiles } = {}) {
+export function sheetLocations({ atrStudy = false, tmcFiles, atrFiles, flowFilter = null } = {}) {
   const seen = new Map();
   if (atrStudy) {
     for (const file of Array.isArray(atrFiles) ? atrFiles : []) {
       const key = atrEditLoc(file);
-      if (!hasSeries(file) || !key || seen.has(key)) continue;
+      if (!hasSeries(file) || !key || seen.has(key) || !atrFileHasSheets(file, flowFilter)) continue;
       // UI shows a001 so an ATR overlay is not confused with TMC 001. The ALG
       // location_id in the sheet header (and the DB) stays 001.
       seen.set(key, { key, label: toAtrLocIndex(key) || key });
@@ -243,7 +274,7 @@ export function sheetLocations({ atrStudy = false, tmcFiles, atrFiles } = {}) {
   } else {
     for (const file of Array.isArray(tmcFiles) ? tmcFiles : []) {
       const key = flowFileLocIndexes(file?.file_name)[0];
-      if (!isTmcSidebarTypeFile(file) || !key || seen.has(key)) continue;
+      if (!isTmcSheetFile(file, flowFilter) || !key || seen.has(key)) continue;
       seen.set(key, { key, label: key });
     }
   }
@@ -251,14 +282,21 @@ export function sheetLocations({ atrStudy = false, tmcFiles, atrFiles } = {}) {
 }
 
 /** The sheets of one location, in tab order. */
-export function sheetsForLocation({ atrStudy = false, tmcFiles, atrFiles, projectId, locKey } = {}) {
+export function sheetsForLocation({
+  atrStudy = false,
+  tmcFiles,
+  atrFiles,
+  projectId,
+  locKey,
+  flowFilter = null,
+} = {}) {
   if (atrStudy) {
     const files = (Array.isArray(atrFiles) ? atrFiles : [])
-      .filter((file) => hasSeries(file) && atrEditLoc(file) === locKey);
-    return files.flatMap((file) => atrSheets(file, projectId));
+      .filter((file) => hasSeries(file) && atrEditLoc(file) === locKey && atrFileHasSheets(file, flowFilter));
+    return files.flatMap((file) => atrSheets(file, projectId, flowFilter));
   }
   const files = (Array.isArray(tmcFiles) ? tmcFiles : [])
-    .filter((file) => isTmcSidebarTypeFile(file) && flowFileLocIndexes(file.file_name)[0] === locKey);
+    .filter((file) => isTmcSheetFile(file, flowFilter) && flowFileLocIndexes(file.file_name)[0] === locKey);
   return withDistinctLabels(files.map(tmcSheet).sort((a, b) => a.label.localeCompare(b.label)));
 }
 

@@ -163,7 +163,12 @@ export function atrFilesForCountDays(files, selectedDays, dayScope) {
 
 /** Sidebar label for the ATR/TMC view switch. */
 export function atrViewToggleLabel(atrView) {
-  return atrView ? "ATR/ADT view" : "TMC view";
+  return atrView ? "ATR/ADT" : "TMC";
+}
+
+/** Hover names the view the switch will show. Both sides use Show. */
+export function atrViewToggleTitle(atrView) {
+  return atrView ? "Show the TMC View" : "Show the ATR/ADT View";
 }
 
 /** ATR/ADT switch is red; TMC switch is yellow. */

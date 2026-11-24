@@ -190,6 +190,7 @@ export function AllFlowSheetModal({
   initialImportMatches,
   projectId,
   versionStudy,
+  flowFilter = null,
   mode = "modal",
   onSaveChanges,
   onClose,
@@ -230,8 +231,8 @@ export function AllFlowSheetModal({
   const activeAtr = hasAtr && (!hasTmc || studyIsAtr);
   const studyVersion = activeAtr ? "ATR" : "TMC";
   const args = useMemo(
-    () => ({ atrStudy: activeAtr, tmcFiles, atrFiles, projectId }),
-    [activeAtr, tmcFiles, atrFiles, projectId],
+    () => ({ atrStudy: activeAtr, tmcFiles, atrFiles, projectId, flowFilter }),
+    [activeAtr, tmcFiles, atrFiles, projectId, flowFilter],
   );
   const locations = useMemo(() => sheetLocations(args), [args]);
   const activeLoc = locations.find((item) => item.key === locKey)?.key || locations[0]?.key || "";
@@ -342,7 +343,7 @@ export function AllFlowSheetModal({
   const handleExport = useCallback((filename, source) => {
     const exportAtr = (source || exportSources[0]) === "atr";
     const study = exportAtr ? "ATR" : "TMC";
-    const text = sheetsToCsv(allSheets({ ...args, atrStudy: exportAtr }));
+    const text = sheetsToCsv(allSheets({ ...args, flowFilter: null, atrStudy: exportAtr }));
     if (!text) {
       setExportError("No counts to export.");
       return;

@@ -17,6 +17,7 @@ import {
   globalViewSelectedFlowTypes,
   keepAtrFilesInPinMap,
   atrViewToggleLabel,
+  atrViewToggleTitle,
   atrViewToggleLabelClass,
   atrViewSideLabelClass,
   atrViewToggleTrackClass,
@@ -61,8 +62,13 @@ describe("atrView", () => {
   });
 
   it("names the view switch ATR/ADT or TMC", () => {
-    expect(atrViewToggleLabel(true)).toBe("ATR/ADT view");
-    expect(atrViewToggleLabel(false)).toBe("TMC view");
+    expect(atrViewToggleLabel(true)).toBe("ATR/ADT");
+    expect(atrViewToggleLabel(false)).toBe("TMC");
+  });
+
+  it("names both hover titles Show, never Back", () => {
+    expect(atrViewToggleTitle(false)).toBe("Show the ATR/ADT View");
+    expect(atrViewToggleTitle(true)).toBe("Show the TMC View");
   });
 
   it("paints the ATR/ADT switch red and the TMC switch yellow", () => {

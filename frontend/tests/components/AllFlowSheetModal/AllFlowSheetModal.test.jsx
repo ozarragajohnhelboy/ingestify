@@ -475,4 +475,31 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 NT" }).value).toBe("50");
     expect(within(screen.getByTestId("sheet-grid")).getByText("60")).toBeTruthy();
   });
+
+  it("TMC flow filter: only the checked types are tabs, on any loc set", () => {
+    renderModal({
+      tmcFilesBase: [cars("001"), trucks("001"), cars("014", [20, 30])],
+      flowFilter: { tmcTypes: ["Trucks"], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Trucks"]);
+    cleanup();
+    renderModal({
+      tmcFilesBase: [cars("001"), trucks("001")],
+      flowFilter: { tmcTypes: ["Cars", "Trucks"], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Cars", "Trucks"]);
+  });
+
+  it("ATR class flow filter: only the checked classes make direction sheets", () => {
+    renderModal({
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrClass("a001", "001")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+      flowFilter: { tmcTypes: [], pedsOn: false, atrVolumeOn: false, atrClasses: ["FHWA2"] },
+    });
+    expect(screen.queryByRole("tab", { name: "Totals" })).toBeNull();
+    expect(screen.getAllByRole("tab").length).toBeGreaterThan(0);
+  });
 });

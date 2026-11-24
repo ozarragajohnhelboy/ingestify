@@ -110,6 +110,7 @@ export function AllFlowEditTabPage({ token }) {
       initialImportMatches={payload.importMatches}
       projectId={payload.projectId}
       versionStudy={payload.versionStudy}
+      flowFilter={payload.flowFilter}
       onSaveChanges={(draft, importMatches) => requestEditTabSave(token, draft, importMatches)}
       onClose={leave}
       d={d}
