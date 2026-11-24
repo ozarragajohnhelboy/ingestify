@@ -8,8 +8,12 @@ import { leaveAllFlowViewTab } from "@/lib/allFlowViewTab.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected, onSkipAtrKmz }) => (
-    <div data-testid="flow-compare-map" data-flow-type-selected={flowTypeSelected ? "yes" : "no"}>
+  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected, onSkipAtrKmz, iterateMode }) => (
+    <div
+      data-testid="flow-compare-map"
+      data-flow-type-selected={flowTypeSelected ? "yes" : "no"}
+      data-iterate-mode={iterateMode ? "on" : "off"}
+    >
       <button type="button" onClick={() => onAtrViewChange?.(!atrView)}>
         ATR/ADT view
       </button>
@@ -432,6 +436,14 @@ describe("BtFlowCompareModal default view", () => {
     cleanup();
   });
 
+  const flowFile = (projectId, loc) => ({
+    file_name: `${projectId} Cars-${loc}.csv`,
+    object_name: `Flowed/CSV/${projectId} Cars-${loc}.csv`,
+    movements: ["NL"],
+    intervals: ["5/13/2026 7:00"],
+    series: { NL: { values: [1] } },
+  });
+
   it.each([
     ["map", "26-010051", "001"],
     ["legs", "26-430168", "015"],
@@ -447,7 +459,7 @@ describe("BtFlowCompareModal default view", () => {
       <BtFlowCompareModal
         open
         onClose={() => {}}
-        result={{ files: [] }}
+        result={{ files: [flowFile(projectId, loc)] }}
         projectId={projectId}
         theme={theme}
         d={false}
@@ -456,6 +468,7 @@ describe("BtFlowCompareModal default view", () => {
     await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
     expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: /^map view$/i }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-iterate-mode")).toBe("off");
   });
 
   it.each([
@@ -473,7 +486,7 @@ describe("BtFlowCompareModal default view", () => {
       <BtFlowCompareModal
         open
         onClose={() => {}}
-        result={{ files: [] }}
+        result={{ files: [flowFile(projectId, loc)] }}
         projectId={projectId}
         theme={theme}
         d={false}
@@ -484,6 +497,9 @@ describe("BtFlowCompareModal default view", () => {
     await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
     expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-iterate-mode")).toBe(
+      view === "map" ? "on" : "off",
+    );
   });
 });
 

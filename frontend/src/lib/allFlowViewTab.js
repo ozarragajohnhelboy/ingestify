@@ -24,6 +24,21 @@ export const ALL_FLOW_VIEW_WINDOW_NAMES = {
   legs: "allFlowViewGrid",
 };
 
+/** Named window for this canvas and project so two studies do not share a tab. */
+export function allFlowViewWindowName(view, projectId = "") {
+  const base = ALL_FLOW_VIEW_WINDOW_NAMES[sanitizeAllFlowViewMode(view)];
+  if (!base) return "";
+  const id = String(projectId || "").trim().replace(/[^A-Za-z0-9._-]/g, "_");
+  return id ? `${base}__${id}` : base;
+}
+
+function isAllFlowViewWindowName(name) {
+  const n = String(name || "");
+  return Object.values(ALL_FLOW_VIEW_WINDOW_NAMES).some(
+    (base) => n === base || n.startsWith(`${base}__`),
+  );
+}
+
 export const ALL_FLOW_VIEW_LABELS = {
   global: "Global View",
   map: "Map View",
@@ -68,17 +83,22 @@ function appHomeUrl(href) {
  * Host All Flow (Ingestify modal or standalone without btFlowView) answers a
  * view-child that asks whether All Flow is still open.
  */
-export function startAllFlowViewHostResponder() {
+export function startAllFlowViewHostResponder(projectId = "") {
+  const hostProject = String(projectId || "").trim();
   const channel = openChannel();
   if (!channel) return () => {};
   channel.onmessage = (event) => {
-    if (event?.data?.type === PING) channel.postMessage({ type: PONG, id: event.data.id });
+    if (event?.data?.type !== PING) return;
+    const want = String(event.data.projectId || "").trim();
+    if (want && hostProject && want !== hostProject) return;
+    channel.postMessage({ type: PONG, id: event.data.id, projectId: hostProject });
   };
   return () => channel.close();
 }
 
-/** Resolves true when a host All Flow tab answers before the wait ends. */
-export function allFlowViewHostIsOpen(waitMs = REPLY_WAIT_MS) {
+/** Resolves true when a host All Flow tab for this project answers before the wait ends. */
+export function allFlowViewHostIsOpen(waitMs = REPLY_WAIT_MS, projectId = "") {
+  const want = String(projectId || "").trim();
   return new Promise((resolve) => {
     const channel = openChannel();
     if (!channel) {
@@ -96,9 +116,12 @@ export function allFlowViewHostIsOpen(waitMs = REPLY_WAIT_MS) {
     };
     const timer = window.setTimeout(() => finish(false), waitMs);
     channel.onmessage = (event) => {
-      if (event?.data?.type === PONG && event.data.id === id) finish(true);
+      if (event?.data?.type !== PONG || event.data.id !== id) return;
+      const answered = String(event.data.projectId || "").trim();
+      if (want && answered && answered !== want) return;
+      finish(true);
     };
-    channel.postMessage({ type: PING, id });
+    channel.postMessage({ type: PING, id, projectId: want });
   });
 }
 
@@ -109,11 +132,11 @@ export function allFlowViewHostIsOpen(waitMs = REPLY_WAIT_MS) {
 export function releaseAllFlowViewWindowName(deps = {}) {
   const win = deps.window || (typeof window !== "undefined" ? window : null);
   if (!win) return;
-  if (Object.values(ALL_FLOW_VIEW_WINDOW_NAMES).includes(win.name)) win.name = "";
+  if (isAllFlowViewWindowName(win.name)) win.name = "";
 }
 
 function namedViewWindow(view, deps = {}) {
-  const name = ALL_FLOW_VIEW_WINDOW_NAMES[sanitizeAllFlowViewMode(view)];
+  const name = allFlowViewWindowName(view, deps.projectId);
   if (!name) return null;
   const open = deps.open || ((url, windowName) => window.open(url, windowName));
   const win = deps.window || (typeof window !== "undefined" ? window : null);
@@ -145,12 +168,16 @@ export function launchAllFlowViewTab(view, data = {}, deps = {}) {
   const mode = sanitizeAllFlowViewMode(view);
   if (!mode) return false;
   const open = deps.open || ((url, name) => window.open(url, name));
+  const projectId = String(data.projectId || "").trim();
   releaseAllFlowViewWindowName(deps);
-  const existing = namedViewWindow(mode, { ...deps, open });
+  const existing = namedViewWindow(mode, { ...deps, open, projectId });
   if (existing) {
     try {
       const search = existing.location?.search || "";
-      if (sanitizeAllFlowViewMode(new URLSearchParams(search).get(VIEW_PARAM)) === mode) {
+      const params = new URLSearchParams(search);
+      const sameView = sanitizeAllFlowViewMode(params.get(VIEW_PARAM)) === mode;
+      const sameProject = !projectId || String(params.get(PROJECT_PARAM) || "").trim() === projectId;
+      if (sameView && sameProject) {
         existing.focus?.();
         return true;
       }
@@ -166,10 +193,9 @@ export function launchAllFlowViewTab(view, data = {}, deps = {}) {
   }, deps.href || window.location.href);
   const url = new URL(href);
   url.searchParams.set(VIEW_PARAM, mode);
-  const projectId = String(data.projectId || "").trim();
   if (projectId) url.searchParams.set(PROJECT_PARAM, projectId);
   if (data.atrStudy) url.searchParams.set(ATR_PARAM, "1");
-  open(url.toString(), ALL_FLOW_VIEW_WINDOW_NAMES[mode]);
+  open(url.toString(), allFlowViewWindowName(mode, projectId));
   return true;
 }
 
@@ -179,7 +205,7 @@ export function launchAllFlowViewTab(view, data = {}, deps = {}) {
  */
 export async function leaveAllFlowViewTab(project = {}, deps = {}) {
   const {
-    isOpen = allFlowViewHostIsOpen,
+    isOpen = () => allFlowViewHostIsOpen(REPLY_WAIT_MS, String(project.projectId || "").trim()),
     close = () => window.close(),
     goAllFlow = (url) => window.location.assign(url),
     later = (run, ms) => window.setTimeout(run, ms),
@@ -197,12 +223,16 @@ export async function leaveAllFlowViewTab(project = {}, deps = {}) {
     goAllFlow(allFlowHref({
       projectId,
       files: [],
-      loadAllLocations: !atrStudy,
+      loadAllLocations: true,
       atrStudy,
     }, href));
   };
   if (await isOpen()) {
-    close();
+    try {
+      close();
+    } catch {
+      /* some browsers throw when close is not allowed */
+    }
     later(toAllFlow, CLOSE_GRACE_MS);
     return "closed";
   }

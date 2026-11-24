@@ -11,6 +11,7 @@ describe("nextTrafficFlowOpen", () => {
     const b = nextTrafficFlowOpen(a, { type: "hover", pinId: "pin-014" });
     expect(b).toEqual({ pinId: "pin-014", sticky: false });
     expect(nextTrafficFlowOpen(b, { type: "leave", pinId: "pin-014" })).toEqual(EMPTY_TRAFFIC_FLOW_OPEN);
+    expect(nextTrafficFlowOpen(a, { type: "leave", pinId: "pin-014" })).toEqual(a);
   });
 
   it("keeps a right-clicked pin open until Close, including ATR stations", () => {

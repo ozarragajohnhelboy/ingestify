@@ -721,6 +721,7 @@ function PinMarker({
   stackCount = 0,
   iterateHovered = false,
   onIterateHoverChange = null,
+  trafficCardOpen = false,
   theme,
   d,
   zIndex,
@@ -729,6 +730,7 @@ function PinMarker({
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
   const [compareOpen, setCompareOpen] = useState(true);
   const hoverLeaveTimerRef = useRef(null);
+  const pinHoveringRef = useRef(false);
   const pinHostRef = useRef(null);
   const cardRef = useRef(null);
   const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
@@ -802,6 +804,7 @@ function PinMarker({
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverLeaveTimerRef.current = null;
     }
+    pinHoveringRef.current = true;
     onTrafficFlowHover?.(pin.id, true);
     onStackHoverEnter?.(pin);
   };
@@ -809,6 +812,7 @@ function PinMarker({
   const handlePinHoverLeave = () => {
     hoverLeaveTimerRef.current = window.setTimeout(() => {
       hoverLeaveTimerRef.current = null;
+      pinHoveringRef.current = false;
       onTrafficFlowHover?.(pin.id, false);
       onStackHoverLeave?.(pin);
     }, 80);
@@ -817,8 +821,12 @@ function PinMarker({
   useEffect(() => () => {
     if (hoverLeaveTimerRef.current) {
       window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
     }
-  }, []);
+    if (!pinHoveringRef.current) return;
+    pinHoveringRef.current = false;
+    onTrafficFlowHover?.(pin.id, false);
+  }, [onTrafficFlowHover, pin.id]);
 
   useEffect(() => {
     if (!iterateMode || !iterateHovered) return undefined;
@@ -1098,7 +1106,7 @@ function PinMarker({
           onMouseLeave={handlePinHoverLeave}
           role="button"
           tabIndex={-1}
-          aria-expanded={showInfoBox}
+          aria-expanded={trafficCardOpen}
           aria-label={
             checked
               ? "Deselect pin for Iterate. Hover or right-click for traffic flow"
@@ -4872,9 +4880,11 @@ export default function BtFlowCompareMap({
   }, []);
 
   const dispatchTrafficFlow = useCallback((action) => {
+    const cur = trafficFlowOpenRef.current;
+    if (cur.mode === "exactMap" && (action?.type === "hover" || action?.type === "leave")) return;
     const prev = {
-      pinId: trafficFlowOpenRef.current.mode === "trafficFlow" ? trafficFlowOpenRef.current.pinId : null,
-      sticky: Boolean(trafficFlowOpenRef.current.sticky),
+      pinId: cur.pinId,
+      sticky: Boolean(cur.sticky),
     };
     const next = nextTrafficFlowOpen(prev, action);
     if (next.pinId === prev.pinId && next.sticky === prev.sticky) return;
@@ -4888,6 +4898,10 @@ export default function BtFlowCompareMap({
       setGridModalBoundApproach(null);
     }
   }, []);
+
+  const handleTrafficFlowHover = useCallback((pinId, on) => {
+    dispatchTrafficFlow(on ? { type: "hover", pinId } : { type: "leave", pinId });
+  }, [dispatchTrafficFlow]);
 
   const handleIterateHoverChange = useCallback((pinId, on) => {
     setIterateHoverPinId((prev) => {
@@ -5109,9 +5123,7 @@ export default function BtFlowCompareMap({
                 onEnsureOpen={() => ensurePinOpen(pin.id)}
                 onCloseOpen={() => closePinOpen(pin.id)}
                 onViewGridMap={() => dispatchTrafficFlow({ type: "sticky", pinId: pin.id })}
-                onTrafficFlowHover={(pinId, on) => {
-                  dispatchTrafficFlow(on ? { type: "hover", pinId } : { type: "leave", pinId });
-                }}
+                onTrafficFlowHover={handleTrafficFlowHover}
                 onTrafficFlowSticky={(pinId) => dispatchTrafficFlow({ type: "sticky", pinId })}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
@@ -5120,6 +5132,7 @@ export default function BtFlowCompareMap({
                 onStackHoverLeave={handleStackHoverLeave}
                 iterateHovered={iterateHoverPinId === pin.id}
                 onIterateHoverChange={handleIterateHoverChange}
+                trafficCardOpen={gridModalPinId === pin.id}
                 isInStack={inStack}
                 isStackBounceActive={Boolean(bounceId && bounceId === pin.id)}
                 showStackHint={Boolean(inStack && hoveredStackIds[0] === pin.id)}

@@ -4,6 +4,7 @@ import {
   ALL_FLOW_VIEW_WINDOW_NAMES,
   allFlowStartViewMode,
   allFlowViewHostIsOpen,
+  allFlowViewWindowName,
   focusAllFlowViewTab,
   launchAllFlowViewTab,
   leaveAllFlowViewTab,
@@ -36,6 +37,15 @@ describe("sanitizeAllFlowViewMode", () => {
   });
 });
 
+describe("allFlowViewWindowName", () => {
+  it("keeps each study on its own named window", () => {
+    expect(allFlowViewWindowName("global", "26-010051")).toBe("allFlowViewGlobal__26-010051");
+    expect(allFlowViewWindowName("map", "26-430168")).toBe("allFlowViewMap__26-430168");
+    expect(allFlowViewWindowName("legs", "26-770145")).toBe("allFlowViewGrid__26-770145");
+    expect(allFlowViewWindowName("map", "proj/id")).toBe("allFlowViewMap__proj_id");
+  });
+});
+
 describe("launchAllFlowViewTab", () => {
   it("opens a named window per view on more than one loc set", () => {
     const open = vi.fn(() => null);
@@ -50,24 +60,24 @@ describe("launchAllFlowViewTab", () => {
     )).toBe(true);
 
     const named = (name) => open.mock.calls.find((call) => call[1] === name && String(call[0]).startsWith("http"));
-    const [globalUrl, globalName] = named(ALL_FLOW_VIEW_WINDOW_NAMES.global);
-    const [mapUrl, mapName] = named(ALL_FLOW_VIEW_WINDOW_NAMES.map);
-    const [gridUrl, gridName] = named(ALL_FLOW_VIEW_WINDOW_NAMES.legs);
+    const [globalUrl, globalName] = named(allFlowViewWindowName("global", "26-010051"));
+    const [mapUrl, mapName] = named(allFlowViewWindowName("map", "26-430168"));
+    const [gridUrl, gridName] = named(allFlowViewWindowName("legs", "26-770145"));
     expect(new URL(globalUrl).searchParams.get("btFlowView")).toBe("global");
     expect(new URL(globalUrl).searchParams.get("project")).toBe("26-010051");
-    expect(globalName).toBe("allFlowViewGlobal");
+    expect(globalName).toBe("allFlowViewGlobal__26-010051");
     expect(new URL(mapUrl).searchParams.get("btFlowView")).toBe("map");
     expect(new URL(mapUrl).searchParams.get("project")).toBe("26-430168");
-    expect(mapName).toBe("allFlowViewMap");
+    expect(mapName).toBe("allFlowViewMap__26-430168");
     expect(new URL(gridUrl).searchParams.get("btFlowView")).toBe("legs");
     expect(new URL(gridUrl).searchParams.get("atrStudy")).toBe("1");
-    expect(gridName).toBe("allFlowViewGrid");
+    expect(gridName).toBe("allFlowViewGrid__26-770145");
   });
 
-  it("focuses the named view tab that is already open", () => {
+  it("focuses the named view tab that is already open for that project", () => {
     const opened = {
       closed: false,
-      location: { search: "?btFlowView=map" },
+      location: { search: "?btFlowView=map&project=26-010051" },
       focus: vi.fn(),
     };
     const open = vi.fn(() => opened);
@@ -76,13 +86,34 @@ describe("launchAllFlowViewTab", () => {
       { projectId: "26-010051" },
       { open, href: "http://localhost/", allFlowHref: () => "http://localhost/?btFlowCompare=1&token=t" },
     )).toBe(true);
-    expect(open).toHaveBeenCalledWith("", ALL_FLOW_VIEW_WINDOW_NAMES.map);
+    expect(open).toHaveBeenCalledWith("", allFlowViewWindowName("map", "26-010051"));
     expect(opened.focus).toHaveBeenCalledTimes(1);
     expect(open.mock.calls.some((call) => String(call[0]).includes("btFlowView="))).toBe(false);
   });
 
+  it("does not reuse another project's named view tab", () => {
+    const opened = {
+      closed: false,
+      location: { search: "?btFlowView=map&project=26-010051" },
+      focus: vi.fn(),
+    };
+    const open = vi.fn((url, name) => (
+      url === "" && name === allFlowViewWindowName("map", "26-010051") ? opened : null
+    ));
+    expect(launchAllFlowViewTab(
+      "map",
+      { projectId: "26-430168" },
+      { open, href: "http://localhost/", allFlowHref: () => "http://localhost/?btFlowCompare=1&token=t" },
+    )).toBe(true);
+    expect(opened.focus).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith(
+      expect.stringContaining("project=26-430168"),
+      allFlowViewWindowName("map", "26-430168"),
+    );
+  });
+
   it("opens a new view tab even if this All Flow tab used to be that view", () => {
-    const tmcWin = { name: ALL_FLOW_VIEW_WINDOW_NAMES.global };
+    const tmcWin = { name: allFlowViewWindowName("global", "26-120066") };
     const tmcOpen = vi.fn(() => null);
     launchAllFlowViewTab(
       "global",
@@ -90,7 +121,10 @@ describe("launchAllFlowViewTab", () => {
       { open: tmcOpen, href: "http://localhost/", window: tmcWin, allFlowHref: () => "http://localhost/?btFlowCompare=1&token=t" },
     );
     expect(tmcWin.name).toBe("");
-    expect(tmcOpen).toHaveBeenCalledWith(expect.stringContaining("project=26-120066"), ALL_FLOW_VIEW_WINDOW_NAMES.global);
+    expect(tmcOpen).toHaveBeenCalledWith(
+      expect.stringContaining("project=26-120066"),
+      allFlowViewWindowName("global", "26-120066"),
+    );
 
     const atrWin = { name: ALL_FLOW_VIEW_WINDOW_NAMES.legs };
     const atrOpen = vi.fn(() => null);
@@ -133,7 +167,9 @@ describe("leaveAllFlowViewTab", () => {
   it("shows All Flow for that project when the host is gone, on more than one loc set", async () => {
     const close = vi.fn();
     const goAllFlow = vi.fn();
-    const allFlowHref = vi.fn((data) => `all-flow:${data.projectId}:${data.atrStudy ? "atr" : "tmc"}`);
+    const allFlowHref = vi.fn((data) => (
+      `all-flow:${data.projectId}:${data.atrStudy ? "atr" : "tmc"}:${data.loadAllLocations ? "all" : "no"}`
+    ));
     const tmc = await leaveAllFlowViewTab(
       { projectId: "26-120066" },
       { isOpen: async () => false, close, goAllFlow, later: vi.fn(), allFlowHref, href: "http://localhost/" },
@@ -145,12 +181,33 @@ describe("leaveAllFlowViewTab", () => {
     expect(tmc).toBe("home");
     expect(atr).toBe("home");
     expect(close).not.toHaveBeenCalled();
-    expect(goAllFlow).toHaveBeenCalledWith("all-flow:26-120066:tmc");
-    expect(goAllFlow).toHaveBeenCalledWith("all-flow:26-770145:atr");
+    expect(goAllFlow).toHaveBeenCalledWith("all-flow:26-120066:tmc:all");
+    expect(goAllFlow).toHaveBeenCalledWith("all-flow:26-770145:atr:all");
+  });
+
+  it("still becomes All Flow when window.close throws", async () => {
+    const goAllFlow = vi.fn();
+    const later = vi.fn((run) => run());
+    const allFlowHref = vi.fn((data) => `all-flow:${data.projectId}`);
+    const outcome = await leaveAllFlowViewTab(
+      { projectId: "26-010051" },
+      {
+        isOpen: async () => true,
+        close: () => {
+          throw new Error("blocked");
+        },
+        goAllFlow,
+        later,
+        allFlowHref,
+        href: "http://localhost/",
+      },
+    );
+    expect(outcome).toBe("closed");
+    expect(goAllFlow).toHaveBeenCalledWith("all-flow:26-010051");
   });
 
   it("drops the named window so a later Open in new tab does not reuse this tab", async () => {
-    const win = { name: ALL_FLOW_VIEW_WINDOW_NAMES.map };
+    const win = { name: allFlowViewWindowName("map", "26-010051") };
     await leaveAllFlowViewTab(
       { projectId: "26-010051" },
       {
@@ -165,6 +222,7 @@ describe("leaveAllFlowViewTab", () => {
     );
     expect(win.name).toBe("");
     releaseAllFlowViewWindowName({ window: { name: "other" } });
+    releaseAllFlowViewWindowName({ window: { name: ALL_FLOW_VIEW_WINDOW_NAMES.map } });
   });
 });
 
@@ -200,6 +258,26 @@ describe("allFlowViewHostIsOpen", () => {
     installBus();
     const stop = startAllFlowViewHostResponder();
     await expect(allFlowViewHostIsOpen(200)).resolves.toBe(true);
+    stop();
+  });
+
+  it("answers only the host for that project, on more than one loc set", async () => {
+    installBus();
+    const stopA = startAllFlowViewHostResponder("26-010051");
+    const stopB = startAllFlowViewHostResponder("26-430168");
+    await expect(allFlowViewHostIsOpen(200, "26-010051")).resolves.toBe(true);
+    await expect(allFlowViewHostIsOpen(200, "26-430168")).resolves.toBe(true);
+    stopA();
+    stopB();
+  });
+
+  it("is false when only another project's host is open", async () => {
+    installBus();
+    const stop = startAllFlowViewHostResponder("26-010051");
+    vi.useFakeTimers();
+    const pending = allFlowViewHostIsOpen(50, "26-430168");
+    await vi.advanceTimersByTimeAsync(80);
+    await expect(pending).resolves.toBe(false);
     stop();
   });
 

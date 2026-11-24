@@ -998,6 +998,54 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("tab", { name: /^Data/ })).toBeTruthy();
   });
 
+  it("drops stale All Flow day picks that are not in the files, on more than one loc set", () => {
+    const dayFile = (projectId, day, loc, et, date) => ({
+      file_name: `${projectId} Cars-${loc}.csv`,
+      object_name: `${day}/${projectId} Cars-${loc}.csv`,
+      intervals: [`${date} 7:00`],
+      movements: ["ET", "WT"],
+      series: { ET: { values: [et] }, WT: { values: [et] } },
+    });
+    const pairProps = (projectId, locA, locB) => ({
+      open: true,
+      pins: [
+        { id: `pin-${locA}`, lat: 34.1, lng: -118.3 },
+        { id: `pin-${locB}`, lat: 34.1, lng: -118.29 },
+      ],
+      labels: { [`pin-${locA}`]: locA, [`pin-${locB}`]: locB },
+      cells: {
+        [`pin-${locA}`]: slots({ ET: "100" }),
+        [`pin-${locB}`]: slots({ WT: "120" }),
+      },
+      nodeSlots: { [`pin-${locA}`]: ALL_SLOTS, [`pin-${locB}`]: ALL_SLOTS },
+      corridorPairs: [{
+        a: { id: `pin-${locA}` },
+        b: { id: `pin-${locB}` },
+        key: `pin-${locA}|pin-${locB}`,
+        approachA: "east",
+        approachB: "west",
+      }],
+      files: [
+        dayFile(projectId, "Day 1 CSV", locA, 100, "9/12/2024"),
+        dayFile(projectId, "Day 2 CSV", locA, 20, "9/13/2024"),
+        dayFile(projectId, "Day 1 CSV", locB, 100, "9/12/2024"),
+        dayFile(projectId, "Day 2 CSV", locB, 20, "9/13/2024"),
+      ],
+      selectedTypes: ["Cars"],
+      theme,
+      d: false,
+    });
+
+    render(<BtFlowGlobalViewModal {...pairProps("26-020098", "001", "002")} countDays={["1/1/1999"]} />);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    expect(screen.queryByText("20% | +20 | -17%")).toBeNull();
+    cleanup();
+
+    render(<BtFlowGlobalViewModal {...pairProps("26-430168", "015", "016")} countDays={["1/1/1999", "9/12/2024"]} />);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    expect(screen.queryByText("20% | +20 | -17%")).toBeNull();
+  });
+
   it("places Open in new tab next to Redo on more than one loc set", () => {
     const onOpenInNewTab = vi.fn();
     renderModal({ onOpenInNewTab });

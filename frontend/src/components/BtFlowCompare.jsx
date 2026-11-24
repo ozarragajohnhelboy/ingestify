@@ -1011,7 +1011,9 @@ export function BtFlowCompareModal({
     ? viewMode
     : (viewMode === "legs" ? "global" : viewMode);
   /** When on, pin clicks toggle Iterate selection. Map View only. */
-  const [iterateMode, setIterateMode] = useState(false);
+  const [iterateMode, setIterateMode] = useState(
+    () => allFlowStartViewMode(initialViewMode) === "map",
+  );
   /** Selection restored when Map View is shown again. */
   const iterateSelectionStashRef = useRef([]);
   /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
@@ -1401,7 +1403,7 @@ export function BtFlowCompareModal({
     setConnectionEditMode(false);
     setConnectionSel(emptyConnectionEdit());
     setViewMode(allFlowStartViewMode(initialViewMode));
-    setIterateMode(false);
+    setIterateMode(allFlowStartViewMode(initialViewMode) === "map");
     iterateSelectionStashRef.current = [];
     setHydratedFromDb(false);
     setLayoutReady(!projectId);
@@ -1484,9 +1486,10 @@ export function BtFlowCompareModal({
           hydrated.labels,
         );
         iterateSelectionStashRef.current = restoredSel;
-        // Host All Flow always opens on Global View. A view-child tab keeps its URL view.
-        setIterateMode(false);
-        setSelectedKeys([]);
+        // Host All Flow always opens on Global View. A Map view-child tab iterates immediately.
+        const startView = allFlowStartViewMode(initialViewMode);
+        setIterateMode(startView === "map");
+        setSelectedKeys(startView === "map" ? restoredSel : []);
         syncReleasedPinCodes([]);
         if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
           const remapped = remapSelectedFlowTypes(hydrated.ui.selected_types, types);
@@ -1853,7 +1856,7 @@ export function BtFlowCompareModal({
     setConnectionEditMode(false);
     setConnectionSel(emptyConnectionEdit());
     setSelectedKeys([]);
-    setIterateMode(false);
+    setIterateMode(viewMode === "map");
     iterateSelectionStashRef.current = [];
     syncReleasedPinCodes([]);
   };
@@ -2534,8 +2537,8 @@ export function BtFlowCompareModal({
 
   useEffect(() => {
     if (!open || isViewTab) return undefined;
-    return startAllFlowViewHostResponder();
-  }, [open, isViewTab]);
+    return startAllFlowViewHostResponder(projectId);
+  }, [open, isViewTab, projectId]);
 
   // Debounced autosave whenever layout edits change.
   useEffect(() => {

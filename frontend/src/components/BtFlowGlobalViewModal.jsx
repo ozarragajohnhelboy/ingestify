@@ -1203,7 +1203,14 @@ export function BtFlowGlobalViewModal({
     return base;
   }, [editedLayout, overrides]);
   const dayScope = useMemo(() => inspectCountDayScope(files), [files]);
-  const dayPick = countDays == null ? dayScope.days : countDays;
+  const dayPick = useMemo(() => {
+    if (countDays == null) return dayScope.days;
+    const allowed = new Set((dayScope.days || []).map((day) => String(day)));
+    const picked = (Array.isArray(countDays) ? countDays : [])
+      .map((day) => String(day))
+      .filter((day) => allowed.has(day));
+    return picked.length ? picked : dayScope.days;
+  }, [countDays, dayScope.days]);
   const viewPinFileMap = useMemo(() => {
     if (!dayScope.showPicker || !files.length) return pinFileMap;
     const built = buildGlobalViewPinFileMap(pins, labels, files, {
