@@ -19,6 +19,9 @@ vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
         <button type="button" onClick={() => props.onAddPin(34.08, -118.03, { code: "a001", locationKey: "atr:a001" })}>
           add atr pin
         </button>
+        <button type="button" onClick={() => props.onAtrViewChange?.(!props.atrView)}>
+          ATR/ADT view
+        </button>
         <span data-testid="st">{pin ? props.cells?.[pin.id]?.ST ?? "" : ""}</span>
         <span data-testid="slot-edit">{String(Boolean(props.onSlotEdit))}</span>
         <span data-testid="gv-actions">{String(Boolean(props.globalViewEditActions))}</span>
@@ -300,5 +303,107 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull());
     await waitFor(() => expect(screen.getByTestId("st").textContent).toBe("26"));
     expect(saveAllFlowEdits).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["26-770145", "a001", "001"],
+    ["26-240035", "a004", "004"],
+  ])("ATR class %s: Edit data counts typed class cells, not the volume mirror", async (projectId, loc, locationId) => {
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({
+      ok: true,
+      files: [{
+        file_name: `${projectId} Class-${loc}`,
+        loc_index: loc,
+        location_id: locationId,
+        source: "alg_report",
+        movements: ["NT", "ST"],
+        intervals: ["5/13/2026 7:00", "5/13/2026 7:15"],
+        series: { NT: { values: [10, 12] }, ST: { values: [5, 6] } },
+        class_keys: ["FHWA2", "FHWA3"],
+        class_series: {
+          NT: { FHWA2: { values: [7, 8] }, FHWA3: { values: [3, 4] } },
+          ST: { FHWA2: { values: [5, 6] }, FHWA3: { values: [0, 0] } },
+        },
+      }],
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [] }}
+        projectId={projectId}
+        theme={theme}
+        d={false}
+        variant="page"
+        atrStudy
+      />,
+    );
+    await screen.findByRole("checkbox", { name: "Volume" });
+    const dialog = openSheet();
+    typeCell(dialog, "5/13/2026 7:00 FHWA2", "17");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull());
+    expect(Object.keys(readStoredEdits(projectId))).toHaveLength(2);
+    expect(screen.getByTestId("edit-data-count").textContent).toBe("1");
+
+    const again = openSheet();
+    typeCell(again, "5/13/2026 7:15 FHWA3", "9");
+    fireEvent.click(within(again).getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull());
+    expect(Object.keys(readStoredEdits(projectId))).toHaveLength(4);
+    expect(screen.getByTestId("edit-data-count").textContent).toBe("2");
+  });
+
+  it.each([
+    ["26-010051", "001", "26-770145", "a001"],
+    ["26-430168", "015", "26-240035", "a004"],
+  ])("TMC %s with ATR class overlay: Edit data counts both studies without doubling ATR", async (tmcProject, tmcLoc, atrProject, atrLoc) => {
+    const tmc = {
+      ...carsFile,
+      file_name: `${tmcProject} Cars-${tmcLoc}.csv`,
+      object_name: `Flowed/CSV/${tmcProject} Cars-${tmcLoc}.csv`,
+    };
+    vi.mocked(fetchBtAtrFlow).mockResolvedValue({
+      ok: true,
+      files: [{
+        file_name: `${atrProject} Class-${atrLoc}`,
+        loc_index: atrLoc,
+        location_id: atrLoc.replace(/^a/, ""),
+        source: "alg_report",
+        movements: ["NT", "ST"],
+        intervals: ["5/13/2026 7:00", "5/13/2026 7:15"],
+        series: { NT: { values: [10, 12] }, ST: { values: [5, 6] } },
+        class_keys: ["FHWA2", "FHWA3"],
+        class_series: {
+          NT: { FHWA2: { values: [7, 8] }, FHWA3: { values: [3, 4] } },
+          ST: { FHWA2: { values: [5, 6] }, FHWA3: { values: [0, 0] } },
+        },
+      }],
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [tmc] }}
+        projectId={atrProject}
+        theme={theme}
+        d={false}
+        variant="page"
+        atrStudy
+      />,
+    );
+    await screen.findByRole("checkbox", { name: "Volume" });
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Cars" }));
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    await screen.findByRole("checkbox", { name: "Volume" });
+    const dialog = openSheet();
+    typeCell(dialog, "5/13/2026 7:00 FHWA2", "17");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "TMC" }));
+    typeCell(dialog, "5/13/2026 7:00 NT", "8");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit data" })).toBeNull());
+    expect(Object.keys(readStoredEdits(atrProject))).toHaveLength(3);
+    expect(screen.getByTestId("edit-data-count").textContent).toBe("2");
   });
 });

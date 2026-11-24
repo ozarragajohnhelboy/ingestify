@@ -69,6 +69,7 @@ import { applyAllFlowEdits, atrEditsByLocation, tmcEditsByObjectName } from "../
 import {
   cacheFromSavedEdits,
   editCount,
+  editFieldCount,
   editsForSave,
   mergeEdits,
   omitEditKeys,
@@ -3137,7 +3138,7 @@ export function BtFlowCompareModal({
                 d={d}
               />
               <AllFlowEditBar
-                count={editCount(editCache)}
+                count={editFieldCount(editCache)}
                 onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
                 d={d}
