@@ -60,6 +60,7 @@ import { applyAllFlowEdits, atrEditsByLocation, tmcEditsByObjectName } from "../
 import {
   cacheFromSavedEdits,
   editCount,
+  editFieldCount,
   editsForSave,
   mergeEdits,
   omitEditKeys,
@@ -3075,7 +3076,7 @@ export function BtFlowCompareModal({
                 d={d}
               />
               <AllFlowEditBar
-                count={editCount(editCache)}
+                count={editFieldCount(editCache)}
                 onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
                 d={d}
@@ -3205,7 +3206,7 @@ export function BtFlowCompareModal({
             globalViewOpen={globalViewOpen}
             globalViewEditActions={hasSheetData ? (
               <AllFlowEditBar
-                count={editCount(editCache)}
+                count={editFieldCount(editCache)}
                 compact
                 onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
