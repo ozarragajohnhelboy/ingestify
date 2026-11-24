@@ -414,6 +414,33 @@ describe("AllFlowSheetModal", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("Discard restores All Flow to the counts from before this edit, on more than one loc", async () => {
+    const onLiveChanges = vi.fn();
+    const { onClose } = renderModal({ onLiveChanges });
+    typeCell("5/5/2026 7:00 NT", "40");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
+    expect(onLiveChanges).toHaveBeenLastCalledWith({}, []);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const atrLive = vi.fn();
+    renderModal({
+      onLiveChanges: atrLive,
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrVolume("a001", "001"), atrVolume("a003", "003")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    });
+    typeCell("5/5/2026 7:15 NT", "55");
+    await waitFor(() => expect(atrLive).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
+    expect(atrLive).toHaveBeenLastCalledWith({}, []);
+  });
+
   it("ATR class: direction sheets are editable and Totals is computed text", () => {
     renderModal({
       atrStudy: true,

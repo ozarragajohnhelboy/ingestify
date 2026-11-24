@@ -244,8 +244,9 @@ export function AllFlowSheetModal({
   const sheet = sheets.find((item) => item.id === sheetId) || sheets[0] || null;
   const dirty = !sameEdits(draft, baseline);
   const liveDraftRef = useRef(draft);
+  const skipLiveRef = useRef(false);
   useEffect(() => {
-    if (!onLiveChanges) return;
+    if (!onLiveChanges || skipLiveRef.current) return;
     if (liveDraftRef.current === draft) return;
     liveDraftRef.current = draft;
     onLiveChanges(draft, importMatches);
@@ -280,6 +281,12 @@ export function AllFlowSheetModal({
       setSaveBusy(false);
     }
   }, [draft, importMatches, onClose, onNotice, onSaveChanges, saveBusy, standalone]);
+  const handleDiscard = useCallback(() => {
+    skipLiveRef.current = true;
+    onLiveChanges?.(baseline, []);
+    setDiscardAsk(false);
+    onClose();
+  }, [baseline, onClose, onLiveChanges]);
   const handleOpenInNewTab = useCallback(() => {
     onOpenInNewTab?.({
       draft,
@@ -444,7 +451,7 @@ export function AllFlowSheetModal({
         {discardAsk ? (
           <DiscardAskDialog
             onCancel={() => setDiscardAsk(false)}
-            onDiscard={onClose}
+            onDiscard={handleDiscard}
             d={d}
             theme={theme}
           />
