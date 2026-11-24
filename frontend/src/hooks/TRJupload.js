@@ -22,7 +22,7 @@ import {
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { algClassSheetsOf, algResultFromTrj, trjDatesForReport, trjMovementsForReport } from "../lib/algReportBatch.js";
-import { cloudFolderCountsFromDetect } from "../lib/trjLocationIds.js";
+import { cloudFolderCountsFromDetect, duplicateTrjLocationIds } from "../lib/trjLocationIds.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { trjExpectsSplitAnalytics } from "../lib/analyticsPerformance.js";
 import {
@@ -283,6 +283,7 @@ export function useTrjUpload({
     [projectPathSegments, locationId]
   );
   const locationIds = [locationId, ...additionalLocationIds];
+  const duplicateLocationIds = duplicateTrjLocationIds(locationIds);
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isTrjIdInput(locationId);
   const locationIdsValid = locationIds.every((value) => isTrjIdInput(value));
@@ -1504,6 +1505,7 @@ export function useTrjUpload({
   // and exports use the same class selection rule.
   // ###
   const onUpload = async () => {
+    if (duplicateLocationIds.length) return;
     const requestPayload = {
       project_id: projectId.trim(),
       location_id: locationId.trim(),
@@ -1634,7 +1636,13 @@ export function useTrjUpload({
     setCanceling(false);
   };
 
-  const canUpload = destinationReady && trjSourceReady && trjFilesReady && !loading && uploadOnlineReady && !uploadWaitingForReconnect;
+  const canUpload = destinationReady
+    && duplicateLocationIds.length === 0
+    && trjSourceReady
+    && trjFilesReady
+    && !loading
+    && uploadOnlineReady
+    && !uploadWaitingForReconnect;
   const hasActiveSession =
     loading ||
     dbValidationLoading ||
@@ -1672,6 +1680,7 @@ export function useTrjUpload({
     uploadWaitingForReconnect,
     onRetryAfterNetworkTimeout,
     trjDetection,
+    duplicateLocationIds,
     trjInvalidFiles,
     trjFilesReady,
     trjSourceReady,
