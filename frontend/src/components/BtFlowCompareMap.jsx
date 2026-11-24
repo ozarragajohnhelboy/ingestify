@@ -60,6 +60,7 @@ import {
   TMC_PIN_FILL,
   atrProjectIdFromKmzName,
   atrViewToggleLabel,
+  atrViewToggleTitle,
   atrViewSideLabelClass,
   atrViewToggleTrackClass,
   mapPinFillColor,
@@ -3002,8 +3003,8 @@ function FlowCompareMapSidebar({
         d={d}
         trackClass={atrViewToggleTrackClass(atrView, d)}
         ariaLabel="Switch between the TMC view and the ATR/ADT view"
-        titleOn="Back to the TMC view"
-        titleOff="Show the ATR/ADT view"
+        titleOn={atrViewToggleTitle(true)}
+        titleOff={atrViewToggleTitle(false)}
       />
       <span className={`text-[10px] font-bold uppercase tracking-wide ${atrViewSideLabelClass(true, atrView, d)}`}>
         {atrViewToggleLabel(true)}

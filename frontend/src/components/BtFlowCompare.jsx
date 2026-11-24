@@ -18,12 +18,23 @@ import {
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
+import { FlowTypeCheckList, FlowTypeTabs } from "./FlowTypeTabs.jsx";
 import {
   activeAtrClasses,
+  atrBikeClassKeys,
   atrClassGroupsOrDefault,
   atrClassKeysForFiles,
+  atrVehicleClassKeys,
   sanitizeAtrClassGroups,
 } from "../lib/atrClassGroups.js";
+import {
+  activeFlowTypeTabId,
+  bikeTabItems,
+  flowTypeTabStates,
+  hasPedsFlowData,
+  pedsTabItems,
+  splitTmcFlowTypes,
+} from "../lib/flowTypeTabs.js";
 import {
   ATR_VOLUME_TYPE,
   allFlowFilterStudy,
@@ -718,11 +729,13 @@ function editTabPayload({
   snapshot,
   projectId,
   versionStudy,
+  flowFilter,
   d,
   theme,
 }) {
   return {
     atrStudy: atrView,
+    flowFilter,
     tmcFilesBase,
     atrFilesBase,
     savedEdits,
@@ -937,6 +950,9 @@ export function BtFlowCompareModal({
 
   /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
+  /** Peds box on the Pedestrians tab. It only picks the Peds sheets in Edit data. */
+  const [pedsOn, setPedsOn] = useState(false);
+  const [flowTypeTab, setFlowTypeTab] = useState("vehicles");
 
   /** One selected day shows that count date. Several days show their span. */
   const collectionLabel = useMemo(() => {
@@ -1408,6 +1424,8 @@ export function BtFlowCompareModal({
     skipAtrClassDefaultRef.current = false;
     setAtrClassGroups([]);
     setAtrVolumeOn(true);
+    setPedsOn(false);
+    setFlowTypeTab("vehicles");
     setSelectedAtrDays(null);
     setSelectedTmcDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
@@ -1755,6 +1773,35 @@ export function BtFlowCompareModal({
 
   const hasTmc = Boolean(tmcFiles.length);
   const hasAtr = Boolean(Array.isArray(atrFiles) && atrFiles.length);
+  const tmcTypeTabs = useMemo(() => splitTmcFlowTypes(types), [types]);
+  const atrBikeKeys = useMemo(() => atrBikeClassKeys(atrClassKeys), [atrClassKeys]);
+  const atrVehicleKeys = useMemo(() => atrVehicleClassKeys(atrClassKeys), [atrClassKeys]);
+  const pedsAvailable = useMemo(() => hasPedsFlowData(tmcFiles), [tmcFiles]);
+  const flowTypeTabs = useMemo(() => flowTypeTabStates({
+    atrView,
+    bikeCount: atrView ? atrBikeKeys.length : tmcTypeTabs.bikes.length,
+    pedsAvailable,
+  }), [atrView, atrBikeKeys, tmcTypeTabs, pedsAvailable]);
+  const activeFlowTypeTab = activeFlowTypeTabId(flowTypeTabs, flowTypeTab);
+  const flowTypeTabItems = activeFlowTypeTab === "bikes"
+    ? bikeTabItems({
+      atrView,
+      bikeTypes: tmcTypeTabs.bikes,
+      selectedTypes,
+      atrBikeKeys,
+      atrClassGroups,
+      atrVolumeOn,
+      onTypeToggle: handleTypeToggle,
+      onAtrGroupsChange: handleAtrClassGroupsChange,
+    })
+    : pedsTabItems({ atrView, pedsAvailable, pedsOn, onPedsChange: setPedsOn });
+  /** Edit data lists only the sheets that are checked in Flow Type. */
+  const sheetFlowFilter = useMemo(() => ({
+    tmcTypes: selectedTypes,
+    pedsOn,
+    atrVolumeOn,
+    atrClasses,
+  }), [selectedTypes, pedsOn, atrVolumeOn, atrClasses]);
   const globalViewTypes = useMemo(() => globalViewFlowTypes({
     tmcTypes: hasTmc ? types : [],
     atrStudy,
@@ -2667,6 +2714,7 @@ export function BtFlowCompareModal({
         snapshot,
         projectId,
         versionStudy: versionStudyLabel(atrStudy),
+        flowFilter: sheetFlowFilter,
         d,
         theme,
       }),
@@ -2685,7 +2733,7 @@ export function BtFlowCompareModal({
     };
     setSheetTabToken(token);
     setSheetOpen(false);
-  }, [atrFilesBase, atrStudy, atrView, d, projectId, savedEdits, theme, tmcFilesBase]);
+  }, [atrFilesBase, atrStudy, atrView, d, projectId, savedEdits, sheetFlowFilter, theme, tmcFilesBase]);
 
   useEffect(() => () => {
     sheetTabStopRef.current?.();
@@ -2793,7 +2841,7 @@ export function BtFlowCompareModal({
   const labelCls = `text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`;
 
   const hasSheetData = atrView ? Boolean(atrFiles?.length) : tmcFiles.length > 0;
-  const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : types;
+  const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : tmcTypeTabs.vehicles;
   const atrStatusNote = atrLoadError
     || (!atrDataProjectId
       ? "Upload the ATR KMZ. Its file name has the ATR project ID."
@@ -2898,18 +2946,27 @@ export function BtFlowCompareModal({
       ) : null}
 
       <div className="flex flex-col gap-1.5">
-        <span className={labelCls}>
-          Flow Type{atrView && atrClassKeys.length
-            ? (atrClassGroups.filter((group) => group.on).length > 1 ? "s (added together)" : "")
-            : (!atrView && selectedTypes.length > 1 ? "s (added together)" : "")}
-        </span>
-        {atrView && atrClassKeys.length ? (
+        <span className={labelCls}>Flow Type</span>
+        <FlowTypeTabs
+          tabs={flowTypeTabs}
+          active={activeFlowTypeTab}
+          onChange={setFlowTypeTab}
+          d={d}
+        />
+        {activeFlowTypeTab !== "vehicles" ? (
+          <FlowTypeCheckList
+            items={flowTypeTabItems}
+            emptyText={activeFlowTypeTab === "bikes" ? "No bike data found." : "No pedestrian data found."}
+            theme={theme}
+            d={d}
+          />
+        ) : atrView && atrClassKeys.length ? (
           <>
             {atrStatusNote ? (
               <span className={`text-xs ${theme.textSub}`}>{atrStatusNote}</span>
             ) : null}
             <AtrClassFlowType
-              classKeys={atrClassKeys}
+              classKeys={atrVehicleKeys}
               groups={atrClassGroups}
               onChange={handleAtrClassGroupsChange}
               volumeOn={atrVolumeOn}
@@ -3241,6 +3298,7 @@ export function BtFlowCompareModal({
           initialEdits={editCache}
           projectId={projectId}
           versionStudy={versionStudy}
+          flowFilter={sheetFlowFilter}
           onSaveChanges={handleSaveSheetChanges}
           onOpenInNewTab={handleOpenSheetInNewTab}
           onNotice={setImportNotice}
