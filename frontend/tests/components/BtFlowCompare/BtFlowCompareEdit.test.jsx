@@ -19,6 +19,9 @@ vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
         <button type="button" onClick={() => props.onAddPin(34.08, -118.03, { code: "a001", locationKey: "atr:a001" })}>
           add atr pin
         </button>
+        <button type="button" onClick={() => props.onAtrViewChange?.(!props.atrView)}>
+          ATR/ADT view
+        </button>
         <span data-testid="st">{pin ? props.cells?.[pin.id]?.ST ?? "" : ""}</span>
         <span data-testid="slot-edit">{String(Boolean(props.onSlotEdit))}</span>
         <span data-testid="gv-actions">{String(Boolean(props.globalViewEditActions))}</span>
@@ -96,12 +99,12 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     cleanup();
   });
 
-  it("shows Edit data on the map and in Global View, with no In/Out edit", async () => {
+  it("shows Edit data in the All Flow header, with no In/Out edit", async () => {
     renderCompare();
     await addPinWithCounts();
     expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
     expect(screen.getByTestId("slot-edit").textContent).toBe("false");
-    expect(screen.getByTestId("gv-actions").textContent).toBe("true");
+    expect(screen.getByTestId("gv-actions").textContent).toBe("false");
     expect(screen.queryByRole("button", { name: /^reset$/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull();
   });
@@ -389,6 +392,10 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
         atrStudy
       />,
     );
+    await screen.findByRole("checkbox", { name: "Volume" });
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Cars" }));
+    fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
     await screen.findByRole("checkbox", { name: "Volume" });
     const dialog = openSheet();
     typeCell(dialog, "5/13/2026 7:00 FHWA2", "17");

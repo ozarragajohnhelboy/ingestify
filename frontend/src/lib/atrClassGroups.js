@@ -6,6 +6,41 @@
 
 export const ATR_CLASS_GROUP_LABELS = ["Bikes", "Cars", "Buses", "Duals", "HT", "TTST"];
 
+/** Labels offered by the combine dropdown. Bikes has its own tab and is counted apart. */
+export const ATR_COMBINE_LABELS = ATR_CLASS_GROUP_LABELS.filter((label) => label !== "Bikes");
+
+const BIKE_CLASS_KEY = /^bikes?$/i;
+
+function isBikeClassKey(key) {
+  return BIKE_CLASS_KEY.test(String(key || "").trim());
+}
+
+/** Bike columns found in the class reports. Empty when the reports have no bike count. */
+export function atrBikeClassKeys(keys) {
+  return [...new Set((keys || []).filter(isBikeClassKey))];
+}
+
+/** Class keys for the Vehicles tab: everything except the bike column. */
+export function atrVehicleClassKeys(keys) {
+  return (keys || []).filter((key) => !isBikeClassKey(key));
+}
+
+function isBikeGroup(group) {
+  return group?.label === "Bikes" && (group.classes || []).length > 0 && group.classes.every(isBikeClassKey);
+}
+
+/** True when the bike count is switched on. A Bikes group of FHWA classes does not count. */
+export function atrBikesOn(groups) {
+  return (groups || []).some((group) => isBikeGroup(group) && group.on);
+}
+
+/** Switch the separate bike count on or off without touching the declared vehicle groups. */
+export function withAtrBikes(groups, bikeKeys, on) {
+  const rest = (groups || []).filter((group) => !isBikeGroup(group));
+  if (!on || !bikeKeys?.length) return rest;
+  return [...rest, { label: "Bikes", classes: [...bikeKeys], on: true }];
+}
+
 export function atrClassNumber(key) {
   return Number(String(key || "").replace(/\D/g, "")) || 0;
 }
@@ -91,7 +126,7 @@ export function atrClassGroupsOrDefault(groups, classKeys) {
   return defaultAtrClassGroups(classKeys);
 }
 
-const SAVED_CLASS_KEY = /^FHWA([1-9]|1[0-3])$/;
+const SAVED_CLASS_KEY = /^(?:FHWA(?:[1-9]|1[0-3])|BIKE)$/;
 
 /** Drop junk so All Flow only persists real declared groups. */
 export function sanitizeAtrClassGroups(groups) {
