@@ -153,20 +153,6 @@ function IconConnections({ className = "" }) {
   );
 }
 
-function IconIterate({ className = "" }) {
-  return (
-    <svg className={className} width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path
-        d="M7 7h11M7 7l3-3M7 7l3 3M17 17H6M17 17l-3-3M17 17l-3 3"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 const TOOL_ICONS = {
   arrows: IconArrows,
   rotate: IconRotate,
@@ -206,7 +192,7 @@ function PanelCloseButton({ d, onClick, label }) {
 }
 
 /**
- * Header map tools (Arrows / View Whole Map / Rotate).
+ * Header map tools (Arrows / Map View / Rotate).
  * Arrow tools apply to the legs view via toolsApiRef.
  */
 export function BtFlowMapToolbar({
@@ -216,8 +202,6 @@ export function BtFlowMapToolbar({
   toolsApiRef = null,
   viewMode = "legs",
   onViewModeChange,
-  iterateMode = false,
-  onIterateModeChange = null,
   selectedCount = 0,
   onClearSelectedPins = null,
   connectionEditMode = false,
@@ -230,8 +214,6 @@ export function BtFlowMapToolbar({
   onCancelConnections = null,
   onResetConnections = null,
   connectionHint = "",
-  globalViewOpen = false,
-  onGlobalViewOpenChange = null,
 }) {
   const [activeTool, setActiveTool] = useState(null);
   const [template, setTemplate] = useState("through");
@@ -246,6 +228,8 @@ export function BtFlowMapToolbar({
   const rotateHoldDelayRef = useRef(null);
   const rotateHoldIntervalRef = useRef(null);
   const mapMode = viewMode === "map";
+  const gridMode = viewMode === "legs";
+  const globalMode = viewMode === "global";
 
   const updatePanelPos = () => {
     // Anchor to the legs/map stage top-left (same corner as the canvas chrome).
@@ -292,7 +276,7 @@ export function BtFlowMapToolbar({
   }, [activeTool]);
 
   useLayoutEffect(() => {
-    if (!connectionEditMode || mapMode) return undefined;
+    if (!connectionEditMode || !gridMode) return undefined;
     updateConnectionsPanelPos();
     const onWin = () => updateConnectionsPanelPos();
     window.addEventListener("resize", onWin);
@@ -301,7 +285,7 @@ export function BtFlowMapToolbar({
       window.removeEventListener("resize", onWin);
       window.removeEventListener("scroll", onWin, true);
     };
-  }, [connectionEditMode, mapMode]);
+  }, [connectionEditMode, gridMode]);
 
   useEffect(() => {
     if (connectionEditMode) setActiveTool(null);
@@ -337,14 +321,14 @@ export function BtFlowMapToolbar({
 
   // Arrow tools only work in legs view.
   useEffect(() => {
-    if (mapMode && (activeTool === "arrows" || activeTool === "rotate")) {
+    if (!gridMode && (activeTool === "arrows" || activeTool === "rotate")) {
       setActiveTool(null);
     }
-  }, [mapMode, activeTool]);
+  }, [gridMode, activeTool]);
 
   const requireGridTools = () => {
-    if (mapMode) {
-      setToolHint("Switch to the legs view to use arrow tools");
+    if (!gridMode) {
+      setToolHint("Switch to Grid view to use arrow tools");
       return null;
     }
     const api = toolsApiRef?.current;
@@ -672,7 +656,7 @@ export function BtFlowMapToolbar({
     : "text-slate-700 hover:bg-slate-100";
 
   const connectionsDropdown =
-    connectionEditMode && !mapMode && typeof document !== "undefined"
+    connectionEditMode && gridMode && typeof document !== "undefined"
       ? createPortal(
           <div
             ref={connectionsPanelRef}
@@ -760,7 +744,7 @@ export function BtFlowMapToolbar({
     <div ref={rootRef} className={`relative flex items-center ${className}`}>
       <div className="flex items-center gap-2.5" role="toolbar" aria-label="Map tools">
         {/* Arrow tools only in Grid view — main map shows the view toggle alone. */}
-        {!mapMode
+        {gridMode
           ? DROPDOWN_TOOLS.map((t) => {
             const on = activeTool === t.id;
             const Icon = TOOL_ICONS[t.id];
@@ -783,7 +767,7 @@ export function BtFlowMapToolbar({
             );
           })
           : null}
-        {!mapMode ? (
+        {gridMode ? (
         <button
           ref={connectionsBtnRef}
           type="button"
@@ -806,19 +790,46 @@ export function BtFlowMapToolbar({
         ) : null}
         <button
           type="button"
-          onClick={() => onIterateModeChange?.(!iterateMode)}
-          className={btnCls(iterateMode, "amber")}
-          aria-pressed={iterateMode}
-          title={
-            iterateMode
-              ? "Iterate Mode on — click pins to select or deselect for Iterate"
-              : "Iterate Mode — click pins on the map or grid to select for Iterate"
-          }
+          onClick={() => {
+            onViewModeChange?.("global");
+            setActiveTool(null);
+          }}
+          className={btnCls(globalMode)}
+          aria-pressed={globalMode}
+          title="Global View — all locations side by side with connection percentages and flagged data"
         >
-          <IconIterate className="shrink-0 opacity-90" />
-          Iterate Mode
+          <IconGlobalView className="shrink-0 opacity-90" />
+          Global View
         </button>
-        {mapMode && iterateMode && selectedCount > 0 ? (
+        <button
+          type="button"
+          onClick={() => {
+            onViewModeChange?.("map");
+            setActiveTool(null);
+          }}
+          className={btnCls(mapMode)}
+          aria-pressed={mapMode}
+          title="Show the Google Map. Left-click pins to iterate; hover or right-click a pin for traffic flow"
+        >
+          <IconMap className="shrink-0 opacity-90" />
+          Map View
+        </button>
+        {BT_FLOW_GRID_VIEW_ENABLED ? (
+        <button
+          type="button"
+          onClick={() => {
+            onViewModeChange?.("legs");
+            setActiveTool(null);
+          }}
+          className={btnCls(gridMode)}
+          aria-pressed={gridMode}
+          title="Switch to legs / grid view"
+        >
+          <IconGrid className="shrink-0 opacity-90" />
+          Grid view
+        </button>
+        ) : null}
+        {mapMode && selectedCount > 0 ? (
           <button
             type="button"
             onClick={() => onClearSelectedPins?.()}
@@ -828,40 +839,6 @@ export function BtFlowMapToolbar({
             <IconTrash className="shrink-0 opacity-90" />
             Clear selected pins
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => onGlobalViewOpenChange?.(!globalViewOpen)}
-          className={btnCls(globalViewOpen)}
-          aria-pressed={globalViewOpen}
-          title={
-            globalViewOpen
-              ? "Global View is open — close the all-locations overview"
-              : "Global View — all locations side by side with connection percentages and flagged data"
-          }
-        >
-          <IconGlobalView className="shrink-0 opacity-90" />
-          Global View
-        </button>
-        {BT_FLOW_GRID_VIEW_ENABLED ? (
-        <button
-          type="button"
-          onClick={() => {
-            const next = mapMode ? "legs" : "map";
-            onViewModeChange?.(next);
-            setActiveTool(null);
-          }}
-          className={btnCls(mapMode)}
-          aria-pressed={mapMode}
-          title={mapMode ? "Switch to legs / grid view" : "Show the whole Google Map"}
-        >
-          {mapMode ? (
-            <IconGrid className="shrink-0 opacity-90" />
-          ) : (
-            <IconMap className="shrink-0 opacity-90" />
-          )}
-          {mapMode ? "Grid view" : "View Whole Map"}
-        </button>
         ) : null}
       </div>
       {dropdown}

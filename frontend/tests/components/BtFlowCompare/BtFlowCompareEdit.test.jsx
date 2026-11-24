@@ -96,12 +96,12 @@ describe("BtFlowCompareModal spreadsheet edits", () => {
     cleanup();
   });
 
-  it("shows Edit data on the map and in Global View, with no In/Out edit", async () => {
+  it("shows Edit data in the All Flow header, with no In/Out edit", async () => {
     renderCompare();
     await addPinWithCounts();
     expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
     expect(screen.getByTestId("slot-edit").textContent).toBe("false");
-    expect(screen.getByTestId("gv-actions").textContent).toBe("true");
+    expect(screen.getByTestId("gv-actions").textContent).toBe("false");
     expect(screen.queryByRole("button", { name: /^reset$/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /^save$/i })).toBeNull();
   });

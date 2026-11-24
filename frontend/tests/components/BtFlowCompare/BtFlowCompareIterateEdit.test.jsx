@@ -104,9 +104,13 @@ function typeCell(dialog, label, value) {
 }
 
 async function startIterate(codes) {
+  fireEvent.click(screen.getByRole("button", { name: /^map view$/i }));
   for (const code of codes) fireEvent.click(await screen.findByRole("button", { name: `add pin ${code}` }));
   fireEvent.click(screen.getByRole("button", { name: "start iterate" }));
-  fireEvent.click(screen.getByRole("button", { name: /Iterate Mode/ }));
+  // Map View keeps Iterate on. Switching away and back restores the selection
+  // and flushes deferred iterate rows the way the old Iterate Mode toggle did.
+  fireEvent.click(screen.getByRole("button", { name: /grid view/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^map view$/i }));
   await waitFor(() => expect(screen.getByTestId("iterate-a").textContent).not.toBe(""));
 }
 

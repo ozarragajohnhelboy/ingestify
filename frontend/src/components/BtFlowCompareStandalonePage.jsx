@@ -16,6 +16,7 @@ import {
   nextAllFlowLoadStage,
   tickAllFlowLoadPercent,
 } from "../lib/allFlowLoadProgress.js";
+import { ALL_FLOW_VIEW_LABELS, sanitizeAllFlowViewMode } from "../lib/allFlowViewTab.js";
 import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 
 const BtFlowCompareModal = lazy(() =>
@@ -55,6 +56,7 @@ export function BtFlowCompareStandalonePage({
   files,
   loadAllLocations: loadAllLocationsProp = false,
   atrStudy = false,
+  initialViewMode = "",
 }) {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const d = isDarkMode;
@@ -118,8 +120,17 @@ export function BtFlowCompareStandalonePage({
   }, [dataProjectId]);
 
   useEffect(() => {
+    const viewLabel = ALL_FLOW_VIEW_LABELS[sanitizeAllFlowViewMode(initialViewMode)] || "";
+    if (projectId && viewLabel) {
+      document.title = `All Flow — ${viewLabel} — ${projectId}`;
+      return;
+    }
+    if (viewLabel) {
+      document.title = `All Flow — ${viewLabel}`;
+      return;
+    }
     document.title = projectId ? `All Flow — ${projectId}` : "All Flow";
-  }, [projectId]);
+  }, [projectId, initialViewMode]);
 
   useEffect(() => {
     const meta = allFlowLoadStageMeta(loadStage);
@@ -337,6 +348,7 @@ export function BtFlowCompareStandalonePage({
             atrStudy={atrStudy}
             onTmcDataProjectChange={atrStudy ? handleTmcProjectChange : null}
             tmcNote={atrStudy ? error : ""}
+            initialViewMode={initialViewMode}
           />
         </Suspense>
       ) : null}

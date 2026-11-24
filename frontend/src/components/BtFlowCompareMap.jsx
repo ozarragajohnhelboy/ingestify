@@ -119,6 +119,7 @@ import {
 import { BtFlowGlobalViewModal } from "./BtFlowGlobalViewModal.jsx";
 import { AtrKmzGateModal } from "./AtrKmzGateModal.jsx";
 import { BtFlowLegsView } from "./BtFlowLegsView.jsx";
+import { OpenInNewTabButton } from "./OpenInNewTabButton.jsx";
 import { ConnectionLocationsPanel } from "./ConnectionLocationsPanel.jsx";
 import { ApproachSummaryTable } from "./ApproachSummaryTable.jsx";
 import { remapBoundLabel } from "../lib/locationOrientation.js";
@@ -143,6 +144,8 @@ import {
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
 import { readViewportScale, useViewportScale } from "../lib/visualViewportBox.js";
+import { EMPTY_TRAFFIC_FLOW_OPEN, nextTrafficFlowOpen } from "../lib/mapPinTrafficFlow.js";
+import { mapIterateStatusLines } from "../lib/mapIterateHint.js";
 
 /** Stable empty list for pins with no user-confirmed zero-volume legs. */
 const EMPTY_CONFIRMED_SIDES = [];
@@ -151,27 +154,41 @@ const FLOW_COMPARE_MAP_HELP = [
   "Pan and zoom to navigate the map.",
   "Pins outside the blue data radius have no data.",
   "Set Period and Flow Type in Filters to load traffic.",
-  "Click a pin for details. Turn on Iterate Mode to select pins by clicking them.",
+  "Left-click two or more pins to iterate. Hover or right-click a pin for traffic flow.",
   ...(BT_FLOW_GRID_VIEW_ENABLED ? ["Switch to Grid view for legged schematics."] : []),
+];
+
+const FLOW_COMPARE_GLOBAL_HELP = [
+  "Drag the canvas to pan; scroll to zoom. Edit mode moves a location or connects vacant sides.",
+  "Time Period and Flow Type on the left apply to this view, Map View, and Grid view.",
+  "Switch to Map View to iterate pins, or Grid view for legged schematics.",
 ];
 
 const FLOW_COMPARE_GRID_HELP = [
   "Drag to pan; use scroll or +/− to zoom.",
   "Hover a pin for close view, exact map, and data summary.",
-  "Turn on Iterate Mode to select legs; Data Summary appears under Undo/Redo.",
+  "Left-click two or more pins on Map View to iterate.",
   "Shaded legs have zero volume — check them if the leg is real.",
   "Use Arrows / Rotate on the active pin to edit movements.",
   "Close view focuses one pin; press Esc to exit.",
 ];
 
-export function FlowCompareHelp({ theme, d, viewMode = "map", className = "" }) {
+export function FlowCompareHelp({ theme, d, viewMode = "global", className = "" }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, right: 0 });
   const wrapRef = useRef(null);
   const panelRef = useRef(null);
   const closeTimerRef = useRef(null);
-  const lines = viewMode === "map" ? FLOW_COMPARE_MAP_HELP : FLOW_COMPARE_GRID_HELP;
-  const title = viewMode === "map" ? "How to use — Map" : "How to use — Grid view";
+  const lines = viewMode === "global"
+    ? FLOW_COMPARE_GLOBAL_HELP
+    : viewMode === "map"
+      ? FLOW_COMPARE_MAP_HELP
+      : FLOW_COMPARE_GRID_HELP;
+  const title = viewMode === "global"
+    ? "How to use — Global View"
+    : viewMode === "map"
+      ? "How to use — Map"
+      : "How to use — Grid view";
 
   const cancelClose = () => {
     if (closeTimerRef.current) {
@@ -283,7 +300,7 @@ const MAP_OPTIONS = {
   // Pegman / Street View — same Maps JS API; pin clicks stay on the normal map only.
   streetViewControl: true,
   mapTypeControl: true,
-  fullscreenControl: true,
+  fullscreenControl: false,
   clickableIcons: false,
   gestureHandling: "greedy",
 };
@@ -692,6 +709,8 @@ function PinMarker({
   onEnsureOpen = null,
   onCloseOpen = null,
   onViewGridMap,
+  onTrafficFlowHover = null,
+  onTrafficFlowSticky = null,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -703,19 +722,19 @@ function PinMarker({
   stackCount = 0,
   iterateHovered = false,
   onIterateHoverChange = null,
+  trafficCardOpen = false,
   theme,
   d,
   zIndex,
   northApproach = null,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
-  const [localHovered, setLocalHovered] = useState(false);
   const [compareOpen, setCompareOpen] = useState(true);
   const hoverLeaveTimerRef = useRef(null);
+  const pinHoveringRef = useRef(false);
   const pinHostRef = useRef(null);
   const cardRef = useRef(null);
   const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
-  const hovered = iterateMode ? iterateHovered : localHovered;
 
   useEffect(() => {
     ensurePinBounceStyles();
@@ -725,11 +744,7 @@ function PinMarker({
     setEditName(displayName || pinCode || "");
   }, [displayName, pinCode, pin.id]);
 
-  useEffect(() => {
-    if (!iterateMode && isOpen) setLocalHovered(false);
-  }, [iterateMode, isOpen]);
-
-  const showInfoBox = iterateMode ? iterateHovered : isOpen;
+  const showInfoBox = false;
 
   // New / changed partners — expand so the updated compare is visible.
   useEffect(() => {
@@ -741,9 +756,7 @@ function PinMarker({
   const pinColor = mapPinFillColor({ inScope, checked, matched, atr });
   // Solo pins bounce on local hover; stacks alternate bounce via parent.
   // Iterate Mode keeps bounce even while the hover info box is visible.
-  const showHoverFx = (iterateMode || !showInfoBox) && (
-    isStackBounceActive || (hovered && !isInStack)
-  );
+  const showHoverFx = Boolean(isStackBounceActive);
 
   const stopMapClick = (e) => {
     e.stopPropagation();
@@ -772,13 +785,15 @@ function PinMarker({
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
-    if (iterateMode) {
-      onIterateHoverChange?.(pin.id, false);
-      if (!inScope) return;
-      onCheckedChange?.(!checked);
-      return;
-    }
-    onToggleOpen?.();
+    onIterateHoverChange?.(pin.id, false);
+    if (!inScope) return;
+    onCheckedChange?.(!checked);
+  };
+
+  const handlePinContextMenu = (e) => {
+    e.preventDefault();
+    stopMapClick(e);
+    onTrafficFlowSticky?.(pin.id);
   };
 
   const preventPinFocus = (e) => {
@@ -790,20 +805,16 @@ function PinMarker({
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverLeaveTimerRef.current = null;
     }
-    if (iterateMode) onIterateHoverChange?.(pin.id, true);
-    else if (!isOpen) setLocalHovered(true);
+    pinHoveringRef.current = true;
+    onTrafficFlowHover?.(pin.id, true);
     onStackHoverEnter?.(pin);
   };
 
   const handlePinHoverLeave = () => {
-    if (!iterateMode) {
-      setLocalHovered(false);
-      onStackHoverLeave?.(pin);
-      return;
-    }
     hoverLeaveTimerRef.current = window.setTimeout(() => {
       hoverLeaveTimerRef.current = null;
-      onIterateHoverChange?.(pin.id, false);
+      pinHoveringRef.current = false;
+      onTrafficFlowHover?.(pin.id, false);
       onStackHoverLeave?.(pin);
     }, 80);
   };
@@ -811,8 +822,12 @@ function PinMarker({
   useEffect(() => () => {
     if (hoverLeaveTimerRef.current) {
       window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
     }
-  }, []);
+    if (!pinHoveringRef.current) return;
+    pinHoveringRef.current = false;
+    onTrafficFlowHover?.(pin.id, false);
+  }, [onTrafficFlowHover, pin.id]);
 
   useEffect(() => {
     if (!iterateMode || !iterateHovered) return undefined;
@@ -1087,28 +1102,25 @@ function PinMarker({
           onMouseDown={preventPinFocus}
           onPointerDown={preventPinFocus}
           onClick={handlePinToggle}
+          onContextMenu={handlePinContextMenu}
           onMouseEnter={handlePinHoverEnter}
           onMouseLeave={handlePinHoverLeave}
           role="button"
           tabIndex={-1}
-          aria-expanded={showInfoBox}
+          aria-expanded={trafficCardOpen}
           aria-label={
-            iterateMode
-              ? (checked
-                ? "Deselect pin for Iterate"
-                : "Select pin for Iterate — hover for details")
+            checked
+              ? "Deselect pin for Iterate. Hover or right-click for traffic flow"
               : isInStack
-                ? `Open pin info — ${stackCount} markers overlap`
-                : isOpen
-                  ? "Close pin info"
-                  : "Open pin info"
+                ? `Select pin for Iterate — ${stackCount} markers overlap. Hover or right-click for traffic flow`
+                : "Select pin for Iterate. Hover or right-click for traffic flow"
           }
           title={
-            iterateMode
-              ? (checked ? "Deselect for Iterate" : "Select for Iterate — hover for details")
+            checked
+              ? "Deselect for Iterate. Hover or right-click for traffic flow"
               : isInStack
-                ? `${stackCount} markers overlap`
-                : "Open pin info"
+                ? `${stackCount} markers overlap. Hover or right-click for traffic flow`
+                : "Select for Iterate. Hover or right-click for traffic flow"
           }
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -1165,6 +1177,7 @@ function PinMarker({
               cursor: "pointer",
             }}
             onClick={handlePinToggle}
+            onContextMenu={handlePinContextMenu}
             onMouseDown={preventPinFocus}
             onPointerDown={preventPinFocus}
             onMouseEnter={handlePinHoverEnter}
@@ -1866,7 +1879,7 @@ function MapIteratePanel({
           </button>
         </div>
         <p className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 text-xs leading-snug ${theme.textSub}`}>
-          Turn on Iterate Mode, then click two or more pins with matching flow data to see Iterate diffs.
+          Left-click two or more pins with matching flow data to see Iterate diffs.
         </p>
         {resizeHandles}
       </div>
@@ -3271,8 +3284,7 @@ export default function BtFlowCompareMap({
   pinBalanceFileMap = {},
   files = [],
   selectedTypes = [],
-  flowTypes = [],
-  onFlowTypeSelection = null,
+  atrClassHint = "",
   flowTypeSelected = true,
   fromMin = null,
   toMin = null,
@@ -3285,14 +3297,12 @@ export default function BtFlowCompareMap({
   northApproachByPinId = {},
   setNorthApproachByPinId,
   gridMapToolsRef = null,
-  viewMode = "legs",
-  globalViewOpen = false,
-  globalViewEditActions = null,
-  onCloseGlobalView = null,
+  viewMode = "global",
+  countPeriod = null,
+  countDays = undefined,
   onGlobalViewCorridorOverridesChange = null,
   globalViewCellPositions = null,
   onGlobalViewLayoutChange = null,
-  saveStatus = "",
   skipAutoPinAll = false,
   atrView = false,
   onAtrViewChange = null,
@@ -3301,6 +3311,7 @@ export default function BtFlowCompareMap({
   atrStudy = false,
   onSkipAtrKmz = null,
   onTmcDataProjectChange = null,
+  onOpenViewTab = null,
   theme,
   d,
   shellTheme = null,
@@ -3321,6 +3332,7 @@ export default function BtFlowCompareMap({
   const [gridModalPinId, setGridModalPinId] = useState(null);
   /** "trafficFlow" from main map; "exactMap" from legs view. */
   const [gridModalMode, setGridModalMode] = useState("trafficFlow");
+  const trafficFlowOpenRef = useRef({ ...EMPTY_TRAFFIC_FLOW_OPEN, mode: "trafficFlow" });
   const closeHistoryApiRef = useRef(null);
   const [closeHistory, setCloseHistory] = useState({ canUndo: false, canRedo: false });
   const [legsBoundPulse, setLegsBoundPulse] = useState(null);
@@ -4827,7 +4839,11 @@ export default function BtFlowCompareMap({
   }, []);
 
   useEffect(() => {
-    setGridModalPinId((cur) => (cur && pins.some((p) => p.id === cur) ? cur : null));
+    setGridModalPinId((cur) => {
+      if (cur && pins.some((p) => p.id === cur)) return cur;
+      trafficFlowOpenRef.current = { ...EMPTY_TRAFFIC_FLOW_OPEN, mode: "trafficFlow" };
+      return null;
+    });
   }, [pins]);
 
   const togglePinOpen = useCallback((pinId) => {
@@ -4857,6 +4873,36 @@ export default function BtFlowCompareMap({
       return next;
     });
   }, []);
+
+  const closeTrafficFlowCard = useCallback(() => {
+    trafficFlowOpenRef.current = { ...EMPTY_TRAFFIC_FLOW_OPEN, mode: "trafficFlow" };
+    setGridModalPinId(null);
+    setGridModalBoundApproach(null);
+  }, []);
+
+  const dispatchTrafficFlow = useCallback((action) => {
+    const cur = trafficFlowOpenRef.current;
+    if (cur.mode === "exactMap" && (action?.type === "hover" || action?.type === "leave")) return;
+    const prev = {
+      pinId: cur.pinId,
+      sticky: Boolean(cur.sticky),
+    };
+    const next = nextTrafficFlowOpen(prev, action);
+    if (next.pinId === prev.pinId && next.sticky === prev.sticky) return;
+    trafficFlowOpenRef.current = { ...next, mode: "trafficFlow" };
+    setGridModalMode("trafficFlow");
+    setGridModalPinId(next.pinId);
+    if (next.pinId) {
+      setGridModalBoundApproach(null);
+      setOpenPinIds(new Set());
+    } else {
+      setGridModalBoundApproach(null);
+    }
+  }, []);
+
+  const handleTrafficFlowHover = useCallback((pinId, on) => {
+    dispatchTrafficFlow(on ? { type: "hover", pinId } : { type: "leave", pinId });
+  }, [dispatchTrafficFlow]);
 
   const handleIterateHoverChange = useCallback((pinId, on) => {
     setIterateHoverPinId((prev) => {
@@ -4920,6 +4966,11 @@ export default function BtFlowCompareMap({
   }
 
   const streetPreviewPin = streetPins.find((p) => p.id === previewPinId) || streetPins[0] || null;
+  const iterateStatusLines = mapIterateStatusLines({
+    viewMode,
+    selectedCount: selectedKeys.length,
+    iteratePairs,
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
@@ -4951,7 +5002,7 @@ export default function BtFlowCompareMap({
         atrStudy={atrStudy}
         onAtrViewChange={onAtrViewChange}
         streetPins={streetPins}
-        legsMode={viewMode !== "map"}
+        legsMode={viewMode === "legs"}
         canCloseUndo={closeHistory.canUndo}
         canCloseRedo={closeHistory.canRedo}
         onCloseUndo={() => closeHistoryApiRef.current?.undo?.()}
@@ -5072,12 +5123,9 @@ export default function BtFlowCompareMap({
                 onToggleOpen={() => togglePinOpen(pin.id)}
                 onEnsureOpen={() => ensurePinOpen(pin.id)}
                 onCloseOpen={() => closePinOpen(pin.id)}
-                onViewGridMap={() => {
-                  setGridModalBoundApproach(null);
-                  setGridModalMode("trafficFlow");
-                  setGridModalPinId(pin.id);
-                  setOpenPinIds(new Set());
-                }}
+                onViewGridMap={() => dispatchTrafficFlow({ type: "sticky", pinId: pin.id })}
+                onTrafficFlowHover={handleTrafficFlowHover}
+                onTrafficFlowSticky={(pinId) => dispatchTrafficFlow({ type: "sticky", pinId })}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
                 comparisonGroups={comparisonsByPinId[pin.id] || []}
@@ -5085,6 +5133,7 @@ export default function BtFlowCompareMap({
                 onStackHoverLeave={handleStackHoverLeave}
                 iterateHovered={iterateHoverPinId === pin.id}
                 onIterateHoverChange={handleIterateHoverChange}
+                trafficCardOpen={gridModalPinId === pin.id}
                 isInStack={inStack}
                 isStackBounceActive={Boolean(bounceId && bounceId === pin.id)}
                 showStackHint={Boolean(inStack && hoveredStackIds[0] === pin.id)}
@@ -5102,9 +5151,9 @@ export default function BtFlowCompareMap({
 
         <div
           className={`absolute inset-0 z-10 ${
-            viewMode === "map" ? "invisible pointer-events-none" : ""
+            viewMode === "legs" ? "" : "invisible pointer-events-none"
           }`}
-          aria-hidden={viewMode === "map"}
+          aria-hidden={viewMode !== "legs"}
         >
           <BtFlowLegsView
             pins={pins}
@@ -5145,8 +5194,9 @@ export default function BtFlowCompareMap({
             onSlotEdit={onSlotEdit}
             cameraApiRef={gridCameraRef}
             mapSyncRequest={mapSyncRequest}
-            gridVisible={viewMode !== "map"}
+            gridVisible={viewMode === "legs"}
             onOpenTrafficFlow={(pinId) => {
+              trafficFlowOpenRef.current = { pinId, sticky: true, mode: "exactMap" };
               setGridModalMode("exactMap");
               setGridModalPinId(pinId);
               setOpenPinIds(new Set());
@@ -5168,12 +5218,13 @@ export default function BtFlowCompareMap({
             roadNetworkStatus={roadGraphState.status}
             onRetryRoadNetwork={retryRoadNetwork}
             mapsReady={isLoaded}
+            onOpenInNewTab={onOpenViewTab ? () => onOpenViewTab("legs") : null}
             theme={theme}
             d={d}
           />
         </div>
 
-        {iterateMode && (iteratePairs || []).some((chain) => chain.locationNotices?.length) ? (
+        {iterateStatusLines.length ? (
           <div className="pointer-events-none absolute left-1/2 top-3 z-30 w-[min(28rem,calc(100%-1.5rem))] -translate-x-1/2">
             <div
               role="status"
@@ -5181,7 +5232,7 @@ export default function BtFlowCompareMap({
                 d ? "border-amber-500/40 bg-[#0d1a2e]/95 text-amber-200" : "border-amber-300 bg-amber-50/95 text-amber-950"
               }`}
             >
-              {[...new Set((iteratePairs || []).flatMap((chain) => chain.locationNotices || []))].map((text) => (
+              {iterateStatusLines.map((text) => (
                 <p key={text}>{text}</p>
               ))}
             </div>
@@ -5199,6 +5250,21 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
 
+        {viewMode === "map" && onOpenViewTab ? (
+          <div className="pointer-events-none absolute right-2.5 top-2.5 z-30">
+            <OpenInNewTabButton
+              onClick={() => onOpenViewTab("map")}
+              iconSize={15}
+              className={`pointer-events-auto flex h-8 w-8 items-center justify-center rounded-md border shadow-md ${
+                d
+                  ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
+                  : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            />
+          </div>
+        ) : null}
+
+        {viewMode === "map" ? (
         <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
             iteratePairs={iteratePairs}
@@ -5210,6 +5276,7 @@ export default function BtFlowCompareMap({
             d={d}
           />
         </div>
+        ) : null}
 
       {(() => {
         const modalPin = gridModalPinId
@@ -5221,10 +5288,8 @@ export default function BtFlowCompareMap({
         return (
           <BtFlowGridMapModal
             open
-            onClose={() => {
-              setGridModalPinId(null);
-              setGridModalBoundApproach(null);
-            }}
+            onClose={closeTrafficFlowCard}
+            comparisonGroups={comparisonsByPinId[modalPin.id] || []}
             title={displayName || pinCode || "Location"}
             pinCode={pinCode}
             pinId={modalPin.id}
@@ -5300,6 +5365,42 @@ export default function BtFlowCompareMap({
           />
         );
       })()}
+
+      <div
+        className={`absolute inset-0 z-20 ${
+          viewMode === "global" ? "" : "invisible pointer-events-none"
+        }`}
+        aria-hidden={viewMode !== "global"}
+      >
+        <BtFlowGlobalViewModal
+          open={viewMode === "global"}
+          pins={pins}
+          labels={labels}
+          pinDisplayNames={pinDisplayNames}
+          cells={cells}
+          nodeSlots={nodeSlots}
+          pinFileMap={pinFileMap}
+          pinGeometryFileMap={pinGeometryFileMap}
+          boundByPinId={iterateBoundByPinId}
+          files={files}
+          selectedTypes={selectedTypes}
+          atrClassHint={atrClassHint}
+          corridorPairs={corridorPairs}
+          atrAxisByPinId={{ ...roadCorridors?.atrRoadAxisByPinId, ...atrDataAxisByPinId }}
+          corridorOverrides={corridorOverrides}
+          onCorridorOverridesChange={onGlobalViewCorridorOverridesChange}
+          savedSchematicLayout={globalViewCellPositions}
+          onSchematicLayoutChange={onGlobalViewLayoutChange}
+          onSlotEdit={onSlotEdit}
+          countFromMin={fromMin}
+          countToMin={toMin}
+          countPeriod={countPeriod}
+          countDays={countDays}
+          onOpenInNewTab={onOpenViewTab ? () => onOpenViewTab("global") : null}
+          theme={pageTheme}
+          d={pageD}
+        />
+      </div>
       </div>
 
       {pendingOverlayKmz ? (
@@ -5320,37 +5421,6 @@ export default function BtFlowCompareMap({
           onFile={handleAtrKmzFile}
           onPick={() => setAtrKmzStatus("")}
           onSkip={() => skipAtrStudyKmzGate(onSkipAtrKmz)}
-          theme={pageTheme}
-          d={pageD}
-        />
-      ) : null}
-
-      {globalViewOpen ? (
-        <BtFlowGlobalViewModal
-          open
-          onClose={onCloseGlobalView}
-          pins={pins}
-          labels={labels}
-          pinDisplayNames={pinDisplayNames}
-          cells={cells}
-          nodeSlots={nodeSlots}
-          pinFileMap={pinFileMap}
-          pinGeometryFileMap={pinGeometryFileMap}
-          boundByPinId={iterateBoundByPinId}
-          files={files}
-          selectedTypes={selectedTypes}
-          flowTypes={flowTypes}
-          onFlowTypeSelection={onFlowTypeSelection}
-          corridorPairs={corridorPairs}
-          atrAxisByPinId={{ ...roadCorridors?.atrRoadAxisByPinId, ...atrDataAxisByPinId }}
-          corridorOverrides={corridorOverrides}
-          onCorridorOverridesChange={onGlobalViewCorridorOverridesChange}
-          savedSchematicLayout={globalViewCellPositions}
-          onSchematicLayoutChange={onGlobalViewLayoutChange}
-          saveStatus={saveStatus}
-          projectId={projectId}
-          onSlotEdit={onSlotEdit}
-          editActions={globalViewEditActions}
           theme={pageTheme}
           d={pageD}
         />
