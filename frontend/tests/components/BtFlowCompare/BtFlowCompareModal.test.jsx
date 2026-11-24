@@ -291,7 +291,7 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(screen.getByText("Time Period").closest("fieldset").disabled).toBe(true);
   });
 
-  it("keeps ATR whole-collection hours visible when switching to the locked TMC tools", async () => {
+  it("keeps the collection hours visible when switching to the locked TMC tools", async () => {
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
     render(
       <BtFlowCompareModal
@@ -307,7 +307,7 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(await screen.findByText(/7:00 am.*7:15 am/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
     expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
-    expect(screen.queryByText(/7:00 am.*7:15 am/)).toBeNull();
+    expect(screen.getByText(/7:00 am.*7:15 am/)).toBeTruthy();
     expect(fetchBtAtrFlow).toHaveBeenCalledTimes(1);
   });
 
