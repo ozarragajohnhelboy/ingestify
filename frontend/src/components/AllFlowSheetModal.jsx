@@ -193,6 +193,7 @@ export function AllFlowSheetModal({
   flowFilter = null,
   mode = "modal",
   onSaveChanges,
+  onLiveChanges,
   onClose,
   onNotice,
   onOpenInNewTab,
@@ -242,6 +243,13 @@ export function AllFlowSheetModal({
   );
   const sheet = sheets.find((item) => item.id === sheetId) || sheets[0] || null;
   const dirty = !sameEdits(draft, baseline);
+  const liveDraftRef = useRef(draft);
+  useEffect(() => {
+    if (!onLiveChanges) return;
+    if (liveDraftRef.current === draft) return;
+    liveDraftRef.current = draft;
+    onLiveChanges(draft, importMatches);
+  }, [draft, importMatches, onLiveChanges]);
   const clearNotice = useCallback(() => setNotice(null), []);
   useEffect(() => {
     if (!standalone || !dirty) return undefined;

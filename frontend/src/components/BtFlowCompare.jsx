@@ -2730,6 +2730,7 @@ export function BtFlowCompareModal({
       }),
       {
         onSave: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
+        onDraft: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
         onClosed: () => {
           dropEditTabPayload(token);
           setSheetTabToken("");
@@ -3295,6 +3296,7 @@ export function BtFlowCompareModal({
           versionStudy={versionStudy}
           flowFilter={sheetFlowFilter}
           onSaveChanges={handleSaveSheetChanges}
+          onLiveChanges={handleSaveSheetChanges}
           onOpenInNewTab={handleOpenSheetInNewTab}
           onNotice={setImportNotice}
           onClose={() => setSheetOpen(false)}

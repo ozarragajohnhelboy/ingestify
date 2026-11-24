@@ -225,6 +225,29 @@ describe("AllFlowSheetModal", () => {
     expect(onNotice).toHaveBeenCalledWith({ kind: "ok", text: SAVED_MESSAGE });
   });
 
+  it("pushes typed counts to All Flow before Save changes, on more than one loc", async () => {
+    const onLiveChanges = vi.fn();
+    const { onSaveChanges } = renderModal({ onLiveChanges });
+    expect(onLiveChanges).not.toHaveBeenCalled();
+    typeCell("5/5/2026 7:00 NT", "40");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(1));
+    expect(onSaveChanges).not.toHaveBeenCalled();
+    expect(Object.values(onLiveChanges.mock.calls[0][0])).toEqual([
+      expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", value: 40 }),
+    ]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "014" } });
+    typeCell("5/5/2026 7:00 NT", "21");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(2));
+    expect(onSaveChanges).not.toHaveBeenCalled();
+    expect(Object.values(onLiveChanges.mock.calls[1][0])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", value: 40 }),
+        expect.objectContaining({ study: "tmc", loc: "014", movement: "NT", value: 21 }),
+      ]),
+    );
+  });
+
   it("has no A B C column letters and opens the sheet in a new tab", () => {
     const onOpenInNewTab = vi.fn();
     renderModal({ onOpenInNewTab });
