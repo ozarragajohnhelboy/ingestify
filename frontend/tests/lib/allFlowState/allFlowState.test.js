@@ -6,7 +6,9 @@ import {
   iteratePinIdsFromSavedKeys,
   iteratePinKeysForState,
   pinPersistenceKey,
+  restoreAllFlowTimeRanges,
   savedKmzDataProjects,
+  serializeAllFlowTimeRanges,
 } from "../../../src/lib/allFlowState.js";
 
 describe("allFlowState", () => {
@@ -112,6 +114,69 @@ describe("allFlowState", () => {
     expect(savedKmzDataProjects(ui, true)).toEqual({ tmc: "", atr: "26-770145" });
     expect(savedKmzDataProjects(ui, false)).toEqual({ tmc: "", atr: "" });
     expect(savedKmzDataProjects(null, true)).toEqual({ tmc: "", atr: "" });
+  });
+
+  it("persists custom time ranges but always reopens on Whole Collection Hours", () => {
+    const configuredRanges = {
+      tmc: {
+        activePeriods: ["NOON"],
+        fromMin: 600,
+        toMin: 825,
+        periodRangeOverrides: {
+          AM: { from: 420, to: 585 },
+          NOON: { from: 600, to: 825 },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+      atr: {
+        activePeriods: ["PM"],
+        fromMin: 840,
+        toMin: 1125,
+        periodRangeOverrides: {
+          AM: { from: null, to: null },
+          NOON: { from: null, to: null },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+    };
+
+    const saved = serializeAllFlowTimeRanges(configuredRanges);
+
+    // The selected radio is deliberately omitted from persisted state.
+    expect(saved).toEqual({
+      tmc: {
+        periodRangeOverrides: {
+          AM: { from: 420, to: 585 },
+          NOON: { from: 600, to: 825 },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+      atr: {
+        periodRangeOverrides: {
+          AM: { from: null, to: null },
+          NOON: { from: null, to: null },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+    });
+
+    const restored = restoreAllFlowTimeRanges(saved, {
+      tmc: { activePeriods: ["AM"], fromMin: 420, toMin: 585, periodRangeOverrides: {} },
+      atr: { activePeriods: ["AM"], fromMin: 420, toMin: 585, periodRangeOverrides: {} },
+    });
+
+    expect(restored.tmc).toEqual({
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides: saved.tmc.periodRangeOverrides,
+    });
+    expect(restored.atr).toEqual({
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides: saved.atr.periodRangeOverrides,
+    });
   });
 
   const mixedPins = [
