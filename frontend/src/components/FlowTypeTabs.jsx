@@ -13,10 +13,10 @@ function tabCls(active, disabled, d) {
   }`;
 }
 
-/** Vehicles / Bikes / Pedestrians switch. A tab with no data is disabled. */
+/** Vehicles / Bikes (and Pedestrians on TMC) switch. A tab with no data is disabled. */
 export function FlowTypeTabs({ tabs, active, onChange, d }) {
   return (
-    <div role="tablist" aria-label="Flow Type groups" className="grid grid-cols-3 gap-1">
+    <div role="tablist" aria-label="Flow Type groups" className="grid grid-cols-2 gap-1">
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -35,7 +35,7 @@ export function FlowTypeTabs({ tabs, active, onChange, d }) {
   );
 }
 
-/** Checkbox rows for the Bikes and Pedestrians tabs. */
+/** Checkbox rows for the Bikes tab (TMC also lists Peds here). */
 export function FlowTypeCheckList({ items, emptyText = "", theme, d }) {
   if (!items.length) {
     return emptyText ? <span className={`text-xs ${theme.textSub}`}>{emptyText}</span> : null;

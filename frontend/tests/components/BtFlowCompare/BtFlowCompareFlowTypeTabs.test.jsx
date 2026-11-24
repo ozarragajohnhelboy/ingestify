@@ -69,27 +69,25 @@ describe("BtFlowCompareModal Flow Type tabs", () => {
   ])("TMC %s: Vehicles keeps every type except Bikes and Pedestrians", async (project, loc) => {
     renderTmc(project, loc, ["Cars", "HT", "Bikes", "Peds"]);
     expect(await screen.findByRole("checkbox", { name: "Cars" })).toBeTruthy();
-    expect(screen.getAllByRole("tab").map((item) => item.textContent)).toEqual(["Vehicles", "Bikes", "Pedestrians"]);
+    expect(screen.getAllByRole("tab").map((item) => item.textContent)).toEqual(["Vehicles", "Bikes and Pedestrians"]);
     expect(screen.getByRole("checkbox", { name: "HT" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Bikes" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Peds" })).toBeNull();
     expect(screen.queryByText(/added together/i)).toBeNull();
   });
 
-  it("TMC: the Bikes tab holds the Bikes box and the Pedestrians tab holds Peds", async () => {
+  it("TMC: the Bikes and Pedestrians tab holds the Bikes box and the Peds box", async () => {
     renderTmc("26-010051", "001", ["Cars", "Bikes", "Peds"]);
     await screen.findByRole("checkbox", { name: "Cars" });
 
-    fireEvent.click(tab("Bikes"));
+    fireEvent.click(tab("Bikes and Pedestrians"));
     expect(screen.getByRole("checkbox", { name: "Bikes" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
-
-    fireEvent.click(tab("Pedestrians"));
     const peds = screen.getByRole("checkbox", { name: "Peds" });
     expect(peds.checked).toBe(false);
     fireEvent.click(peds);
     expect(screen.getByRole("checkbox", { name: "Peds" }).checked).toBe(true);
-    expect(screen.queryByRole("checkbox", { name: "Bikes" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Bikes" })).toBeTruthy();
 
     fireEvent.click(tab("Vehicles"));
     expect(screen.getByRole("checkbox", { name: "Cars" })).toBeTruthy();
@@ -98,15 +96,27 @@ describe("BtFlowCompareModal Flow Type tabs", () => {
   it.each([
     ["26-010051", "001"],
     ["26-430168", "015"],
+  ])("TMC %s: Peds-only data opens Bikes and Pedestrians with the Peds box", async (project, loc) => {
+    renderTmc(project, loc, ["Cars", "Peds"]);
+    await screen.findByRole("checkbox", { name: "Cars" });
+    expect(tab("Bikes and Pedestrians").disabled).toBe(false);
+    fireEvent.click(tab("Bikes and Pedestrians"));
+    expect(screen.getByRole("checkbox", { name: "Peds" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Bikes" })).toBeNull();
+  });
+
+  it.each([
+    ["26-010051", "001"],
+    ["26-430168", "015"],
   ])("TMC %s: Bikes and Pedestrians are disabled when the study has no such data", async (project, loc) => {
     renderTmc(project, loc, ["Cars"]);
     await screen.findByRole("checkbox", { name: "Cars" });
-    expect(tab("Bikes").disabled).toBe(true);
-    expect(tab("Pedestrians").disabled).toBe(true);
+    expect(tab("Bikes and Pedestrians").disabled).toBe(true);
+    expect(screen.queryByRole("tab", { name: "Pedestrians" })).toBeNull();
     expect(tab("Vehicles").disabled).toBe(false);
   });
 
-  it("ATR volume: Volume sits on Vehicles and Bikes and Pedestrians are disabled", async () => {
+  it("ATR volume: Volume sits on Vehicles, Bikes is disabled, and Pedestrians is gone", async () => {
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({
       ok: true,
       files: [{
@@ -129,7 +139,8 @@ describe("BtFlowCompareModal Flow Type tabs", () => {
       />,
     );
     expect(await screen.findByRole("checkbox", { name: "Volume" })).toBeTruthy();
-    expect(tab("Pedestrians").disabled).toBe(true);
+    expect(screen.queryByRole("tab", { name: "Pedestrians" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Bikes and Pedestrians" })).toBeNull();
     expect(tab("Bikes").disabled).toBe(true);
     expect(screen.queryByText(/added together/i)).toBeNull();
   });
@@ -137,7 +148,7 @@ describe("BtFlowCompareModal Flow Type tabs", () => {
   it.each([
     ["26-770145", ["FHWA1", "FHWA2", "FHWA4"]],
     ["26-240035", ["FHWA2", "FHWA3", "FHWA5"]],
-  ])("ATR class %s: Vehicles lists the classes, the combine list has no Bikes, Pedestrians is disabled", async (project, keys) => {
+  ])("ATR class %s: Vehicles lists the classes, the combine list has no Bikes, Pedestrians is gone", async (project, keys) => {
     const classSeries = Object.fromEntries(keys.map((key) => [key, { values: [1] }]));
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({
       ok: true,
@@ -165,7 +176,8 @@ describe("BtFlowCompareModal Flow Type tabs", () => {
     const combine = await screen.findByLabelText("Declare checked classes as");
     expect([...within(combine).getAllByRole("option")].map((option) => option.textContent))
       .toEqual(["Cars", "Buses", "Duals", "HT", "TTST"]);
-    expect(tab("Pedestrians").disabled).toBe(true);
+    expect(screen.queryByRole("tab", { name: "Pedestrians" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Peds" })).toBeNull();
     expect(tab("Bikes").disabled).toBe(true);
     expect(screen.queryByText(/added together/i)).toBeNull();
   });

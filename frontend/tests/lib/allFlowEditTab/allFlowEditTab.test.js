@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EDIT_TAB_CLOSED,
+  EDIT_TAB_DRAFT,
   EDIT_TAB_FOCUS,
   EDIT_TAB_INIT,
   EDIT_TAB_READY,
@@ -112,6 +113,34 @@ describe("launchEditTabFromAllFlow", () => {
     postEditTab(token, { type: EDIT_TAB_CLOSED });
     expect(onClosed).toHaveBeenCalledTimes(1);
     unsub();
+    stop();
+    dropEditTabPayload(token);
+    stopEditTabHost(token);
+  });
+
+  it("applies typed draft counts before Save changes on more than one loc set", () => {
+    installNamedBus();
+    const onSave = vi.fn();
+    const onDraft = vi.fn();
+    const { token, stop } = launchEditTabFromAllFlow(
+      { projectId: "26-120066" },
+      { onSave, onDraft },
+      { open: vi.fn(), href: "https://app.example.com/bt/" },
+    );
+    postEditTab(token, {
+      type: EDIT_TAB_DRAFT,
+      draft: { loc: "001", value: 40 },
+      importMatches: [],
+    });
+    postEditTab(token, {
+      type: EDIT_TAB_DRAFT,
+      draft: { loc: "a001", value: 55 },
+      importMatches: [],
+    });
+    expect(onDraft).toHaveBeenCalledTimes(2);
+    expect(onDraft.mock.calls[0][0]).toEqual({ loc: "001", value: 40 });
+    expect(onDraft.mock.calls[1][0]).toEqual({ loc: "a001", value: 55 });
+    expect(onSave).not.toHaveBeenCalled();
     stop();
     dropEditTabPayload(token);
     stopEditTabHost(token);
