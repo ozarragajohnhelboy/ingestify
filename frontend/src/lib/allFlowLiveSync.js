@@ -68,6 +68,7 @@ export function allFlowLiveFingerprint(state) {
     selectedPins,
     liveDigestPart(ui.corridor_overrides),
     liveDigestPart(ui.global_view_layout),
+    liveDigestPart(ui.time_ranges_by_study),
   ].join("\n");
 }
 

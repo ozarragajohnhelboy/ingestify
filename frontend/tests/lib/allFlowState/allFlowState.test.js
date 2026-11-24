@@ -7,10 +7,13 @@ import {
   iteratePinKeysForState,
   liveIncomingOmitsOverlayPins,
   liveKmzDataProjects,
+  mergeAllFlowTimeRangeOverrides,
   pinPersistenceKey,
   pinsIncludeOverlay,
   remapHydratedPinIds,
+  restoreAllFlowTimeRanges,
   savedKmzDataProjects,
+  serializeAllFlowTimeRanges,
 } from "../../../src/lib/allFlowState.js";
 
 describe("allFlowState", () => {
@@ -128,6 +131,79 @@ describe("allFlowState", () => {
       atr_data_project_id: "26-770199",
     })).toEqual({ tmc: "26-450099", atr: "26-770199" });
     expect(liveKmzDataProjects({})).toEqual({ tmc: "", atr: "" });
+  });
+
+  it("persists custom time ranges but always reopens on Whole Collection Hours", () => {
+    const configuredRanges = {
+      tmc: {
+        activePeriods: ["NOON"],
+        fromMin: 600,
+        toMin: 825,
+        periodRangeOverrides: {
+          AM: { from: 420, to: 585 },
+          NOON: { from: 600, to: 825 },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+      atr: {
+        activePeriods: ["PM"],
+        fromMin: 840,
+        toMin: 1125,
+        periodRangeOverrides: {
+          AM: { from: null, to: null },
+          NOON: { from: null, to: null },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+    };
+
+    const saved = serializeAllFlowTimeRanges(configuredRanges);
+
+    // The selected radio is deliberately omitted from persisted state.
+    expect(saved).toEqual({
+      tmc: {
+        periodRangeOverrides: {
+          AM: { from: 420, to: 585 },
+          NOON: { from: 600, to: 825 },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+      atr: {
+        periodRangeOverrides: {
+          AM: { from: null, to: null },
+          NOON: { from: null, to: null },
+          PM: { from: 840, to: 1125 },
+        },
+      },
+    });
+
+    const restored = restoreAllFlowTimeRanges(saved, {
+      tmc: { activePeriods: ["AM"], fromMin: 420, toMin: 585, periodRangeOverrides: {} },
+      atr: { activePeriods: ["AM"], fromMin: 420, toMin: 585, periodRangeOverrides: {} },
+    });
+
+    expect(restored.tmc).toEqual({
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides: saved.tmc.periodRangeOverrides,
+    });
+    expect(restored.atr).toEqual({
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides: saved.atr.periodRangeOverrides,
+    });
+
+    const live = mergeAllFlowTimeRangeOverrides(saved, {
+      tmc: { activePeriods: ["NOON"], fromMin: 600, toMin: 825, periodRangeOverrides: {} },
+      atr: { activePeriods: ["PM"], fromMin: 840, toMin: 1125, periodRangeOverrides: {} },
+    });
+    expect(live.tmc.activePeriods).toEqual(["NOON"]);
+    expect(live.tmc.fromMin).toBe(600);
+    expect(live.tmc.periodRangeOverrides).toEqual(saved.tmc.periodRangeOverrides);
+    expect(live.atr.activePeriods).toEqual(["PM"]);
+    expect(live.atr.periodRangeOverrides).toEqual(saved.atr.periodRangeOverrides);
   });
 
   const mixedPins = [

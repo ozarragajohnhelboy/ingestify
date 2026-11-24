@@ -141,5 +141,23 @@ describe("allFlowLiveSync", () => {
     expect(allFlowLiveFingerprint(atr)).not.toBe(
       allFlowLiveFingerprint({ ...atr, ui: { ...atr.ui, selected_pin_keys: ["a001"] } }),
     );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({
+        ...tmc,
+        ui: {
+          ...tmc.ui,
+          time_ranges_by_study: { tmc: { periodRangeOverrides: { AM: { from: 420, to: 585 } } } },
+        },
+      }),
+    );
+    expect(allFlowLiveFingerprint(atr)).not.toBe(
+      allFlowLiveFingerprint({
+        ...atr,
+        ui: {
+          ...atr.ui,
+          time_ranges_by_study: { atr: { periodRangeOverrides: { PM: { from: 840, to: 1125 } } } },
+        },
+      }),
+    );
   });
 });

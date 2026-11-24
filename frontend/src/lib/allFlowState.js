@@ -239,6 +239,84 @@ export function liveKmzDataProjects(ui) {
   };
 }
 
+/** Persist custom AM/Noon/PM ranges without persisting the selected period radio. */
+export function serializeAllFlowTimeRanges(timeRangesByStudy = {}) {
+  const serializeOverrides = (study) => {
+    const saved = study?.periodRangeOverrides;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = saved?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return { periodRangeOverrides };
+  };
+
+  return {
+    tmc: serializeOverrides(timeRangesByStudy.tmc),
+    atr: serializeOverrides(timeRangesByStudy.atr),
+  };
+}
+
+/** Restore custom period ranges while always opening on Whole Collection Hours. */
+export function restoreAllFlowTimeRanges(saved, current = {}) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return current;
+
+  const restoreStudy = (study, fallback) => {
+    if (!study || typeof study !== "object" || Array.isArray(study)) return fallback;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = study.periodRangeOverrides?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return {
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides,
+    };
+  };
+
+  return {
+    ...current,
+    tmc: restoreStudy(saved.tmc, current.tmc),
+    atr: restoreStudy(saved.atr, current.atr),
+  };
+}
+
+/** Copy saved AM/Noon/PM overrides onto live tabs without resetting the selected period. */
+export function mergeAllFlowTimeRangeOverrides(saved, current = {}) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return current;
+  const mergeStudy = (study, fallback) => {
+    if (!study || typeof study !== "object" || Array.isArray(study)) return fallback;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = study.periodRangeOverrides?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return {
+      ...fallback,
+      periodRangeOverrides,
+    };
+  };
+  return {
+    ...current,
+    tmc: mergeStudy(saved.tmc, current.tmc),
+    atr: mergeStudy(saved.atr, current.atr),
+  };
+}
+
 /**
  * Hydrate React state from a saved All Flow snapshot.
  * Returns null when the snapshot has nothing useful.

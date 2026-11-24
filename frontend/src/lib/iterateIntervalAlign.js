@@ -20,6 +20,7 @@ function eachMinute(source, visit) {
  * `source` is an interval map `{ [minute]: … }` or a Map keyed by minute.
  */
 export function unionMinutesInRange(sources, fromMin, toMin) {
+  if (fromMin == null || toMin == null) return [];
   const lo = Number(fromMin);
   const hi = Number(toMin);
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
