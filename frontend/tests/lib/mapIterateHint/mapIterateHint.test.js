@@ -12,7 +12,7 @@ describe("mapIterateStatusLines", () => {
     expect(mapIterateStatusLines({
       viewMode: "map",
       selectedCount: 1,
-      iteratePairs: [{ locationNotices: ["Note: Loc 001 and Loc 002 should not be compared directly."] }],
+      iteratePairs: [{ locationNotices: ["Loc 001 and Loc 002 have no direct connection."] }],
     })).toEqual([MAP_ITERATE_NEED_MORE_PINS]);
   });
 
@@ -28,8 +28,8 @@ describe("mapIterateStatusLines", () => {
   });
 
   it("keeps unique location notes once two loc sets are iterating", () => {
-    const noteA = "Note: Loc 001 and Loc 002 should not be compared directly.";
-    const noteB = "Note: Loc 015 and Loc 016 should not be compared directly.";
+    const noteA = "Loc 001 and Loc 002 have no direct connection.";
+    const noteB = "Loc 015 and Loc 016 have no direct connection.";
     expect(mapIterateStatusLines({
       viewMode: "map",
       selectedCount: 2,

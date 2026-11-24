@@ -154,7 +154,7 @@ const FLOW_COMPARE_MAP_HELP = [
   "Pan and zoom to navigate the map.",
   "Pins outside the blue data radius have no data.",
   "Set Period and Flow Type in Filters to load traffic.",
-  "Left-click two or more pins to iterate. Hover or right-click a pin for traffic flow.",
+  "Left-click two or more pins to iterate. Right-click a pin for traffic flow.",
   ...(BT_FLOW_GRID_VIEW_ENABLED ? ["Switch to Grid view for legged schematics."] : []),
 ];
 
@@ -709,7 +709,6 @@ function PinMarker({
   onEnsureOpen = null,
   onCloseOpen = null,
   onViewGridMap,
-  onTrafficFlowHover = null,
   onTrafficFlowSticky = null,
   onInteractionStart,
   onInteractionEnd,
@@ -806,7 +805,6 @@ function PinMarker({
       hoverLeaveTimerRef.current = null;
     }
     pinHoveringRef.current = true;
-    onTrafficFlowHover?.(pin.id, true);
     onStackHoverEnter?.(pin);
   };
 
@@ -814,7 +812,6 @@ function PinMarker({
     hoverLeaveTimerRef.current = window.setTimeout(() => {
       hoverLeaveTimerRef.current = null;
       pinHoveringRef.current = false;
-      onTrafficFlowHover?.(pin.id, false);
       onStackHoverLeave?.(pin);
     }, 80);
   };
@@ -824,10 +821,8 @@ function PinMarker({
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverLeaveTimerRef.current = null;
     }
-    if (!pinHoveringRef.current) return;
     pinHoveringRef.current = false;
-    onTrafficFlowHover?.(pin.id, false);
-  }, [onTrafficFlowHover, pin.id]);
+  }, [pin.id]);
 
   useEffect(() => {
     if (!iterateMode || !iterateHovered) return undefined;
@@ -1110,17 +1105,17 @@ function PinMarker({
           aria-expanded={trafficCardOpen}
           aria-label={
             checked
-              ? "Deselect pin for Iterate. Hover or right-click for traffic flow"
+              ? "Deselect pin for Iterate. Right-click for traffic flow"
               : isInStack
-                ? `Select pin for Iterate — ${stackCount} markers overlap. Hover or right-click for traffic flow`
-                : "Select pin for Iterate. Hover or right-click for traffic flow"
+                ? `Select pin for Iterate — ${stackCount} markers overlap. Right-click for traffic flow`
+                : "Select pin for Iterate. Right-click for traffic flow"
           }
           title={
             checked
-              ? "Deselect for Iterate. Hover or right-click for traffic flow"
+              ? "Deselect for Iterate. Right-click for traffic flow"
               : isInStack
-                ? `${stackCount} markers overlap. Hover or right-click for traffic flow`
-                : "Select for Iterate. Hover or right-click for traffic flow"
+                ? `${stackCount} markers overlap. Right-click for traffic flow`
+                : "Select for Iterate. Right-click for traffic flow"
           }
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -1933,7 +1928,7 @@ function MapIteratePanel({
                               type="button"
                               aria-pressed={on}
                               disabled={!onIterateBoundChange || (pin.bounds.length < 2 && on)}
-                              title={pin.unlinked ? `${pin.label} ${bound} should not be compared directly` : `Compare ${pin.label} ${bound}`}
+                              title={pin.unlinked ? `${pin.label} has no direct connection.` : `Compare ${pin.label} ${bound}`}
                               onClick={() => onIterateBoundChange?.(pin.id, bound)}
                               className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                                 on
@@ -2926,7 +2921,17 @@ function IterateModeSummariesPanel({
   );
 }
 
-function FlowCompareMapSidebar({
+function toolsDrawerToggleClass(collapsed, d) {
+  const size = collapsed
+    ? "h-11 w-8 text-lg opacity-100"
+    : "h-9 w-7 text-base opacity-0 group-hover/tools:opacity-100 group-hover/hit:opacity-100 hover:opacity-100 focus-visible:opacity-100";
+  const tone = d
+    ? "border-[#1e3052] bg-[#0e1829] text-slate-200"
+    : "border-slate-200 bg-white text-slate-700";
+  return `flex items-center justify-center rounded-md border font-bold shadow-md transition-opacity ${size} ${tone}`;
+}
+
+export function FlowCompareMapSidebar({
   theme,
   d,
   projectId,
@@ -3034,6 +3039,7 @@ function FlowCompareMapSidebar({
   const scrollRef = useRef(null);
   const bodyRef = useRef(null);
   const [compactScroll, setCompactScroll] = useState(() => readViewportScale() > 1.001);
+  const [toolsPanelMin, setToolsPanelMin] = useState(false);
 
   useLayoutEffect(() => {
     if (!mapSidebar) {
@@ -3058,14 +3064,38 @@ function FlowCompareMapSidebar({
     ro.observe(bodyEl);
     sync();
     return () => ro.disconnect();
-  }, [mapSidebar, legsMode, iterateMode, connectionEditMode, pins.length, atrView, sidebarFilters]);
+  }, [mapSidebar, legsMode, iterateMode, connectionEditMode, pins.length, atrView, sidebarFilters, toolsPanelMin]);
 
-  const asideCls = `flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden border-r ${theme.divider} ${
+  const asideCls = `group/tools relative z-20 flex h-full min-h-0 shrink-0 flex-col border-r ${theme.divider} ${
     d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
-  } ${compactScroll ? "" : "w-[min(300px,34vw)] min-w-0 max-w-full"}`;
+  } ${
+    toolsPanelMin
+      ? "w-10"
+      : compactScroll ? "" : "w-[min(300px,34vw)] min-w-0 max-w-full"
+  }`;
 
   return (
-    <aside className={asideCls} style={compactScroll ? { width: SIDEBAR_WIDTH_PX } : undefined}>
+    <aside
+      role="region"
+      aria-label="Tools"
+      className={asideCls}
+      style={toolsPanelMin || !compactScroll ? undefined : { width: SIDEBAR_WIDTH_PX }}
+    >
+      <div className={`absolute inset-y-0 z-30 flex items-center justify-center ${
+        toolsPanelMin ? "right-0 w-10" : "group/hit right-0 w-5 translate-x-1/2"
+      }`}
+      >
+        <button
+          type="button"
+          aria-label={toolsPanelMin ? "Expand tools panel" : "Shrink tools panel"}
+          title={toolsPanelMin ? "Expand tools panel" : "Shrink tools panel"}
+          onClick={() => setToolsPanelMin((on) => !on)}
+          className={toolsDrawerToggleClass(toolsPanelMin, d)}
+        >
+          {toolsPanelMin ? "›" : "‹"}
+        </button>
+      </div>
+      {toolsPanelMin ? null : (
       <div
         ref={scrollRef}
         className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden px-3.5 py-3 ${
@@ -3232,6 +3262,7 @@ function FlowCompareMapSidebar({
         ) : null}
         </div>
       </div>
+      )}
     </aside>
   );
 }
@@ -4900,10 +4931,6 @@ export default function BtFlowCompareMap({
     }
   }, []);
 
-  const handleTrafficFlowHover = useCallback((pinId, on) => {
-    dispatchTrafficFlow(on ? { type: "hover", pinId } : { type: "leave", pinId });
-  }, [dispatchTrafficFlow]);
-
   const handleIterateHoverChange = useCallback((pinId, on) => {
     setIterateHoverPinId((prev) => {
       if (on) return pinId;
@@ -5049,7 +5076,7 @@ export default function BtFlowCompareMap({
       <div
         ref={mapContainerRef}
         data-bt-flow-stage="1"
-        className="relative min-h-0 min-w-0 flex-1"
+        className="relative z-0 min-h-0 min-w-0 flex-1"
         style={
           fillViewport
             ? { height: "100%", minHeight: 160 }
@@ -5124,7 +5151,6 @@ export default function BtFlowCompareMap({
                 onEnsureOpen={() => ensurePinOpen(pin.id)}
                 onCloseOpen={() => closePinOpen(pin.id)}
                 onViewGridMap={() => dispatchTrafficFlow({ type: "sticky", pinId: pin.id })}
-                onTrafficFlowHover={handleTrafficFlowHover}
                 onTrafficFlowSticky={(pinId) => dispatchTrafficFlow({ type: "sticky", pinId })}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}

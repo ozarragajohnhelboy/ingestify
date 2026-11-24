@@ -97,6 +97,8 @@ describe("validateKmzPick", () => {
   it("skips project-id rules for an overlay KMZ", () => {
     const other = fakeFile("26-999999 TMC Google Map.kmz");
     expect(validateKmzPick(other, "26-450017", { matchProjectId: false }).file).toBe(other);
+    expect(validateKmzPick(fakeFile("26-770146 TMC Google Map.kmz"), "26-770145", { matchProjectId: false }).file)
+      .toBeTruthy();
     const unnamed = fakeFile("TMC Google Map.kmz");
     expect(validateKmzPick(unnamed, "26-450017", { matchProjectId: false }).file).toBe(unnamed);
     expect(validateKmzPick(fakeFile("notes.xlsx"), "26-450017", { matchProjectId: false }).errorKind).toBe("not_kmz");
@@ -184,6 +186,7 @@ describe("validateAtrKmzPick", () => {
     expect(validateKmzPick(file, "26-770146").errorKind).toBe("wrong_study");
     expect(validateAtrKmzPick(file).file).toBe(file);
     expect(validateAtrKmzPick(fakeFile("ATR stations.kml")).file).toBeTruthy();
+    expect(validateAtrKmzPick(file, "26-770146").file).toBe(file);
   });
 
   it("rejects a TMC KMZ on the ATR upload for two loc sets", () => {
@@ -224,6 +227,8 @@ describe("pickAtrKmz", () => {
   it("keeps accepting an ATR KMZ outside an ATR study", () => {
     const file = fakeFile("26-770146 ATR Google Map.kmz");
     expect(pickAtrKmz(file, "26-770145", false).file).toBe(file);
+    const other = fakeFile("26-450017 ATR Google Map.kmz");
+    expect(pickAtrKmz(other, "26-770145", false).file).toBe(other);
   });
 });
 

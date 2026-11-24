@@ -209,4 +209,30 @@ describe("BtFlowMapToolbar view buttons", () => {
     fireEvent.click(screen.getByRole("button", { name: /grid view/i }));
     expect(onViewModeChange).toHaveBeenCalledWith("legs");
   });
+
+  it("keeps only the locked view button on a standalone view tab", () => {
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="global"
+        lockViewMode="global"
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^global view$/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^map view$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
+    cleanup();
+
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="map"
+        lockViewMode="map"
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^map view$/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^global view$/i })).toBeNull();
+  });
 });

@@ -8,6 +8,7 @@ import {
   flowCompare,
   isAtrLocIndex,
   minutesToHHMM,
+  noDirectConnectionNotice,
 } from "../lib/flowCompareCore.js";
 import {
   ITER_BOUNDS,
@@ -73,6 +74,10 @@ import {
   globalViewStatusText,
   globalViewSummary,
   placeGlobalViewLinkChips,
+  globalViewChipStack,
+  globalViewChipBoundLabel,
+  globalViewComparisonParts,
+  globalViewLinkChipShowsTitle,
 } from "../lib/globalView.js";
 import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import { OpenInNewTabButton } from "./OpenInNewTabButton.jsx";
@@ -176,6 +181,31 @@ function schematicSearchTarget(cells, query, resolveCell) {
 
 /** Search zoom: close enough to read the block, still showing the neighbor. */
 const SEARCH_FOCUS_MAX = 1.2;
+
+/** User zoom can sit at 100% even when Fit is larger than that. */
+function schematicZoomFloor(fitZoom) {
+  const fit = Number(fitZoom);
+  if (!Number.isFinite(fit) || fit <= 0) return 1;
+  return Math.min(fit, 1);
+}
+
+function schematicViewZoom(zoom, fitZoom, dragZoom) {
+  if (dragZoom != null) return dragZoom;
+  if (zoom == null) return fitZoom;
+  return Math.min(ZOOM_MAX, Math.max(schematicZoomFloor(fitZoom), zoom));
+}
+
+function schematicZoomStep(current, factor, fitZoom) {
+  const floor = schematicZoomFloor(fitZoom);
+  const now = Number(current);
+  if (!Number.isFinite(now) || now <= 0) return null;
+  const raw = now * factor;
+  if (factor < 1 && now > 1.001 && raw < 1) return 1;
+  if (factor > 1 && now < 0.999 && raw > 1) return 1;
+  const next = Math.min(ZOOM_MAX, Math.max(floor, raw));
+  if (next <= floor + 0.001) return Math.abs(floor - fitZoom) < 0.001 ? null : floor;
+  return next;
+}
 
 function schematicFocusZoom(viewW, viewH, tileW, tileH, fitZoom) {
   if (!viewW || !viewH || !tileW || !tileH) return fitZoom;
@@ -322,7 +352,7 @@ function LocationBoundChoices({ label, boundKey, bound, bounds, onChange, d, unl
               type="button"
               aria-pressed={on}
               disabled={list.length < 2 && on}
-              title={unlinked ? `${label} ${item} should not be compared directly` : `${label} ${item}`}
+              title={unlinked ? `${label} has no direct connection.` : `${label} ${item}`}
               onClick={() => onChange?.(boundKey, item)}
               className={`rounded px-1.5 py-1 text-[11px] font-bold leading-none ${
                 on
@@ -511,20 +541,69 @@ function SchematicMinimap({ scrollBox, layout, tile, zoom, gutterX = GUTTER_X, g
   );
 }
 
-const ComparisonChip = memo(function ComparisonChip({ entry, aCode, bCode, d }) {
+function comparisonChipLayoutClass(vertical, grouped) {
+  if (!vertical) {
+    return "flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 shadow-sm";
+  }
+  const round = grouped === "last"
+    ? "rounded-r-md"
+    : grouped === "first"
+      ? "rounded-l-md"
+      : grouped === "only"
+        ? "rounded-md"
+        : "";
+  const join = grouped === "first" || grouped === "only" ? "" : "border-l-0";
+  return `flex min-w-[2.75rem] flex-col items-center gap-0 whitespace-normal border px-2 py-1.5 ${round} ${join}`.trim();
+}
+
+function comparisonChipGroup(index, count) {
+  if (count <= 1) return "only";
+  if (index === 0) return "first";
+  if (index === count - 1) return "last";
+  return "mid";
+}
+
+function comparisonChipTokens(parts, id) {
+  return parts.flatMap((part, index) => {
+    const token = (
+      <span key={`${id}-p-${index}`} className="text-[12px] leading-tight">{part}</span>
+    );
+    if (index === 0) return [token];
+    return [
+      <span
+        key={`${id}-s-${index}`}
+        data-chip-sep="h"
+        className="my-0.5 block h-px w-full min-w-[1.5rem] self-stretch bg-current opacity-40"
+        aria-hidden
+      />,
+      token,
+    ];
+  });
+}
+
+const ComparisonChip = memo(function ComparisonChip({
+  entry, aCode, bCode, d, vertical = false, grouped = "only",
+}) {
   const title = `${entry.bound || "Compare"}: ${entry.aSlot} @ ${locHeading(aCode)} → ${entry.bSlot} @ ${locHeading(bCode)}`
     + `\n${locHeading(aCode)} = ${countText(entry.valA)} · ${locHeading(bCode)} = ${countText(entry.valB)}`
     + `\nDiff = ${locHeading(bCode)} − ${locHeading(aCode)} = ${signedText(entry.diff)}`
     + `\n${entry.status === GLOBAL_VIEW_GOOD ? "Good — within ±5%" : "Needs review — outside ±5%"}`;
+  const parts = vertical ? globalViewComparisonParts(entry) : null;
+  const boundLabel = globalViewChipBoundLabel(entry.bound);
   return (
     <span
       title={title}
-      className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono font-extrabold leading-tight tabular-nums shadow-sm ${statusChipCls(entry.status, d)}`}
+      data-chip-orient={vertical ? "vertical" : "horizontal"}
+      className={`${comparisonChipLayoutClass(vertical, grouped)} font-mono font-extrabold leading-tight tabular-nums ${statusChipCls(entry.status, d)}`}
     >
-      {entry.bound ? (
-        <span className="font-sans text-[11px] font-extrabold opacity-80">{entry.bound}</span>
+      {boundLabel ? (
+        <span className={`whitespace-nowrap font-sans font-extrabold tracking-wide opacity-80 ${vertical ? "text-[10px] leading-none" : "text-[11px]"}`}>
+          {boundLabel}
+        </span>
       ) : null}
+      {vertical ? comparisonChipTokens(parts, entry.id || boundLabel || "cmp") : (
       <span className="text-[13px]">{entry.text}</span>
+      )}
     </span>
   );
 });
@@ -533,46 +612,168 @@ function linkPairLabel(link) {
   return `${locHeading(link.aCode)} ↔ ${locHeading(link.bCode)}`;
 }
 
-function LinkChips({ links, d, onUnconnect, hoverTitle = "" }) {
-  return links.map((link) => (
+function linkChipRowClass(stack) {
+  return stack === "h"
+    ? "flex flex-col items-center gap-0.5"
+    : "flex flex-row items-stretch justify-center";
+}
+
+function LinkChips({ links, d, onIterate, onRemove, hoverTitle = "" }) {
+  return links.map((link) => {
+    const stack = globalViewChipStack(link);
+    const vertical = stack !== "h";
+    const showTitle = globalViewLinkChipShowsTitle(stack);
+    const pairLabel = linkPairLabel(link);
+    const hint = [hoverTitle, "Left-click to iterate", "Right-click to remove"]
+      .filter(Boolean)
+      .join(". ");
+    return (
     <div
       key={link.key}
       data-link-chips="true"
-      title={
-        hoverTitle
-          ? (onUnconnect ? `${hoverTitle}. Click to unconnect` : hoverTitle)
-          : (onUnconnect ? "Click to unconnect" : undefined)
-      }
-      className={`flex flex-col items-center gap-0.5 rounded-md px-1 py-0.5 ${
-        d ? "bg-[#0e1829]" : "bg-[#eef2f8]"
-      } ${onUnconnect ? "cursor-pointer" : ""}`}
-      onClick={onUnconnect ? (event) => {
+        data-chip-stack={stack}
+        aria-label={pairLabel}
+        title={hint}
+        className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-md ${
+          showTitle ? `px-1 py-0.5 ${d ? "bg-[#0e1829]" : "bg-[#eef2f8]"}` : ""
+        }`}
+        onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onUnconnect(event, link);
-      } : undefined}
+          onIterate?.(link);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRemove?.(event, link);
+        }}
     >
+        {showTitle ? (
       <span
         className={`whitespace-nowrap text-[9px] font-semibold ${d ? "text-slate-300" : "text-slate-600"}`}
         style={{ textShadow: d ? "0 0 4px #0b1220, 0 1px 2px #0b1220" : "0 0 4px #fff, 0 1px 2px #fff" }}
       >
-        {linkPairLabel(link)}
+            {pairLabel}
       </span>
+        ) : null}
       {link.comparisons.length === 0 ? (
         <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>no shared counts</span>
       ) : (
-        link.comparisons.map((entry) => (
+          <span className={`${linkChipRowClass(stack)} ${vertical ? "overflow-hidden rounded-md shadow-sm" : ""}`}>
+            {link.comparisons.map((entry, index) => (
           <ComparisonChip
             key={entry.id}
             entry={entry}
             aCode={link.aCode}
             bCode={link.bCode}
             d={d}
+                vertical={vertical}
+                grouped={vertical ? comparisonChipGroup(index, link.comparisons.length) : "only"}
           />
-        ))
+            ))}
+          </span>
       )}
     </div>
-  ));
+    );
+  });
+}
+
+function LinkRemoveMenu({ menu, onRemove, onClose, d }) {
+  if (!menu) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[80]"
+      onClick={onClose}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <div
+        role="menu"
+        aria-label="Connection"
+        className={`absolute min-w-[7.5rem] rounded-md border py-1 text-xs font-semibold shadow-lg ${
+          d ? "border-[#1e3052] bg-[#0e1829] text-slate-100" : "border-slate-200 bg-white text-slate-800"
+        }`}
+        style={{ left: menu.x, top: menu.y }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className={`block w-full px-3 py-1.5 text-left ${
+            d ? "hover:bg-white/10" : "hover:bg-slate-100"
+          }`}
+          onClick={() => {
+            onRemove(menu.link);
+            onClose();
+          }}
+        >
+          Remove
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function iterateDrawerToggleClass(collapsed, d) {
+  const size = collapsed
+    ? "h-11 w-8 text-lg opacity-100"
+    : "h-9 w-7 text-base opacity-0 group-hover/iterate:opacity-100 group-hover/hit:opacity-100 hover:opacity-100 focus-visible:opacity-100";
+  const tone = d
+    ? "border-[#1e3052] bg-[#0e1829] text-slate-200"
+    : "border-slate-200 bg-white text-slate-700";
+  return `flex items-center justify-center rounded-md border font-bold shadow-md transition-opacity ${size} ${tone}`;
+}
+
+function GlobalViewIterateDrawer({
+  links,
+  collapsed,
+  onToggle,
+  d,
+  theme,
+  cardProps,
+}) {
+  if (!links?.length) return null;
+  return (
+    <aside
+      role="region"
+      aria-label="Iterate"
+      className={`group/iterate relative flex shrink-0 flex-col ${
+        collapsed ? "w-10" : `w-[min(26rem,42%)] border-l ${theme.divider}`
+      } ${d ? "bg-[#0a1525]" : "bg-white"}`}
+    >
+      <div className={`absolute inset-y-0 z-30 flex items-center justify-center ${
+        collapsed ? "left-0 w-10" : "group/hit left-0 w-5 -translate-x-1/2"
+      }`}
+      >
+        <button
+          type="button"
+          aria-label={collapsed ? "Expand iterate panel" : "Shrink iterate panel"}
+          title={collapsed ? "Expand iterate panel" : "Shrink iterate panel"}
+          onClick={onToggle}
+          className={iterateDrawerToggleClass(collapsed, d)}
+        >
+          {collapsed ? "‹" : "›"}
+        </button>
+      </div>
+      {collapsed ? null : (
+        <div
+          data-testid="global-view-iterate-scroll"
+          className="min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto p-2"
+        >
+          {links.map((link) => (
+            <div key={link.key}>
+              <p className={`mb-1 truncate text-[11px] font-semibold ${theme.text}`}>
+                {linkPairLabel(link)}
+              </p>
+              <ConnectionCard connection={link} {...cardProps} showIntervals showStreet={false} />
+            </div>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
 }
 
 /**
@@ -706,6 +907,7 @@ const ConnectionCard = memo(function ConnectionCard({
   periodWindow,
   periodLabel,
   showIntervals = false,
+  showStreet = true,
   dataTabAdjByKey = {},
   onDataTabCellChange = null,
   onSlotEdit = null,
@@ -730,9 +932,9 @@ const ConnectionCard = memo(function ConnectionCard({
   const boundB = chosenLocationBound(boundKeyB, connection.bPinId, fileB, geometryB, sideB, sideA, connection.direction, boundByCard, boundByPin);
   const boundsConnect = iterateChosenBoundsConnect(boundA, boundB, sideA, sideB);
   const unlinked = !sideA || !sideB;
-  const boundNotice = unlinked
-    ? `Note: ${aHead} and ${bHead} should not be compared directly.`
-    : (boundsConnect ? "" : `Note: ${aHead} ${boundA} and ${bHead} ${boundB} should not be compared directly.`);
+  const boundNotice = unlinked || !boundsConnect
+    ? noDirectConnectionNotice(aHead, bHead)
+    : "";
   const { pinA, pinB } = connectionEndPins(connection, pinById);
   // Columns stay on the bounds the user picked. A mixed pair still computes
   // both in/out tables. Opposite bounds stay on one table here.
@@ -806,9 +1008,11 @@ const ConnectionCard = memo(function ConnectionCard({
               unlinked={unlinked}
             />
           </div>
+          {showStreet ? (
           <div className={`truncate text-[10px] ${theme.textSub}`}>
             {connection.street || (connection.direction === "v" ? "North / south corridor" : "East / west corridor")}
           </div>
+          ) : null}
         </div>
         {BT_FLOW_STATUS_COLUMN_ENABLED ? (
           <span
@@ -1014,7 +1218,10 @@ export function BtFlowGlobalViewModal({
   const blockDragRef = useRef(null);
   const [dragZoom, setDragZoom] = useState(null);
   const originRef = useRef({ row: 0, col: 0 });
-  const [editing, setEditing] = useState(false);
+  const editing = true;
+  const [iterateLinkKeys, setIterateLinkKeys] = useState([]);
+  const [iteratePanelMin, setIteratePanelMin] = useState(false);
+  const [linkMenu, setLinkMenu] = useState(null);
   const [connectHoverKeys, setConnectHoverKeys] = useState(null);
   const [legDrag, setLegDrag] = useState(null);
   const legDragRef = useRef(null);
@@ -1068,7 +1275,6 @@ export function BtFlowGlobalViewModal({
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
     const key = String(event.key || "").toLowerCase();
-    if (!editing) return;
     if (key === "z" && event.shiftKey) {
       event.preventDefault();
       redoRef.current();
@@ -1083,7 +1289,7 @@ export function BtFlowGlobalViewModal({
       event.preventDefault();
       redoRef.current();
     }
-  }, [editing]);
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -1114,7 +1320,7 @@ export function BtFlowGlobalViewModal({
     setBlockDrag(null);
     setDragZoom(null);
     originRef.current = { row: 0, col: 0 };
-    setEditing(false);
+    setLinkMenu(null);
     setConnectHoverKeys(null);
     setLegDrag(null);
     legDragRef.current = null;
@@ -1312,15 +1518,12 @@ export function BtFlowGlobalViewModal({
     }),
     [renderCells, drawnLinks, tile.width, tile.height, pitchX, pitchY],
   );
-  const vacantDots = useMemo(() => {
-    if (!editing) return [];
-    return globalViewVacantLegDots(renderCells, editedLayout.links, {
+  const vacantDots = useMemo(() => globalViewVacantLegDots(renderCells, editedLayout.links, {
       tileW: tile.width,
       tileH: tile.height,
       pitchX,
       pitchY,
-    });
-  }, [editing, renderCells, editedLayout.links, tile.width, tile.height, pitchX, pitchY]);
+  }), [renderCells, editedLayout.links, tile.width, tile.height, pitchX, pitchY]);
   vacantDotsRef.current = vacantDots;
   displayCellsRef.current = displayCells;
   editedLinksRef.current = editedLayout.links;
@@ -1342,9 +1545,8 @@ export function BtFlowGlobalViewModal({
       const rect = el.getBoundingClientRect();
       zoomAnchor.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       const factor = delta < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-      const floor = fitZoomRef.current;
-      const next = Math.min(ZOOM_MAX, Math.max(floor, zoomRef.current * factor));
-      if (next <= floor + 0.001) {
+      const next = schematicZoomStep(zoomRef.current, factor, fitZoomRef.current);
+      if (next == null) {
         zoomAnchor.current = null;
         setZoom(null);
         return;
@@ -1382,9 +1584,7 @@ export function BtFlowGlobalViewModal({
       (viewportSize.height - 32) / contentHeight,
     )
     : 1;
-  const viewZoom = dragZoom != null
-    ? dragZoom
-    : (zoom == null ? fitZoom : Math.max(fitZoom, zoom));
+  const viewZoom = schematicViewZoom(zoom, fitZoom, dragZoom);
   fitZoomRef.current = fitZoom;
   const sheetW = contentWidth * viewZoom;
   const sheetH = contentHeight * viewZoom;
@@ -1445,8 +1645,8 @@ export function BtFlowGlobalViewModal({
 
   const stepZoom = (factor) => {
     zoomAnchor.current = null;
-    const next = Math.min(ZOOM_MAX, Math.max(fitZoom, viewZoom * factor));
-    if (next <= fitZoom + 0.001) {
+    const next = schematicZoomStep(viewZoom, factor, fitZoom);
+    if (next == null) {
       setZoom(null);
       return;
     }
@@ -1747,6 +1947,8 @@ export function BtFlowGlobalViewModal({
   const unconnectLink = (link) => {
     pushUndo();
     freezeSchematicCells();
+    setIterateLinkKeys((keys) => keys.filter((key) => key !== link.key));
+    setLinkMenu(null);
     const layoutNow = editedLayoutRef.current;
     const removedNow = removedLinkKeysRef.current || [];
     const addedNow = addedPairsRef.current || [];
@@ -2013,6 +2215,17 @@ export function BtFlowGlobalViewModal({
     if (!query) return true;
     return locMatchesQuery(link.aCode, "", query) || locMatchesQuery(link.bCode, "", query);
   });
+  const iterateLinks = iterateLinkKeys
+    .map((key) => shownLinks.find((link) => link.key === key))
+    .filter(Boolean);
+  const iterateCellKeys = new Set();
+  const iteratePinIds = new Set();
+  for (const link of iterateLinks) {
+    if (link.aCellKey) iterateCellKeys.add(link.aCellKey);
+    if (link.bCellKey) iterateCellKeys.add(link.bCellKey);
+    if (link.aPinId) iteratePinIds.add(link.aPinId);
+    if (link.bPinId) iteratePinIds.add(link.bPinId);
+  }
   const scrollBox = viewportSize.width > 0 ? {
     left: -pan.x,
     top: -pan.y,
@@ -2078,7 +2291,7 @@ export function BtFlowGlobalViewModal({
                   type="button"
                   aria-label="Zoom out"
                   title="Zoom out (scroll)"
-                  disabled={viewZoom <= fitZoom + 0.001}
+                  disabled={viewZoom <= schematicZoomFloor(fitZoom) + 0.001}
                   onClick={() => stepZoom(1 / ZOOM_STEP)}
                   className={`px-2.5 py-1 text-sm leading-none disabled:opacity-40 ${d ? "hover:bg-white/10" : "hover:bg-slate-100"}`}
                 >
@@ -2111,28 +2324,8 @@ export function BtFlowGlobalViewModal({
               </div>
               <button
                 type="button"
-                aria-pressed={editing}
-                title={editing ? "Leave edit mode" : "Move one location, or drag a vacant-side dot to connect"}
-                onClick={() => {
-                  setEditing((on) => !on);
-                  blockDragRef.current = null;
-                  setBlockDrag(null);
-                  setConnectHoverKeys(null);
-                  legDragRef.current = null;
-                  setLegDrag(null);
-                }}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
-                  editing
-                    ? (d ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-100" : "border-emerald-500 bg-emerald-50 text-emerald-800")
-                    : (d ? "border-[#1e3052] bg-[#0b1730] text-slate-200 hover:bg-white/10" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100")
-                }`}
-              >
-                Edit mode
-              </button>
-              <button
-                type="button"
                 aria-label="Undo"
-                title={editing ? "Undo (Ctrl+Z)" : "Turn on Edit mode to undo"}
+                title="Undo (Ctrl+Z)"
                 disabled={!canUndo}
                 onClick={() => undoRef.current()}
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm disabled:opacity-40 ${
@@ -2144,7 +2337,7 @@ export function BtFlowGlobalViewModal({
               <button
                 type="button"
                 aria-label="Redo"
-                title={editing ? "Redo (Ctrl+Y)" : "Turn on Edit mode to redo"}
+                title="Redo (Ctrl+Y)"
                 disabled={!canRedo}
                 onClick={() => redoRef.current()}
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm disabled:opacity-40 ${
@@ -2171,13 +2364,11 @@ export function BtFlowGlobalViewModal({
             </div>
               {tab === "schematic" ? (
                 <p className={`px-3 pb-1.5 text-[10px] leading-snug ${theme.textSub}`}>
-                  {editing
-                    ? "Drag one location. Click a percentage to unconnect. Hold a vacant-side dot and drag it to another vacant dot to connect."
-                    : "Drag the canvas to move the view. Turn on Edit mode to move one location or connect it."}
+                  Drag one location or a vacant-side dot to connect. Left-click a percentage to iterate that pair. Right-click a percentage or line to remove it.
                 </p>
               ) : null}
             </div>
-            <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${tab === "schematic" ? "" : "hidden"}`}>
+            <div className={`relative flex min-h-0 min-w-0 flex-1 overflow-hidden ${tab === "schematic" ? "" : "hidden"}`}>
               <div
                 ref={viewportRef}
                 data-testid="global-view-viewport"
@@ -2241,9 +2432,17 @@ export function BtFlowGlobalViewModal({
                         displayCells,
                         drawnLinks,
                       );
-                      const hit = hoverTitle ? { pointerEvents: "stroke" } : {};
+                      const hit = { pointerEvents: "stroke" };
+                      const lineLink = drawnLinks.find((link) => link.key === line.key);
                       return (
-                        <g key={line.key}>
+                        <g
+                          key={line.key}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (lineLink) setLinkMenu({ x: event.clientX, y: event.clientY, link: lineLink });
+                          }}
+                        >
                           {hoverTitle ? <title>{hoverTitle}</title> : null}
                           {pts ? (
                             <polyline
@@ -2320,6 +2519,7 @@ export function BtFlowGlobalViewModal({
                       ? [legDrag.fromCellKey, legDrag.hoverCellKey]
                       : (connectHoverKeys || [])
                     ).includes(cell.key);
+                    const iterating = iterateCellKeys.has(cell.key) || iteratePinIds.has(pinId);
                     return (
                       <div
                         key={cell.key}
@@ -2329,7 +2529,8 @@ export function BtFlowGlobalViewModal({
                         data-col={cell.col}
                         data-loc-match={matched ? "true" : "false"}
                         data-connect-hover={connectHover ? "true" : "false"}
-                        className={`relative flex items-center justify-center ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
+                        data-iterate={iterating ? "true" : "false"}
+                        className={`relative flex items-center justify-center ${editing ? "cursor-grab active:cursor-grabbing" : ""} ${query && !matched ? "opacity-25" : ""} ${query && matched ? "z-10 ring-2 ring-amber-400 ring-offset-1" : ""} ${iterating ? "z-10 ring-2 ring-sky-400 ring-offset-1" : ""} ${dragging ? "z-20 opacity-80" : ""} ${connectHover ? "z-10 ring-2 ring-emerald-400" : ""}`}
                         style={{
                           gridRow: cell.row - originRow + 1,
                           gridColumn: cell.col - originCol + 1,
@@ -2378,7 +2579,15 @@ export function BtFlowGlobalViewModal({
                           links={[placed.link]}
                           d={d}
                           hoverTitle={globalViewLinkHoverTitle(placed.link, displayCells, drawnLinks)}
-                          onUnconnect={editing ? (_event, link) => unconnectLink(link) : undefined}
+                          onIterate={(link) => {
+                            setIterateLinkKeys((prev) => (
+                              prev.includes(link.key)
+                                ? prev.filter((key) => key !== link.key)
+                                : [...prev, link.key]
+                            ));
+                            setIteratePanelMin(false);
+                          }}
+                          onRemove={(event, link) => setLinkMenu({ x: event.clientX, y: event.clientY, link })}
                         />
                       </div>
                     ))}
@@ -2432,7 +2641,6 @@ export function BtFlowGlobalViewModal({
                 </div>
                 </div>
                 </div>
-              </div>
               {showMinimap ? (
                 <SchematicMinimap
                   scrollBox={scrollBox}
@@ -2453,6 +2661,35 @@ export function BtFlowGlobalViewModal({
                   }}
                 />
               ) : null}
+              </div>
+              <GlobalViewIterateDrawer
+                links={iterateLinks}
+                collapsed={iteratePanelMin}
+                onToggle={() => setIteratePanelMin((on) => !on)}
+                d={d}
+                theme={theme}
+                cardProps={{
+                  pinFileMap: viewPinFileMap,
+                  pinGeometryFileMap: pinGeometryFileMap,
+                  pinById,
+                  cells: viewCells,
+                  boundByCard: dataTabBoundByCard,
+                  boundByPin: boundByPinId || {},
+                  onBoundChange: handleDataTabBoundChange,
+                  periodWindow,
+                  periodLabel:
+                    Number.isFinite(periodWindow.from) && Number.isFinite(periodWindow.to)
+                      ? `${minutesToHHMM(periodWindow.from)} – ${minutesToHHMM(periodWindow.to)}`
+                      : FLOW_COMPARE_PERIOD_OPTIONS.find((option) => option.id === periodId)?.label || "Whole day",
+                  dataTabAdjByKey,
+                  onDataTabCellChange: handleDataTabCellChange,
+                  onSlotEdit,
+                  corridorPairs,
+                  labels,
+                  theme,
+                  d,
+                }}
+              />
             </div>
             {dataReady ? (
               <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-4 ${tab === "data" ? "" : "hidden"}`}>
@@ -2550,6 +2787,12 @@ export function BtFlowGlobalViewModal({
             </div>
           </div>
         )}
+      <LinkRemoveMenu
+        menu={linkMenu}
+        d={d}
+        onClose={() => setLinkMenu(null)}
+        onRemove={(link) => unconnectLink(link)}
+      />
     </div>
   );
 }

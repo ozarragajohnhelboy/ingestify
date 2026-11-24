@@ -92,6 +92,37 @@ export function isOverlayPin(pin, labels = {}, atrStudy) {
   return pinIsAtrStation(pin, labels) !== Boolean(atrStudy);
 }
 
+export function pinsIncludeOverlay(pins, labels = {}, atrStudy) {
+  return (pins || []).some((pin) => isOverlayPin(pin, labels, atrStudy));
+}
+
+function locIdentity(raw, labels, pinId) {
+  const fromLabel = normalizeLocIndex(labels?.[pinId]);
+  if (fromLabel) return fromLabel;
+  const token = String(raw || "").replace(/^atr:/i, "").trim();
+  return normalizeLocIndex(token) || token;
+}
+
+/**
+ * True when a live snapshot has none of this tab's overlay loc keys.
+ * A new view tab hydrates from the saved study-only layout; applying that
+ * would wipe overlay pins the open tab still has.
+ */
+export function liveIncomingOmitsOverlayPins(currentPins, currentLabels, incomingRows, atrStudy) {
+  if (atrStudy === undefined || atrStudy === null) return false;
+  const overlayKeys = (currentPins || [])
+    .filter((pin) => isOverlayPin(pin, currentLabels, atrStudy))
+    .map((pin) => locIdentity(pin.locationKey || pin.locIndex, currentLabels, pin.id))
+    .filter(Boolean);
+  if (!overlayKeys.length) return false;
+  const incomingKeys = new Set();
+  for (const row of incomingRows || []) {
+    const key = locIdentity(row?.code || row?.loc_index || row?.pin_key || row?.location_key, {}, "");
+    if (key) incomingKeys.add(key);
+  }
+  return overlayKeys.every((key) => !incomingKeys.has(key));
+}
+
 function savedRowIsOverlay(row, atrStudy) {
   const code = row?.code || row?.loc_index || row?.pin_key;
   return isOverlayPin({ locationKey: row?.location_key, locIndex: code }, {}, atrStudy);
@@ -169,6 +200,15 @@ export function savedKmzDataProjects(ui, atrStudy = false) {
   return {
     tmc: "",
     atr: atrStudy ? clean(ui?.atr_data_project_id) : "",
+  };
+}
+
+/** Live tabs keep overlay KMZ project IDs so the other study can load volume. */
+export function liveKmzDataProjects(ui) {
+  const clean = (value) => String(value || "").trim();
+  return {
+    tmc: clean(ui?.tmc_data_project_id),
+    atr: clean(ui?.atr_data_project_id),
   };
 }
 
@@ -260,6 +300,43 @@ export function iteratePinIdsFromSavedKeys(savedKeys, mapPins, labels) {
   return savedKeys
     .map((key) => keyToId.get(normalizeLocIndex(key) || String(key || "").trim()))
     .filter(Boolean);
+}
+
+/**
+ * Keep existing React pin ids when a live snapshot uses the same loc keys.
+ * New KMZ pins keep the ids hydrate created.
+ */
+export function remapHydratedPinIds(hydrated, currentPins = [], currentLabels = {}) {
+  if (!hydrated?.mapPins?.length) return hydrated;
+  const oldIdByKey = new Map();
+  for (const pin of currentPins) {
+    const key = pinPersistenceKey(pin, currentLabels);
+    if (key) oldIdByKey.set(key, pin.id);
+  }
+  const idMap = {};
+  const mapPins = hydrated.mapPins.map((pin) => {
+    const key = pinPersistenceKey(pin, hydrated.labels, hydrated.pinNameEdits);
+    const oldId = key ? oldIdByKey.get(key) : "";
+    if (!oldId || oldId === pin.id) return pin;
+    idMap[pin.id] = oldId;
+    return { ...pin, id: oldId };
+  });
+  const remap = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+    const out = {};
+    for (const [id, value] of Object.entries(obj)) out[idMap[id] || id] = value;
+    return out;
+  };
+  return {
+    ...hydrated,
+    mapPins,
+    labels: remap(hydrated.labels),
+    pinNameEdits: remap(hydrated.pinNameEdits),
+    cells: remap(hydrated.cells),
+    nodeSlots: remap(hydrated.nodeSlots),
+    pinGridArrowsById: remap(hydrated.pinGridArrowsById),
+    nodeKeys: (hydrated.nodeKeys || []).map((id) => idMap[id] || id),
+  };
 }
 
 /** Pin ids → loc codes for All Flow ui.selected_pin_keys. */

@@ -63,6 +63,8 @@ export function BtFlowCompareStandalonePage({
   const theme = useMemo(() => getUploadTheme(d), [d]);
   // ATR study: BT data belongs to the TMC project named by the TMC KMZ, not to this project.
   const [tmcProjectId, setTmcProjectId] = useState("");
+  const tmcProjectIdRef = useRef(tmcProjectId);
+  tmcProjectIdRef.current = tmcProjectId;
   const loadAllLocations = loadAllLocationsProp || Boolean(tmcProjectId);
   const dataProjectId = tmcProjectId || projectId;
   const fallbackFiles = useMemo(() => (Array.isArray(files) ? files : []), [files]);
@@ -108,6 +110,8 @@ export function BtFlowCompareStandalonePage({
 
   const handleTmcProjectChange = useCallback((next) => {
     const id = String(next || "").trim();
+    if (tmcProjectIdRef.current === id) return;
+    tmcProjectIdRef.current = id;
     setVehicleClassReady(false);
     setCountDatesReady(false);
     setTmcProjectId(id);
