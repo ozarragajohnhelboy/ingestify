@@ -998,7 +998,10 @@ export function BtFlowCompareModal({
     activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {},
   };
   const { activePeriods, fromMin, toMin, periodRangeOverrides } = currentTimeRanges;
-  const iterateTimeRange = timeRangesByStudy.tmc;
+  // Iterate uses the All Flow period range when TMC time bounds are available.
+  // ATR-only studies still need a concrete range so their interval rows remain visible.
+  const iterateTimeRange = [timeRangesByStudy.tmc, timeRangesByStudy.atr]
+    .find((range) => Number.isFinite(range?.fromMin) && Number.isFinite(range?.toMin));
   const iterateFromMin = iterateTimeRange?.fromMin ?? null;
   const iterateToMin = iterateTimeRange?.toMin ?? null;
   const updateCurrentTimeRanges = useCallback((update) => {
