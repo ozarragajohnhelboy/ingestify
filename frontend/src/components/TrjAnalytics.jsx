@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
+import { Fragment, useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
 import * as XLSX from "xlsx";
 import { exportTrjReport, fetchSavedAlgReport } from "../api/upload.js";
 import {
@@ -148,6 +148,177 @@ function trjClassKey(type, includeBikes) {
 // as-is (the charts/tooltips format those themselves).
 function trjClassLabel(key) {
   return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
+}
+
+function PlainClassPatternTable({ groups, classKeys, d }) {
+  return (
+    <section className={`min-w-0 rounded-lg border p-3 ${d ? "border-slate-700" : "border-slate-300"}`}>
+      {groups.length && classKeys.length ? (
+        <div className="max-h-[calc(94dvh-10rem)] overflow-auto">
+          <table className="min-w-full border-collapse text-xs">
+            <thead className={`sticky top-0 z-10 ${d ? "bg-[#070d1a]" : "bg-white"}`}>
+              <tr>
+                <th rowSpan={2} className={`sticky left-0 border px-2 py-2 text-left font-semibold ${d ? "border-slate-700 bg-[#070d1a]" : "border-slate-300 bg-white"}`}>LOCATION / TIME</th>
+                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-slate-700" : "border-slate-300"}`}>RAW</th>
+                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-slate-700" : "border-slate-300"}`}>MODIFIED</th>
+                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-rose-900 bg-rose-950/70 text-rose-200" : "border-rose-300 bg-rose-100 text-rose-800"}`}>DIFFERENCE</th>
+              </tr>
+              <tr>
+                {classKeys.map((classKey) => (
+                  <th key={`raw-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-slate-700" : "border-slate-300"}`}>
+                    {trjClassLabel(classKey)}
+                  </th>
+                ))}
+                {classKeys.map((classKey) => (
+                  <th key={`modified-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-slate-700" : "border-slate-300"}`}>
+                    {trjClassLabel(classKey)}
+                  </th>
+                ))}
+                {classKeys.map((classKey) => (
+                  <th key={`difference-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-rose-900 bg-rose-950/40 text-rose-200" : "border-rose-300 bg-rose-50 text-rose-800"}`}>
+                    {trjClassLabel(classKey)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((group) => (
+                <Fragment key={group.locationId}>
+                  <tr>
+                    <th
+                      colSpan={classKeys.length * 3 + 1}
+                      className={`border px-2 py-2 text-left font-bold ${d ? "border-slate-700 bg-slate-800/60" : "border-slate-300 bg-slate-100"}`}
+                    >
+                      {group.label}
+                    </th>
+                  </tr>
+                  {group.columns.map((column, columnIndex) => (
+                    <tr key={`${group.locationId}-${column.ts}`}>
+                      <th className={`sticky left-0 whitespace-nowrap border px-2 py-1.5 text-left font-medium ${d ? "border-slate-700 bg-[#070d1a]" : "border-slate-300 bg-white"}`}>
+                        {column.label}
+                      </th>
+                      {classKeys.map((classKey) => (
+                        <td key={`raw-${classKey}`} className={`border px-2 py-1.5 text-center tabular-nums ${d ? "border-slate-700" : "border-slate-300"}`}>
+                          {Number(group.countsByClass[classKey]?.[columnIndex] || 0).toLocaleString()}
+                        </td>
+                      ))}
+                      {classKeys.map((classKey) => {
+                        const value = group.modifiedCountsByClass[classKey]?.[columnIndex];
+                        return (
+                          <td key={`modified-${classKey}`} className={`border px-2 py-1.5 text-center tabular-nums ${d ? "border-slate-700" : "border-slate-300"}`}>
+                            {value == null ? "—" : Number(value).toLocaleString()}
+                          </td>
+                        );
+                      })}
+                      {classKeys.map((classKey) => {
+                        const rawValue = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+                        const modifiedValue = group.modifiedCountsByClass[classKey]?.[columnIndex];
+                        const difference = modifiedValue == null ? null : rawValue - Number(modifiedValue);
+                        const changed = difference != null && difference !== 0;
+                        return (
+                          <td
+                            key={`difference-${classKey}`}
+                            title={changed ? `Changed · RAW ${rawValue} · Modified ${Number(modifiedValue)} · Difference ${difference}` : undefined}
+                            aria-label={difference == null ? "No matching modified value" : `RAW ${rawValue}, Modified ${Number(modifiedValue)}, Difference ${difference}`}
+                            className={`border px-2 py-1.5 text-center tabular-nums transition-colors ${
+                              changed
+                                ? d
+                                  ? "cursor-help border-amber-700/60 bg-amber-500/15 font-bold text-amber-200 hover:bg-amber-500/25"
+                                  : "cursor-help border-amber-300 bg-amber-100 font-bold text-amber-900 hover:bg-amber-200"
+                                : d ? "border-slate-700" : "border-slate-300"
+                            }`}
+                          >
+                            {difference == null ? "—" : difference.toLocaleString()}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                  {!group.columns.length ? (
+                    <tr>
+                      <td colSpan={classKeys.length * 3 + 1} className={`border px-2 py-3 text-center ${d ? "border-slate-700 text-slate-400" : "border-slate-300 text-slate-500"}`}>
+                        No class data available.
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className={`py-6 text-center text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+          No class data available.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function PlainClassPatternTables({ groups, classKeys, savedAlgLocations, intervalMinutes, d }) {
+  const modifiedGroups = groups.map((group) => {
+    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
+    const countsByTime = new Map();
+    for (const interval of Array.isArray(report?.class_intervals) ? report.class_intervals : []) {
+      const bucket = bucketTsToInterval(interval?.interval_start, intervalMinutes);
+      if (!bucket) continue;
+      if (!countsByTime.has(bucket)) countsByTime.set(bucket, {});
+      const counts = countsByTime.get(bucket);
+      for (const [classKey, value] of Object.entries(interval?.class_counts || {})) {
+        counts[classKey] = (counts[classKey] || 0) + (Number(value) || 0);
+      }
+    }
+    return {
+      ...group,
+      countsByClass: Object.fromEntries(classKeys.map((classKey) => [
+        classKey,
+        group.columns.map((column) => (
+          countsByTime.has(column.ts) ? (countsByTime.get(column.ts)[classKey] || 0) : null
+        )),
+      ])),
+    };
+  });
+
+  return (
+    <PlainClassPatternTable
+      groups={groups.map((group, index) => ({
+        ...group,
+        modifiedCountsByClass: modifiedGroups[index].countsByClass,
+      }))}
+      classKeys={classKeys}
+      d={d}
+    />
+  );
+}
+
+function plainClassCountsForFiles(files, classKeys, intervalMinutes) {
+  const byBucket = new Map();
+  for (const file of Array.isArray(files) ? files : []) {
+    for (const row of Array.isArray(file?.rows) ? file.rows : []) {
+      if (!row.interval_start) continue;
+      const bucket = bucketTsToInterval(row.interval_start, intervalMinutes);
+      if (!bucket) continue;
+      if (!byBucket.has(bucket)) byBucket.set(bucket, {});
+      const values = byBucket.get(bucket);
+      for (const [key, count] of trjRowClassCounts(row, false)) {
+        values[key] = (values[key] ?? 0) + count;
+      }
+    }
+  }
+  const timestamps = [...byBucket.keys()].sort();
+  const firstDay = String(timestamps[0] || "").slice(0, 10);
+  const lastDay = String(timestamps.at(-1) || "").slice(0, 10);
+  const includeDate = firstDay !== lastDay || intervalMinutes >= 1440;
+  return {
+    columns: timestamps.map((ts) => ({
+      ts,
+      label: fmtBucketLabel(ts, intervalMinutes, includeDate),
+    })),
+    countsByClass: Object.fromEntries(classKeys.map((classKey) => [
+      classKey,
+      timestamps.map((ts) => byBucket.get(ts)?.[classKey] ?? 0),
+    ])),
+  };
 }
 
 function trjRowClassCounts(row, includeBikes) {
@@ -1491,6 +1662,8 @@ function TrjAnalyticsContent({
   modifiedExportKinds = null,
   exportLocationIds = [],
   isModifiedLoading = false,
+  classTablesOnly = false,
+  savedAlgLocations = [],
 }) {
   const isDeliverableAnalytics = variant === "deliverable";
   const locationChoices = useMemo(
@@ -1519,7 +1692,7 @@ function TrjAnalyticsContent({
   const [includeBikes, setIncludeBikes] = useState(false);
   const preserveScroll = usePreserveScrollAction();
   const [chartTab, setChartTab] = useState("overview");
-  const [overviewTab, setOverviewTab] = useState("volume");
+  const [overviewTab, setOverviewTab] = useState(classTablesOnly ? "class" : "volume");
   const [dateFilter, setDateFilter] = useState("all");
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -1612,7 +1785,7 @@ function TrjAnalyticsContent({
   const trjLargeUpload = isTrjLargeUpload(trjSourceFileCount);
 
   const volumeAnalyticsActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "volume");
-  const classHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "class");
+  const classHeatmapActive = classTablesOnly || !trjLargeUpload || (chartTab === "overview" && overviewTab === "class");
   const speedHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "speed");
   const detailsAnalyticsActive = !trjLargeUpload || chartTab === "details";
   const qualityAnalyticsActive = !trjLargeUpload || chartTab === "quality";
@@ -2573,6 +2746,29 @@ function TrjAnalyticsContent({
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
   }, [classHeatmapActive, rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
+  const plainClassGroups = useMemo(() => {
+    if (!classTablesOnly) return [];
+    const ids = [...new Set([
+      ...(Array.isArray(locationIds) ? locationIds : []),
+      ...(Array.isArray(analyticsSource?.location_ids) ? analyticsSource.location_ids : []),
+    ].map((id) => String(id || "").trim()).filter(Boolean))];
+    const classKeys = classHeatmap.rows.map((row) => row.type);
+    const sourceForLocation = Array.isArray(analyticsSource?.results) && analyticsSource.results.length
+      ? analyticsSource
+      : { ...(analyticsSource || {}), results: allAnalyticsRows };
+    const groupIds = ids.length ? ids : [""];
+    return groupIds.map((locationId) => {
+      const files = !locationId || ids.length === 1
+        ? analyticsRows
+        : buildTrjAnalyticsRowsForLocation(sourceForLocation, locationId, ids);
+      const counts = plainClassCountsForFiles(files, classKeys, intervalMinutes);
+      return {
+        locationId,
+        label: locationId ? `Location ${locationId}` : "All Locations",
+        ...counts,
+      };
+    });
+  }, [allAnalyticsRows, analyticsRows, analyticsSource, classHeatmap.rows, classTablesOnly, intervalMinutes, locationIds]);
   classHeatmapExportRef.current = {
     rows,
     intervals: { columns: classHeatmap.columns, minutes: intervalMinutes },
@@ -4118,6 +4314,18 @@ function TrjAnalyticsContent({
           No analytics data available — only successfully processed files with count data appear here.
         </p>
       </div>
+    );
+  }
+
+  if (classTablesOnly) {
+    return (
+      <PlainClassPatternTables
+        groups={plainClassGroups}
+        classKeys={classHeatmap.rows.map((row) => row.type)}
+        savedAlgLocations={savedAlgLocations}
+        intervalMinutes={intervalMinutes}
+        d={d}
+      />
     );
   }
 
@@ -6307,6 +6515,7 @@ function TrjAnalyticsContent({
 export default function TrjAnalytics(props) {
   const {
     variant = "trj",
+    classTablesOnly = false,
     d,
     projectId: projectIdProp,
     locationId: locationIdProp,
@@ -6349,7 +6558,7 @@ export default function TrjAnalytics(props) {
   const savedAlgReportLookupKey = JSON.stringify([projectId, runTransId, reportLocationIds]);
 
   useEffect(() => {
-    if (variant === "deliverable") return undefined;
+    if (variant === "deliverable" || classTablesOnly) return undefined;
     const locationIds = JSON.parse(reportLocationIdsKey);
     setSavedAlgReports([]);
     setSavedAlgReportsLoadedFor("");
@@ -6368,7 +6577,7 @@ export default function TrjAnalytics(props) {
     return () => {
       active = false;
     };
-  }, [projectId, reportLocationIdsKey, runTransId, savedAlgReportLookupKey, variant]);
+  }, [classTablesOnly, projectId, reportLocationIdsKey, runTransId, savedAlgReportLookupKey, variant]);
 
   const currentLocationIds = useMemo(() => JSON.parse(reportLocationIdsKey), [reportLocationIdsKey]);
   const savedAlgReportsReady = savedAlgReportsLoadedFor === savedAlgReportLookupKey;
@@ -6409,10 +6618,10 @@ export default function TrjAnalytics(props) {
   }, [modifiedFile?.id, modifiedRowsResult, modifiedRowsResultMatches, modifiedSourceRows]);
 
   useEffect(() => {
-    if (variant !== "deliverable" && dataView === "modified-raw" && savedAlgReportsReady && !activeSavedAlgReports.length) {
+    if (!classTablesOnly && variant !== "deliverable" && dataView === "modified-raw" && savedAlgReportsReady && !activeSavedAlgReports.length) {
       setDataView("raw");
     }
-  }, [activeSavedAlgReports.length, dataView, savedAlgReportsReady, variant]);
+  }, [activeSavedAlgReports.length, classTablesOnly, dataView, savedAlgReportsReady, variant]);
 
   useEffect(() => {
     if (variant === "deliverable" || dataView !== "modified-raw" || !activeSavedAlgReports.length) {
@@ -6492,6 +6701,10 @@ export default function TrjAnalytics(props) {
 
   if (variant === "deliverable") {
     return <TrjAnalyticsContent {...props} />;
+  }
+
+  if (classTablesOnly) {
+    return <TrjAnalyticsContent {...props} dataView="raw" classTablesOnly />;
   }
 
   return (
