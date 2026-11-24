@@ -68,17 +68,15 @@ afterEach(() => {
 describe("BtFlowGlobalViewModal", () => {
   it("renders nothing while closed", () => {
     renderModal({ open: false });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Global View" })).toBeNull();
   });
 
   it("shows every location block with its connection percentages", () => {
     renderModal();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("Global View")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Global View" })).toBeTruthy();
     expect(screen.queryByText("Good — counts match")).toBeNull();
     expect(screen.queryByText("Needs review")).toBeNull();
     if (BT_FLOW_STATUS_COLUMN_ENABLED) {
-      expect(screen.getByText(/needing review/)).toBeTruthy();
       expect(screen.getByRole("tab", { name: /^Data \(\d+\)$/ })).toBeTruthy();
     } else {
       expect(screen.queryByText(/needing review/)).toBeNull();
@@ -150,15 +148,12 @@ describe("BtFlowGlobalViewModal", () => {
     expect(lines.length).toBeGreaterThan(0);
   });
 
-  it("puts Edit data on the left of the Schematic and Data tabs", () => {
+  it("does not put Edit data on the Schematic and Data tabs", () => {
     renderModal({
       editActions: <button type="button">Edit data</button>,
     });
-    const tabs = screen.getByRole("tablist", { name: "Global View parts" });
-    expect(screen.getByRole("button", { name: /Edit data/ })).toBeTruthy();
-    expect(tabs.parentElement.textContent).toMatch(/Edit data/);
-    expect(tabs.parentElement.textContent).toMatch(/Schematic/);
-    expect(screen.getByRole("button", { name: /Edit data/ }).parentElement.className).toMatch(/justify-start/);
+    expect(screen.getByRole("tablist", { name: "Global View parts" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Edit data/ })).toBeNull();
   });
 
   it("opens on the schematic tab and keeps the data tables out of it", () => {
@@ -402,29 +397,22 @@ describe("BtFlowGlobalViewModal", () => {
     expect(blockInput("001").value).toBe("001");
   });
 
-  it("fills the browser instead of sitting in a window", () => {
+  it("fills the canvas instead of sitting in a modal", () => {
     renderModal();
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.className).toContain("inset-0");
-    expect(dialog.className).not.toContain("p-3");
-    expect(dialog.firstElementChild.className).toContain("h-full");
-    expect(dialog.firstElementChild.className).toContain("w-full");
+    const region = screen.getByRole("region", { name: "Global View" });
+    expect(region.className).toContain("h-full");
+    expect(region.className).toContain("w-full");
+    expect(region.className).not.toContain("inset-0");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
   });
 
-  it("minimizes over the map and restores the same view", () => {
+  it("has no minimize or close chrome because it is a fitted canvas view", () => {
     renderModal();
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    const level = screen.getByLabelText("Zoom level").textContent;
-    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
-    expect(screen.queryByTestId("global-view-viewport")).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const restore = screen.getByRole("button", { name: "Restore Global View" });
-    expect(restore.style.right).toBe("64px");
-    expect(restore.style.left).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "Restore Global View" }));
+    expect(screen.queryByRole("button", { name: "Minimize Global View" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore Global View" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close Global View" })).toBeNull();
     expect(screen.getByTestId("global-view-viewport")).toBeTruthy();
-    expect(screen.getByLabelText("Zoom level").textContent).toBe(level);
   });
 
   it("zooms the schematic in and out and fits it back", () => {
@@ -562,9 +550,9 @@ describe("BtFlowGlobalViewModal", () => {
     expect(onCorridorOverridesChange.mock.calls[0][0].removed).toEqual(["015|a003"]);
   });
 
-  it("shows an autosave chip in the modal", () => {
+  it("does not draw an autosave chip on the canvas", () => {
     renderModal({ saveStatus: "saving" });
-    expect(screen.getByTestId("global-view-save-status").textContent).toBe("Saving…");
+    expect(screen.queryByTestId("global-view-save-status")).toBeNull();
   });
 
   it("opens locations on their saved schematic slots", () => {
@@ -775,13 +763,11 @@ describe("BtFlowGlobalViewModal", () => {
     expect(sheet.style.transform).toBe("translate(36px, 28px)");
   });
 
-  it("still zooms with the scroll wheel after minimize and a theme change", () => {
+  it("still zooms with the scroll wheel after a theme change", () => {
     const { rerender } = renderModal();
-    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
     rerender(
       <BtFlowGlobalViewModal
         open
-        onClose={() => {}}
         pins={pins}
         labels={labels}
         cells={cells}
@@ -792,32 +778,21 @@ describe("BtFlowGlobalViewModal", () => {
         d
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Restore Global View" }));
     const view = screen.getByTestId("global-view-viewport");
     const start = parseInt(screen.getByLabelText("Zoom level").textContent, 10);
     fireEvent.wheel(view, { deltaY: -120, clientX: 40, clientY: 30 });
     expect(parseInt(screen.getByLabelText("Zoom level").textContent, 10)).toBeGreaterThan(start);
   });
 
-  it("closes from the header button and from Escape", () => {
+  it("does not close on Escape because it is a canvas view", () => {
     const onClose = vi.fn();
     renderModal({ onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Close Global View" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not close when Escape is pressed while minimized", () => {
-    const onClose = vi.fn();
-    renderModal({ onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Minimize Global View" }));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Restore Global View" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Global View" })).toBeTruthy();
   });
 
-  it("shows the collection date and switches the counts by period", () => {
+  it("uses the All Flow period window for Data tab counts", () => {
     const file = {
       intervals: ["9/12/2024 7:00", "9/12/2024 15:00"],
       movements: ["ET", "WT"],
@@ -828,35 +803,17 @@ describe("BtFlowGlobalViewModal", () => {
     };
     renderModal({
       pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
+      countPeriod: "PM",
+      countFromMin: 15 * 60,
+      countToMin: 15 * 60,
     });
-    expect(screen.getByText(/Date of collection: 9\/12\/2024/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "AM" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "PM" }));
-    expect(screen.getByRole("button", { name: "PM" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("group", { name: "Count period" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "From time" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show intervals" }));
     expect(screen.getByRole("button", { name: "Hide intervals" })).toBeTruthy();
-  });
-
-  it("lets the user pick From and To times next to the period tabs", () => {
-    const file = {
-      intervals: ["9/12/2024 7:00", "9/12/2024 7:15", "9/12/2024 15:00"],
-      movements: ["ET", "WT"],
-      series: {
-        ET: { values: [100, 10, 40] },
-        WT: { values: [100, 10, 40] },
-      },
-    };
-    renderModal({
-      pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
-    });
-    const from = screen.getByRole("combobox", { name: "From time" });
-    const to = screen.getByRole("combobox", { name: "To time" });
-    fireEvent.change(from, { target: { value: String(7 * 60 + 15) } });
-    expect(from.value).toBe(String(7 * 60 + 15));
-    fireEvent.click(screen.getByRole("button", { name: "PM" }));
-    expect(from.value).toBe(String(15 * 60));
-    expect(to.value).toBe(String(15 * 60));
+    expect(screen.getAllByText("3:00 pm").length).toBeGreaterThan(0);
+    expect(screen.queryByText("7:00 am")).toBeNull();
   });
 
   describe("hand-edited counts", () => {
@@ -1016,7 +973,7 @@ describe("BtFlowGlobalViewModal", () => {
     }
   });
 
-  it("filters schematic and data counts from the Days dropdown", () => {
+  it("filters schematic and data counts from the All Flow day selection", () => {
     const dayFile = (day, loc, et, date) => ({
       file_name: `26-020098 Cars-${loc}.csv`,
       object_name: `${day}/26-020098 Cars-${loc}.csv`,
@@ -1034,45 +991,117 @@ describe("BtFlowGlobalViewModal", () => {
         dayFile("Day 2 CSV", "003", 20, "9/13/2024"),
       ],
       selectedTypes: ["Cars"],
+      countDays: ["9/12/2024"],
     });
-    const days = screen.getByRole("button", { name: "Days" });
-    expect(days.textContent).toMatch(/All/i);
-    fireEvent.click(days);
-    fireEvent.click(screen.getByRole("checkbox", { name: "9/13/2024" }));
-    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/9\/12\/2024/);
+    expect(screen.queryByRole("button", { name: "Days" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
-    expect(screen.getByRole("button", { name: "Days" })).toBeTruthy();
-
-    // "Clear all" used to look like "nothing picked yet" and snap back to All.
-    fireEvent.click(screen.getByRole("button", { name: /Clear all/i }));
-    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/None/i);
-    fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
-    expect(screen.getByRole("button", { name: "Days" }).textContent).toMatch(/All/i);
+    expect(screen.getByRole("tab", { name: /^Data/ })).toBeTruthy();
   });
 
-  it("can show Volume next to TMC types in the header", () => {
-    renderModal({
-      flowTypes: ["Volume", "Cars", "HT"],
-      selectedTypes: ["Volume", "Cars"],
-      onFlowTypeSelection: vi.fn(),
+  it("drops stale All Flow day picks that are not in the files, on more than one loc set", () => {
+    const dayFile = (projectId, day, loc, et, date) => ({
+      file_name: `${projectId} Cars-${loc}.csv`,
+      object_name: `${day}/${projectId} Cars-${loc}.csv`,
+      intervals: [`${date} 7:00`],
+      movements: ["ET", "WT"],
+      series: { ET: { values: [et] }, WT: { values: [et] } },
     });
-    expect(screen.getByRole("checkbox", { name: "Volume" }).checked).toBe(true);
-    expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
-    expect(screen.getByRole("checkbox", { name: "HT" }).checked).toBe(false);
+    const pairProps = (projectId, locA, locB) => ({
+      open: true,
+      pins: [
+        { id: `pin-${locA}`, lat: 34.1, lng: -118.3 },
+        { id: `pin-${locB}`, lat: 34.1, lng: -118.29 },
+      ],
+      labels: { [`pin-${locA}`]: locA, [`pin-${locB}`]: locB },
+      cells: {
+        [`pin-${locA}`]: slots({ ET: "100" }),
+        [`pin-${locB}`]: slots({ WT: "120" }),
+      },
+      nodeSlots: { [`pin-${locA}`]: ALL_SLOTS, [`pin-${locB}`]: ALL_SLOTS },
+      corridorPairs: [{
+        a: { id: `pin-${locA}` },
+        b: { id: `pin-${locB}` },
+        key: `pin-${locA}|pin-${locB}`,
+        approachA: "east",
+        approachB: "west",
+      }],
+      files: [
+        dayFile(projectId, "Day 1 CSV", locA, 100, "9/12/2024"),
+        dayFile(projectId, "Day 2 CSV", locA, 20, "9/13/2024"),
+        dayFile(projectId, "Day 1 CSV", locB, 100, "9/12/2024"),
+        dayFile(projectId, "Day 2 CSV", locB, 20, "9/13/2024"),
+      ],
+      selectedTypes: ["Cars"],
+      theme,
+      d: false,
+    });
+
+    render(<BtFlowGlobalViewModal {...pairProps("26-020098", "001", "002")} countDays={["1/1/1999"]} />);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    expect(screen.queryByText("20% | +20 | -17%")).toBeNull();
+    cleanup();
+
+    render(<BtFlowGlobalViewModal {...pairProps("26-430168", "015", "016")} countDays={["1/1/1999", "9/12/2024"]} />);
+    expect(screen.getAllByText("0% | 0 | 0%").length).toBeGreaterThan(0);
+    expect(screen.queryByText("20% | +20 | -17%")).toBeNull();
   });
 
-  it("keeps Flow Type checkboxes on the left of the zoom tools", () => {
+  it("places Open in new tab next to Redo on more than one loc set", () => {
+    const onOpenInNewTab = vi.fn();
+    renderModal({ onOpenInNewTab });
+    const redo = screen.getByRole("button", { name: "Redo" });
+    const openTab = screen.getByRole("button", { name: "Open in new tab" });
+    expect(redo.compareDocumentPosition(openTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(openTab);
+    expect(onOpenInNewTab).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    render(
+      <BtFlowGlobalViewModal
+        open
+        pins={[{ id: "pin-015", lat: 34.1, lng: -118.3 }, { id: "pin-016", lat: 34.1, lng: -118.29 }]}
+        labels={{ "pin-015": "015", "pin-016": "016" }}
+        cells={{
+          "pin-015": slots({ ET: "10" }),
+          "pin-016": slots({ WT: "10" }),
+        }}
+        nodeSlots={{ "pin-015": ALL_SLOTS, "pin-016": ALL_SLOTS }}
+        corridorPairs={[{
+          a: { id: "pin-015" },
+          b: { id: "pin-016" },
+          key: "pin-015|pin-016",
+          approachA: "east",
+          approachB: "west",
+        }]}
+        theme={theme}
+        d={false}
+        onOpenInNewTab={onOpenInNewTab}
+      />,
+    );
+    const redoB = screen.getByRole("button", { name: "Redo" });
+    const openB = screen.getByRole("button", { name: "Open in new tab" });
+    expect(redoB.compareDocumentPosition(openB) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /^Data/ }));
+    expect(screen.queryByRole("button", { name: "Redo" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open in new tab" })).toBeTruthy();
+  });
+
+  it("hides Open in new tab when this canvas is already a standalone view tab", () => {
+    renderModal();
+    expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
+  });
+
+  it("keeps schematic zoom tools without Flow Type checkboxes", () => {
     renderModal({
       flowTypes: ["Volume", "Cars"],
       selectedTypes: ["Volume"],
       onFlowTypeSelection: vi.fn(),
     });
-    const types = screen.getByRole("group", { name: "Flow Type" });
+    expect(screen.queryByRole("group", { name: "Flow Type" })).toBeNull();
     const zoom = screen.getByTestId("global-view-zoom");
-    expect(types.parentElement.parentElement).toBe(zoom.parentElement.parentElement);
-    expect(zoom.parentElement.parentElement.className).toMatch(/pr-8/);
     const toolbar = screen.getByTestId("global-view-toolbar");
     const viewport = screen.getByTestId("global-view-viewport");
+    expect(toolbar.contains(zoom)).toBe(true);
     expect(toolbar.className).toMatch(/shrink-0/);
     expect(viewport.contains(toolbar)).toBe(false);
     expect(screen.getByRole("button", { name: "Edit mode" })).toBeTruthy();
@@ -1089,18 +1118,14 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByTestId("global-view-atr-class-hint").textContent).toMatch(/stay on Volume/i);
   });
 
-  it("uses the same Flow Type selection as All Flow", () => {
-    const onFlowTypeSelection = vi.fn();
+  it("does not draw Flow Type checkboxes on the canvas", () => {
     renderModal({
       flowTypes: ["Cars", "Duals", "TTST"],
       selectedTypes: ["Cars"],
-      onFlowTypeSelection,
+      onFlowTypeSelection: vi.fn(),
     });
-    expect(screen.queryByRole("checkbox", { name: "Total" })).toBeNull();
-    expect(screen.getByRole("checkbox", { name: "Cars" }).checked).toBe(true);
-    expect(screen.getByRole("checkbox", { name: "Duals" }).checked).toBe(false);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Duals" }));
-    expect(onFlowTypeSelection).toHaveBeenCalledWith(["Cars", "Duals"]);
+    expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Duals" })).toBeNull();
   });
 
   it("explains an empty project instead of drawing an empty grid", () => {
