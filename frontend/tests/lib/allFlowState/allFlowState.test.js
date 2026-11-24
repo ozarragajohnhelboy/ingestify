@@ -193,6 +193,24 @@ describe("allFlowState", () => {
       ],
       true,
     )).toBe(false);
+    expect(liveIncomingOmitsOverlayPins(
+      tmcStudy,
+      tmcLabels,
+      [
+        { pin_key: "015" },
+        { location_key: "atr:a001" },
+      ],
+      false,
+    )).toBe(false);
+    expect(liveIncomingOmitsOverlayPins(
+      atrStudy,
+      atrLabels,
+      [
+        { loc_index: "a003" },
+        { code: "016" },
+      ],
+      true,
+    )).toBe(false);
   });
 
   it("does not save the ATR overlay pins in a TMC study", () => {

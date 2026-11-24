@@ -235,4 +235,35 @@ describe("BtFlowMapToolbar view buttons", () => {
     expect(screen.getByRole("button", { name: /^map view$/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^global view$/i })).toBeNull();
   });
+
+  it("does not change view mode when the canvas is locked", () => {
+    const onViewModeChange = vi.fn();
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="global"
+        lockViewMode="global"
+        onViewModeChange={onViewModeChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^global view$/i }));
+    expect(onViewModeChange).toHaveBeenCalledWith("global");
+    expect(screen.queryByRole("button", { name: /^map view$/i })).toBeNull();
+    cleanup();
+
+    const onMap = vi.fn();
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="map"
+        lockViewMode="map"
+        onViewModeChange={onMap}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^map view$/i }));
+    expect(onMap).toHaveBeenCalledWith("map");
+    expect(screen.queryByRole("button", { name: /^global view$/i })).toBeNull();
+  });
 });

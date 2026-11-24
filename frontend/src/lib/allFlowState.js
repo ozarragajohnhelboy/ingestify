@@ -103,6 +103,32 @@ function locIdentity(raw, labels, pinId) {
   return normalizeLocIndex(token) || token;
 }
 
+function addLiveIdentityTokens(into, raw) {
+  const token = String(raw || "").trim();
+  if (!token) return;
+  const stripped = token.replace(/^atr:/i, "").trim();
+  for (const part of [token, stripped]) {
+    if (!part) continue;
+    into.add(part);
+    const normalized = normalizeLocIndex(part);
+    if (normalized) into.add(normalized);
+  }
+}
+
+/** Every loc token a live pin row or map pin might use after remap. */
+function livePinIdentityTokens(row = {}, labels = {}, pinId = "") {
+  const into = new Set();
+  addLiveIdentityTokens(into, row.pin_key);
+  addLiveIdentityTokens(into, row.loc_index);
+  addLiveIdentityTokens(into, row.locIndex);
+  addLiveIdentityTokens(into, row.code);
+  addLiveIdentityTokens(into, row.location_key);
+  addLiveIdentityTokens(into, row.locationKey);
+  addLiveIdentityTokens(into, labels[pinId]);
+  addLiveIdentityTokens(into, pinPersistenceKey(row, labels));
+  return into;
+}
+
 /**
  * True when a live snapshot has none of this tab's overlay loc keys.
  * A new view tab hydrates from the saved study-only layout; applying that
@@ -110,17 +136,18 @@ function locIdentity(raw, labels, pinId) {
  */
 export function liveIncomingOmitsOverlayPins(currentPins, currentLabels, incomingRows, atrStudy) {
   if (atrStudy === undefined || atrStudy === null) return false;
-  const overlayKeys = (currentPins || [])
-    .filter((pin) => isOverlayPin(pin, currentLabels, atrStudy))
-    .map((pin) => locIdentity(pin.locationKey || pin.locIndex, currentLabels, pin.id))
-    .filter(Boolean);
-  if (!overlayKeys.length) return false;
+  const overlays = (currentPins || []).filter((pin) => isOverlayPin(pin, currentLabels, atrStudy));
+  if (!overlays.length) return false;
   const incomingKeys = new Set();
   for (const row of incomingRows || []) {
-    const key = locIdentity(row?.code || row?.loc_index || row?.pin_key || row?.location_key, {}, "");
-    if (key) incomingKeys.add(key);
+    for (const key of livePinIdentityTokens(row)) incomingKeys.add(key);
   }
-  return overlayKeys.every((key) => !incomingKeys.has(key));
+  return overlays.every((pin) => {
+    for (const key of livePinIdentityTokens(pin, currentLabels, pin.id)) {
+      if (incomingKeys.has(key)) return false;
+    }
+    return true;
+  });
 }
 
 function savedRowIsOverlay(row, atrStudy) {

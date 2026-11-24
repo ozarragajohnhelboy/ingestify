@@ -6,6 +6,7 @@ import {
   arrowTemplateSvgMarkup,
 } from "../lib/flowArrowDraw.js";
 import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
+import { allFlowViewModeChangeAllowed, sanitizeAllFlowViewMode } from "../lib/allFlowViewTab.js";
 
 const DROPDOWN_TOOLS = [
   { id: "arrows", label: "Arrows", title: "Arrow tools" },
@@ -232,9 +233,12 @@ export function BtFlowMapToolbar({
   const mapMode = viewMode === "map";
   const gridMode = viewMode === "legs";
   const globalMode = viewMode === "global";
-  const lockedView = lockViewMode === "map" || lockViewMode === "legs" || lockViewMode === "global"
-    ? lockViewMode
-    : "";
+  const lockedView = sanitizeAllFlowViewMode(lockViewMode);
+  const requestViewMode = (next) => {
+    if (!allFlowViewModeChangeAllowed(lockedView, next)) return;
+    onViewModeChange?.(next);
+    setActiveTool(null);
+  };
   const showGlobalBtn = !lockedView || lockedView === "global";
   const showMapBtn = !lockedView || lockedView === "map";
   const showGridBtn = !lockedView || lockedView === "legs";
@@ -800,8 +804,7 @@ export function BtFlowMapToolbar({
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("global");
-            setActiveTool(null);
+            requestViewMode("global");
           }}
           className={btnCls(globalMode)}
           aria-pressed={globalMode}
@@ -815,8 +818,7 @@ export function BtFlowMapToolbar({
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("map");
-            setActiveTool(null);
+            requestViewMode("map");
           }}
           className={btnCls(mapMode)}
           aria-pressed={mapMode}
@@ -830,8 +832,7 @@ export function BtFlowMapToolbar({
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("legs");
-            setActiveTool(null);
+            requestViewMode("legs");
           }}
           className={btnCls(gridMode)}
           aria-pressed={gridMode}

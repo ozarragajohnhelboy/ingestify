@@ -112,7 +112,34 @@ describe("allFlowLiveSync", () => {
     expect(allFlowLiveFingerprint(tmc)).not.toBe(
       allFlowLiveFingerprint({ ...tmc, ui: { ...tmc.ui, atr_view: false } }),
     );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({ ...tmc, ui: { ...tmc.ui, selected_pin_keys: ["015", "016"] } }),
+    );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({
+        ...tmc,
+        ui: { ...tmc.ui, corridor_overrides: { removed: ["015|016"] } },
+      }),
+    );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({
+        ...tmc,
+        ui: { ...tmc.ui, global_view_layout: { "015": { row: 1, col: 1 } } },
+      }),
+    );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({
+        ...tmc,
+        iterate_adj_by_pair_key: { "015|016": { EB: { "420": { a: "1" } } } },
+      }),
+    );
     expect(allFlowLivePinsFingerprint(tmc.pins)).toBe(allFlowLivePinsFingerprint([...tmc.pins].reverse()));
     expect(allFlowLivePinsFingerprint(tmc.pins)).not.toBe(allFlowLivePinsFingerprint(atr.pins));
+    expect(allFlowLivePinsFingerprint(tmc.pins)).not.toBe(
+      allFlowLivePinsFingerprint(tmc.pins.map((pin) => ({ ...pin, display_name: "Main St" }))),
+    );
+    expect(allFlowLiveFingerprint(atr)).not.toBe(
+      allFlowLiveFingerprint({ ...atr, ui: { ...atr.ui, selected_pin_keys: ["a001"] } }),
+    );
   });
 });

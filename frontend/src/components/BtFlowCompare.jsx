@@ -59,6 +59,7 @@ import {
   pinPersistenceKey,
   pinsIncludeOverlay,
   remapHydratedPinIds,
+  sanitizeIterateAdj,
   savedKmzDataProjects,
 } from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
@@ -87,6 +88,7 @@ import { importResultFromFile } from "../lib/allFlowEditImport.js";
 import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
 import {
   allFlowStartViewMode,
+  allFlowViewModeChangeAllowed,
   launchAllFlowViewTab,
   leaveAllFlowViewTab,
   sanitizeAllFlowViewMode,
@@ -1094,6 +1096,9 @@ export function BtFlowCompareModal({
   const persistAllFlowNowRef = useRef(async () => false);
   const liveTabIdRef = useRef(newAllFlowLiveTabId());
   const applyingLiveRef = useRef(false);
+  const liveApplyGenRef = useRef(0);
+  const pendingLiveEndGenRef = useRef(0);
+  const [liveApplyTick, setLiveApplyTick] = useState(0);
   const lastLiveFpRef = useRef("");
   const liveAppliedRef = useRef(false);
   const applyLiveStateRef = useRef(() => {});
@@ -1253,6 +1258,7 @@ export function BtFlowCompareModal({
   }, []);
 
   const handleViewModeChange = useCallback((next) => {
+    if (!allFlowViewModeChangeAllowed(initialViewMode, next)) return;
     if (next !== "legs" && connectionEditMode) {
       const snapshot = cloneCorridorOverrides(draftCorridorOverrides);
       setSavedCorridorOverrides(snapshot);
@@ -1262,7 +1268,7 @@ export function BtFlowCompareModal({
     }
     setViewMode(next);
     if (next === "map" && !iterateMode) handleIterateModeChange(true);
-  }, [connectionEditMode, draftCorridorOverrides, iterateMode, handleIterateModeChange]);
+  }, [connectionEditMode, draftCorridorOverrides, handleIterateModeChange, initialViewMode, iterateMode]);
 
   const clearPinFlowData = useCallback((pinId) => {
     setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
@@ -2668,20 +2674,22 @@ export function BtFlowCompareModal({
     const fp = allFlowLiveFingerprint(state);
     if (!fp || fp === lastLiveFpRef.current) return;
     const snap = saveSnapshotRef.current;
-    if (liveIncomingOmitsOverlayPins(
+    const currentLabels = snap?.labels || {};
+    const omitOverlay = liveIncomingOmitsOverlayPins(
       mapPinsRef.current,
-      snap?.labels,
+      currentLabels,
       state?.pins,
       snap?.atrStudy,
-    )) {
-      return;
-    }
+    );
     lastLiveFpRef.current = fp;
     liveAppliedRef.current = true;
+    liveApplyGenRef.current += 1;
+    const liveGen = liveApplyGenRef.current;
     applyingLiveRef.current = true;
     skipNextSaveRef.current = true;
+    pendingLiveEndGenRef.current = liveGen;
+    setLiveApplyTick((n) => n + 1);
 
-    const currentLabels = saveSnapshotRef.current?.labels || {};
     const hydrated = remapHydratedPinIds(
       hydrateAllFlowState(state),
       mapPinsRef.current,
@@ -2693,9 +2701,10 @@ export function BtFlowCompareModal({
         pin_key: pinPersistenceKey(p, currentLabels) || "",
         lat: p.lat,
         lng: p.lng,
+        display_name: String(snap?.pinDisplayNames?.[p.id] || "").trim(),
       })),
     );
-    if (hydrated?.mapPins?.length && incomingPinsFp !== currentPinsFp) {
+    if (!omitOverlay && hydrated?.mapPins?.length && incomingPinsFp !== currentPinsFp) {
       setMapPins(
         hydrated.mapPins.map((p) => ({
           ...p,
@@ -2738,11 +2747,22 @@ export function BtFlowCompareModal({
     const liveProjects = liveKmzDataProjects(ui);
     if (liveProjects.tmc) handleTmcDataProjectChange(liveProjects.tmc);
     if (liveProjects.atr) handleAtrDataProjectChange(liveProjects.atr);
-
-    window.setTimeout(() => {
-      applyingLiveRef.current = false;
-      skipNextSaveRef.current = false;
-    }, 250);
+    if (!omitOverlay) {
+      setIterateAdjByPairKey(hydrated?.iterateAdjByPairKey || sanitizeIterateAdj(state?.iterate_adj_by_pair_key));
+      const loadedOverrides = sanitizeCorridorOverrides(ui.corridor_overrides);
+      setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+      setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+      setGlobalViewCellPositions(sanitizeGlobalViewLayout(ui.global_view_layout));
+      const pinsForSel = hydrated?.mapPins?.length ? hydrated.mapPins : mapPinsRef.current;
+      const labelsForSel = hydrated?.labels || currentLabels;
+      const restoredSel = iteratePinIdsFromSavedKeys(
+        Array.isArray(ui.selected_pin_keys) ? ui.selected_pin_keys : [],
+        pinsForSel,
+        labelsForSel,
+      );
+      iterateSelectionStashRef.current = restoredSel;
+      if (iterateMode) setSelectedKeys(restoredSel);
+    }
   };
 
   useEffect(() => {
@@ -2809,6 +2829,14 @@ export function BtFlowCompareModal({
     atrDataProjectId,
     persistAllFlowNow,
   ]);
+
+  useEffect(() => {
+    const gen = pendingLiveEndGenRef.current;
+    if (!gen || liveApplyGenRef.current !== gen) return;
+    pendingLiveEndGenRef.current = 0;
+    applyingLiveRef.current = false;
+    skipNextSaveRef.current = false;
+  }, [liveApplyTick]);
 
   const globalViewWasOpenRef = useRef(false);
   useEffect(() => {

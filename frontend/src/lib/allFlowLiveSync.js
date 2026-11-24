@@ -24,7 +24,18 @@ function pinKeyPart(pin) {
   const key = String(pin?.pin_key || pin?.loc_index || pin?.code || "").trim();
   const lat = Number(pin?.lat);
   const lng = Number(pin?.lng);
-  return `${key}:${Number.isFinite(lat) ? lat.toFixed(6) : ""}:${Number.isFinite(lng) ? lng.toFixed(6) : ""}`;
+  const name = String(pin?.display_name || "").trim();
+  return `${key}:${Number.isFinite(lat) ? lat.toFixed(6) : ""}:${Number.isFinite(lng) ? lng.toFixed(6) : ""}:${name}`;
+}
+
+function liveDigestPart(value) {
+  if (value == null) return "";
+  if (typeof value !== "object") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return "";
+  }
 }
 
 /** Pin identity only — skip setMapPins when this matches. */
@@ -42,8 +53,10 @@ export function allFlowLiveFingerprint(state) {
   const ui = state.ui && typeof state.ui === "object" ? state.ui : {};
   const types = Array.isArray(ui.selected_types) ? ui.selected_types.map(String).join(",") : "";
   const periods = Array.isArray(ui.active_periods) ? ui.active_periods.map(String).join(",") : "";
+  const selectedPins = Array.isArray(ui.selected_pin_keys) ? ui.selected_pin_keys.map(String).join(",") : "";
   return [
     allFlowLivePinsFingerprint(state.pins),
+    liveDigestPart(state.iterate_adj_by_pair_key),
     String(ui.tmc_data_project_id || "").trim(),
     String(ui.atr_data_project_id || "").trim(),
     ui.atr_view ? "1" : "0",
@@ -52,6 +65,9 @@ export function allFlowLiveFingerprint(state) {
     ui.from_min ?? "",
     ui.to_min ?? "",
     periods,
+    selectedPins,
+    liveDigestPart(ui.corridor_overrides),
+    liveDigestPart(ui.global_view_layout),
   ].join("\n");
 }
 
