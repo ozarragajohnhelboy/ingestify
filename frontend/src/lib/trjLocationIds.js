@@ -78,6 +78,20 @@ export function cloudTrjFolderPaths(prefixes, folderCounts) {
   return unique([...(Array.isArray(prefixes) ? prefixes : []), ...children].filter(Boolean));
 }
 
+/** Duplicate user-entered location IDs (case-insensitive, ignoring surrounding whitespace). */
+export function duplicateTrjLocationIds(values) {
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const value of Array.isArray(values) ? values : []) {
+    const id = String(value ?? "").trim();
+    if (!id) continue;
+    const key = id.toUpperCase();
+    if (seen.has(key)) duplicates.add(id);
+    else seen.add(key);
+  }
+  return [...duplicates];
+}
+
 /** Shown after TRJ folder names fill location/custom IDs, before Process. */
 export const TRJ_ALG_LOCATION_MATCH_NOTE =
   "Ensure location IDs with the location IDs of ALG report (for Spotcheck / All Flow).";
