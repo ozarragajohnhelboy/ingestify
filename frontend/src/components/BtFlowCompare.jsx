@@ -32,7 +32,6 @@ import {
   bikeTabItems,
   flowTypeTabStates,
   hasPedsFlowData,
-  pedsTabItems,
   splitTmcFlowTypes,
 } from "../lib/flowTypeTabs.js";
 import {
@@ -920,6 +919,7 @@ export function BtFlowCompareModal({
     () => atrFilesForCountDays(atrFiles, selectedAtrDays, atrDayScope),
     [atrFiles, selectedAtrDays, atrDayScope],
   );
+  /** One or more vehicle Types checked at once — values from checked Types add together. */
   const [selectedTypes, setSelectedTypes] = useState([]);
   const tmcPeriodFiles = useMemo(() => {
     if (!selectedTypes.length) return scopedFiles;
@@ -996,8 +996,7 @@ export function BtFlowCompareModal({
     setAtrVolumeOn(false);
   }, [atrClassGroups, atrClassKeys]);
 
-  /** One or more vehicle Types checked at once — values from checked Types add together. */
-  /** Peds box on the Pedestrians tab. It only picks the Peds sheets in Edit data. */
+  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds sheets in Edit data. */
   const [pedsOn, setPedsOn] = useState(false);
   const [flowTypeTab, setFlowTypeTab] = useState("vehicles");
   /** One selected day shows that count date. Several days show their span. */
@@ -1986,10 +1985,13 @@ export function BtFlowCompareModal({
       atrBikeKeys,
       atrClassGroups,
       atrVolumeOn,
+      pedsAvailable,
+      pedsOn,
+      onPedsChange: setPedsOn,
       onTypeToggle: handleTypeToggle,
       onAtrGroupsChange: handleAtrClassGroupsChange,
     })
-    : pedsTabItems({ atrView, pedsAvailable, pedsOn, onPedsChange: setPedsOn });
+    : [];
   /** Edit data lists only the sheets that are checked in Flow Type. */
   const sheetFlowFilter = useMemo(() => ({
     tmcTypes: selectedTypes,
@@ -3083,6 +3085,7 @@ export function BtFlowCompareModal({
       }),
       {
         onSave: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
+        onDraft: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
         onClosed: () => {
           dropEditTabPayload(token);
           setSheetTabToken("");
@@ -3333,7 +3336,7 @@ export function BtFlowCompareModal({
         {activeFlowTypeTab !== "vehicles" ? (
           <FlowTypeCheckList
             items={flowTypeTabItems}
-            emptyText={activeFlowTypeTab === "bikes" ? "No bike data found." : "No pedestrian data found."}
+            emptyText={atrView ? "No bike data found." : "No bike or pedestrian data found."}
             theme={theme}
             d={d}
           />
@@ -3663,6 +3666,7 @@ export function BtFlowCompareModal({
           versionStudy={versionStudy}
           flowFilter={sheetFlowFilter}
           onSaveChanges={handleSaveSheetChanges}
+          onLiveChanges={handleSaveSheetChanges}
           onOpenInNewTab={handleOpenSheetInNewTab}
           onNotice={setImportNotice}
           onClose={() => setSheetOpen(false)}

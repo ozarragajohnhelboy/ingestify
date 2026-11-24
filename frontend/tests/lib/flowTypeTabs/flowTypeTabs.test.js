@@ -49,36 +49,53 @@ describe("hasPedsFlowData", () => {
 describe("flowTypeTabStates", () => {
   const byId = (tabs) => Object.fromEntries(tabs.map((tab) => [tab.id, tab.disabled]));
 
-  it("lists Vehicles, Bikes, Pedestrians and disables a tab with no data", () => {
+  it("lists Vehicles and Bikes and Pedestrians, and disables a tab with no data", () => {
     const tmc = flowTypeTabStates({ atrView: false, bikeCount: 0, pedsAvailable: false });
-    expect(tmc.map((tab) => tab.label)).toEqual(["Vehicles", "Bikes", "Pedestrians"]);
-    expect(byId(tmc)).toEqual({ vehicles: false, bikes: true, peds: true });
-    expect(byId(flowTypeTabStates({ bikeCount: 1, pedsAvailable: true }))).toEqual({
-      vehicles: false, bikes: false, peds: false,
+    expect(tmc.map((tab) => tab.label)).toEqual(["Vehicles", "Bikes and Pedestrians"]);
+    expect(byId(tmc)).toEqual({ vehicles: false, bikes: true });
+    expect(byId(flowTypeTabStates({ bikeCount: 1, pedsAvailable: false }))).toEqual({
+      vehicles: false, bikes: false,
+    });
+    expect(byId(flowTypeTabStates({ bikeCount: 0, pedsAvailable: true }))).toEqual({
+      vehicles: false, bikes: false,
     });
   });
 
-  it("never enables Pedestrians on an ATR study, volume or class", () => {
-    expect(byId(flowTypeTabStates({ atrView: true, bikeCount: 0, pedsAvailable: true }))).toEqual({
-      vehicles: false, bikes: true, peds: true,
-    });
+  it("never shows a Pedestrians tab on an ATR study, volume or class", () => {
+    const atr = flowTypeTabStates({ atrView: true, bikeCount: 0, pedsAvailable: true });
+    expect(atr.map((tab) => tab.label)).toEqual(["Vehicles", "Bikes"]);
+    expect(byId(atr)).toEqual({ vehicles: false, bikes: true });
+    expect(atr.some((tab) => tab.id === "peds")).toBe(false);
   });
 
   it("falls back to Vehicles when the wanted tab is disabled", () => {
-    const tabs = flowTypeTabStates({ bikeCount: 0, pedsAvailable: true });
+    const tabs = flowTypeTabStates({ bikeCount: 0, pedsAvailable: false });
     expect(activeFlowTypeTabId(tabs, "bikes")).toBe("vehicles");
-    expect(activeFlowTypeTabId(tabs, "peds")).toBe("peds");
+    expect(activeFlowTypeTabId(tabs, "peds")).toBe("vehicles");
     expect(activeFlowTypeTabId(tabs, "nope")).toBe("vehicles");
+    expect(activeFlowTypeTabId(flowTypeTabStates({ bikeCount: 0, pedsAvailable: true }), "bikes")).toBe("bikes");
   });
 });
 
 describe("Bikes and Pedestrians rows", () => {
-  it("lists the TMC Bikes types and toggles them like any Flow Type", () => {
+  it("lists the TMC Bikes types and the Peds box on Bikes and Pedestrians", () => {
     const onTypeToggle = vi.fn();
-    const items = bikeTabItems({ bikeTypes: ["Bikes"], selectedTypes: ["Bikes", "Cars"], onTypeToggle });
-    expect(items.map((item) => [item.label, item.checked])).toEqual([["Bikes", true]]);
+    const onPedsChange = vi.fn();
+    const items = bikeTabItems({
+      bikeTypes: ["Bikes"],
+      selectedTypes: ["Bikes", "Cars"],
+      pedsAvailable: true,
+      pedsOn: false,
+      onTypeToggle,
+      onPedsChange,
+    });
+    expect(items.map((item) => [item.label, item.checked])).toEqual([["Bikes", true], ["Peds", false]]);
     items[0].onChange(false);
     expect(onTypeToggle).toHaveBeenCalledWith("Bikes", false);
+    items[1].onChange(true);
+    expect(onPedsChange).toHaveBeenCalledWith(true);
+    expect(bikeTabItems({ bikeTypes: ["Bikes"], selectedTypes: ["Bikes"], pedsAvailable: false }).map((item) => item.label))
+      .toEqual(["Bikes"]);
   });
 
   it("gives an ATR one separate Bikes count that waits for the Volume box", () => {
@@ -99,6 +116,12 @@ describe("Bikes and Pedestrians rows", () => {
     ]);
     expect(bikeTabItems({ atrView: true, atrBikeKeys: ["BIKE"], atrVolumeOn: true })[0].disabled).toBe(true);
     expect(bikeTabItems({ atrView: true, atrBikeKeys: [] })).toEqual([]);
+    expect(bikeTabItems({
+      atrView: true,
+      atrBikeKeys: ["BIKE"],
+      pedsAvailable: true,
+      pedsOn: true,
+    }).map((item) => item.label)).toEqual(["Bikes"]);
   });
 
   it("offers one Peds box on a TMC study only", () => {

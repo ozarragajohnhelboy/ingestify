@@ -225,6 +225,29 @@ describe("AllFlowSheetModal", () => {
     expect(onNotice).toHaveBeenCalledWith({ kind: "ok", text: SAVED_MESSAGE });
   });
 
+  it("pushes typed counts to All Flow before Save changes, on more than one loc", async () => {
+    const onLiveChanges = vi.fn();
+    const { onSaveChanges } = renderModal({ onLiveChanges });
+    expect(onLiveChanges).not.toHaveBeenCalled();
+    typeCell("5/5/2026 7:00 NT", "40");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(1));
+    expect(onSaveChanges).not.toHaveBeenCalled();
+    expect(Object.values(onLiveChanges.mock.calls[0][0])).toEqual([
+      expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", value: 40 }),
+    ]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "014" } });
+    typeCell("5/5/2026 7:00 NT", "21");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(2));
+    expect(onSaveChanges).not.toHaveBeenCalled();
+    expect(Object.values(onLiveChanges.mock.calls[1][0])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ study: "tmc", loc: "001", movement: "NT", value: 40 }),
+        expect.objectContaining({ study: "tmc", loc: "014", movement: "NT", value: 21 }),
+      ]),
+    );
+  });
+
   it("has no A B C column letters and opens the sheet in a new tab", () => {
     const onOpenInNewTab = vi.fn();
     renderModal({ onOpenInNewTab });
@@ -389,6 +412,33 @@ describe("AllFlowSheetModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("Discard restores All Flow to the counts from before this edit, on more than one loc", async () => {
+    const onLiveChanges = vi.fn();
+    const { onClose } = renderModal({ onLiveChanges });
+    typeCell("5/5/2026 7:00 NT", "40");
+    await waitFor(() => expect(onLiveChanges).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
+    expect(onLiveChanges).toHaveBeenLastCalledWith({}, []);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const atrLive = vi.fn();
+    renderModal({
+      onLiveChanges: atrLive,
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrVolume("a001", "001"), atrVolume("a003", "003")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    });
+    typeCell("5/5/2026 7:15 NT", "55");
+    await waitFor(() => expect(atrLive).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: /^discard$/i }));
+    expect(atrLive).toHaveBeenLastCalledWith({}, []);
   });
 
   it("ATR class: direction sheets are editable and Totals is computed text", () => {
