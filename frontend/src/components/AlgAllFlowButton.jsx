@@ -104,7 +104,7 @@ function ModifiedReportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Modified Report"
+        aria-label="Modification Report"
         className={`flex h-[94dvh] w-[96vw] min-h-0 flex-col overflow-hidden rounded-2xl border shadow-2xl ${
           d
             ? "border-slate-700 bg-[#070d1a] text-slate-100"
@@ -115,7 +115,7 @@ function ModifiedReportModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Modified Report"
+            aria-label="Close Modification Report"
             title="Close"
             className={`grid h-9 w-9 place-items-center rounded-lg border text-2xl leading-none transition-colors ${
               d

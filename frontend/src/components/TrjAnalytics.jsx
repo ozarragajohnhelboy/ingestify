@@ -150,7 +150,7 @@ function trjClassLabel(key) {
   return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
 }
 
-function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
+export function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
   const visibleColumns = group.columns.map((column, columnIndex) => ({ column, columnIndex })).filter(({ columnIndex }) => (
     !changeOnly || classKeys.some((classKey) => {
       const raw = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
