@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ALG_CLASS_ADJUST_FORMULA,
+  algClassDecisionsWithoutEdited,
+  algClassDirectionOptions,
   algClassDraftPercentage,
   algClassEditPreview,
   algClassRowInRange,
@@ -105,6 +107,61 @@ describe("ALG class percentage edits", () => {
     expect(() => applyAlgClassPercentageEdit(location(), { ...plusEdit, targetClass: "FHWA3" })).toThrow(/two different FHWA classes/);
     expect(() => applyAlgClassPercentageEdit(location(), { ...plusEdit, percentage: 101 })).toThrow(/percentage from 0 to 100/);
     expect(() => applyAlgClassPercentageEdit(location(), { ...plusEdit, percentage: -5 })).toThrow(/percentage from 0 to 100/);
+  });
+});
+
+describe("ALG class edits limited to one direction", () => {
+  // Four directions, with the first pair relabeled from TRJ NT/ST to ET/WT by the direction picker.
+  function multiLocation() {
+    const movements = ["NT", "ST", "NL", "SR"];
+    return {
+      location_id: "006",
+      source_pair: ["NT", "ST"],
+      algorithm_movements: ["ET", "WT"],
+      class_sheets: ["ET", "WT", "NL", "SR"].map((sheetName) => ({ sheetName, intervals: [firstTime], manualCounts: {} })),
+      source_intervals: [{
+        interval_start: firstTime,
+        class_counts: Object.fromEntries(movements.map((movement) => [movement, { FHWA2: 4, FHWA3: 20 }])),
+      }],
+    };
+  }
+
+  it("offers each direction by the name shown, keyed by its TRJ movement", () => {
+    expect(algClassDirectionOptions(algClassSections(multiLocation()))).toEqual([
+      { id: "NT", label: "ET" }, { id: "ST", label: "WT" }, { id: "NL", label: "NL" }, { id: "SR", label: "SR" },
+    ]);
+  });
+
+  it.each([["ST", "WT"], ["SR", "SR"]])("changes only %s", (direction, sheetName) => {
+    const edited = applyAlgClassPercentageEdit(multiLocation(), { ...plusEdit, percentage: 50, direction });
+    for (const section of algClassSections(edited)) {
+      const expected = section.sheetName === sheetName ? { FHWA2: 14, FHWA3: 10 } : { FHWA2: 4, FHWA3: 20 };
+      expect(section.rows[0].counts).toMatchObject(expected);
+      expect(section.rows[0].appliedClassEdits).toHaveLength(section.sheetName === sheetName ? 1 : 0);
+    }
+  });
+
+  it("adjusts only the chosen direction, and every direction when it is blank", () => {
+    const adjust = { basisClass: "FHWA3", targetClass: "", percentage: -50, formula: ALG_CLASS_ADJUST_FORMULA };
+    const counts = (edits) => algClassSections(applyAlgClassPercentageEdits(multiLocation(), edits)).map((section) => section.rows[0].counts.FHWA3);
+    expect(counts([{ ...adjust, direction: "NT" }])).toEqual([10, 20, 20, 20]);
+    expect(counts([{ ...adjust, direction: "" }])).toEqual([10, 10, 10, 10]);
+    expect(counts([{ ...adjust, direction: "NT" }, { ...adjust, direction: "" }])).toEqual([5, 10, 10, 10]);
+  });
+
+  it("previews only the chosen direction", () => {
+    const current = multiLocation();
+    const preview = algClassEditPreview(current, { ...plusEdit, percentage: "50", direction: "ST" });
+    const results = algClassSections(current).map((section) => preview(section.sheetName, section.rows[0]));
+    expect(results).toEqual([null, { basis: 10, target: 14, change: -10 }, null, null]);
+  });
+
+  it("drops the review decisions of the edited direction only", () => {
+    const decisions = { "006|ET|a": "accepted", "006|WT|a": "accepted", "007|WT|a": "accepted", "006::a": "accepted" };
+    expect(algClassDecisionsWithoutEdited(decisions, multiLocation(), { ...plusEdit, direction: "ST" }))
+      .toEqual({ "006|ET|a": "accepted", "007|WT|a": "accepted", "006::a": "accepted" });
+    expect(algClassDecisionsWithoutEdited(decisions, multiLocation(), plusEdit))
+      .toEqual({ "007|WT|a": "accepted", "006::a": "accepted" });
   });
 });
 

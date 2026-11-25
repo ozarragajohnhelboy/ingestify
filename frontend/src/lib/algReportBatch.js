@@ -484,16 +484,17 @@ export function algDifference(manualValue, algorithmValue) {
   return manual - (Number.isFinite(algorithm) ? algorithm : 0);
 }
 
-/** Difference / Manual, like the report's Percentage column. Blank without a usable manual count. */
+/** Difference / Manual as a whole percent, like the report's Percentage column. Blank without a usable manual count. */
 export function algPercentage(manualValue, algorithmValue) {
   const difference = algDifference(manualValue, algorithmValue);
   if (difference === "") return "";
   const manual = wholeCount(manualValue);
   if (!manual) return "";
-  const percent = (difference / manual) * 100;
+  const percent = (difference * 100) / manual;
   if (!Number.isFinite(percent)) return "";
-  const rounded = Math.round(percent * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+  // Halves round away from zero, so -16.5% and 16.5% read -17% and 17%. Adding 0 turns -0 into 0.
+  const rounded = Math.sign(percent) * Math.floor(Math.abs(percent) + 0.5) + 0;
+  return `${rounded}%`;
 }
 
 export function intervalsForAlgSave(location, manualCounts, decisions) {
