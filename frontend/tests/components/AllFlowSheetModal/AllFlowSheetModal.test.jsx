@@ -606,12 +606,12 @@ describe("AllFlowSheetModal", () => {
     expect(within(colHead).getAllByText("FHWA3")[0].className).toContain("border-r-2");
     expect(within(colHead).getAllByText("FHWA2")[0].className).not.toContain("border-r-2");
     expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("2");
-    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("22.2%");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("22%");
     expect(screen.getByLabelText("5/5/2026 7:15 Difference FHWA2").textContent).toBe("");
     typeCell("5/5/2026 7:00 FHWA2", "8");
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("8");
     expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("1");
-    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("11.1%");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("11%");
     fireEvent.change(within(panel).getByLabelText("Algorithm Counts FHWA from"), { target: { value: "3" } });
     expect(screen.queryByRole("textbox", { name: "5/5/2026 7:00 FHWA2" })).toBeNull();
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA3" })).toBeTruthy();
@@ -635,7 +635,7 @@ describe("AllFlowSheetModal", () => {
     typeCell("5/5/2026 7:00 FHWA2", "40");
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("40");
     expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("-31");
-    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344.4%");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344%");
     fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
     await waitFor(() => expect(onSaveChanges).toHaveBeenCalled());
     const draft = onSaveChanges.mock.calls[0][0];
@@ -644,7 +644,7 @@ describe("AllFlowSheetModal", () => {
     expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("40");
     expect(screen.getByLabelText("5/5/2026 7:00 Manual Counts FHWA2").textContent).toBe("9");
     expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("-31");
-    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344.4%");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344%");
   });
 
   it("class sheet: shrinks the right panel in the modal and in a tab", () => {

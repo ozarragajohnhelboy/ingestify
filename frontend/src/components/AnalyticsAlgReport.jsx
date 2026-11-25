@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectAlgReport } from "../api/ops.js";
-import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
+import { fetchTrjAnalyticsRows } from "../api/upload.js";
+import { buildTrjAnalyticsRows, locationIndexesMatch } from "../lib/trjAnalyticsRows.js";
+import { AlgAllFlowButton, ModifiedReportButton } from "./AlgAllFlowButton.jsx";
 import { AlgReportSavedTable } from "./AlgReportSavedTable.jsx";
 
 function errorText(error) {
@@ -8,7 +10,7 @@ function errorText(error) {
 }
 
 /** Reads the finished ALG report of a project. A failed read leaves `report` null. */
-function useProjectAlgReport(projectId, runTransId) {
+function useProjectAlgReport(projectId) {
   const [state, setState] = useState({ report: null, loading: false, error: "" });
   const load = useCallback(async () => {
     const project = String(projectId || "").trim();
@@ -18,17 +20,14 @@ function useProjectAlgReport(projectId, runTransId) {
     }
     setState({ report: null, loading: true, error: "" });
     try {
-      const selectedRun = String(runTransId || "").trim();
-      const report = selectedRun
-        ? await fetchProjectAlgReport(project, selectedRun)
-        : await fetchProjectAlgReport(project);
+      const report = await fetchProjectAlgReport(project);
       setState({ report, loading: false, error: "" });
       return report;
     } catch (error) {
       setState({ report: null, loading: false, error: errorText(error) });
       return null;
     }
-  }, [projectId, runTransId]);
+  }, [projectId]);
   useEffect(() => {
     load();
   }, [load]);
@@ -66,9 +65,44 @@ function AlgReportBody({ report, loading, error, d, theme, locationId }) {
  * Analytics TRJ tab: view the latest finished ALG report (read-only) and open All Flow.
  * Upload and review stay on the upload page.
  */
-export default function AnalyticsAlgReport({ projectId, locationId = "", runTransId = "", d, theme }) {
-  const { report, loading, error, reload } = useProjectAlgReport(projectId, runTransId);
+export default function AnalyticsAlgReport({
+  projectId,
+  locationId = "",
+  d,
+  theme,
+}) {
+  const { report, loading, error, reload } = useProjectAlgReport(projectId);
   const [open, setOpen] = useState(false);
+  const latestLocationReport = (report?.locations || []).find((item) => locationIndexesMatch(item?.location_id, locationId));
+  const latestAlgRunId = latestLocationReport?.run_trans_id || "";
+  const [latestRawData, setLatestRawData] = useState({ runId: "", rows: [], source: null, loading: false });
+
+  useEffect(() => {
+    if (!report?.found || !projectId || !locationId || !latestAlgRunId) {
+      setLatestRawData({ runId: "", rows: [], source: null, loading: false });
+      return undefined;
+    }
+    let active = true;
+    setLatestRawData({ runId: latestAlgRunId, rows: [], source: null, loading: true });
+    fetchTrjAnalyticsRows({
+      project_id: projectId,
+      location_id: locationId,
+      run_trans_id: latestAlgRunId,
+    }).then((source) => {
+      if (!active) return;
+      setLatestRawData({
+        runId: latestAlgRunId,
+        rows: buildTrjAnalyticsRows(source),
+        source,
+        loading: false,
+      });
+    }).catch(() => {
+      if (active) setLatestRawData({ runId: latestAlgRunId, rows: [], source: null, loading: false });
+    });
+    return () => {
+      active = false;
+    };
+  }, [latestAlgRunId, locationId, projectId, report?.found]);
 
   const toggle = () => {
     if (!open) reload();
@@ -81,6 +115,18 @@ export default function AnalyticsAlgReport({ projectId, locationId = "", runTran
         <span className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>ALG Report</span>
         <ViewButton open={open} loading={loading} onClick={toggle} d={d} />
         <AlgAllFlowButton projectId={projectId} ready={Boolean(report?.found)} d={d} />
+        {report?.found ? (
+          <ModifiedReportButton
+            disabled={latestRawData.loading || latestRawData.runId !== latestAlgRunId || !latestRawData.rows.length}
+            d={d}
+            projectId={projectId}
+            locationIds={[locationId].filter(Boolean)}
+            analyticsRows={latestRawData.rows}
+            validationResult={latestRawData.source}
+            analyticsSource={latestRawData.source}
+            savedAlgLocations={report.locations || []}
+          />
+        ) : null}
       </div>
       {open ? (
         <div className="mt-3" aria-live="polite">

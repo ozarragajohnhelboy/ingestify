@@ -1732,27 +1732,32 @@ export function BtFlowCompareModal({
       return;
     }
     const periodId = activePeriods.includes("WHOLE_DAY") ? "WHOLE_DAY" : (activePeriods[0] || "AM");
-    if (periodId !== "WHOLE_DAY") {
-      const override = periodRangeOverrides[periodId];
-      const overrideIsAvailable = override
-        && (override.from == null || availableTimes.includes(override.from))
-        && (override.to == null || availableTimes.includes(override.to));
-      if (overrideIsAvailable) {
-        if (override.from !== fromMin) setFromMin(override.from);
-        if (override.to !== toMin) setToMin(override.to);
-        return;
-      }
-      const range = automaticPeriodRanges[periodId];
-      if (range?.from != null && range?.to != null) {
-        if (range.from !== fromMin) setFromMin(range.from);
-        if (range.to !== toMin) setToMin(range.to);
-        return;
-      }
-      if (range) {
-        if (fromMin != null) setFromMin(null);
-        if (toMin != null) setToMin(null);
-        return;
-      }
+    if (periodId === "WHOLE_DAY") {
+      const first = availableTimes[0];
+      const last = availableTimes[availableTimes.length - 1];
+      if (fromMin !== first) setFromMin(first);
+      if (toMin !== last) setToMin(last);
+      return;
+    }
+    const override = periodRangeOverrides[periodId];
+    const overrideIsAvailable = override
+      && (override.from == null || availableTimes.includes(override.from))
+      && (override.to == null || availableTimes.includes(override.to));
+    if (overrideIsAvailable) {
+      if (override.from !== fromMin) setFromMin(override.from);
+      if (override.to !== toMin) setToMin(override.to);
+      return;
+    }
+    const range = automaticPeriodRanges[periodId];
+    if (range?.from != null && range?.to != null) {
+      if (range.from !== fromMin) setFromMin(range.from);
+      if (range.to !== toMin) setToMin(range.to);
+      return;
+    }
+    if (range) {
+      if (fromMin != null) setFromMin(null);
+      if (toMin != null) setToMin(null);
+      return;
     }
     const next = coerceFlowTimeWindow(fromMin, toMin, availableTimes, periodId);
     if (next.from !== fromMin) setFromMin(next.from);
@@ -1924,6 +1929,9 @@ export function BtFlowCompareModal({
 
   const handleTypeToggle = useCallback((type, on) => {
     skipApplyPinDataRef.current = false;
+    // Custom period times belong to the previous flow-type mix; recalculate them for this mix.
+    setPeriodRangeOverrides({});
+    setActivePeriods(["WHOLE_DAY"]);
     setSelectedTypes((prev) => {
       if (on) return prev.includes(type) ? prev : [...prev, type];
       return prev.filter((t) => t !== type);
@@ -1934,7 +1942,7 @@ export function BtFlowCompareModal({
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
-  }, []);
+  }, [setActivePeriods, setPeriodRangeOverrides]);
 
   const handleAtrViewChange = useCallback((on) => {
     skipApplyPinDataRef.current = false;
@@ -1958,12 +1966,14 @@ export function BtFlowCompareModal({
   const handleFlowTypeSelection = useCallback((next) => {
     skipApplyPinDataRef.current = false;
     const list = Array.isArray(next) ? next.filter(Boolean) : [];
+    setPeriodRangeOverrides({});
+    setActivePeriods(["WHOLE_DAY"]);
     setSelectedTypes(list);
     setIterateAdjByPairKey({});
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
-  }, []);
+  }, [setActivePeriods, setPeriodRangeOverrides]);
 
   const hasTmc = Boolean(tmcFiles.length);
   const hasAtr = Boolean(Array.isArray(atrFiles) && atrFiles.length);

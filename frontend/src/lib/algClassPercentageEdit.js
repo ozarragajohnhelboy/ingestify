@@ -1,4 +1,9 @@
-import { algClass15MinuteBucket, algClassSections, algClassTrjMovement } from "./algClassReportData.js";
+import {
+  algClass15MinuteBucket,
+  algClassDecisionKey,
+  algClassSections,
+  algClassTrjMovement,
+} from "./algClassReportData.js";
 
 /** Formula of an Adjust edit: one class goes up or down by a signed percentage, no other class changes. */
 export const ALG_CLASS_ADJUST_FORMULA = "adjust";
@@ -33,6 +38,35 @@ export function transferClassCounts(classCounts, edit) {
   };
 }
 
+/** Whether an edit (or draft) changes this TRJ movement. A blank direction covers them all. */
+export function algClassEditCoversMovement(edit, trjMovement) {
+  return !edit?.direction || edit.direction === trjMovement;
+}
+
+/**
+ * The directions an edit can be limited to, one per TRJ movement: `[{ id, label }]`.
+ * `id` is the TRJ movement, which stays the same when the direction picker relabels the sheets;
+ * `label` is the name shown.
+ */
+export function algClassDirectionOptions(sections) {
+  const labels = new Map();
+  for (const { trjMovement, sheetName } of sections || []) {
+    const id = trjMovement || sheetName;
+    if (id && !labels.has(id)) labels.set(id, sheetName);
+  }
+  return [...labels].map(([id, label]) => ({ id, label }));
+}
+
+/** Class review decisions without the directions an edit changes, which need a new review. */
+export function algClassDecisionsWithoutEdited(decisions, location, edit) {
+  const prefixes = algClassSections(location)
+    .filter((section) => algClassEditCoversMovement(edit, section.trjMovement))
+    .map((section) => algClassDecisionKey(location.location_id, section.sheetName, ""));
+  return Object.fromEntries(
+    Object.entries(decisions || {}).filter(([key]) => !prefixes.some((prefix) => key.startsWith(prefix))),
+  );
+}
+
 function percentageWithin(percentage, min, max) {
   return Number.isFinite(percentage) && percentage >= min && percentage <= max;
 }
@@ -41,6 +75,7 @@ function percentageWithin(percentage, min, max) {
  * Apply one whole-count (nearest) class edit to a location:
  * a Move edit (formula "+" or "-") moves a percentage of one FHWA class into another;
  * an Adjust edit (formula "adjust", no target class) raises or lowers one class by a signed percentage.
+ * `edit.direction` limits it to the Class sheets reading that TRJ movement; blank edits every direction.
  */
 export function applyAlgClassPercentageEdit(location, edit) {
   const percentage = Number(edit?.percentage);
@@ -63,15 +98,13 @@ export function applyAlgClassPercentageEdit(location, edit) {
     throw new Error("Choose two different FHWA classes, a percentage from 0 to 100, and a + or - formula.");
   }
 
-  const editsByMovement = new Map();
-  for (const sheet of location.class_sheets || []) {
-    const movement = algClassTrjMovement(location, sheet.sheetName);
-    if (!movement) continue;
-    editsByMovement.set(movement, edit);
-  }
-  if (!editsByMovement.size) {
+  const classMovements = new Set(
+    (location.class_sheets || []).map((sheet) => algClassTrjMovement(location, sheet.sheetName)).filter(Boolean),
+  );
+  if (!classMovements.size) {
     throw new Error("No Class sheets are available for this location.");
   }
+  const editedMovements = [...classMovements].filter((movement) => algClassEditCoversMovement(edit, movement));
 
   const intervals = location.source_intervals.map((interval) => {
     const bucket = algClass15MinuteBucket(interval?.interval_start);
@@ -83,7 +116,7 @@ export function applyAlgClassPercentageEdit(location, edit) {
     const classCounts = { ...(interval.class_counts || {}) };
     const originalCountsByMovement = { ...(interval.original_class_counts_by_movement || {}) };
     const editsByMovementForInterval = { ...(interval.applied_class_edits_by_movement || {}) };
-    for (const [movement] of editsByMovement) {
+    for (const movement of editedMovements) {
       const current = classCounts[movement];
       if (!current) continue;
       originalCountsByMovement[movement] ||= { ...current };
@@ -118,6 +151,11 @@ export function algClassRowInRange(row, startTime, endTime) {
   return !(startTime && row.key < startTime) && !(endTime && row.key > endTime);
 }
 
+/** Whether a draft has a class picked, so the class table previews it. */
+export function algClassDraftPreviews(draft) {
+  return Boolean(draft?.basisClass || draft?.targetClass);
+}
+
 /** Whether an Editing Panel draft (or applied edit) is in Adjust mode rather than Move mode. */
 export function algClassDraftIsAdjust(draft) {
   return draft?.mode === "adjust" || draft?.formula === ALG_CLASS_ADJUST_FORMULA;
@@ -135,7 +173,7 @@ export function algClassDraftPercentage(draft) {
 /**
  * What a draft edit would do to each Class row, without changing the report.
  * Returns `(sheetName, row) => { basis, target, change } | null` — null for rows outside the
- * time range. `change` is the signed change of the basis class (a Move edit's target gains -change).
+ * time range or the draft's direction. `change` is the signed change of the basis class (a Move edit's target gains -change).
  * Counts come from running the real edit, so the preview matches Apply edits.
  * Until the edit is complete, `change` is "" and the counts are unchanged.
  */
@@ -153,6 +191,7 @@ export function algClassEditPreview(location, draft) {
       const edited = applyAlgClassPercentageEdit(location, {
         basisClass,
         targetClass,
+        direction: draft.direction || "",
         startTime,
         endTime,
         percentage,
@@ -167,6 +206,7 @@ export function algClassEditPreview(location, draft) {
   }
 
   return (sheetName, row) => {
+    if (!algClassEditCoversMovement(draft, algClassTrjMovement(location, sheetName))) return null;
     if (!algClassRowInRange(row, startTime, endTime)) return null;
     const after = editedBySheet.get(sheetName)?.get(row.key);
     const counts = after || row.counts;

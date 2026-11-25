@@ -1,4 +1,4 @@
-export default function AlgManualCountsCheckbox({ checked, onChange, d }) {
+export default function AlgManualCountsCheckbox({ checked, onChange, label = "Show rows with manual counts only", d }) {
   return (
     <label
       className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
@@ -13,7 +13,7 @@ export default function AlgManualCountsCheckbox({ checked, onChange, d }) {
         onChange={(event) => onChange(event.target.checked)}
         className="h-4 w-4 accent-blue-600"
       />
-      <span>Show rows with manual counts only</span>
+      <span>{label}</span>
     </label>
   );
 }

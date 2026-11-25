@@ -9,15 +9,18 @@ import {
 import { algDifference, algPercentage, hasManualCount } from "../lib/algReportBatch.js";
 import {
   ALG_CLASS_ADJUST_FORMULA,
+  algClassDirectionOptions,
   algClassDraftIsAdjust,
   algClassDraftPercentage,
+  algClassDraftPreviews,
+  algClassEditCoversMovement,
   algClassEditPreview,
   algClassRowInRange,
 } from "../lib/algClassPercentageEdit.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 import AlgColumnsPanel, { algPanelColors } from "./AlgColumnsPanel.jsx";
-import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
+import { ALG_REPORT_COLUMN_GROUPS, algEditingColumnFilters, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 
 const CLASS_KEYS_BY_GROUP = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS]));
 
@@ -67,6 +70,16 @@ function previewTone(d) {
   return d ? "bg-sky-500/10" : "bg-sky-50";
 }
 
+/** Edited class names and cells. Stronger than the yellow of a row that still needs a review decision. */
+function editedTone(d) {
+  return d ? "bg-amber-400/30 text-amber-100" : "bg-yellow-200 text-yellow-950";
+}
+
+/** The classes the applied edits of one row (time) changed. */
+function rowEditedClassKeys(row) {
+  return new Set((row.appliedClassEdits || []).flatMap((edit) => [edit.basis_class, edit.target_class].filter(Boolean)));
+}
+
 function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
   const group = `border-b border-r ${border} px-1 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${theme.textMuted}`;
   const previewSub = `min-w-[3.75rem] border-b border-r ${border} px-1 py-0.5 text-center text-[8px] font-semibold ${previewTone(d)}`;
@@ -100,7 +113,7 @@ function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
             title={`${label} ${classKey}`}
             className={`min-w-[2.4rem] border-b border-r ${border} px-0.5 py-0.5 text-center text-[8px] font-semibold ${
               id === "algorithm" && editedClassKeys.has(classKey)
-                ? (d ? "bg-amber-400/20 text-amber-100" : "bg-yellow-200 text-yellow-950")
+                ? editedTone(d)
                 : theme.textMuted
             }`}
           >
@@ -216,7 +229,8 @@ function PreviewCells({ result, row, preview, cell, d }) {
   );
 }
 
-function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, border, columns, editedClassKeys, preview }) {
+function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, border, columns, preview }) {
+  const editedClassKeys = rowEditedClassKeys(row);
   const cell = `border-b border-r ${border} px-0.5 py-1 text-center tabular-nums text-[9px]`;
   // While previewing, review decisions are hidden: Apply edits clears them and edits the TRJ counts.
   const pending = !preview && hasManualCount(row.manualCounts) && !decision;
@@ -228,7 +242,7 @@ function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, bord
       {columns.algorithm.map((classKey) => (
         <td
           key={`alg-${classKey}`}
-          className={`${cell} ${editedClassKeys.has(classKey) ? (d ? "bg-amber-400/20 text-amber-100" : "bg-yellow-100") : ""}`}
+          className={`${cell} ${editedClassKeys.has(classKey) ? editedTone(d) : ""}`}
         >
           {cellText(preview ? row.counts[classKey] : algClassDisplayCount(row, classKey, decision))}
         </td>
@@ -263,7 +277,8 @@ function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, bord
   );
 }
 
-function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls, columns, editedClassKeys, preview }) {
+function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d, theme, border, heightCls, columns, preview }) {
+  const { editedClassKeys } = section;
   return (
     <div className={`${heightCls} overflow-auto rounded-lg border ${border}`}>
       <table className={`w-max min-w-full border-separate border-spacing-0 ${theme.text}`}>
@@ -281,7 +296,6 @@ function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d
               d={d}
               theme={theme}
               columns={columns}
-              editedClassKeys={editedClassKeys}
               border={border}
             />
           ))}
@@ -291,28 +305,56 @@ function ClassSheetTable({ section, locationId, decisions, onDecide, readOnly, d
   );
 }
 
-function emptyFilterText(manualOnly, inRange) {
-  if (manualOnly && inRange) return "No class rows with manual counts in the selected time range.";
-  return manualOnly ? "No class rows with manual counts to show." : "No class rows in the selected time range.";
+function emptyFilterText(manualOnly, nonZeroOnly, inRange) {
+  const kinds = [manualOnly ? "manual counts" : "", nonZeroOnly ? "non-zero counts" : ""].filter(Boolean).join(" and ");
+  return `No class rows${kinds ? ` with ${kinds}` : ""} ${inRange ? "in the selected time range" : "to show"}.`;
 }
 
-function ClassSections({ sections, location, heightCls, showManualCountsOnly, showManualCountsFilter, ...tableProps }) {
+/**
+ * Whether any count shown on the row is not 0: the visible Algorithm and Manual Counts columns and the
+ * EDIT PANEL. With neither group visible, all its Algorithm Counts are checked.
+ */
+function rowHasNonZeroCount(row, sheetName, { columns, preview, decision }) {
+  const algorithmCount = (classKey) => (preview ? row.counts[classKey] : algClassDisplayCount(row, classKey, decision));
+  const algorithmKeys = columns.algorithm.length || columns.manual.length ? columns.algorithm : ALG_CLASS_KEYS;
+  const counts = [
+    ...algorithmKeys.map(algorithmCount),
+    ...columns.manual.map((classKey) => row.manualCounts[classKey]),
+  ];
+  if (preview) {
+    const result = preview.rowPreview(sheetName, row);
+    counts.push(row.counts[preview.basisClass], row.counts[preview.targetClass], result?.basis, result?.target);
+  }
+  return counts.some((count) => Number(count || 0) !== 0);
+}
+
+function ClassSections({ sections, location, heightCls, showManualCountsOnly, showNonZeroOnly, showManualCountsFilter, ...tableProps }) {
   const manualOnly = showManualCountsFilter && showManualCountsOnly;
+  const nonZeroOnly = showManualCountsFilter && showNonZeroOnly;
   const inRange = tableProps.preview?.inRange;
-  const filtering = manualOnly || Boolean(inRange);
+  const filtering = manualOnly || nonZeroOnly || Boolean(inRange);
+  const { columns, preview, decisions } = tableProps;
+  const coversSection = tableProps.preview?.coversSection;
+  const shownSections = coversSection ? sections.filter(coversSection) : sections;
   const visibleSections = filtering
-    ? sections.map((section) => ({
+    ? shownSections.map((section) => ({
       ...section,
       rows: section.rows.filter((row) => (
-        (!manualOnly || hasManualCount(row.manualCounts)) && (!inRange || inRange(row))
+        (!manualOnly || hasManualCount(row.manualCounts))
+        && (!inRange || inRange(row))
+        && (!nonZeroOnly || rowHasNonZeroCount(row, section.sheetName, {
+          columns,
+          preview,
+          decision: decisions[algClassDecisionKey(location.location_id, section.sheetName, row.key)],
+        }))
       )),
     })).filter((section) => section.rows.length > 0)
-    : sections;
+    : shownSections;
 
   if (filtering && !visibleSections.length) {
     return (
       <p className={`py-6 text-center text-sm ${tableProps.theme.textSub}`}>
-        {emptyFilterText(manualOnly, inRange)}
+        {emptyFilterText(manualOnly, nonZeroOnly, inRange)}
       </p>
     );
   }
@@ -358,8 +400,8 @@ function rangePhrase(startLabel, endLabel) {
   return startLabel === endLabel ? `at ${startLabel} only` : `from ${startLabel} to ${endLabel}`;
 }
 
-function editRangeText(startLabel, endLabel) {
-  return `Applies ${rangePhrase(startLabel, endLabel) || "to all times"}.`;
+function editRangeText(startLabel, endLabel, inDirection) {
+  return `Applies ${rangePhrase(startLabel, endLabel) || "to all times"}${inDirection}.`;
 }
 
 /** Fixed (non-editable) marker showing whether a class is reduced or increased by the edit. */
@@ -396,6 +438,7 @@ function adjustNote(basisClass, percentage, rangeText) {
  * Edits Algorithm Counts for the chosen time range, rounded to the nearest whole count. Two modes:
  * Move takes a percentage (0–100) of one FHWA class and adds it to another;
  * Adjust raises or lowers one class by a signed percentage (any number; it never goes below 0) and changes no other class.
+ * When the location has more than one direction, the Direction dropdown can limit the edit to one of them (All by default).
  * `onDraftChange` receives the edit being typed (or null once the panel closes) so the
  * class table can preview it before Apply edits. `appliedEdits` are the location's applied
  * edits of both modes, oldest first; each is listed under the panel and Undo removes the last one.
@@ -403,6 +446,7 @@ function adjustNote(basisClass, percentage, rangeText) {
 export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, appliedEdits = [], readOnly, d, theme }) {
   const id = useId();
   const [mode, setMode] = useState("move");
+  const [pickedDirection, setPickedDirection] = useState("");
   const [basisClass, setBasisClass] = useState("");
   const [targetClass, setTargetClass] = useState("");
   const [startTime, setStartTime] = useState("");
@@ -411,10 +455,14 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
   const [undone, setUndone] = useState(false);
   const hasEdits = appliedEdits.length > 0;
   const adjust = mode === "adjust";
+  const directions = algClassDirectionOptions(sections);
+  const multipleDirections = directions.length > 1;
+  // Blank means every direction.
+  const direction = multipleDirections && directions.some((option) => option.id === pickedDirection) ? pickedDirection : "";
 
   useEffect(() => {
-    onDraftChange?.({ mode, basisClass, targetClass: adjust ? "" : targetClass, startTime, endTime, percentage });
-  }, [onDraftChange, mode, adjust, basisClass, targetClass, startTime, endTime, percentage]);
+    onDraftChange?.({ mode, direction, basisClass, targetClass: adjust ? "" : targetClass, startTime, endTime, percentage });
+  }, [onDraftChange, mode, direction, adjust, basisClass, targetClass, startTime, endTime, percentage]);
   useEffect(() => () => onDraftChange?.(null), [onDraftChange]);
   const { border, input } = algPanelColors(d);
   const times = [...new Set(sections.flatMap((section) => section.rows.map((row) => row.key)))].sort();
@@ -428,8 +476,13 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
   const sameClass = bothClasses && basisClass === targetClass;
   const classesValid = adjust ? Boolean(basisClass) : bothClasses && !sameClass;
   const valid = !readOnly && classesValid && percentageValid && !(startTime && endTime && startTime > endTime);
-  const dirty = Boolean(basisClass || (!adjust && targetClass) || startTime || endTime || percentage !== "");
-  const rangeText = editRangeText(timeLabel(startTime), timeLabel(endTime));
+  const dirty = Boolean(direction || basisClass || (!adjust && targetClass) || startTime || endTime || percentage !== "");
+  // Only worth saying when there is more than one direction.
+  const inDirection = (id) => {
+    if (id) return ` in ${directions.find((option) => option.id === id)?.label || id}`;
+    return multipleDirections ? " in all directions" : "";
+  };
+  const rangeText = editRangeText(timeLabel(startTime), timeLabel(endTime), inDirection(direction));
 
   let note;
   if (adjust) {
@@ -465,11 +518,17 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
     setPercentage("");
   };
 
-  // The mode stays after Apply edits so several edits of the same kind can follow each other.
+  const cancel = () => {
+    clearDraft();
+    setPickedDirection("");
+  };
+
+  // The mode and direction stay after Apply edits so several edits of the same kind can follow each other.
   const apply = (event) => {
     event.preventDefault();
     if (!valid) return;
     onApply({
+      direction,
       basisClass,
       targetClass: adjust ? "" : targetClass,
       startTime,
@@ -483,7 +542,7 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
 
   const appliedEditText = (edit) => {
     const range = rangePhrase(timeLabel(edit.startTime), timeLabel(edit.endTime));
-    const when = range ? `, ${range}` : "";
+    const when = `${inDirection(edit.direction)}${range ? `, ${range}` : ""}`;
     if (algClassDraftIsAdjust(edit)) {
       const verb = edit.percentage < 0 ? "Lowered" : "Raised";
       return `${verb} ${edit.basisClass} by ${Math.abs(edit.percentage)}%${when}.`;
@@ -540,6 +599,17 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
         </button>
       </div>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_1.25rem] items-center gap-x-2 gap-y-1.5">
+        {multipleDirections ? (
+          <>
+            <label htmlFor={`${id}-direction`} className={label}>Direction</label>
+            <select id={`${id}-direction`} value={direction} onChange={(event) => setPickedDirection(event.target.value)} className={control} disabled={readOnly}>
+              <option value="">All</option>
+              {directions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+            <span aria-hidden="true" />
+          </>
+        ) : null}
+
         <label htmlFor={`${id}-basis`} className={label}>Class</label>
         <select id={`${id}-basis`} value={basisClass} onChange={(event) => setBasisClass(event.target.value)} className={control} disabled={readOnly}>
           {classOptions}
@@ -602,7 +672,7 @@ export function ClassEditingPanel({ sections, onApply, onUndo, onDraftChange, ap
         {dirty ? (
           <button
             type="button"
-            onClick={clearDraft}
+            onClick={cancel}
             disabled={readOnly}
             className="text-xs font-semibold text-blue-500 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -624,6 +694,8 @@ function ClassToolbar({
   leading,
   showManualCountsOnly,
   onShowManualCountsOnlyChange,
+  showNonZeroOnly,
+  onShowNonZeroOnlyChange,
   showManualCountsFilter,
   previewing,
 }) {
@@ -636,11 +708,19 @@ function ClassToolbar({
       {leading}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {showManualCountsFilter ? (
-          <AlgManualCountsCheckbox
-            checked={showManualCountsOnly}
-            onChange={onShowManualCountsOnlyChange}
-            d={d}
-          />
+          <>
+            <AlgManualCountsCheckbox
+              checked={showNonZeroOnly}
+              onChange={onShowNonZeroOnlyChange}
+              label="Show non-zero counts only"
+              d={d}
+            />
+            <AlgManualCountsCheckbox
+              checked={showManualCountsOnly}
+              onChange={onShowManualCountsOnlyChange}
+              d={d}
+            />
+          </>
         ) : null}
         {canDecideAll ? (
           <AlgReviewAllButtons
@@ -660,7 +740,7 @@ function ClassToolbar({
  * Class tab of the ALG report: one table per Class sheet (movement) of the selected location.
  * While `previewEdit` (the Editing Panel's draft) has a class picked, only Algorithm Counts and
  * an EDIT PANEL group (class −, apply-to +, counts moved) are shown, so the analyst sees the
- * edit before Apply edits.
+ * edit before Apply edits. The Columns panel can turn the other groups on during the preview.
  */
 export default function AlgClassReport({
   location,
@@ -679,11 +759,12 @@ export default function AlgClassReport({
 }) {
   const [maximized, setMaximized] = useState(false);
   const [showManualCountsOnly, setShowManualCountsOnly] = useState(false);
+  const [showNonZeroOnly, setShowNonZeroOnly] = useState(false);
   const [localColumnFilters, setLocalColumnFilters] = useState({});
   const filters = columnFilters ?? localColumnFilters;
   const setFilters = onColumnFiltersChange ?? setLocalColumnFilters;
   const preview = useMemo(() => {
-    if (!previewEdit?.basisClass && !previewEdit?.targetClass) return null;
+    if (!algClassDraftPreviews(previewEdit)) return null;
     const adjust = algClassDraftIsAdjust(previewEdit);
     const percentage = algClassDraftPercentage(previewEdit);
     const { startTime = "", endTime = "" } = previewEdit;
@@ -697,15 +778,19 @@ export default function AlgClassReport({
       rowPreview: algClassEditPreview(location, previewEdit),
       // Only the rows the edit will touch are shown while a time range is chosen.
       inRange: startTime || endTime ? (row) => algClassRowInRange(row, startTime, endTime) : null,
+      // Likewise only the direction the edit will touch.
+      coversSection: (section) => algClassEditCoversMovement(previewEdit, section.trjMovement),
     };
   }, [location, previewEdit]);
+  const shownFilters = preview ? algEditingColumnFilters(filters) : filters;
   const columns = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [
-    id, preview && id !== "algorithm" ? [] : algVisibleColumnKeys(filters, id, ALG_CLASS_KEYS),
+    id, algVisibleColumnKeys(shownFilters, id, ALG_CLASS_KEYS),
   ]));
-  const sections = useMemo(() => algClassSections(location), [location]);
-  const editedClassKeys = new Set(sections.flatMap((section) => section.rows.flatMap((row) => (
-    (row.appliedClassEdits || []).flatMap((edit) => [edit.basis_class, edit.target_class].filter(Boolean))
-  ))));
+  // Each direction highlights only its own edited class names; each row highlights only its own edited cells.
+  const sections = useMemo(() => algClassSections(location).map((section) => ({
+    ...section,
+    editedClassKeys: new Set(section.rows.flatMap((row) => [...rowEditedClassKeys(row)])),
+  })), [location]);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -729,9 +814,9 @@ export default function AlgClassReport({
     theme,
     border,
     showManualCountsOnly,
+    showNonZeroOnly,
     showManualCountsFilter,
     columns,
-    editedClassKeys,
     preview,
   };
   const toolbar = {
@@ -741,13 +826,15 @@ export default function AlgClassReport({
     d,
     showManualCountsOnly,
     onShowManualCountsOnlyChange: setShowManualCountsOnly,
+    showNonZeroOnly,
+    onShowNonZeroOnlyChange: setShowNonZeroOnly,
     showManualCountsFilter,
     previewing: Boolean(preview),
   };
   if (!maximized) {
     return (
       <div>
-        {showColumnsPanel ? <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div> : null}
+        {showColumnsPanel ? <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" editing={Boolean(preview)} d={d} theme={theme} /></div> : null}
         <ClassToolbar
           {...toolbar}
           maximizeLabel="Maximize"
@@ -778,7 +865,7 @@ export default function AlgClassReport({
         leading={<h2 className={`text-base font-bold ${theme.text}`}>Class report · {location.location_id}</h2>}
       />
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" d={d} theme={theme} /></div>
+        <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" editing={Boolean(preview)} d={d} theme={theme} /></div>
         <ClassSections {...shared} heightCls="max-h-[calc(100vh-8rem)]" />
       </div>
     </div>
