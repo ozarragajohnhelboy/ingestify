@@ -12,6 +12,7 @@ import {
   releaseAllFlowViewWindowName,
   sanitizeAllFlowViewMode,
   startAllFlowViewHostResponder,
+  allFlowViewModeChangeAllowed,
 } from "../../../src/lib/allFlowViewTab.js";
 
 describe("readAllFlowViewMode", () => {
@@ -34,6 +35,16 @@ describe("sanitizeAllFlowViewMode", () => {
     expect(allFlowStartViewMode("")).toBe("global");
     expect(allFlowStartViewMode("map")).toBe("map");
     expect(allFlowStartViewMode("nope")).toBe("global");
+  });
+});
+
+describe("allFlowViewModeChangeAllowed", () => {
+  it("keeps a standalone view tab on its locked canvas", () => {
+    expect(allFlowViewModeChangeAllowed("", "map")).toBe(true);
+    expect(allFlowViewModeChangeAllowed("global", "global")).toBe(true);
+    expect(allFlowViewModeChangeAllowed("global", "map")).toBe(false);
+    expect(allFlowViewModeChangeAllowed("map", "legs")).toBe(false);
+    expect(allFlowViewModeChangeAllowed("legs", "legs")).toBe(true);
   });
 });
 
