@@ -3133,6 +3133,11 @@ export function iterateLocHeader(code, fallbackLabel = "") {
   return raw || "Loc";
 }
 
+/** TMC, ATR, and mixed pairs use the same unlinked copy. */
+export function noDirectConnectionNotice(headA, headB) {
+  return `${headA} and ${headB} have no direct connection.`;
+}
+
 /** Badges that involve this pin (as either side of an adjacent pair). */
 export function comparisonBadgesForPin(badges, pinId) {
   const pid = String(pinId || "");

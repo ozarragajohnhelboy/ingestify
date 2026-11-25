@@ -6,6 +6,7 @@ import {
   arrowTemplateSvgMarkup,
 } from "../lib/flowArrowDraw.js";
 import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
+import { allFlowViewModeChangeAllowed, sanitizeAllFlowViewMode } from "../lib/allFlowViewTab.js";
 
 const DROPDOWN_TOOLS = [
   { id: "arrows", label: "Arrows", title: "Arrow tools" },
@@ -214,6 +215,8 @@ export function BtFlowMapToolbar({
   onCancelConnections = null,
   onResetConnections = null,
   connectionHint = "",
+  /** When this canvas is a standalone view tab, only that view button stays. */
+  lockViewMode = "",
 }) {
   const [activeTool, setActiveTool] = useState(null);
   const [template, setTemplate] = useState("through");
@@ -230,6 +233,15 @@ export function BtFlowMapToolbar({
   const mapMode = viewMode === "map";
   const gridMode = viewMode === "legs";
   const globalMode = viewMode === "global";
+  const lockedView = sanitizeAllFlowViewMode(lockViewMode);
+  const requestViewMode = (next) => {
+    if (!allFlowViewModeChangeAllowed(lockedView, next)) return;
+    onViewModeChange?.(next);
+    setActiveTool(null);
+  };
+  const showGlobalBtn = !lockedView || lockedView === "global";
+  const showMapBtn = !lockedView || lockedView === "map";
+  const showGridBtn = !lockedView || lockedView === "legs";
 
   const updatePanelPos = () => {
     // Anchor to the legs/map stage top-left (same corner as the canvas chrome).
@@ -788,11 +800,11 @@ export function BtFlowMapToolbar({
           Edit Connections
         </button>
         ) : null}
+        {showGlobalBtn ? (
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("global");
-            setActiveTool(null);
+            requestViewMode("global");
           }}
           className={btnCls(globalMode)}
           aria-pressed={globalMode}
@@ -801,25 +813,26 @@ export function BtFlowMapToolbar({
           <IconGlobalView className="shrink-0 opacity-90" />
           Global View
         </button>
+        ) : null}
+        {showMapBtn ? (
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("map");
-            setActiveTool(null);
+            requestViewMode("map");
           }}
           className={btnCls(mapMode)}
           aria-pressed={mapMode}
-          title="Show the Google Map. Left-click pins to iterate; hover or right-click a pin for traffic flow"
+          title="Show the Google Map. Left-click pins to iterate; right-click a pin for traffic flow"
         >
           <IconMap className="shrink-0 opacity-90" />
           Map View
         </button>
-        {BT_FLOW_GRID_VIEW_ENABLED ? (
+        ) : null}
+        {BT_FLOW_GRID_VIEW_ENABLED && showGridBtn ? (
         <button
           type="button"
           onClick={() => {
-            onViewModeChange?.("legs");
-            setActiveTool(null);
+            requestViewMode("legs");
           }}
           className={btnCls(gridMode)}
           aria-pressed={gridMode}

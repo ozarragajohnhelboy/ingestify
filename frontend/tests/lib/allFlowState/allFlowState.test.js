@@ -5,7 +5,12 @@ import {
   hydrateAllFlowState,
   iteratePinIdsFromSavedKeys,
   iteratePinKeysForState,
+  liveIncomingOmitsOverlayPins,
+  liveKmzDataProjects,
+  mergeAllFlowTimeRangeOverrides,
   pinPersistenceKey,
+  pinsIncludeOverlay,
+  remapHydratedPinIds,
   restoreAllFlowTimeRanges,
   savedKmzDataProjects,
   serializeAllFlowTimeRanges,
@@ -116,6 +121,18 @@ describe("allFlowState", () => {
     expect(savedKmzDataProjects(null, true)).toEqual({ tmc: "", atr: "" });
   });
 
+  it("keeps overlay KMZ projects on a live tab for TMC and ATR studies", () => {
+    expect(liveKmzDataProjects({
+      tmc_data_project_id: "26-450017",
+      atr_data_project_id: "26-770145",
+    })).toEqual({ tmc: "26-450017", atr: "26-770145" });
+    expect(liveKmzDataProjects({
+      tmc_data_project_id: "26-450099",
+      atr_data_project_id: "26-770199",
+    })).toEqual({ tmc: "26-450099", atr: "26-770199" });
+    expect(liveKmzDataProjects({})).toEqual({ tmc: "", atr: "" });
+  });
+
   it("persists custom time ranges but always reopens on Whole Collection Hours", () => {
     const configuredRanges = {
       tmc: {
@@ -177,6 +194,16 @@ describe("allFlowState", () => {
       toMin: null,
       periodRangeOverrides: saved.atr.periodRangeOverrides,
     });
+
+    const live = mergeAllFlowTimeRangeOverrides(saved, {
+      tmc: { activePeriods: ["NOON"], fromMin: 600, toMin: 825, periodRangeOverrides: {} },
+      atr: { activePeriods: ["PM"], fromMin: 840, toMin: 1125, periodRangeOverrides: {} },
+    });
+    expect(live.tmc.activePeriods).toEqual(["NOON"]);
+    expect(live.tmc.fromMin).toBe(600);
+    expect(live.tmc.periodRangeOverrides).toEqual(saved.tmc.periodRangeOverrides);
+    expect(live.atr.activePeriods).toEqual(["PM"]);
+    expect(live.atr.periodRangeOverrides).toEqual(saved.atr.periodRangeOverrides);
   });
 
   const mixedPins = [
@@ -196,6 +223,70 @@ describe("allFlowState", () => {
     expect(payload.pins.map((p) => p.code)).toEqual(["a001"]);
     expect(payload.cells_by_pin_key).toEqual({});
     expect(payload.node_slots_by_pin_key).toEqual({});
+  });
+
+  it("does not treat a new-tab study snapshot as a reason to drop overlay pins", () => {
+    const tmcStudy = [
+      { id: "tmc-015", lat: 29.9, lng: -95.1, locationKey: "015" },
+      { id: "atr-a001", lat: 29.91, lng: -95.11, locationKey: "atr:a001" },
+    ];
+    const tmcLabels = { "tmc-015": "015", "atr-a001": "a001" };
+    expect(pinsIncludeOverlay(tmcStudy, tmcLabels, false)).toBe(true);
+    expect(liveIncomingOmitsOverlayPins(
+      tmcStudy,
+      tmcLabels,
+      [{ pin_key: "015", loc_index: "015", code: "015" }],
+      false,
+    )).toBe(true);
+    expect(liveIncomingOmitsOverlayPins(
+      tmcStudy,
+      tmcLabels,
+      [
+        { pin_key: "015", loc_index: "015", code: "015" },
+        { pin_key: "a001", loc_index: "a001", code: "a001" },
+      ],
+      false,
+    )).toBe(false);
+
+    const atrStudy = [
+      { id: "atr-a003", lat: 30.1, lng: -95.2, locationKey: "atr:a003" },
+      { id: "tmc-016", lat: 30.11, lng: -95.21, locationKey: "016" },
+    ];
+    const atrLabels = { "atr-a003": "a003", "tmc-016": "016" };
+    expect(pinsIncludeOverlay(atrStudy, atrLabels, true)).toBe(true);
+    expect(liveIncomingOmitsOverlayPins(
+      atrStudy,
+      atrLabels,
+      [{ pin_key: "a003", loc_index: "a003", code: "a003" }],
+      true,
+    )).toBe(true);
+    expect(liveIncomingOmitsOverlayPins(
+      atrStudy,
+      atrLabels,
+      [
+        { pin_key: "a003", loc_index: "a003", code: "a003" },
+        { pin_key: "016", loc_index: "016", code: "016" },
+      ],
+      true,
+    )).toBe(false);
+    expect(liveIncomingOmitsOverlayPins(
+      tmcStudy,
+      tmcLabels,
+      [
+        { pin_key: "015" },
+        { location_key: "atr:a001" },
+      ],
+      false,
+    )).toBe(false);
+    expect(liveIncomingOmitsOverlayPins(
+      atrStudy,
+      atrLabels,
+      [
+        { loc_index: "a003" },
+        { code: "016" },
+      ],
+      true,
+    )).toBe(false);
   });
 
   it("does not save the ATR overlay pins in a TMC study", () => {
@@ -237,5 +328,42 @@ describe("allFlowState", () => {
     expect(iteratePinIdsFromSavedKeys(["a001"], atrPins, atrLabels)).toEqual(["pin-a001"]);
     expect(iteratePinKeysForState(["pin-a003"], atrLabels)).toEqual(["a003"]);
     expect(iteratePinIdsFromSavedKeys([], tmcPins, tmcLabels)).toEqual([]);
+  });
+
+  it("reuses live pin ids for the same loc keys on TMC and ATR sets", () => {
+    const tmcHydrated = {
+      mapPins: [{ id: "new-001", lat: 1, lng: 2, locationKey: "001" }],
+      labels: { "new-001": "001" },
+      pinNameEdits: {},
+      cells: { "new-001": { ET: "10" } },
+      nodeSlots: { "new-001": ["ET"] },
+      pinGridArrowsById: {},
+      nodeKeys: ["new-001"],
+    };
+    const tmc = remapHydratedPinIds(
+      tmcHydrated,
+      [{ id: "pin-001", locationKey: "001" }],
+      { "pin-001": "001" },
+    );
+    expect(tmc.mapPins[0].id).toBe("pin-001");
+    expect(tmc.labels["pin-001"]).toBe("001");
+    expect(tmc.cells["pin-001"]).toEqual({ ET: "10" });
+
+    const atrHydrated = {
+      mapPins: [{ id: "new-a001", lat: 3, lng: 4, locationKey: "a001" }],
+      labels: { "new-a001": "a001" },
+      pinNameEdits: {},
+      cells: {},
+      nodeSlots: {},
+      pinGridArrowsById: {},
+      nodeKeys: ["new-a001"],
+    };
+    const atr = remapHydratedPinIds(
+      atrHydrated,
+      [{ id: "pin-a001", locationKey: "a001" }],
+      { "pin-a001": "a001" },
+    );
+    expect(atr.mapPins[0].id).toBe("pin-a001");
+    expect(atr.labels["pin-a001"]).toBe("a001");
   });
 });

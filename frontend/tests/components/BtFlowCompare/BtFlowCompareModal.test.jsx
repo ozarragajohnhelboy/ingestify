@@ -494,7 +494,12 @@ describe("BtFlowCompareModal default view", () => {
     );
     await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
     expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("button", { name: /^global view$/i })).toBeNull();
+    if (view === "map") {
+      expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
+    } else {
+      expect(screen.queryByRole("button", { name: /^map view$/i })).toBeNull();
+    }
     expect(screen.getByTestId("flow-compare-map").getAttribute("data-iterate-mode")).toBe(
       view === "map" ? "on" : "off",
     );

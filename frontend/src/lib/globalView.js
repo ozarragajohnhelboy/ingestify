@@ -157,6 +157,37 @@ function connectionBends(sideA, sideB) {
   return OPPOSITE_SIDE[sideA] !== sideB;
 }
 
+function sideIsNorthSouth(side) {
+  return side === "north" || side === "south";
+}
+
+function sideIsEastWest(side) {
+  return side === "east" || side === "west";
+}
+
+/**
+ * How the percentage group sits on a connection.
+ * North–south uses vertical columns, east–west is a row, and a turn parks
+ * off the diagonal so the L stays readable.
+ */
+export function globalViewChipStack(link) {
+  const a = String(link?.sideA || "").toLowerCase();
+  const b = String(link?.sideB || "").toLowerCase();
+  if (a && b && sideIsNorthSouth(a) && sideIsNorthSouth(b)) return "v";
+  if (a && b && sideIsEastWest(a) && sideIsEastWest(b)) return "h";
+  if (a && b && connectionBends(a, b)) return "park";
+  return link?.direction === "h" ? "h" : "v";
+}
+
+/** Rest a turn's percentages toward the outside of the corner. */
+export function globalViewParkChipNudge(link, px = 20) {
+  if (globalViewChipStack(link) !== "park") return { dx: 0, dy: 0 };
+  const out = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] };
+  const a = out[String(link?.sideA || "").toLowerCase()] || [0, 0];
+  const b = out[String(link?.sideB || "").toLowerCase()] || [0, 0];
+  return { dx: (a[0] + b[0]) * px, dy: (a[1] + b[1]) * px };
+}
+
 /** User-chosen legs, a turn, or a TMC–TMC that has to go around a packed block. */
 function linkRoutesByLegs(link) {
   return Boolean(link?.manual) || Boolean(link?.detour) || connectionBends(link?.sideA, link?.sideB);
@@ -2344,15 +2375,31 @@ function pointAlongPolyline(points, distance) {
   return { x: last.x, y: last.y };
 }
 
-/** Pixel box of the percentage stack (pair title + one row per comparison). */
+/** North–south columns sit on the line; the loc boxes already name the pair. */
+export function globalViewLinkChipShowsTitle(stack) {
+  return stack !== "v";
+}
+
+/** Pixel box of the percentage group (pair title + chips). */
 export function globalViewLinkChipBox(link) {
-  const rows = Math.max(1, Array.isArray(link?.comparisons) ? link.comparisons.length : 1);
   const pair = `Loc ${link?.aCode || "000"} ↔ Loc ${link?.bCode || "000"}`;
-  let width = Math.ceil(pair.length * 6.2 + 16);
-  for (const entry of link?.comparisons || []) {
-    width = Math.max(width, globalViewComparisonChipWidth(entry));
+  const pairW = Math.ceil(pair.length * 6.2 + 16);
+  const stack = globalViewChipStack(link);
+  const showTitle = globalViewLinkChipShowsTitle(stack);
+  const comparisons = Array.isArray(link?.comparisons) && link.comparisons.length
+    ? link.comparisons
+    : [{}];
+  const sizes = comparisons.map((entry) => globalViewComparisonChipSize(entry, stack));
+  if (stack === "h") {
+    let width = pairW;
+    for (const size of sizes) width = Math.max(width, size.width);
+    const height = 22 + Math.max(1, comparisons.length) * 24;
+    return { width, height, halfW: Math.ceil(width / 2), halfH: Math.ceil(height / 2) };
   }
-  const height = 22 + rows * 24;
+  const colsW = sizes.reduce((sum, size) => sum + size.width + 6, 0);
+  const colH = sizes.reduce((max, size) => Math.max(max, size.height), 28);
+  const width = showTitle ? Math.max(pairW, colsW) : colsW;
+  const height = (showTitle ? 22 : 0) + colH;
   return {
     width,
     height,
@@ -2741,10 +2788,11 @@ export function placeGlobalViewLinkChips(cells = [], links = [], {
           top = fallback.y;
         }
       }
+      const park = globalViewParkChipNudge(item.link);
       out.push({
         key: item.link.key,
-        left,
-        top,
+        left: left + park.dx,
+        top: top + park.dy,
         arrow: item.arrow,
         link: item.link,
         slotKey: `${item.slot.kind}|${item.slot.row}|${item.slot.col}`,
@@ -3261,6 +3309,35 @@ export function globalViewComparisonChipWidth(entry) {
   const textPx = text.length * 8;
   const boundPx = bound ? bound.length * 7 + 4 : 0;
   return Math.ceil(textPx + boundPx + 24);
+}
+
+/** Tokens inside one percentage chip (`2030% | +203 | -95%`). */
+export function globalViewComparisonParts(entry) {
+  return String(entry?.text || "")
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/** Chip bound only: `NB → WB` shows as `NB`, same as an east-west pill. */
+export function globalViewChipBoundLabel(bound) {
+  const raw = String(bound || "").trim();
+  if (!raw) return "";
+  return raw.split(/\s*→\s*/)[0].trim().split(/\s+/)[0] || raw;
+}
+
+/** Pixel size of one comparison chip. Vertical columns for N/S and parked turns. */
+export function globalViewComparisonChipSize(entry, stack) {
+  if (stack === "h") {
+    return { width: globalViewComparisonChipWidth(entry), height: 28 };
+  }
+  const parts = globalViewComparisonParts(entry);
+  const bound = globalViewChipBoundLabel(entry?.bound);
+  const longest = Math.max(bound.length, ...parts.map((part) => part.length), 4);
+  const seps = Math.max(0, parts.length - 1);
+  const width = Math.ceil(longest * 7.4 + 18);
+  const height = 14 + Math.max(1, parts.length) * 14 + seps * 8 + 6;
+  return { width, height };
 }
 
 /**

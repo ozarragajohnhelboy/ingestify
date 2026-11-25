@@ -105,7 +105,7 @@ export function validateKmzPick(picked, expectedProjectId, options = {}) {
 }
 
 /**
- * ATR Map-controls pick: KMZ/KML only. Do not reuse TMC filename / project-id rules.
+ * ATR Map-controls pick: KMZ/KML only. Overlay ATR skips project-id match.
  * Overlay ATR on a TMC study rejects TMC-named files.
  */
 export function validateAtrKmzPick(picked, expectedProjectId = "") {
@@ -129,8 +129,8 @@ export function validateAtrKmzPick(picked, expectedProjectId = "") {
 }
 
 /**
- * ATR pick in All Flow. An ATR study opened from a TRJ project only takes an ATR KMZ whose
- * file name carries that project ID. Overlay ATR on a TMC study rejects TMC-named files.
+ * ATR study KMZ must include that project ID. Overlay ATR on a TMC study
+ * accepts any project ID (confirm-only).
  */
 export function pickAtrKmz(picked, projectId, atrStudy) {
   if (!atrStudy) return validateAtrKmzPick(picked, projectId);
