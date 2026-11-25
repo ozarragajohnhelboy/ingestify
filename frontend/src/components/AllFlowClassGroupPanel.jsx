@@ -1,5 +1,6 @@
 import { useState } from "react";
 import AlgColumnsPanel from "./AlgColumnsPanel.jsx";
+import { AllFlowClassPreview } from "./AllFlowClassPreview.jsx";
 import { CLASS_COLUMN_GROUPS } from "../lib/allFlowClassView.js";
 
 function drawerToggleClass(collapsed, d) {
@@ -15,19 +16,21 @@ function drawerToggleClass(collapsed, d) {
 /**
  * Right side of a class direction sheet: the Columns panel (Algorithm Counts, Manual
  * Counts, Difference, Percentage) and the Editing Panel under it. View filters only.
- * The shrink arrow sits on the sheet scrollbar at mid-height and shows on hover.
- * The same control is used in the modal and in the Edit data tab.
+ * While an edit is being typed, the Edit panel preview sits in this drawer and the
+ * drawer grows; the sheet does not gain extra columns. The shrink arrow sits on the
+ * sheet scrollbar at mid-height and shows on hover. Same control in the modal and tab.
  */
-export function AllFlowClassGroupPanel({ keys, filters, onFiltersChange, children, d, theme }) {
+export function AllFlowClassGroupPanel({ keys, filters, onFiltersChange, children, preview, sheet, previewScrollRef, d, theme }) {
   const [collapsed, setCollapsed] = useState(false);
   if (!keys.length) return null;
   const keysByGroup = Object.fromEntries(CLASS_COLUMN_GROUPS.map((group) => [group.id, keys]));
   const border = d ? "border-[#1e3052]" : "border-slate-200";
+  const openWidth = preview ? "w-[44rem]" : "w-[26rem]";
   return (
     <aside
       aria-label="Class columns panel"
       className={`group/classpanel relative z-20 flex shrink-0 flex-col border-l ${border} ${
-        collapsed ? "w-10" : "w-[26rem]"
+        collapsed ? "w-10" : openWidth
       }`}
     >
       <div
@@ -46,8 +49,9 @@ export function AllFlowClassGroupPanel({ keys, filters, onFiltersChange, childre
           {collapsed ? "‹" : "›"}
         </button>
       </div>
-      {collapsed ? null : (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+      <div className={`flex min-h-0 flex-1 ${collapsed ? "hidden" : ""}`} aria-hidden={collapsed}>
+          <AllFlowClassPreview sheet={sheet} preview={preview} scrollRef={previewScrollRef} d={d} theme={theme} />
+          <div className="flex w-[26rem] shrink-0 flex-col gap-2 overflow-y-auto p-2">
           <AlgColumnsPanel
             filters={filters}
             onChange={onFiltersChange}
@@ -58,7 +62,7 @@ export function AllFlowClassGroupPanel({ keys, filters, onFiltersChange, childre
           />
           {children}
         </div>
-      )}
+      </div>
     </aside>
   );
 }

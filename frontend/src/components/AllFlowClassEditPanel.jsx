@@ -1,5 +1,5 @@
 import { Minus, Plus } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { algPanelColors } from "./AlgColumnsPanel.jsx";
 import { classEditNote, classEditOptions, classEditRangeText } from "../lib/allFlowClassEdit.js";
 import { algClassDraftPercentage } from "../lib/algClassPercentageEdit.js";
@@ -50,17 +50,20 @@ function timeLabel(sheet, index) {
  * Editing Panel of a class direction sheet. Labels and field order match the
  * Ingestify ALG Editing Panel. Apply still edits this direction only.
  */
-export function AllFlowClassEditPanel({ sheet, onApply, onUndo, canUndo, d, theme }) {
+export function AllFlowClassEditPanel({ sheet, onApply, onUndo, onDraftChange, canUndo, d, theme }) {
   const id = useId();
   const [mode, setMode] = useState("move");
   const [draft, setDraft] = useState(BLANK);
   const [message, setMessage] = useState("");
   const { border, input } = algPanelColors(d);
   const options = classEditOptions(sheet);
-  if (!options.length) return null;
-
   const adjust = mode === "adjust";
   const edit = { ...draft, mode, targetClass: adjust ? "" : draft.targetClass };
+  useEffect(() => {
+    onDraftChange?.(edit);
+  }, [onDraftChange, mode, adjust, draft.basisClass, draft.targetClass, draft.startIndex, draft.endIndex, draft.percentage]);
+  useEffect(() => () => onDraftChange?.(null), [onDraftChange]);
+  if (!options.length) return null;
   const rangeText = classEditRangeText(timeLabel(sheet, draft.startIndex), timeLabel(sheet, draft.endIndex));
   const note = classEditNote(edit, rangeText);
   const complete = Boolean(draft.basisClass) && algClassDraftPercentage(edit) !== null

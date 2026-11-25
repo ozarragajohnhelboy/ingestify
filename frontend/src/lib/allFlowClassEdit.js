@@ -33,6 +33,56 @@ function editIsComplete(edit, options) {
   return options.includes(edit.targetClass) && edit.targetClass !== edit.basisClass;
 }
 
+function percentBadge(edit, adjust, percentage) {
+  if (percentage === null) return "—%";
+  if (!adjust) return `${percentage}%`;
+  if (percentage > 0) return `+${percentage}%`;
+  if (percentage < 0) return `−${-percentage}%`;
+  return "0%";
+}
+
+/**
+ * Live preview of an unapplied Editing Panel draft. Null until a class is picked.
+ * Each row is `{ basis, target, change, basisBefore, targetBefore }` inside the
+ * time range, or null outside it. `change` is "" until the edit is complete.
+ */
+export function classPanelPreview(sheet, edit) {
+  if (!isClassSheet(sheet) || (!edit?.basisClass && !edit?.targetClass)) return null;
+  const adjust = algClassDraftIsAdjust(edit);
+  const percentage = algClassDraftPercentage(edit);
+  const complete = editIsComplete(edit, classEditOptions(sheet));
+  const first = rowIndexOf(edit.startIndex, 0);
+  const last = rowIndexOf(edit.endIndex, sheet.rows.length - 1);
+  const rows = sheet.rows.map((row, index) => {
+    if (!row.editable || index < first || index > last) return null;
+    const before = countsOfRow(sheet, row);
+    const after = complete
+      ? transferClassCounts(before, {
+        basisClass: edit.basisClass,
+        targetClass: adjust ? "" : edit.targetClass,
+        percentage,
+        formula: adjust ? ALG_CLASS_ADJUST_FORMULA : "+",
+      })
+      : before;
+    return {
+      basisBefore: before[edit.basisClass],
+      targetBefore: before[edit.targetClass],
+      basis: after[edit.basisClass],
+      target: adjust ? "" : after[edit.targetClass],
+      change: complete
+        ? (Number(after[edit.basisClass]) || 0) - (Number(before[edit.basisClass]) || 0)
+        : "",
+    };
+  });
+  return {
+    adjust,
+    basisClass: edit.basisClass || "",
+    targetClass: adjust ? "" : (edit.targetClass || ""),
+    percentLabel: percentBadge(edit, adjust, percentage),
+    rows,
+  };
+}
+
 function countsOfRow(sheet, row) {
   return Object.fromEntries(sheet.columns.map((column, index) => [column.label, row.values[index]]));
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classEditNote, classEditOptions, classEditRangeText, planClassPanelEdit } from "../../../src/lib/allFlowClassEdit.js";
+import { classEditNote, classEditOptions, classEditRangeText, classPanelPreview, planClassPanelEdit } from "../../../src/lib/allFlowClassEdit.js";
 import { sheetsForLocation } from "../../../src/lib/allFlowSheets.js";
 
 const INTERVALS = ["5/5/2026 7:00", "5/5/2026 7:15", "5/5/2026 7:30"];
@@ -76,6 +76,29 @@ describe("planClassPanelEdit", () => {
     expect(classEditOptions(directionSheet("a001", ["FHWA1", "FHWA2"]))).toEqual(["FHWA1", "FHWA2"]);
     expect(classEditOptions(directionSheet("a014", ["FHWA8", "FHWA9", "FHWA10"]))).toEqual(["FHWA8", "FHWA9", "FHWA10"]);
     expect(classEditOptions(null)).toEqual([]);
+  });
+
+  it("previews a Move on every loc before Apply, and stays blank until the edit is complete", () => {
+    for (const loc of ["a001", "a014"]) {
+      const sheet = directionSheet(loc, ["FHWA1", "FHWA2", "FHWA3"]);
+      const incomplete = classPanelPreview(sheet, move({ percentage: "" }));
+      expect(incomplete.percentLabel).toBe("—%");
+      expect(incomplete.rows[0].change).toBe("");
+      expect(incomplete.rows[0].basis).toBe(3);
+      const preview = classPanelPreview(sheet, move({ endIndex: "0" }));
+      expect(preview.percentLabel).toBe("50%");
+      expect(preview.rows[0]).toMatchObject({ basisBefore: 3, basis: 1, targetBefore: 1, target: 3, change: -2 });
+      expect(preview.rows[1]).toBeNull();
+      expect(classPanelPreview(sheet, move({ basisClass: "", targetClass: "" }))).toBeNull();
+    }
+  });
+
+  it("previews an Adjust on its class alone", () => {
+    const sheet = directionSheet("a001", ["FHWA1", "FHWA2", "FHWA3"]);
+    const preview = classPanelPreview(sheet, adjust({ endIndex: "0" }));
+    expect(preview.adjust).toBe(true);
+    expect(preview.percentLabel).toBe("−50%");
+    expect(preview.rows[0]).toMatchObject({ basisBefore: 2, basis: 1, change: -1 });
   });
 
   it("explains what Apply does or what is missing, with the Ingestify wording", () => {

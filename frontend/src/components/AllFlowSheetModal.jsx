@@ -13,7 +13,7 @@ import { AllFlowClassEditPanel } from "./AllFlowClassEditPanel.jsx";
 import { AllFlowClassGroupPanel } from "./AllFlowClassGroupPanel.jsx";
 import { AllFlowSheetGrid } from "./AllFlowSheetGrid.jsx";
 import { AllFlowSheetLegend } from "./AllFlowSheetLegend.jsx";
-import { planClassPanelEdit } from "../lib/allFlowClassEdit.js";
+import { classPanelPreview, planClassPanelEdit } from "../lib/allFlowClassEdit.js";
 import { applyClassColumnView, classSheetKeys } from "../lib/allFlowClassView.js";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
 import { editCount, mergeEdits, omitEditKeys } from "../lib/allFlowEditCache.js";
@@ -48,6 +48,10 @@ const HINTS = {
   "atr-class-direction": "Edit the class counts of this direction. Totals will automatically adjust based on the class value.",
   "atr-class-totals": "Totals are the sum of the FHWA classes and cannot be edited. Edit a direction sheet.",
 };
+
+function matchScrollTop(from, to) {
+  if (from && to && to.scrollTop !== from.scrollTop) to.scrollTop = from.scrollTop;
+}
 
 function sameEdits(a, b) {
   const left = Object.keys(a || {});
@@ -248,7 +252,27 @@ export function AllFlowSheetModal({
   );
   const sheet = sheets.find((item) => item.id === sheetId) || sheets[0] || null;
   const [columnFilters, setColumnFilters] = useState({});
+  const [classDraft, setClassDraft] = useState(null);
+  const classPreview = useMemo(() => classPanelPreview(sheet, classDraft), [sheet, classDraft]);
   const viewSheet = useMemo(() => applyClassColumnView(sheet, columnFilters), [sheet, columnFilters]);
+  const sheetScrollRef = useRef(null);
+  const previewScrollRef = useRef(null);
+  const syncPreviewScroll = useCallback((event) => {
+    matchScrollTop(event.currentTarget, previewScrollRef.current);
+  }, []);
+  useEffect(() => {
+    const preview = previewScrollRef.current;
+    const sheetBox = sheetScrollRef.current;
+    if (!preview || !sheetBox) return undefined;
+    preview.scrollTop = sheetBox.scrollTop;
+    const onWheel = (event) => {
+      event.preventDefault();
+      sheetBox.scrollTop += event.deltaY;
+      preview.scrollTop = sheetBox.scrollTop;
+    };
+    preview.addEventListener("wheel", onWheel, { passive: false });
+    return () => preview.removeEventListener("wheel", onWheel);
+  }, [classPreview]);
   const dirty = !sameEdits(draft, baseline);
   const liveDraftRef = useRef(draft);
   const skipLiveRef = useRef(false);
@@ -481,7 +505,9 @@ export function AllFlowSheetModal({
         ) : null}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-2">
           <p className={`text-xs ${theme.textSub}`}>
-            {sheet ? HINTS[sheet.kind] : "No counts to edit."}
+            {classPreview
+              ? "Preview: Edit panel shows the counts after the edit. Apply edits updates Algorithm Counts."
+              : sheet ? HINTS[sheet.kind] : "No counts to edit."}
           </p>
           {locations.length ? (
             <div className="ml-auto flex items-center gap-2">
@@ -503,11 +529,21 @@ export function AllFlowSheetModal({
         </div>
         <AllFlowSheetLegend d={d} theme={theme} />
         <div className="flex min-h-0 min-w-0 flex-1">
-          <AllFlowSheetGrid sheet={viewSheet} draft={draft} onCommit={handleCommit} d={d} />
+          <AllFlowSheetGrid
+            sheet={viewSheet}
+            draft={draft}
+            onCommit={handleCommit}
+            scrollRef={sheetScrollRef}
+            onScroll={syncPreviewScroll}
+            d={d}
+          />
           <AllFlowClassGroupPanel
             keys={classSheetKeys(sheet)}
             filters={columnFilters}
             onFiltersChange={setColumnFilters}
+            preview={classPreview}
+            sheet={sheet}
+            previewScrollRef={previewScrollRef}
             d={d}
             theme={theme}
           >
@@ -516,6 +552,7 @@ export function AllFlowSheetModal({
               sheet={sheet}
               onApply={handleClassPanelEdit}
               onUndo={handleUndo}
+              onDraftChange={setClassDraft}
               canUndo={canUndoDraft(history)}
               d={d}
               theme={theme}

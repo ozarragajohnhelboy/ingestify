@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { classPanelPreview } from "../../../src/lib/allFlowClassEdit.js";
 import {
   applyClassColumnView,
+  classPreviewHeaders,
+  classPreviewRow,
   classSheetKeys,
   CLASS_COLUMN_GROUPS,
   manualClassCount,
@@ -143,6 +146,31 @@ describe("allFlowClassView", () => {
       expect(rebuilt.rows[0].values[algoFhwa1]).toBe(1000);
       expect(rebuilt.rows[0].values[view.columns.findIndex((column) => column.group === "difference" && column.label === "FHWA1")]).toBe(-1000);
       expect(rebuilt.rows[0].values[view.columns.findIndex((column) => column.group === "percentage" && column.label === "FHWA1")]).toBe("-100%");
+    }
+  });
+
+  it("keeps the four groups on the sheet and builds Edit panel preview cells for the side drawer", () => {
+    const sheet = directionSheet("a001", KEYS, MANUAL);
+    const other = directionSheet("a014", ["FHWA8", "FHWA9"], MANUAL);
+    for (const target of [sheet, other]) {
+      const preview = classPanelPreview(target, {
+        mode: "move",
+        basisClass: target.columns[0].label,
+        targetClass: target.columns[1].label,
+        startIndex: "",
+        endIndex: "0",
+        percentage: "50",
+      });
+      const view = applyClassColumnView(target, {});
+      expect(labelsOf(view, "manual")).toEqual(target.columns.map((column) => column.label));
+      expect(view.columns.some((column) => column.group === "preview")).toBe(false);
+      expect(classPreviewHeaders(preview)).toEqual([
+        `${target.columns[0].label} −`,
+        `${target.columns[1].label} +`,
+        "Counts moved",
+      ]);
+      expect(classPreviewRow(preview, 0)[2]).toBeTruthy();
+      expect(classPreviewRow(preview, 1)).toEqual(["", "", ""]);
     }
   });
 

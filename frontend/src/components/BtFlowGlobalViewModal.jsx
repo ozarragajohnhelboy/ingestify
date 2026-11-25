@@ -207,6 +207,39 @@ function schematicZoomStep(current, factor, fitZoom) {
   return next;
 }
 
+/** Bind wheel zoom when the canvas node exists, including after locations load. */
+function bindGlobalViewViewport(el, { zoomRef, fitZoomRef, zoomAnchor, setZoom, setViewportSize }) {
+  if (!el) return () => {};
+  const measure = () => {
+    const width = el.clientWidth;
+    const height = el.clientHeight;
+    setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+  };
+  measure();
+  const onWheel = (event) => {
+    event.preventDefault();
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (!delta) return;
+    const rect = el.getBoundingClientRect();
+    zoomAnchor.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const factor = delta < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+    const next = schematicZoomStep(zoomRef.current, factor, fitZoomRef.current);
+    if (next == null) {
+      zoomAnchor.current = null;
+      setZoom(null);
+      return;
+    }
+    setZoom(next);
+  };
+  el.addEventListener("wheel", onWheel, { passive: false });
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  observer?.observe(el);
+  return () => {
+    el.removeEventListener("wheel", onWheel);
+    observer?.disconnect();
+  };
+}
+
 function schematicFocusZoom(viewW, viewH, tileW, tileH, fitZoom) {
   if (!viewW || !viewH || !tileW || !tileH) return fitZoom;
   const zoom = Math.min((viewW * 0.18) / tileW, (viewH * 0.22) / tileH);
@@ -1252,6 +1285,7 @@ export function BtFlowGlobalViewModal({
   /** One bound per location on each Data tab card. Another card for the same location keeps its own choice. */
   const [dataTabBoundByCard, setDataTabBoundByCard] = useState({});
   const viewportRef = useRef(null);
+  const viewportUnbindRef = useRef(null);
   /** null = fit the whole sheet on screen; a number = the user's own zoom. */
   const [zoom, setZoom] = useState(null);
   const zoomRef = useRef(1);
@@ -1268,6 +1302,15 @@ export function BtFlowGlobalViewModal({
   /** Sheet offset inside the clipped viewport. Drag moves this; there is no scrollbar. */
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const setViewportNode = useCallback((el) => {
+    viewportUnbindRef.current?.();
+    viewportUnbindRef.current = null;
+    viewportRef.current = el;
+    if (!el) return;
+    viewportUnbindRef.current = bindGlobalViewViewport(el, {
+      zoomRef, fitZoomRef, zoomAnchor, setZoom, setViewportSize,
+    });
+  }, []);
 
   const handleGlobalViewKey = useCallback((event) => {
     const mod = event.ctrlKey || event.metaKey;
@@ -1527,40 +1570,6 @@ export function BtFlowGlobalViewModal({
   vacantDotsRef.current = vacantDots;
   displayCellsRef.current = displayCells;
   editedLinksRef.current = editedLayout.links;
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const el = viewportRef.current;
-    if (!el) return undefined;
-    const measure = () => {
-      const width = el.clientWidth;
-      const height = el.clientHeight;
-      setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-    };
-    measure();
-    const onWheel = (event) => {
-      event.preventDefault();
-      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-      if (!delta) return;
-      const rect = el.getBoundingClientRect();
-      zoomAnchor.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-      const factor = delta < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-      const next = schematicZoomStep(zoomRef.current, factor, fitZoomRef.current);
-      if (next == null) {
-        zoomAnchor.current = null;
-        setZoom(null);
-        return;
-      }
-      setZoom(next);
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(el);
-    return () => {
-      el.removeEventListener("wheel", onWheel);
-      observer?.disconnect();
-    };
-  }, [open]);
 
   useEffect(() => {
     if (!open || tab !== "schematic") return;
@@ -2370,7 +2379,7 @@ export function BtFlowGlobalViewModal({
             </div>
             <div className={`relative flex min-h-0 min-w-0 flex-1 overflow-hidden ${tab === "schematic" ? "" : "hidden"}`}>
               <div
-                ref={viewportRef}
+                ref={setViewportNode}
                 data-testid="global-view-viewport"
                 className="relative min-h-0 min-w-0 flex-1 cursor-grab touch-none select-none overflow-hidden [clip-path:inset(0)] active:cursor-grabbing"
                 title="Drag to move. Scroll to zoom."

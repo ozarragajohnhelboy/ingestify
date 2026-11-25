@@ -14,6 +14,9 @@ import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "./algReportColum
 
 export const CLASS_COLUMN_GROUPS = ALG_REPORT_COLUMN_GROUPS;
 
+/** Shared row box of the class sheet and the Edit panel preview so interval rows line up. */
+export const CLASS_SHEET_ROW_BOX = "h-7 py-0 leading-7";
+
 function isClassDirectionSheet(sheet) {
   return sheet?.kind === "atr-class-direction";
 }
@@ -61,6 +64,43 @@ function groupColumns(sheet, filters, group) {
     group: group.id,
     groupLabel: group.label,
   }));
+}
+
+function signedMoved(change) {
+  if (change > 0) return `+${change}`;
+  if (change < 0) return `−${-change}`;
+  return "0";
+}
+
+function previewRowValues(result, preview) {
+  const empty = preview.adjust ? ["", ""] : ["", "", ""];
+  if (!result) return empty;
+  const incomplete = result.change === "";
+  const change = typeof result.change === "number" ? result.change : 0;
+  const basis = { before: result.basisBefore, after: result.basis, delta: incomplete ? 0 : change };
+  if (preview.adjust) {
+    return [basis, incomplete ? "" : signedMoved(change)];
+  }
+  const target = { before: result.targetBefore, after: result.target, delta: incomplete ? 0 : -change };
+  const moved = incomplete ? "" : (change ? String(Math.abs(change)) : "0");
+  return [basis, target, moved];
+}
+
+/** Header labels of the side-panel Edit preview. */
+export function classPreviewHeaders(preview) {
+  if (!preview) return [];
+  if (preview.adjust) return [preview.basisClass || "---", "Counts changed"];
+  return [
+    `${preview.basisClass || "---"} −`,
+    `${preview.targetClass || "---"} +`,
+    "Counts moved",
+  ];
+}
+
+/** Cell values of one preview row, aligned with classPreviewHeaders. */
+export function classPreviewRow(preview, rowIndex) {
+  if (!preview) return [];
+  return previewRowValues(preview.rows[rowIndex], preview);
 }
 
 function sumOf(values) {
