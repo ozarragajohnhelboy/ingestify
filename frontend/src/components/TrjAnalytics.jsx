@@ -151,6 +151,8 @@ function trjClassLabel(key) {
 }
 
 export function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
+  const tableViewportRef = useRef(null);
+  const [tableViewportWidth, setTableViewportWidth] = useState(0);
   const visibleColumns = group.columns.map((column, columnIndex) => ({ column, columnIndex })).filter(({ columnIndex }) => (
     !changeOnly || classKeys.some((classKey) => {
       const raw = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
@@ -160,37 +162,57 @@ export function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
   ));
   const border = d ? "border-slate-700" : "border-slate-200";
   const headBg = d ? "bg-[#101827]" : "bg-slate-50";
+  const timeColumnWidth = 96;
+  const countColumnWidth = Math.max(56, (tableViewportWidth - timeColumnWidth) / Math.max(1, classKeys.length));
+  const differenceColumnWidth = 80;
+
+  useEffect(() => {
+    const viewport = tableViewportRef.current;
+    if (!viewport) return undefined;
+    const measure = () => setTableViewportWidth(viewport.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <div className={`min-h-0 min-w-0 flex-1 overflow-auto rounded-xl border ${d ? "border-slate-700 bg-[#0b1423]" : "border-slate-200 bg-white"}`}>
-      <table className="w-max min-w-full border-collapse text-xs">
+    <div ref={tableViewportRef} className={`min-h-0 min-w-0 flex-1 overflow-auto rounded-xl border ${d ? "border-slate-700 bg-[#0b1423]" : "border-slate-200 bg-white"}`}>
+      <table className="w-max border-collapse text-[10px]">
+        <colgroup>
+          <col style={{ width: timeColumnWidth }} />
+          {classKeys.map((classKey) => <col key={`count-col-${classKey}`} style={{ width: countColumnWidth }} />)}
+          {classKeys.map((classKey) => <col key={`diff-col-${classKey}`} style={{ width: differenceColumnWidth }} />)}
+        </colgroup>
         <thead className={`sticky top-0 z-10 ${headBg}`}>
           <tr>
-            <th rowSpan={2} className={`sticky left-0 z-20 min-w-36 border-b px-3 py-3 text-left font-semibold uppercase tracking-wide ${border} ${headBg}`}>Time</th>
-            <th colSpan={classKeys.length} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border}`}>Algorithm Counts</th>
+            <th rowSpan={2} style={{ width: timeColumnWidth }} className={`border-b px-2 py-2 text-left font-semibold uppercase tracking-wide ${border} ${headBg}`}>Time</th>
+            <th colSpan={classKeys.length} style={{ width: classKeys.length * countColumnWidth }} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border} ${headBg}`}>Algorithm Counts</th>
             <th colSpan={classKeys.length} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border}`}>Difference</th>
           </tr>
           <tr>
-            {classKeys.map((classKey) => <th key={`count-head-${classKey}`} className={`min-w-28 border-b px-2 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
-            {classKeys.map((classKey) => <th key={`diff-head-${classKey}`} className={`min-w-20 border-b px-2 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
+            {classKeys.map((classKey) => <th key={`count-head-${classKey}`} style={{ width: countColumnWidth }} className={`border-b px-0.5 py-2 text-center font-semibold ${border} ${headBg}`}>{trjClassLabel(classKey)}</th>)}
+            {classKeys.map((classKey) => <th key={`diff-head-${classKey}`} style={{ width: differenceColumnWidth }} className={`border-b px-1 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
           </tr>
         </thead>
         <tbody>
           {visibleColumns.map(({ column, columnIndex }) => {
             return (
               <tr key={`${group.locationId}-${column.ts}`} className={d ? "hover:bg-slate-800/50" : "hover:bg-slate-50"}>
-                <th className={`whitespace-nowrap border-b px-3 py-3 text-left font-medium ${border}`}>{column.label}</th>
+                <th style={{ width: timeColumnWidth }} className={`whitespace-nowrap border-b px-2 py-1.5 text-left font-medium ${border}`}>{column.label}</th>
                 {classKeys.map((classKey) => {
                   const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
                   const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
                   const difference = modified - original;
                   const changed = difference !== 0;
                   return (
-                    <td key={classKey} className={`min-w-[8rem] border-b px-2 py-2 text-center tabular-nums ${border} ${d ? "bg-[#0b1423] text-slate-100" : "bg-white text-slate-900"} ${changed ? (d ? "!bg-indigo-500/15" : "!bg-indigo-50") : ""}`}>
+                    <td key={classKey} style={{ width: countColumnWidth }} className={`border-b px-0.5 py-1.5 text-center tabular-nums text-[8px] ${border} ${d ? "bg-[#0b1423] text-slate-100" : "bg-white text-slate-900"} ${changed ? (d ? "!bg-indigo-500/15" : "!bg-indigo-50") : ""}`}>
                       {changed ? (
-                        <div className="flex min-w-max items-center justify-center gap-1.5 whitespace-nowrap leading-4">
+                        <div className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap text-[8px] leading-3" title={`Original: ${original}; Modified: ${modified}; Difference: ${difference}`}>
                           <span className={`${d ? "text-slate-400" : "text-slate-500"} line-through decoration-1`} title="Original count">{original.toLocaleString()}</span>
                           <span className="font-semibold" title="Modified count">{modified.toLocaleString()}</span>
-                          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${d ? "bg-rose-500/15 text-rose-300" : "bg-rose-100 text-rose-700"}`} title="Difference">
+                          <span className={`rounded-full px-1 py-px font-semibold ${d ? "bg-rose-500/15 text-rose-300" : "bg-rose-100 text-rose-700"}`} title="Difference">
                             {difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()}
                           </span>
                         </div>
@@ -202,7 +224,7 @@ export function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
                   const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
                   const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
                   const difference = modified - original;
-                  return <td key={`diff-${classKey}`} aria-label={`${trjClassLabel(classKey)} difference: ${difference}`} className={`min-w-20 border-b px-2 py-3 text-center font-semibold tabular-nums ${border} ${difference ? (d ? "bg-rose-500/10 text-rose-300" : "bg-rose-50 text-rose-700") : (d ? "text-slate-500" : "text-slate-400")}`}>{difference ? (difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()) : ""}</td>;
+                  return <td key={`diff-${classKey}`} aria-label={`${trjClassLabel(classKey)} difference: ${difference}`} style={{ width: differenceColumnWidth }} className={`border-b px-1 py-1.5 text-center text-[9px] font-semibold tabular-nums ${border} ${difference ? (d ? "bg-rose-500/10 text-rose-300" : "bg-rose-50 text-rose-700") : (d ? "text-slate-500" : "text-slate-400")}`}>{difference ? (difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()) : ""}</td>;
                 })}
               </tr>
             );
@@ -219,55 +241,6 @@ function classIntervalHasEdits(interval) {
   const hasAcceptedManualCounts = interval?.review_decision === "accepted"
     && Object.values(interval?.manual_class_counts || {}).some((value) => value !== "" && value != null);
   return hasAppliedEdits || hasAcceptedManualCounts;
-}
-
-function exportModifiedReportWorkbook({ group, classKeys, projectId, movement }) {
-  const rows = [
-    ["Project", projectId || "", "Location", group.locationId || "", "Movement", movement === "all" ? "All" : movement],
-    [],
-    ["TIME", "RAW", ...Array.from({ length: classKeys.length - 1 }, () => ""), "MODIFIED", ...Array.from({ length: classKeys.length - 1 }, () => ""), "DIFF", ...Array.from({ length: classKeys.length - 1 }, () => "")],
-    ["", ...classKeys, ...classKeys, ...classKeys],
-  ];
-  for (const [columnIndex, column] of group.columns.entries()) {
-    const rawValues = classKeys.map((classKey) => Number(group.countsByClass[classKey]?.[columnIndex] || 0));
-    const modifiedValues = classKeys.map((classKey, classIndex) => {
-      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? rawValues[classIndex]);
-      return modified === rawValues[classIndex] ? "" : modified;
-    });
-    const diffValues = classKeys.map((classKey) => {
-      const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
-      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
-      return modified - original || "";
-    });
-    rows.push([column.label, ...rawValues, ...modifiedValues, ...diffValues]);
-  }
-
-  const worksheet = XLSX.utils.aoa_to_sheet(rows);
-  const rawStart = 1;
-  const rawEnd = rawStart + classKeys.length - 1;
-  const modifiedStart = rawEnd + 1;
-  const modifiedEnd = modifiedStart + classKeys.length - 1;
-  const diffStart = modifiedEnd + 1;
-  const diffEnd = diffStart + classKeys.length - 1;
-  worksheet["!merges"] = [
-    { s: { r: 2, c: 0 }, e: { r: 3, c: 0 } },
-    { s: { r: 2, c: rawStart }, e: { r: 2, c: rawEnd } },
-    { s: { r: 2, c: modifiedStart }, e: { r: 2, c: modifiedEnd } },
-    { s: { r: 2, c: diffStart }, e: { r: 2, c: diffEnd } },
-  ];
-  worksheet["!cols"] = [
-    { wch: 20 },
-    ...classKeys.map(() => ({ wch: 12 })),
-    ...classKeys.map(() => ({ wch: 12 })),
-    ...classKeys.map(() => ({ wch: 11 })),
-  ];
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, `Location ${group.locationId || "Report"}`.slice(0, 31));
-  const safePart = (value) => String(value || "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").trim();
-  const filename = [safePart(projectId) || "TRJ", safePart(group.locationId) || "Location", "Modified Report"]
-    .filter(Boolean)
-    .join("-");
-  XLSX.writeFile(workbook, `${filename}.xlsx`);
 }
 
 function ModifiedReportWorkspace({ groups, classKeys, savedAlgLocations, projectId, d }) {
@@ -350,7 +323,6 @@ function ModifiedReportWorkspace({ groups, classKeys, savedAlgLocations, project
               <div><h3 className="text-lg font-bold">Location {activeLocation.locationId}</h3></div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2 text-xs font-semibold">Movement<select value={movementFilter} onChange={(event) => setMovementFilter(event.target.value)} className={`rounded-lg border px-2 py-2 text-xs outline-none ${d ? "border-slate-700 bg-[#0a1220] text-slate-100" : "border-slate-200 bg-white text-slate-900"}`}><option value="all">All</option>{movementOptions.map((movement) => <option key={movement} value={movement}>{movement}</option>)}</select></label>
-                <button type="button" onClick={() => activeLocation && exportModifiedReportWorkbook({ group: activeLocation, classKeys, projectId, movement: movementFilter })} disabled={!activeLocation} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${panel} disabled:cursor-not-allowed disabled:opacity-50`} title="Export this location's Modified Report as an Excel workbook">Export</button>
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><input type="checkbox" checked={changeOnly} onChange={(event) => setChangeOnly(event.target.checked)} className="h-4 w-4 accent-indigo-600" />Change only</label>
               </div>
             </div>
