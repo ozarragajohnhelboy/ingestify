@@ -27,9 +27,10 @@ export function AlgAllFlowButton({ projectId, ready, d }) {
   );
 }
 
-/** Opens the full-screen Modified Report modal beside All Flow. */
+/** Opens the full-screen Modification Report modal beside All Flow. */
 export function ModifiedReportButton({
   d,
+  disabled = false,
   projectId,
   locationIds,
   analyticsRows,
@@ -45,14 +46,16 @@ export function ModifiedReportButton({
     <>
       <button
         type="button"
+        disabled={disabled}
         onClick={() => setOpen(true)}
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+        title={disabled ? "Loading the latest ALG report data" : "Open Modification Report"}
+        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm ${
           d
             ? "border-blue-500/50 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20"
             : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
         }`}
       >
-        Modified Report
+        Modification Report
       </button>
       {open ? (
         <ModifiedReportModal
@@ -101,29 +104,29 @@ function ModifiedReportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modified-report-title"
+        aria-label="Modified Report"
         className={`flex h-[94dvh] w-[96vw] min-h-0 flex-col overflow-hidden rounded-2xl border shadow-2xl ${
           d
             ? "border-slate-700 bg-[#070d1a] text-slate-100"
             : "border-slate-200 bg-white text-slate-900"
         }`}
       >
-        <header className={`flex shrink-0 items-center justify-between border-b px-5 py-4 ${d ? "border-slate-700" : "border-slate-200"}`}>
-          <h2 id="modified-report-title" className="text-lg font-bold">Modified Report</h2>
+        <header className={`flex shrink-0 items-center justify-end border-b px-4 py-2 ${d ? "border-slate-700" : "border-slate-200"}`}>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Modified Report"
-            className={`rounded-lg border px-3 py-1.5 text-sm font-semibold transition-colors ${
+            title="Close"
+            className={`grid h-9 w-9 place-items-center rounded-lg border text-2xl leading-none transition-colors ${
               d
                 ? "border-slate-600 text-slate-200 hover:bg-slate-800"
                 : "border-slate-300 text-slate-700 hover:bg-slate-100"
             }`}
           >
-            Close
+            ×
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto p-4">
+        <div className="flex min-h-0 flex-1 overflow-hidden">
           <TrjAnalytics
             classTablesOnly
             d={d}

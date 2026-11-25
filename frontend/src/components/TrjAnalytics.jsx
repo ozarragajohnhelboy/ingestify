@@ -150,142 +150,283 @@ function trjClassLabel(key) {
   return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
 }
 
-function PlainClassPatternTable({ groups, classKeys, d }) {
+function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
+  const visibleColumns = group.columns.map((column, columnIndex) => ({ column, columnIndex })).filter(({ columnIndex }) => (
+    !changeOnly || classKeys.some((classKey) => {
+      const raw = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? raw);
+      return raw !== modified;
+    })
+  ));
+  const border = d ? "border-slate-700" : "border-slate-200";
+  const headBg = d ? "bg-[#101827]" : "bg-slate-50";
   return (
-    <section className={`min-w-0 rounded-lg border p-3 ${d ? "border-slate-700" : "border-slate-300"}`}>
-      {groups.length && classKeys.length ? (
-        <div className="max-h-[calc(94dvh-10rem)] overflow-auto">
-          <table className="min-w-full border-collapse text-xs">
-            <thead className={`sticky top-0 z-10 ${d ? "bg-[#070d1a]" : "bg-white"}`}>
-              <tr>
-                <th rowSpan={2} className={`sticky left-0 border px-2 py-2 text-left font-semibold ${d ? "border-slate-700 bg-[#070d1a]" : "border-slate-300 bg-white"}`}>LOCATION / TIME</th>
-                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-slate-700" : "border-slate-300"}`}>RAW</th>
-                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-slate-700" : "border-slate-300"}`}>MODIFIED</th>
-                <th colSpan={classKeys.length} className={`border px-2 py-2 text-center font-bold ${d ? "border-rose-900 bg-rose-950/70 text-rose-200" : "border-rose-300 bg-rose-100 text-rose-800"}`}>DIFFERENCE</th>
+    <div className={`min-h-0 min-w-0 flex-1 overflow-auto rounded-xl border ${d ? "border-slate-700 bg-[#0b1423]" : "border-slate-200 bg-white"}`}>
+      <table className="w-max min-w-full border-collapse text-xs">
+        <thead className={`sticky top-0 z-10 ${headBg}`}>
+          <tr>
+            <th rowSpan={2} className={`sticky left-0 z-20 min-w-36 border-b px-3 py-3 text-left font-semibold uppercase tracking-wide ${border} ${headBg}`}>Time</th>
+            <th colSpan={classKeys.length} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border}`}>Algorithm Counts</th>
+            <th colSpan={classKeys.length} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border}`}>Difference</th>
+          </tr>
+          <tr>
+            {classKeys.map((classKey) => <th key={`count-head-${classKey}`} className={`min-w-28 border-b px-2 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
+            {classKeys.map((classKey) => <th key={`diff-head-${classKey}`} className={`min-w-20 border-b px-2 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {visibleColumns.map(({ column, columnIndex }) => {
+            return (
+              <tr key={`${group.locationId}-${column.ts}`} className={d ? "hover:bg-slate-800/50" : "hover:bg-slate-50"}>
+                <th className={`whitespace-nowrap border-b px-3 py-3 text-left font-medium ${border}`}>{column.label}</th>
+                {classKeys.map((classKey) => {
+                  const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+                  const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
+                  const difference = modified - original;
+                  const changed = difference !== 0;
+                  return (
+                    <td key={classKey} className={`min-w-[8rem] border-b px-2 py-2 text-center tabular-nums ${border} ${d ? "bg-[#0b1423] text-slate-100" : "bg-white text-slate-900"} ${changed ? (d ? "!bg-indigo-500/15" : "!bg-indigo-50") : ""}`}>
+                      {changed ? (
+                        <div className="flex min-w-max items-center justify-center gap-1.5 whitespace-nowrap leading-4">
+                          <span className={`${d ? "text-slate-400" : "text-slate-500"} line-through decoration-1`} title="Original count">{original.toLocaleString()}</span>
+                          <span className="font-semibold" title="Modified count">{modified.toLocaleString()}</span>
+                          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${d ? "bg-rose-500/15 text-rose-300" : "bg-rose-100 text-rose-700"}`} title="Difference">
+                            {difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()}
+                          </span>
+                        </div>
+                      ) : <span className="font-semibold">{original.toLocaleString()}</span>}
+                    </td>
+                  );
+                })}
+                {classKeys.map((classKey) => {
+                  const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+                  const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
+                  const difference = modified - original;
+                  return <td key={`diff-${classKey}`} aria-label={`${trjClassLabel(classKey)} difference: ${difference}`} className={`min-w-20 border-b px-2 py-3 text-center font-semibold tabular-nums ${border} ${difference ? (d ? "bg-rose-500/10 text-rose-300" : "bg-rose-50 text-rose-700") : (d ? "text-slate-500" : "text-slate-400")}`}>{difference ? (difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()) : ""}</td>;
+                })}
               </tr>
-              <tr>
-                {classKeys.map((classKey) => (
-                  <th key={`raw-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-slate-700" : "border-slate-300"}`}>
-                    {trjClassLabel(classKey)}
-                  </th>
-                ))}
-                {classKeys.map((classKey) => (
-                  <th key={`modified-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-slate-700" : "border-slate-300"}`}>
-                    {trjClassLabel(classKey)}
-                  </th>
-                ))}
-                {classKeys.map((classKey) => (
-                  <th key={`difference-${classKey}`} className={`whitespace-nowrap border px-2 py-2 text-center font-semibold ${d ? "border-rose-900 bg-rose-950/40 text-rose-200" : "border-rose-300 bg-rose-50 text-rose-800"}`}>
-                    {trjClassLabel(classKey)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {groups.map((group) => (
-                <Fragment key={group.locationId}>
-                  <tr>
-                    <th
-                      colSpan={classKeys.length * 3 + 1}
-                      className={`border px-2 py-2 text-left font-bold ${d ? "border-slate-700 bg-slate-800/60" : "border-slate-300 bg-slate-100"}`}
-                    >
-                      {group.label}
-                    </th>
-                  </tr>
-                  {group.columns.map((column, columnIndex) => (
-                    <tr key={`${group.locationId}-${column.ts}`}>
-                      <th className={`sticky left-0 whitespace-nowrap border px-2 py-1.5 text-left font-medium ${d ? "border-slate-700 bg-[#070d1a]" : "border-slate-300 bg-white"}`}>
-                        {column.label}
-                      </th>
-                      {classKeys.map((classKey) => (
-                        <td key={`raw-${classKey}`} className={`border px-2 py-1.5 text-center tabular-nums ${d ? "border-slate-700" : "border-slate-300"}`}>
-                          {Number(group.countsByClass[classKey]?.[columnIndex] || 0).toLocaleString()}
-                        </td>
-                      ))}
-                      {classKeys.map((classKey) => {
-                        const value = group.modifiedCountsByClass[classKey]?.[columnIndex];
-                        return (
-                          <td key={`modified-${classKey}`} className={`border px-2 py-1.5 text-center tabular-nums ${d ? "border-slate-700" : "border-slate-300"}`}>
-                            {value == null ? "—" : Number(value).toLocaleString()}
-                          </td>
-                        );
-                      })}
-                      {classKeys.map((classKey) => {
-                        const rawValue = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
-                        const modifiedValue = group.modifiedCountsByClass[classKey]?.[columnIndex];
-                        const difference = modifiedValue == null ? null : rawValue - Number(modifiedValue);
-                        const changed = difference != null && difference !== 0;
-                        return (
-                          <td
-                            key={`difference-${classKey}`}
-                            title={changed ? `Changed · RAW ${rawValue} · Modified ${Number(modifiedValue)} · Difference ${difference}` : undefined}
-                            aria-label={difference == null ? "No matching modified value" : `RAW ${rawValue}, Modified ${Number(modifiedValue)}, Difference ${difference}`}
-                            className={`border px-2 py-1.5 text-center tabular-nums transition-colors ${
-                              changed
-                                ? d
-                                  ? "cursor-help border-amber-700/60 bg-amber-500/15 font-bold text-amber-200 hover:bg-amber-500/25"
-                                  : "cursor-help border-amber-300 bg-amber-100 font-bold text-amber-900 hover:bg-amber-200"
-                                : d ? "border-slate-700" : "border-slate-300"
-                            }`}
-                          >
-                            {difference == null ? "—" : difference.toLocaleString()}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                  {!group.columns.length ? (
-                    <tr>
-                      <td colSpan={classKeys.length * 3 + 1} className={`border px-2 py-3 text-center ${d ? "border-slate-700 text-slate-400" : "border-slate-300 text-slate-500"}`}>
-                        No class data available.
-                      </td>
-                    </tr>
-                  ) : null}
-                </Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className={`py-6 text-center text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
-          No class data available.
-        </p>
-      )}
-    </section>
+            );
+          })}
+          {!visibleColumns.length ? <tr><td colSpan={classKeys.length * 2 + 1} className={`px-4 py-8 text-center ${d ? "text-slate-400" : "text-slate-500"}`}>{changeOnly ? "No changed rows in this location." : "No class data available."}</td></tr> : null}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
-function PlainClassPatternTables({ groups, classKeys, savedAlgLocations, intervalMinutes, d }) {
-  const modifiedGroups = groups.map((group) => {
-    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
-    const countsByTime = new Map();
-    for (const interval of Array.isArray(report?.class_intervals) ? report.class_intervals : []) {
-      const bucket = bucketTsToInterval(interval?.interval_start, intervalMinutes);
-      if (!bucket) continue;
-      if (!countsByTime.has(bucket)) countsByTime.set(bucket, {});
-      const counts = countsByTime.get(bucket);
-      for (const [classKey, value] of Object.entries(interval?.class_counts || {})) {
-        counts[classKey] = (counts[classKey] || 0) + (Number(value) || 0);
-      }
-    }
+function classIntervalHasEdits(interval) {
+  const hasAppliedEdits = Array.isArray(interval?.applied_class_edits) && interval.applied_class_edits.length > 0;
+  const hasAcceptedManualCounts = interval?.review_decision === "accepted"
+    && Object.values(interval?.manual_class_counts || {}).some((value) => value !== "" && value != null);
+  return hasAppliedEdits || hasAcceptedManualCounts;
+}
+
+function exportModifiedReportWorkbook({ group, classKeys, projectId, movement }) {
+  const rows = [
+    ["Project", projectId || "", "Location", group.locationId || "", "Movement", movement === "all" ? "All" : movement],
+    [],
+    ["TIME", "RAW", ...Array.from({ length: classKeys.length - 1 }, () => ""), "MODIFIED", ...Array.from({ length: classKeys.length - 1 }, () => ""), "DIFF", ...Array.from({ length: classKeys.length - 1 }, () => "")],
+    ["", ...classKeys, ...classKeys, ...classKeys],
+  ];
+  for (const [columnIndex, column] of group.columns.entries()) {
+    const rawValues = classKeys.map((classKey) => Number(group.countsByClass[classKey]?.[columnIndex] || 0));
+    const modifiedValues = classKeys.map((classKey, classIndex) => {
+      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? rawValues[classIndex]);
+      return modified === rawValues[classIndex] ? "" : modified;
+    });
+    const diffValues = classKeys.map((classKey) => {
+      const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
+      return modified - original || "";
+    });
+    rows.push([column.label, ...rawValues, ...modifiedValues, ...diffValues]);
+  }
+
+  const worksheet = XLSX.utils.aoa_to_sheet(rows);
+  const rawStart = 1;
+  const rawEnd = rawStart + classKeys.length - 1;
+  const modifiedStart = rawEnd + 1;
+  const modifiedEnd = modifiedStart + classKeys.length - 1;
+  const diffStart = modifiedEnd + 1;
+  const diffEnd = diffStart + classKeys.length - 1;
+  worksheet["!merges"] = [
+    { s: { r: 2, c: 0 }, e: { r: 3, c: 0 } },
+    { s: { r: 2, c: rawStart }, e: { r: 2, c: rawEnd } },
+    { s: { r: 2, c: modifiedStart }, e: { r: 2, c: modifiedEnd } },
+    { s: { r: 2, c: diffStart }, e: { r: 2, c: diffEnd } },
+  ];
+  worksheet["!cols"] = [
+    { wch: 20 },
+    ...classKeys.map(() => ({ wch: 12 })),
+    ...classKeys.map(() => ({ wch: 12 })),
+    ...classKeys.map(() => ({ wch: 11 })),
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, `Location ${group.locationId || "Report"}`.slice(0, 31));
+  const safePart = (value) => String(value || "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").trim();
+  const filename = [safePart(projectId) || "TRJ", safePart(group.locationId) || "Location", "Modified Report"]
+    .filter(Boolean)
+    .join("-");
+  XLSX.writeFile(workbook, `${filename}.xlsx`);
+}
+
+function ModifiedReportWorkspace({ groups, classKeys, savedAlgLocations, projectId, d }) {
+  const movementOptions = useMemo(() => [...new Set(groups.flatMap((group) => group.movementNames || []))].sort(), [groups]);
+  const [movementFilter, setMovementFilter] = useState("all");
+  const filteredGroups = useMemo(() => groups.map((group) => {
+    if (movementFilter === "all") return group;
+    const countsByClass = group.movementCountsByClass?.[movementFilter] || {};
+    const modifiedCountsByClass = group.modifiedCountsByMovement?.[movementFilter] || {};
     return {
       ...group,
-      countsByClass: Object.fromEntries(classKeys.map((classKey) => [
+      countsByClass: Object.fromEntries(classKeys.map((key) => [key, countsByClass[key] || group.columns.map(() => 0)])),
+      modifiedCountsByClass: Object.fromEntries(classKeys.map((key) => [key, modifiedCountsByClass[key] || countsByClass[key] || group.columns.map(() => 0)])),
+    };
+  }), [classKeys, groups, movementFilter]);
+  const locations = useMemo(() => filteredGroups.map((group) => {
+    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
+    const totals = group.columns.reduce((sum, _column, index) => {
+      for (const classKey of classKeys) {
+        const original = Number(group.countsByClass[classKey]?.[index] || 0);
+        const modified = Number(group.modifiedCountsByClass[classKey]?.[index] ?? original);
+        sum.original += original;
+        sum.modified += modified;
+        if (original !== modified) sum.cellsChanged += 1;
+      }
+      return sum;
+    }, { original: 0, modified: 0, cellsChanged: 0 });
+    return { ...group, report, totals, editsMade: (report?.class_intervals || []).filter(classIntervalHasEdits).length };
+  }), [classKeys, filteredGroups, savedAlgLocations]);
+  const [selectedId, setSelectedId] = useState("");
+  const [search, setSearch] = useState("");
+  const [locationFilter, setLocationFilter] = useState("all");
+  const [changeOnly, setChangeOnly] = useState(false);
+  const visibleLocations = locations.filter((item) => {
+    const matchesSearch = !search || `${item.label} ${item.locationId}`.toLowerCase().includes(search.toLowerCase());
+    const modified = item.totals.cellsChanged > 0;
+    return matchesSearch && (locationFilter === "all" || modified);
+  });
+  const activeLocation = visibleLocations.find((item) => locationIndexesMatch(item.locationId, selectedId)) || visibleLocations[0] || locations[0];
+  const summary = locations.reduce((sum, item) => ({
+    original: sum.original + item.totals.original,
+    modified: sum.modified + item.totals.modified,
+    cellsChanged: sum.cellsChanged + item.totals.cellsChanged,
+    edited: sum.edited + Number(item.totals.cellsChanged > 0),
+    editsMade: sum.editsMade + item.editsMade,
+  }), { original: 0, modified: 0, cellsChanged: 0, edited: 0, editsMade: 0 });
+  const net = summary.modified - summary.original;
+  const pct = summary.original ? (net / summary.original) * 100 : 0;
+  const themedText = d ? "text-slate-100" : "text-slate-900";
+  const mutedText = d ? "text-slate-400" : "text-slate-500";
+  const panel = d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white";
+  return (
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${themedText}`}>
+      <div className={`grid shrink-0 grid-cols-2 gap-3 border-b px-5 py-3 sm:grid-cols-5 ${d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white"}`}>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Modification report</div><div className="text-sm font-semibold">Project {projectId || "—"}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Locations</div><div className="text-lg font-bold">{locations.length}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Edited</div><div className="text-lg font-bold">{summary.edited}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Edits made · Cells changed</div><div className="text-lg font-bold">{summary.editsMade} · {summary.cellsChanged}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Net difference</div><div className="text-lg font-bold">{net.toLocaleString()} <span className="text-xs font-medium">{pct.toFixed(1)}%</span></div></div>
+      </div>
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)]">
+        <aside className={`flex min-h-0 flex-col border-b lg:border-b-0 lg:border-r ${d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white"}`}>
+          <div className="space-y-2 p-3">
+            <div className="text-xs font-semibold">Locations ({locations.length})</div>
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search locations" aria-label="Search locations" className={`w-full rounded-lg border px-2.5 py-2 text-xs outline-none ${d ? "border-slate-700 bg-[#070d1a] placeholder:text-slate-500" : "border-slate-200 bg-white placeholder:text-slate-400"}`} />
+            <div className="flex gap-1.5"><button type="button" onClick={() => setLocationFilter("all")} className={`rounded-full px-3 py-1 text-xs font-semibold ${locationFilter === "all" ? "bg-indigo-600 text-white" : panel}`}>All</button><button type="button" onClick={() => setLocationFilter("modified")} className={`rounded-full px-3 py-1 text-xs font-semibold ${locationFilter === "modified" ? "bg-indigo-600 text-white" : panel}`}>Modified {locations.filter((item) => item.totals.cellsChanged > 0).length}</button></div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {visibleLocations.map((item) => {
+              const delta = item.totals.modified - item.totals.original;
+              const selected = locationIndexesMatch(item.locationId, activeLocation?.locationId);
+              return <button key={item.locationId} type="button" onClick={() => setSelectedId(item.locationId)} className={`flex w-full items-center justify-between gap-2 border-t px-3 py-3 text-left ${d ? "border-slate-800" : "border-slate-100"} ${selected ? (d ? "bg-indigo-500/15" : "bg-indigo-50") : ""}`}><span className="min-w-0"><span className="block truncate text-xs font-semibold">Location {item.locationId}</span><span className={`block truncate text-[10px] ${mutedText}`}>{item.columns.length} time rows</span></span><span className="shrink-0 text-right"><span className={`block text-xs font-bold tabular-nums ${delta ? (d ? "text-rose-300" : "text-rose-700") : mutedText}`}>{delta > 0 ? `+${delta}` : delta}</span><span className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${item.totals.cellsChanged ? (d ? "bg-indigo-500/15 text-indigo-200" : "bg-indigo-100 text-indigo-700") : (d ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500")}`}>{item.totals.cellsChanged ? "Modified" : "Not edited"}</span></span></button>;
+            })}
+            {!visibleLocations.length ? <p className={`p-4 text-xs ${mutedText}`}>No matching locations.</p> : null}
+          </div>
+        </aside>
+        <main className={`flex min-h-0 flex-col gap-3 p-3 sm:p-4 ${d ? "bg-[#080f1c]" : "bg-slate-50"}`}>
+          {activeLocation ? <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h3 className="text-lg font-bold">Location {activeLocation.locationId}</h3></div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold">Movement<select value={movementFilter} onChange={(event) => setMovementFilter(event.target.value)} className={`rounded-lg border px-2 py-2 text-xs outline-none ${d ? "border-slate-700 bg-[#0a1220] text-slate-100" : "border-slate-200 bg-white text-slate-900"}`}><option value="all">All</option>{movementOptions.map((movement) => <option key={movement} value={movement}>{movement}</option>)}</select></label>
+                <button type="button" onClick={() => activeLocation && exportModifiedReportWorkbook({ group: activeLocation, classKeys, projectId, movement: movementFilter })} disabled={!activeLocation} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${panel} disabled:cursor-not-allowed disabled:opacity-50`} title="Export this location's Modified Report as an Excel workbook">Export</button>
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><input type="checkbox" checked={changeOnly} onChange={(event) => setChangeOnly(event.target.checked)} className="h-4 w-4 accent-indigo-600" />Change only</label>
+              </div>
+            </div>
+            <ModifiedReportTable group={activeLocation} classKeys={classKeys} changeOnly={changeOnly} d={d} />
+            <div className={`flex flex-wrap gap-x-5 gap-y-1 text-[10px] ${mutedText}`}><span><b>Original</b> · source count</span><span><b>Modified</b> · saved count</span><span><b>Diff</b> · modified − original</span></div>
+          </> : <div className={`grid flex-1 place-items-center text-sm ${mutedText}`}>No locations available.</div>}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function PlainClassPatternTables({ groups, classKeys, savedAlgLocations, intervalMinutes, projectId, d }) {
+  const modifiedGroups = groups.map((group) => {
+    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
+    const deltasByTime = new Map();
+    const deltasByMovementAndTime = new Map();
+    for (const interval of Array.isArray(report?.class_intervals) ? report.class_intervals : []) {
+      if (!classIntervalHasEdits(interval)) continue;
+      const bucket = bucketTsToInterval(interval?.interval_start, intervalMinutes);
+      if (!bucket) continue;
+      const movement = String(interval?.movement || "").trim().toUpperCase();
+      if (!deltasByTime.has(bucket)) deltasByTime.set(bucket, {});
+      const timeDeltas = deltasByTime.get(bucket);
+      let movementDeltas = null;
+      if (movement) {
+        if (!deltasByMovementAndTime.has(movement)) deltasByMovementAndTime.set(movement, new Map());
+        const byBucket = deltasByMovementAndTime.get(movement);
+        if (!byBucket.has(bucket)) byBucket.set(bucket, {});
+        movementDeltas = byBucket.get(bucket);
+      }
+      const baseline = interval?.original_class_counts || interval?.algorithm_class_counts || {};
+      const finalCounts = interval?.class_counts || {};
+      for (const classKey of classKeys) {
+        const difference = (Number(finalCounts[classKey]) || 0) - (Number(baseline[classKey]) || 0);
+        if (!difference) continue;
+        timeDeltas[classKey] = (timeDeltas[classKey] || 0) + difference;
+        if (movementDeltas) movementDeltas[classKey] = (movementDeltas[classKey] || 0) + difference;
+      }
+    }
+    const movementNames = [...new Set([...(group.movementNames || []), ...deltasByMovementAndTime.keys()])].sort();
+    const modifiedCountsByMovement = Object.fromEntries(movementNames.map((movement) => {
+      const byBucket = deltasByMovementAndTime.get(movement);
+      const rawCounts = group.movementCountsByClass?.[movement] || {};
+      return [movement, Object.fromEntries(classKeys.map((classKey) => [
         classKey,
-        group.columns.map((column) => (
-          countsByTime.has(column.ts) ? (countsByTime.get(column.ts)[classKey] || 0) : null
-        )),
-      ])),
+        group.columns.map((column, index) => byBucket?.has(column.ts)
+          ? Math.max(0, Number(rawCounts[classKey]?.[index] || 0) + (Number(byBucket.get(column.ts)[classKey]) || 0))
+          : (rawCounts[classKey]?.[index] || 0)),
+      ]))];
+    }));
+    const modifiedCountsByClass = Object.fromEntries(classKeys.map((classKey) => [
+      classKey,
+      group.columns.map((column, index) => Math.max(
+        0,
+        Number(group.countsByClass[classKey]?.[index] || 0) + (Number(deltasByTime.get(column.ts)?.[classKey]) || 0),
+      )),
+    ]));
+    return {
+      ...group,
+      countsByClass: modifiedCountsByClass,
+      movementNames,
+      modifiedCountsByMovement,
     };
   });
 
   return (
-    <PlainClassPatternTable
+    <ModifiedReportWorkspace
       groups={groups.map((group, index) => ({
-        ...group,
+        ...modifiedGroups[index],
+        countsByClass: group.countsByClass,
         modifiedCountsByClass: modifiedGroups[index].countsByClass,
       }))}
       classKeys={classKeys}
+      savedAlgLocations={savedAlgLocations}
+      projectId={projectId}
       d={d}
     />
   );
@@ -293,6 +434,7 @@ function PlainClassPatternTables({ groups, classKeys, savedAlgLocations, interva
 
 function plainClassCountsForFiles(files, classKeys, intervalMinutes) {
   const byBucket = new Map();
+  const byMovement = new Map();
   for (const file of Array.isArray(files) ? files : []) {
     for (const row of Array.isArray(file?.rows) ? file.rows : []) {
       if (!row.interval_start) continue;
@@ -300,6 +442,16 @@ function plainClassCountsForFiles(files, classKeys, intervalMinutes) {
       if (!bucket) continue;
       if (!byBucket.has(bucket)) byBucket.set(bucket, {});
       const values = byBucket.get(bucket);
+      const movement = String(row?.movement || "").trim().toUpperCase();
+      if (movement) {
+        if (!byMovement.has(movement)) byMovement.set(movement, new Map());
+        const movementBuckets = byMovement.get(movement);
+        if (!movementBuckets.has(bucket)) movementBuckets.set(bucket, {});
+        const movementValues = movementBuckets.get(bucket);
+        for (const [key, count] of trjRowClassCounts(row, false)) {
+          movementValues[key] = (movementValues[key] ?? 0) + count;
+        }
+      }
       for (const [key, count] of trjRowClassCounts(row, false)) {
         values[key] = (values[key] ?? 0) + count;
       }
@@ -317,6 +469,14 @@ function plainClassCountsForFiles(files, classKeys, intervalMinutes) {
     countsByClass: Object.fromEntries(classKeys.map((classKey) => [
       classKey,
       timestamps.map((ts) => byBucket.get(ts)?.[classKey] ?? 0),
+    ])),
+    movementNames: [...byMovement.keys()].sort(),
+    movementCountsByClass: Object.fromEntries([...byMovement.entries()].map(([movement, buckets]) => [
+      movement,
+      Object.fromEntries(classKeys.map((classKey) => [
+        classKey,
+        timestamps.map((ts) => buckets.get(ts)?.[classKey] ?? 0),
+      ])),
     ])),
   };
 }
@@ -1647,6 +1807,7 @@ async function fetchSavedAlgReportsByLocation(projectId, locationIds, runTransId
 function TrjAnalyticsContent({
   analyticsRows: allAnalyticsRows,
   d,
+  projectId = "",
   timeMode = "raw",
   validationResult = null,
   analyticsLoading = false,
@@ -4321,9 +4482,10 @@ function TrjAnalyticsContent({
     return (
       <PlainClassPatternTables
         groups={plainClassGroups}
-        classKeys={classHeatmap.rows.map((row) => row.type)}
+        classKeys={ALL_FHWA_CLASS_KEYS}
         savedAlgLocations={savedAlgLocations}
         intervalMinutes={intervalMinutes}
+        projectId={projectId || analyticsSource?.project_code || validationResult?.project_code || ""}
         d={d}
       />
     );
