@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModifiedReportButton } from "../src/components/AlgAllFlowButton.jsx";
 import { ModifiedReportTable } from "../src/components/TrjAnalytics.jsx";
 
@@ -9,6 +9,8 @@ vi.mock("../src/components/TrjAnalytics.jsx", async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, default: () => null };
 });
+
+afterEach(cleanup);
 
 describe("ModifiedReportButton", () => {
   it("shows the Modification Report label and tooltip", () => {
