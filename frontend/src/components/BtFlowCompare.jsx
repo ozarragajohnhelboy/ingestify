@@ -18,12 +18,22 @@ import {
 import { AllFlowEditSaveModal } from "./AllFlowEditSaveModal.jsx";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import AtrClassFlowType from "./AtrClassFlowType.jsx";
+import { FlowTypeCheckList, FlowTypeTabs } from "./FlowTypeTabs.jsx";
 import {
   activeAtrClasses,
+  atrBikeClassKeys,
   atrClassGroupsOrDefault,
   atrClassKeysForFiles,
+  atrVehicleClassKeys,
   sanitizeAtrClassGroups,
 } from "../lib/atrClassGroups.js";
+import {
+  activeFlowTypeTabId,
+  bikeTabItems,
+  flowTypeTabStates,
+  hasPedsFlowData,
+  splitTmcFlowTypes,
+} from "../lib/flowTypeTabs.js";
 import {
   ATR_VOLUME_TYPE,
   allFlowFilterStudy,
@@ -43,7 +53,16 @@ import {
   hydrateAllFlowState,
   iteratePinIdsFromSavedKeys,
   iteratePinKeysForState,
+  liveIncomingOmitsOverlayPins,
+  liveKmzDataProjects,
+  mergeAllFlowTimeRangeOverrides,
+  pinPersistenceKey,
+  pinsIncludeOverlay,
+  remapHydratedPinIds,
+  restoreAllFlowTimeRanges,
+  sanitizeIterateAdj,
   savedKmzDataProjects,
+  serializeAllFlowTimeRanges,
 } from "../lib/allFlowState.js";
 import { sanitizeGlobalViewLayout } from "../lib/globalView.js";
 import { BT_FLOW_GRID_VIEW_ENABLED } from "../lib/featureFlags.js";
@@ -58,6 +77,7 @@ import { applyAllFlowEdits, atrEditsByLocation, tmcEditsByObjectName } from "../
 import {
   cacheFromSavedEdits,
   editCount,
+  editFieldCount,
   editsForSave,
   mergeEdits,
   omitEditKeys,
@@ -70,11 +90,20 @@ import { importResultFromFile } from "../lib/allFlowEditImport.js";
 import { leaveAllFlowTab } from "../lib/ingestifyTabs.js";
 import {
   allFlowStartViewMode,
+  allFlowViewModeChangeAllowed,
   launchAllFlowViewTab,
   leaveAllFlowViewTab,
   sanitizeAllFlowViewMode,
   startAllFlowViewHostResponder,
 } from "../lib/allFlowViewTab.js";
+import {
+  allFlowLiveFingerprint,
+  allFlowLivePinsFingerprint,
+  newAllFlowLiveTabId,
+  publishAllFlowLive,
+  requestAllFlowLive,
+  subscribeAllFlowLive,
+} from "../lib/allFlowLiveSync.js";
 import {
   EDIT_TAB_FOCUS,
   dropEditTabPayload,
@@ -135,8 +164,8 @@ import {
 } from "../lib/iterateDirectionCompare.js";
 import {
   iterateIntervalLabel,
-  minutesInCommonRange,
   iterateSlotOrZero,
+  unionMinutesInRange,
 } from "../lib/iterateIntervalAlign.js";
 import {
   useVisualViewportBox,
@@ -147,6 +176,7 @@ import {
   activePeriodsForRange,
   adjustFlowPeriodRanges,
   collectFlowCompareTypes,
+  deriveFlowPeriodRanges,
   detectFlowType,
   expandFlowMovementAllowlist,
   FLOW_COMPARE_PERIOD_OPTIONS,
@@ -155,6 +185,7 @@ import {
   isFlowCompareSkipType,
   intervalMinutes,
   iterateLocHeader,
+  noDirectConnectionNotice,
   mergeFlowFiles,
   balanceFlowFile,
   indexFlowCompareFiles,
@@ -723,11 +754,13 @@ function editTabPayload({
   snapshot,
   projectId,
   versionStudy,
+  flowFilter,
   d,
   theme,
 }) {
   return {
     atrStudy: atrView,
+    flowFilter,
     tmcFilesBase,
     atrFilesBase,
     savedEdits,
@@ -771,8 +804,12 @@ export function BtFlowCompareModal({
   const [atrView, setAtrView] = useState(atrStudy);
   /** ALG project: the open project in an ATR study, else the ATR KMZ file name. */
   const [atrDataProjectId, setAtrDataProjectId] = useState(() => (atrStudy ? String(projectId || "").trim() : ""));
+  const atrDataProjectIdRef = useRef(atrDataProjectId);
+  atrDataProjectIdRef.current = atrDataProjectId;
   /** ATR study: the project whose BT files the TMC KMZ named. */
   const [tmcDataProjectId, setTmcDataProjectId] = useState("");
+  const tmcDataProjectIdRef = useRef(tmcDataProjectId);
+  tmcDataProjectIdRef.current = tmcDataProjectId;
   const [atrFilesBase, setAtrFiles] = useState(null);
   /** Hand-edited counts. The raw upload stays in tmcFilesBase / atrFilesBase. */
   const [editCache, setEditCache] = useState(() => readStoredEdits(projectId));
@@ -882,7 +919,16 @@ export function BtFlowCompareModal({
     () => atrFilesForCountDays(atrFiles, selectedAtrDays, atrDayScope),
     [atrFiles, selectedAtrDays, atrDayScope],
   );
-  const toolFiles = timeStudy === "atr" ? scopedAtrFiles : scopedFiles;
+  /** One or more vehicle Types checked at once — values from checked Types add together. */
+  const [selectedTypes, setSelectedTypes] = useState([]);
+  const tmcPeriodFiles = useMemo(() => {
+    if (!selectedTypes.length) return scopedFiles;
+    return scopedFiles.filter((file) => {
+      const type = detectFlowType(file.file_name);
+      return type && !isFlowCompareSkipType(type) && selectedTypes.includes(type);
+    });
+  }, [scopedFiles, selectedTypes]);
+  const toolFiles = timeStudy === "atr" ? scopedAtrFiles : tmcPeriodFiles;
   const availableTimes = useMemo(() => {
     const set = new Set();
     for (const f of toolFiles || [])
@@ -892,7 +938,10 @@ export function BtFlowCompareModal({
       }
     return [...set].sort((a, b) => a - b);
   }, [toolFiles]);
-
+  const automaticPeriodRanges = useMemo(
+    () => deriveFlowPeriodRanges(availableTimes),
+    [availableTimes],
+  );
   useEffect(() => {
     setAtrDataProjectId(atrStudy ? String(projectId || "").trim() : "");
     setAtrFiles(null);
@@ -901,13 +950,18 @@ export function BtFlowCompareModal({
   const handleAtrDataProjectChange = useCallback((next) => {
     // An ATR study always has the open project's ALG report, even without a project ID in the file name.
     const id = String(next || "").trim() || (atrStudy ? String(projectId || "").trim() : "");
+    if (atrDataProjectIdRef.current === id) return;
+    atrDataProjectIdRef.current = id;
     setAtrDataProjectId(id);
     setAtrFiles(null);
     setAtrLoadError("");
   }, [atrStudy, projectId]);
 
   const handleTmcDataProjectChange = useCallback((next) => {
-    setTmcDataProjectId(String(next || "").trim());
+    const id = String(next || "").trim();
+    if (tmcDataProjectIdRef.current === id) return;
+    tmcDataProjectIdRef.current = id;
+    setTmcDataProjectId(id);
     onTmcDataProjectChange?.(next);
   }, [onTmcDataProjectChange]);
 
@@ -942,9 +996,9 @@ export function BtFlowCompareModal({
     setAtrVolumeOn(false);
   }, [atrClassGroups, atrClassKeys]);
 
-  /** One or more vehicle Types checked at once — values from checked Types add together. */
-  const [selectedTypes, setSelectedTypes] = useState([]);
-
+  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds sheets in Edit data. */
+  const [pedsOn, setPedsOn] = useState(false);
+  const [flowTypeTab, setFlowTypeTab] = useState("vehicles");
   /** One selected day shows that count date. Several days show their span. */
   const collectionLabel = useMemo(() => {
     const picked = !dayScope.showPicker
@@ -962,17 +1016,23 @@ export function BtFlowCompareModal({
     return formatCollectionDateLabel(globalViewCollectionDates(source));
   }, [dayScope, selectedUploadDays, scopedFiles, scopedAtrFiles, selectedTypes, filterStudy]);
   const [timeRangesByStudy, setTimeRangesByStudy] = useState({
-    tmc: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
-    atr: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+    tmc: { activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+    atr: { activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {} },
   });
   const currentTimeRanges = timeRangesByStudy[timeStudy] || {
-    activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {},
+    activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {},
   };
   const { activePeriods, fromMin, toMin, periodRangeOverrides } = currentTimeRanges;
+  // Iterate uses the All Flow period range when TMC time bounds are available.
+  // ATR-only studies still need a concrete range so their interval rows remain visible.
+  const iterateTimeRange = [timeRangesByStudy.tmc, timeRangesByStudy.atr]
+    .find((range) => Number.isFinite(range?.fromMin) && Number.isFinite(range?.toMin));
+  const iterateFromMin = iterateTimeRange?.fromMin ?? null;
+  const iterateToMin = iterateTimeRange?.toMin ?? null;
   const updateCurrentTimeRanges = useCallback((update) => {
     setTimeRangesByStudy((previous) => {
       const current = previous[timeStudy] || {
-        activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {},
+        activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {},
       };
       const next = typeof update === "function" ? update(current) : { ...current, ...update };
       return { ...previous, [timeStudy]: next };
@@ -982,7 +1042,12 @@ export function BtFlowCompareModal({
   const setFromMin = useCallback((value) => updateCurrentTimeRanges({ fromMin: value }), [updateCurrentTimeRanges]);
   const setToMin = useCallback((value) => updateCurrentTimeRanges({ toMin: value }), [updateCurrentTimeRanges]);
   const setPeriodRangeOverrides = useCallback(
-    (value) => updateCurrentTimeRanges({ periodRangeOverrides: value }),
+    (value) => updateCurrentTimeRanges((current) => ({
+      ...current,
+      periodRangeOverrides: typeof value === "function"
+        ? value(current.periodRangeOverrides || {})
+        : value,
+    })),
     [updateCurrentTimeRanges],
   );
   const [cells, setCells] = useState({});
@@ -1010,7 +1075,7 @@ export function BtFlowCompareModal({
   const shownViewMode = BT_FLOW_GRID_VIEW_ENABLED
     ? viewMode
     : (viewMode === "legs" ? "global" : viewMode);
-  /** When on, pin clicks toggle Iterate selection. Map View only. */
+  /** When on, pin clicks toggle Iterate selection. Stays on across Map and Grid. */
   const [iterateMode, setIterateMode] = useState(
     () => allFlowStartViewMode(initialViewMode) === "map",
   );
@@ -1052,6 +1117,14 @@ export function BtFlowCompareModal({
   const saveTimerRef = useRef(null);
   const saveSnapshotRef = useRef(null);
   const persistAllFlowNowRef = useRef(async () => false);
+  const liveTabIdRef = useRef(newAllFlowLiveTabId());
+  const applyingLiveRef = useRef(false);
+  const liveApplyGenRef = useRef(0);
+  const pendingLiveEndGenRef = useRef(0);
+  const [liveApplyTick, setLiveApplyTick] = useState(0);
+  const lastLiveFpRef = useRef("");
+  const liveAppliedRef = useRef(false);
+  const applyLiveStateRef = useRef(() => {});
   const closingAllFlowRef = useRef(false);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
@@ -1208,6 +1281,7 @@ export function BtFlowCompareModal({
   }, []);
 
   const handleViewModeChange = useCallback((next) => {
+    if (!allFlowViewModeChangeAllowed(initialViewMode, next)) return;
     if (next !== "legs" && connectionEditMode) {
       const snapshot = cloneCorridorOverrides(draftCorridorOverrides);
       setSavedCorridorOverrides(snapshot);
@@ -1216,12 +1290,8 @@ export function BtFlowCompareModal({
       setConnectionSel(emptyConnectionEdit());
     }
     setViewMode(next);
-    if (next === "map") {
-      if (!iterateMode) handleIterateModeChange(true);
-    } else if (iterateMode) {
-      handleIterateModeChange(false);
-    }
-  }, [connectionEditMode, draftCorridorOverrides, iterateMode, handleIterateModeChange]);
+    if (next === "map" && !iterateMode) handleIterateModeChange(true);
+  }, [connectionEditMode, draftCorridorOverrides, handleIterateModeChange, initialViewMode, iterateMode]);
 
   const clearPinFlowData = useCallback((pinId) => {
     setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
@@ -1409,6 +1479,9 @@ export function BtFlowCompareModal({
     setLayoutReady(!projectId);
     setSaveStatus("");
     skipNextSaveRef.current = true;
+    applyingLiveRef.current = false;
+    lastLiveFpRef.current = "";
+    liveAppliedRef.current = false;
     skipApplyPinDataRef.current = false;
     savedSlotPinIdsRef.current = null;
     allowEmptySaveRef.current = false;
@@ -1416,13 +1489,15 @@ export function BtFlowCompareModal({
     clearUndoStack();
     setShowClearConfirm(false);
     setTimeRangesByStudy({
-      tmc: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
-      atr: { activePeriods: ["AM"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+      tmc: { activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {} },
+      atr: { activePeriods: ["WHOLE_DAY"], fromMin: null, toMin: null, periodRangeOverrides: {} },
     });
     setSelectedTypes([]);
     skipAtrClassDefaultRef.current = false;
     setAtrClassGroups([]);
     setAtrVolumeOn(true);
+    setPedsOn(false);
+    setFlowTypeTab("vehicles");
     setSelectedAtrDays(null);
     setSelectedTmcDays(null);
     // Intentionally omit `types` — arrival of CSV types must not re-open the session.
@@ -1450,6 +1525,14 @@ export function BtFlowCompareModal({
           setHydratedFromDb(false);
           setLayoutReady(true);
           skipNextSaveRef.current = false;
+          return;
+        }
+        if (liveAppliedRef.current) {
+          setHydratedFromDb(true);
+          setLayoutReady(true);
+          window.setTimeout(() => {
+            skipNextSaveRef.current = false;
+          }, 0);
           return;
         }
         skipNextSaveRef.current = true;
@@ -1508,26 +1591,31 @@ export function BtFlowCompareModal({
             setAtrClassGroups(savedGroups);
           }
         }
-        const savedFromMin = hydrated.ui?.from_min;
-        const savedToMin = hydrated.ui?.to_min;
-        const savedActivePeriods = hydrated.ui?.active_periods;
-        if (
-          (Number.isFinite(savedFromMin) && Number.isFinite(savedToMin))
-          || (Array.isArray(savedActivePeriods) && savedActivePeriods.length)
-        ) {
-          // Saved All Flow ranges belong to TMC; ATR uses its own intervals and time settings.
-          setTimeRangesByStudy((previous) => ({
-            ...previous,
-            tmc: {
-              ...previous.tmc,
-              ...(Number.isFinite(savedFromMin) && Number.isFinite(savedToMin)
-                ? { fromMin: savedFromMin, toMin: savedToMin }
-                : {}),
-              ...(Array.isArray(savedActivePeriods) && savedActivePeriods.length
-                ? { activePeriods: savedActivePeriods }
-                : {}),
-            },
-          }));
+        const savedTimeRangesByStudy = hydrated.ui?.time_ranges_by_study;
+        if (savedTimeRangesByStudy && typeof savedTimeRangesByStudy === "object") {
+          setTimeRangesByStudy((previous) => restoreAllFlowTimeRanges(savedTimeRangesByStudy, previous));
+        } else {
+          // Older saved layouts stored only the active TMC period and its range.
+          const savedActivePeriods = hydrated.ui?.active_periods;
+          if (Array.isArray(savedActivePeriods) && savedActivePeriods.length) {
+            const savedIndividualPeriod = savedActivePeriods.find((id) => (
+              ["AM", "NOON", "PM"].includes(id)
+            ));
+            const savedFrom = Number.isFinite(hydrated.ui?.from_min) ? hydrated.ui.from_min : null;
+            const savedTo = Number.isFinite(hydrated.ui?.to_min) ? hydrated.ui.to_min : null;
+            setTimeRangesByStudy((previous) => ({
+              ...previous,
+              tmc: {
+                ...previous.tmc,
+                activePeriods: ["WHOLE_DAY"],
+                fromMin: null,
+                toMin: null,
+                periodRangeOverrides: savedIndividualPeriod
+                  ? { [savedIndividualPeriod]: { from: savedFrom, to: savedTo } }
+                  : previous.tmc.periodRangeOverrides,
+              },
+            }));
+          }
         }
         const savedHeadings = hydrated.ui?.grid_heading_offset_by_pin_key;
         if (savedHeadings && typeof savedHeadings === "object") {
@@ -1612,31 +1700,70 @@ export function BtFlowCompareModal({
       return;
     }
     const override = periodRangeOverrides[nextPeriod];
-    if (override) {
+    const overrideIsAvailable = override
+      && (override.from == null || availableTimes.includes(override.from))
+      && (override.to == null || availableTimes.includes(override.to));
+    if (overrideIsAvailable) {
       setFromMin(override.from);
       setToMin(override.to);
       return;
     }
-    const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
-    const snapped = snapPeriodToAvailableTimes(want.from, want.to, availableTimes);
-    setFromMin(snapped.from);
-    setToMin(snapped.to);
-  }, [availableTimes, periodRangeOverrides]);
+    const range = automaticPeriodRanges[nextPeriod] || automaticPeriodRanges.AM;
+    if (range.from != null && range.to != null) {
+      setFromMin(range.from);
+      setToMin(range.to);
+      return;
+    }
+    setFromMin(null);
+    setToMin(null);
+  }, [availableTimes, automaticPeriodRanges, periodRangeOverrides]);
 
   // Fill From/To once interval times exist, and again if a saved minute is not in that list.
   useEffect(() => {
     if (!availableTimes.length) return;
+    if (atrView) {
+      const first = availableTimes[0];
+      const last = availableTimes[availableTimes.length - 1];
+      if (activePeriods.length !== 1 || activePeriods[0] !== "WHOLE_DAY") {
+        setActivePeriods(["WHOLE_DAY"]);
+      }
+      if (fromMin !== first) setFromMin(first);
+      if (toMin !== last) setToMin(last);
+      return;
+    }
     const periodId = activePeriods.includes("WHOLE_DAY") ? "WHOLE_DAY" : (activePeriods[0] || "AM");
+    if (periodId !== "WHOLE_DAY") {
+      const override = periodRangeOverrides[periodId];
+      const overrideIsAvailable = override
+        && (override.from == null || availableTimes.includes(override.from))
+        && (override.to == null || availableTimes.includes(override.to));
+      if (overrideIsAvailable) {
+        if (override.from !== fromMin) setFromMin(override.from);
+        if (override.to !== toMin) setToMin(override.to);
+        return;
+      }
+      const range = automaticPeriodRanges[periodId];
+      if (range?.from != null && range?.to != null) {
+        if (range.from !== fromMin) setFromMin(range.from);
+        if (range.to !== toMin) setToMin(range.to);
+        return;
+      }
+      if (range) {
+        if (fromMin != null) setFromMin(null);
+        if (toMin != null) setToMin(null);
+        return;
+      }
+    }
     const next = coerceFlowTimeWindow(fromMin, toMin, availableTimes, periodId);
     if (next.from !== fromMin) setFromMin(next.from);
     if (next.to !== toMin) setToMin(next.to);
-  }, [availableTimes, fromMin, toMin, activePeriods, setFromMin, setToMin]);
+  }, [atrView, availableTimes, automaticPeriodRanges, periodRangeOverrides, fromMin, toMin, activePeriods, setActivePeriods, setFromMin, setToMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
   }, [availableTimes]);
 
-  const selectedPeriodId = activePeriods.includes("WHOLE_DAY")
+  const selectedPeriodId = atrView || activePeriods.includes("WHOLE_DAY")
     ? "WHOLE_DAY"
     : (activePeriods[0] || "AM");
 
@@ -1645,14 +1772,82 @@ export function BtFlowCompareModal({
     if (periodId === "WHOLE_DAY") {
       return { from: availableTimes[0] ?? null, to: availableTimes[availableTimes.length - 1] ?? null };
     }
-    if (periodRangeOverrides[periodId]) return periodRangeOverrides[periodId];
+    const override = periodRangeOverrides[periodId];
+    if (override
+      && (override.from == null || availableTimes.includes(override.from))
+      && (override.to == null || availableTimes.includes(override.to))) return override;
+    if (periodId !== "WHOLE_DAY" && automaticPeriodRanges[periodId]) {
+      return automaticPeriodRanges[periodId];
+    }
     const preset = PERIOD_DEFAULTS[periodId] || PERIOD_DEFAULTS.AM;
     return availableTimes.length
       ? snapPeriodToAvailableTimes(preset.from, preset.to, availableTimes)
       : { from: null, to: null };
-  }, [selectedPeriodId, availableTimes, fromMin, toMin, periodRangeOverrides]);
+  }, [selectedPeriodId, availableTimes, fromMin, toMin, periodRangeOverrides, automaticPeriodRanges]);
 
   const handlePeriodBoundaryChange = useCallback((periodId, side, value) => {
+    if (String(value ?? "") === "") {
+      const currentRange = periodRangeForRow(periodId);
+      const nextRange = { ...currentRange, [side]: null };
+      skipApplyPinDataRef.current = false;
+      setActivePeriods([periodId]);
+      setPeriodRangeOverrides((previous) => ({ ...previous, [periodId]: nextRange }));
+      setFromMin(nextRange.from);
+      setToMin(nextRange.to);
+      return;
+    }
+    const currentPeriodRange = periodRangeForRow(periodId);
+    if (currentPeriodRange.from == null || currentPeriodRange.to == null) {
+      const nextRange = { ...currentPeriodRange, [side]: Number(value) };
+      // Choosing PM From moves the Noon boundary immediately, even while PM
+      // To is still Select. Treat the chosen From as a temporary one-slot PM
+      // range for boundary adjustment, then preserve the user's blank To.
+      if (periodId === "PM" && side === "from") {
+        const ranges = {
+          AM: periodRangeForRow("AM"),
+          NOON: periodRangeForRow("NOON"),
+          PM: { ...nextRange, to: nextRange.to ?? Number(value) },
+        };
+        const adjustedRanges = adjustFlowPeriodRanges(ranges, periodId, side, value, availableTimes);
+        const adjustedRange = adjustedRanges?.PM;
+        if (adjustedRange?.from != null) {
+          const nextRanges = {
+            ...adjustedRanges,
+            PM: { ...adjustedRange, to: currentPeriodRange.to },
+          };
+          skipApplyPinDataRef.current = false;
+          setActivePeriods([periodId]);
+          setPeriodRangeOverrides(nextRanges);
+          setFromMin(nextRanges.PM.from);
+          setToMin(nextRanges.PM.to);
+          return;
+        }
+      }
+      if (nextRange.from != null && nextRange.to != null) {
+        const ranges = {
+          AM: periodRangeForRow("AM"),
+          NOON: periodRangeForRow("NOON"),
+          PM: periodRangeForRow("PM"),
+          [periodId]: nextRange,
+        };
+        const adjustedRanges = adjustFlowPeriodRanges(ranges, periodId, side, value, availableTimes);
+        const adjustedRange = adjustedRanges?.[periodId];
+        if (adjustedRange?.from != null || adjustedRange?.from === 0) {
+          skipApplyPinDataRef.current = false;
+          setActivePeriods([periodId]);
+          setPeriodRangeOverrides(adjustedRanges);
+          setFromMin(adjustedRange.from);
+          setToMin(adjustedRange.to);
+          return;
+        }
+      }
+      skipApplyPinDataRef.current = false;
+      setActivePeriods([periodId]);
+      setPeriodRangeOverrides((previous) => ({ ...previous, [periodId]: nextRange }));
+      setFromMin(nextRange.from);
+      setToMin(nextRange.to);
+      return;
+    }
     const ranges = {
       AM: periodRangeForRow("AM"),
       NOON: periodRangeForRow("NOON"),
@@ -1668,7 +1863,7 @@ export function BtFlowCompareModal({
     setPeriodRangeOverrides(nextRanges);
     setFromMin(selectedRange.from);
     setToMin(selectedRange.to);
-  }, [availableTimes, periodRangeForRow]);
+  }, [availableTimes, periodRangeForRow, setActivePeriods, setFromMin, setPeriodRangeOverrides, setToMin]);
 
   const handlePeriodFromChange = useCallback((periodId, value) => {
     handlePeriodBoundaryChange(periodId, "from", value);
@@ -1772,6 +1967,38 @@ export function BtFlowCompareModal({
 
   const hasTmc = Boolean(tmcFiles.length);
   const hasAtr = Boolean(Array.isArray(atrFiles) && atrFiles.length);
+  const tmcTypeTabs = useMemo(() => splitTmcFlowTypes(types), [types]);
+  const atrBikeKeys = useMemo(() => atrBikeClassKeys(atrClassKeys), [atrClassKeys]);
+  const atrVehicleKeys = useMemo(() => atrVehicleClassKeys(atrClassKeys), [atrClassKeys]);
+  const pedsAvailable = useMemo(() => hasPedsFlowData(tmcFiles), [tmcFiles]);
+  const flowTypeTabs = useMemo(() => flowTypeTabStates({
+    atrView,
+    bikeCount: atrView ? atrBikeKeys.length : tmcTypeTabs.bikes.length,
+    pedsAvailable,
+  }), [atrView, atrBikeKeys, tmcTypeTabs, pedsAvailable]);
+  const activeFlowTypeTab = activeFlowTypeTabId(flowTypeTabs, flowTypeTab);
+  const flowTypeTabItems = activeFlowTypeTab === "bikes"
+    ? bikeTabItems({
+      atrView,
+      bikeTypes: tmcTypeTabs.bikes,
+      selectedTypes,
+      atrBikeKeys,
+      atrClassGroups,
+      atrVolumeOn,
+      pedsAvailable,
+      pedsOn,
+      onPedsChange: setPedsOn,
+      onTypeToggle: handleTypeToggle,
+      onAtrGroupsChange: handleAtrClassGroupsChange,
+    })
+    : [];
+  /** Edit data lists only the sheets that are checked in Flow Type. */
+  const sheetFlowFilter = useMemo(() => ({
+    tmcTypes: selectedTypes,
+    pedsOn,
+    atrVolumeOn,
+    atrClasses,
+  }), [selectedTypes, pedsOn, atrVolumeOn, atrClasses]);
   const globalViewTypes = useMemo(() => globalViewFlowTypes({
     tmcTypes: hasTmc ? types : [],
     atrStudy,
@@ -1817,8 +2044,14 @@ export function BtFlowCompareModal({
   }, [selectedTypes.join("|")]);
 
   useEffect(() => {
-    if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
+    if (!populated || !nodeKeys.length) return;
     if (skipApplyPinDataRef.current) return;
+    if (fromMin == null || toMin == null) {
+      setCells({});
+      setNodeSlots({});
+      setNodeKeys([]);
+      return;
+    }
     reloadCellValues(fromMin, toMin);
   }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
 
@@ -2208,7 +2441,7 @@ export function BtFlowCompareModal({
         : pinFileMap[p.id]
     ));
     const maps = files.map(buildIntervalMap);
-    const minutes = minutesInCommonRange(maps);
+    const minutes = unionMinutesInRange(maps, iterateFromMin, iterateToMin);
 
     const sections = [];
     const locationNotices = [];
@@ -2232,11 +2465,11 @@ export function BtFlowCompareModal({
         sideB,
       );
       if (!sideA || !sideB) {
-        locationNotices.push(`Note: ${headA} and ${headB} should not be compared directly.`);
-        boundNotices.push(`Note: ${headA} and ${headB} should not be compared directly.`);
+        locationNotices.push(noDirectConnectionNotice(headA, headB));
+        boundNotices.push(noDirectConnectionNotice(headA, headB));
         unlinkedPinIds.push(pinA.id, pinB.id);
       } else if (!boundsConnect) {
-        boundNotices.push(`Note: ${headA} ${boundByPinId[pinA.id]} and ${headB} ${boundByPinId[pinB.id]} should not be compared directly.`);
+        boundNotices.push(noDirectConnectionNotice(headA, headB));
       }
       const atrA = isAtrLocIndex(labels[pinA.id]);
       const atrB = isAtrLocIndex(labels[pinB.id]);
@@ -2305,7 +2538,7 @@ export function BtFlowCompareModal({
       }
     }
     return { sections, locationNotices, boundNotices, unlinkedPinIds };
-  }, [pinFileMap, labels, pinMatchName, pinDisplayNames, northApproachByPinId]);
+  }, [pinFileMap, labels, pinMatchName, pinDisplayNames, northApproachByPinId, iterateFromMin, iterateToMin]);
 
   const iterateChains = useMemo(() => {
     if (!iterateMode) return [];
@@ -2422,6 +2655,9 @@ export function BtFlowCompareModal({
     mapPins,
     labels,
     pinDisplayNames,
+    atrView,
+    tmcDataProjectId,
+    atrDataProjectId,
     // Hand edits live in the session cache only. A pin with edits is saved without its frozen counts.
     cells: withoutEditedPins(cells, labels, editCache),
     nodeSlots: withoutEditedPins(nodeSlots, labels, editCache),
@@ -2433,7 +2669,7 @@ export function BtFlowCompareModal({
       atr_class_groups: sanitizeAtrClassGroups(atrClassGroups),
       from_min: fromMin,
       to_min: toMin,
-      active_periods: activePeriods,
+      time_ranges_by_study: serializeAllFlowTimeRanges(timeRangesByStudy),
       view_mode: viewMode === "legs" ? "legs" : viewMode === "map" ? "map" : "global",
       selected_pin_keys: iteratePinKeysForState(
         iterateMode ? selectedKeys : iterateSelectionStashRef.current,
@@ -2473,11 +2709,48 @@ export function BtFlowCompareModal({
     atrStudy: Boolean(atrStudy),
   };
 
+  const publishLiveNow = (opts = {}) => {
+    if (applyingLiveRef.current) return;
+    const snap = saveSnapshotRef.current;
+    const pid = String(snap?.projectId || "").trim();
+    if (!pid) return;
+    // A new view tab hydrates the saved study pins only. Broadcasting that
+    // snapshot would strip overlay pins off every other open tab.
+    if (
+      !opts.force
+      && isViewTab
+      && !liveAppliedRef.current
+      && !pinsIncludeOverlay(snap.mapPins, snap.labels, snap.atrStudy)
+    ) {
+      return;
+    }
+    const livePayload = buildAllFlowStatePayload({
+      pins: snap.mapPins,
+      labels: snap.labels,
+      pinDisplayNames: snap.pinDisplayNames,
+      cells: snap.cells,
+      nodeSlots: snap.nodeSlots,
+      pinGridArrowsById: snap.pinGridArrowsById,
+      iterateAdjByPairKey: snap.iterateAdjByPairKey,
+      ui: {
+        ...snap.ui,
+        tmc_data_project_id: String(snap.tmcDataProjectId || "").trim() || undefined,
+        atr_data_project_id: String(snap.atrDataProjectId || "").trim() || undefined,
+        atr_view: Boolean(snap.atrView),
+      },
+    });
+    const liveFp = allFlowLiveFingerprint(livePayload);
+    if (!liveFp) return;
+    if (!opts.force && liveFp === lastLiveFpRef.current) return;
+    lastLiveFpRef.current = liveFp;
+    publishAllFlowLive(pid, livePayload, { senderId: liveTabIdRef.current });
+  };
+
   const persistAllFlowNow = useCallback(async ({ keepalive = false } = {}) => {
     const snap = saveSnapshotRef.current;
     const pid = String(snap?.projectId || "").trim();
     if (!pid) return true;
-    if (skipNextSaveRef.current) return true;
+    if (skipNextSaveRef.current || applyingLiveRef.current) return true;
     if (!snap.mapPins?.length && !allowEmptySaveRef.current) return true;
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
@@ -2495,6 +2768,7 @@ export function BtFlowCompareModal({
       atrStudy: snap.atrStudy,
     });
     writeBtAllFlowStateCache(pid, payload);
+    publishLiveNow();
     if (keepalive) {
       const saved = await saveAllFlowState(pid, payload, { keepalive: true });
       if (saved?.ok === false) {
@@ -2540,13 +2814,132 @@ export function BtFlowCompareModal({
     return startAllFlowViewHostResponder(projectId);
   }, [open, isViewTab, projectId]);
 
+  applyLiveStateRef.current = (state) => {
+    const fp = allFlowLiveFingerprint(state);
+    if (!fp || fp === lastLiveFpRef.current) return;
+    const snap = saveSnapshotRef.current;
+    const currentLabels = snap?.labels || {};
+    const omitOverlay = liveIncomingOmitsOverlayPins(
+      mapPinsRef.current,
+      currentLabels,
+      state?.pins,
+      snap?.atrStudy,
+    );
+    lastLiveFpRef.current = fp;
+    liveAppliedRef.current = true;
+    liveApplyGenRef.current += 1;
+    const liveGen = liveApplyGenRef.current;
+    applyingLiveRef.current = true;
+    skipNextSaveRef.current = true;
+    pendingLiveEndGenRef.current = liveGen;
+    setLiveApplyTick((n) => n + 1);
+
+    const hydrated = remapHydratedPinIds(
+      hydrateAllFlowState(state),
+      mapPinsRef.current,
+      currentLabels,
+    );
+    const incomingPinsFp = allFlowLivePinsFingerprint(state?.pins);
+    const currentPinsFp = allFlowLivePinsFingerprint(
+      (mapPinsRef.current || []).map((p) => ({
+        pin_key: pinPersistenceKey(p, currentLabels) || "",
+        lat: p.lat,
+        lng: p.lng,
+        display_name: String(snap?.pinDisplayNames?.[p.id] || "").trim(),
+      })),
+    );
+    if (!omitOverlay && hydrated?.mapPins?.length && incomingPinsFp !== currentPinsFp) {
+      setMapPins(
+        hydrated.mapPins.map((p) => ({
+          ...p,
+          locIndex: p.locIndex ?? hydrated.labels?.[p.id] ?? p.locationKey ?? null,
+        })),
+      );
+      setLabels(hydrated.labels);
+      setPinNameEdits(hydrated.pinNameEdits);
+      setCells(hydrated.cells);
+      setNodeSlots(hydrated.nodeSlots);
+      setNodeKeys(hydrated.nodeKeys);
+      setPinGridArrowsById(hydrated.pinGridArrowsById || {});
+    }
+
+    const ui = (hydrated && hydrated.ui) || (state?.ui && typeof state.ui === "object" ? state.ui : {}) || {};
+    if (typeof ui.atr_view === "boolean") setAtrView(Boolean(ui.atr_view));
+    if (Array.isArray(ui.selected_types) && ui.selected_types.length) {
+      const remapped = remapSelectedFlowTypes(ui.selected_types, types);
+      setSelectedTypes(remapped.length ? remapped : ui.selected_types);
+    }
+    if (typeof ui.atr_volume_on === "boolean") setAtrVolumeOn(ui.atr_volume_on);
+    if (ui.time_ranges_by_study && typeof ui.time_ranges_by_study === "object") {
+      setTimeRangesByStudy((previous) => mergeAllFlowTimeRangeOverrides(ui.time_ranges_by_study, previous));
+    }
+    const study = ui.atr_view ? "atr" : "tmc";
+    if (
+      (Number.isFinite(ui.from_min) && Number.isFinite(ui.to_min))
+      || (Array.isArray(ui.active_periods) && ui.active_periods.length)
+    ) {
+      setTimeRangesByStudy((previous) => ({
+        ...previous,
+        [study]: {
+          ...previous[study],
+          ...(Number.isFinite(ui.from_min) && Number.isFinite(ui.to_min)
+            ? { fromMin: ui.from_min, toMin: ui.to_min }
+            : {}),
+          ...(Array.isArray(ui.active_periods) && ui.active_periods.length
+            ? { activePeriods: ui.active_periods }
+            : {}),
+        },
+      }));
+    }
+    const liveProjects = liveKmzDataProjects(ui);
+    if (liveProjects.tmc) handleTmcDataProjectChange(liveProjects.tmc);
+    if (liveProjects.atr) handleAtrDataProjectChange(liveProjects.atr);
+    if (!omitOverlay) {
+      setIterateAdjByPairKey(hydrated?.iterateAdjByPairKey || sanitizeIterateAdj(state?.iterate_adj_by_pair_key));
+      const loadedOverrides = sanitizeCorridorOverrides(ui.corridor_overrides);
+      setSavedCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+      setDraftCorridorOverrides(cloneCorridorOverrides(loadedOverrides));
+      setGlobalViewCellPositions(sanitizeGlobalViewLayout(ui.global_view_layout));
+      const pinsForSel = hydrated?.mapPins?.length ? hydrated.mapPins : mapPinsRef.current;
+      const labelsForSel = hydrated?.labels || currentLabels;
+      const restoredSel = iteratePinIdsFromSavedKeys(
+        Array.isArray(ui.selected_pin_keys) ? ui.selected_pin_keys : [],
+        pinsForSel,
+        labelsForSel,
+      );
+      iterateSelectionStashRef.current = restoredSel;
+      if (iterateMode) setSelectedKeys(restoredSel);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    const stop = subscribeAllFlowLive(projectId, (state) => {
+      applyLiveStateRef.current(state);
+    }, {
+      senderId: liveTabIdRef.current,
+      onRequest: () => {
+        const snap = saveSnapshotRef.current;
+        if (isViewTab && !pinsIncludeOverlay(snap?.mapPins, snap?.labels, snap?.atrStudy)) {
+          return;
+        }
+        publishLiveNow({ force: true });
+      },
+    });
+    if (isViewTab) {
+      requestAllFlowLive(projectId, { senderId: liveTabIdRef.current });
+    }
+    return stop;
+  }, [open, projectId, isViewTab]);
+
   // Debounced autosave whenever layout edits change.
   useEffect(() => {
     if (!open || !projectId) return undefined;
-    if (skipNextSaveRef.current) return undefined;
+    if (skipNextSaveRef.current || applyingLiveRef.current) return undefined;
     // Opening clears pins before KMZ auto-pin / hydrate finishes — never persist
     // that empty snapshot or reopen loses Exact Location pins.
     if (!mapPins.length && !allowEmptySaveRef.current) return undefined;
+    publishLiveNow();
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       void persistAllFlowNow();
@@ -2576,12 +2969,22 @@ export function BtFlowCompareModal({
     fromMin,
     toMin,
     activePeriods,
+    timeRangesByStudy,
     viewMode,
     iterateAdjByPairKey,
+    atrView,
     tmcDataProjectId,
     atrDataProjectId,
     persistAllFlowNow,
   ]);
+
+  useEffect(() => {
+    const gen = pendingLiveEndGenRef.current;
+    if (!gen || liveApplyGenRef.current !== gen) return;
+    pendingLiveEndGenRef.current = 0;
+    applyingLiveRef.current = false;
+    skipNextSaveRef.current = false;
+  }, [liveApplyTick]);
 
   const globalViewWasOpenRef = useRef(false);
   useEffect(() => {
@@ -2676,11 +3079,13 @@ export function BtFlowCompareModal({
         snapshot,
         projectId,
         versionStudy: versionStudyLabel(atrStudy),
+        flowFilter: sheetFlowFilter,
         d,
         theme,
       }),
       {
         onSave: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
+        onDraft: (draft, dropSaved) => saveSheetRef.current?.(draft, dropSaved),
         onClosed: () => {
           dropEditTabPayload(token);
           setSheetTabToken("");
@@ -2694,7 +3099,7 @@ export function BtFlowCompareModal({
     };
     setSheetTabToken(token);
     setSheetOpen(false);
-  }, [atrFilesBase, atrStudy, atrView, d, projectId, savedEdits, theme, tmcFilesBase]);
+  }, [atrFilesBase, atrStudy, atrView, d, projectId, savedEdits, sheetFlowFilter, theme, tmcFilesBase]);
 
   useEffect(() => () => {
     sheetTabStopRef.current?.();
@@ -2802,7 +3207,7 @@ export function BtFlowCompareModal({
   const labelCls = `text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`;
 
   const hasSheetData = atrView ? Boolean(atrFiles?.length) : tmcFiles.length > 0;
-  const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : types;
+  const flowTypeChoices = atrView ? [ATR_VOLUME_TYPE] : atrIsTimeBasis ? [] : tmcTypeTabs.vehicles;
   const atrStatusNote = atrLoadError
     || (!atrDataProjectId
       ? "Upload the ATR KMZ. Its file name has the ATR project ID."
@@ -2820,9 +3225,25 @@ export function BtFlowCompareModal({
       <div className="flex flex-col gap-1.5">
         <span className={labelCls}>Time Period</span>
         <div className="space-y-1.5">
-          {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => {
+          {(atrView
+            ? FLOW_COMPARE_PERIOD_OPTIONS.filter((p) => p.id === "WHOLE_DAY")
+            : FLOW_COMPARE_PERIOD_OPTIONS).map((p) => {
             const range = periodRangeForRow(p.id);
             const selected = selectedPeriodId === p.id;
+            if (atrView) {
+              return (
+                <div key={p.id} className="grid grid-cols-[56px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-1">
+                  <span className={`col-span-4 text-[11px] font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    Whole Collection Hours
+                  </span>
+                  <span className={`col-span-4 px-2 text-[11px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    {range.from != null && range.to != null
+                      ? `${minutesToHHMM(range.from)} – ${minutesToHHMM(range.to)}`
+                      : "—"}
+                  </span>
+                </div>
+              );
+            }
             return (
               <div key={p.id} className="grid grid-cols-[56px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-1">
                 <label className={`flex cursor-pointer items-center gap-1.5 text-[11px] font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>
@@ -2837,7 +3258,7 @@ export function BtFlowCompareModal({
                   <span>{p.id === "WHOLE_DAY" ? "Whole Collection Hours" : p.label}</span>
                 </label>
                 {p.id === "WHOLE_DAY" ? (
-                  <span className={`col-span-3 px-2 text-[11px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
+                  <span className={`col-span-3 ml-2 px-2 text-[11px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
                     {range.from != null && range.to != null
                       ? `${minutesToHHMM(range.from)} – ${minutesToHHMM(range.to)}`
                       : "—"}
@@ -2846,12 +3267,11 @@ export function BtFlowCompareModal({
                   <>
                     <select
                       aria-label={`${p.label} from`}
-                      disabled={p.id === "AM"}
-                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm ${p.id === "AM" ? "cursor-not-allowed opacity-60" : ""}`}
+                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm`}
                       value={range.from ?? ""}
                       onChange={(e) => handlePeriodFromChange(p.id, e.target.value)}
                     >
-                      <option value="" disabled>Select</option>
+                      <option value="">Select</option>
                       {availableTimes
                         .filter((time) => range.to == null || time <= range.to)
                         .map((time) => <option key={time} value={time}>{minutesToHHMM(time)}</option>)}
@@ -2859,12 +3279,11 @@ export function BtFlowCompareModal({
                     <span className={`text-center text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>–</span>
                     <select
                       aria-label={`${p.label} to`}
-                      disabled={p.id === "PM"}
-                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm ${p.id === "PM" ? "cursor-not-allowed opacity-60" : ""}`}
+                      className={`${selectCls} min-w-0 px-2 py-1 text-[11px] shadow-sm`}
                       value={range.to ?? ""}
                       onChange={(e) => handlePeriodToChange(p.id, e.target.value)}
                     >
-                      <option value="" disabled>Select</option>
+                      <option value="">Select</option>
                       {availableTimes
                         .filter((time) => range.from == null || time >= range.from)
                         .map((time) => <option key={time} value={time}>{minutesToHHMM(time)}</option>)}
@@ -2907,18 +3326,27 @@ export function BtFlowCompareModal({
       ) : null}
 
       <div className="flex flex-col gap-1.5">
-        <span className={labelCls}>
-          Flow Type{atrView && atrClassKeys.length
-            ? (atrClassGroups.filter((group) => group.on).length > 1 ? "s (added together)" : "")
-            : (!atrView && selectedTypes.length > 1 ? "s (added together)" : "")}
-        </span>
-        {atrView && atrClassKeys.length ? (
+        <span className={labelCls}>Flow Type</span>
+        <FlowTypeTabs
+          tabs={flowTypeTabs}
+          active={activeFlowTypeTab}
+          onChange={setFlowTypeTab}
+          d={d}
+        />
+        {activeFlowTypeTab !== "vehicles" ? (
+          <FlowTypeCheckList
+            items={flowTypeTabItems}
+            emptyText={atrView ? "No bike data found." : "No bike or pedestrian data found."}
+            theme={theme}
+            d={d}
+          />
+        ) : atrView && atrClassKeys.length ? (
           <>
             {atrStatusNote ? (
               <span className={`text-xs ${theme.textSub}`}>{atrStatusNote}</span>
             ) : null}
             <AtrClassFlowType
-              classKeys={atrClassKeys}
+              classKeys={atrVehicleKeys}
               groups={atrClassGroups}
               onChange={handleAtrClassGroupsChange}
               volumeOn={atrVolumeOn}
@@ -3043,6 +3471,7 @@ export function BtFlowCompareModal({
               d={d}
               toolsApiRef={gridMapToolsRef}
               viewMode={shownViewMode}
+              lockViewMode={isViewTab ? shownViewMode : ""}
               onViewModeChange={handleViewModeChange}
               selectedCount={selectedKeys.length}
               onClearSelectedPins={handleClearSelectedPins}
@@ -3080,7 +3509,7 @@ export function BtFlowCompareModal({
                 d={d}
               />
               <AllFlowEditBar
-                count={editCount(editCache)}
+                count={editFieldCount(editCache)}
                 onEdit={handleEditDataClick}
                 onSave={() => { setEditSaveError(""); setEditSaveOpen(true); }}
                 d={d}
@@ -3217,7 +3646,7 @@ export function BtFlowCompareModal({
             atrStudy={atrStudy}
             onSkipAtrKmz={handleCloseAllFlow}
             onTmcDataProjectChange={handleTmcDataProjectChange}
-            onOpenViewTab={isViewTab ? null : handleOpenViewTab}
+            onOpenViewTab={handleOpenViewTab}
             theme={isPage ? canvasTheme : theme}
             d={isPage ? true : d}
             shellTheme={theme}
@@ -3235,7 +3664,9 @@ export function BtFlowCompareModal({
           initialEdits={editCache}
           projectId={projectId}
           versionStudy={versionStudy}
+          flowFilter={sheetFlowFilter}
           onSaveChanges={handleSaveSheetChanges}
+          onLiveChanges={handleSaveSheetChanges}
           onOpenInNewTab={handleOpenSheetInNewTab}
           onNotice={setImportNotice}
           onClose={() => setSheetOpen(false)}

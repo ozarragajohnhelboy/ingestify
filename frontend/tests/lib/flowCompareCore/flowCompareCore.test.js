@@ -48,6 +48,7 @@ import {
   intervalMinutes,
   iterateAdjDif,
   iterateLocHeader,
+  noDirectConnectionNotice,
   iterateSlotDif,
   nextPinCode,
   recyclePinCode,
@@ -804,6 +805,12 @@ describe("flowCompareCore", () => {
     expect(iterateLocHeader("001")).toBe("Loc 001");
     expect(iterateLocHeader("1", "Cars-002")).toBe("Loc 001");
     expect(iterateLocHeader("", "25-130382 Cars-002")).toBe("Loc 002");
+    expect(noDirectConnectionNotice("Loc 003", "Loc a001")).toBe(
+      "Loc 003 and Loc a001 have no direct connection.",
+    );
+    expect(noDirectConnectionNotice("Loc 015", "Loc 016")).toBe(
+      "Loc 015 and Loc 016 have no direct connection.",
+    );
   });
 
   it("matches Excel iterate_2025 slot Dif signs", () => {

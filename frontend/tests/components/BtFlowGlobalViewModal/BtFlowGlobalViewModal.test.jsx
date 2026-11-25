@@ -61,6 +61,26 @@ function blockInput(code) {
   return screen.getByRole("textbox", { name: `Location on this block, Loc ${code}` });
 }
 
+function chipForPair(labelOrFn) {
+  return [...document.querySelectorAll("[data-link-chips]")].find((el) => {
+    const text = `${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`;
+    return typeof labelOrFn === "function" ? labelOrFn(text) : text.includes(labelOrFn);
+  });
+}
+
+function pairChipText(left, right) {
+  return (text) => (
+    text.includes(`Loc ${left} ↔ Loc ${right}`) || text.includes(`Loc ${right} ↔ Loc ${left}`)
+  );
+}
+
+function removeConnection(labelOrFn) {
+  const chip = chipForPair(labelOrFn);
+  expect(chip).toBeTruthy();
+  fireEvent.contextMenu(chip);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+}
+
 afterEach(() => {
   cleanup();
 });
@@ -91,10 +111,11 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByText("20% | +20 | -17%").length).toBeGreaterThan(0);
     expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
     expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
-    expect(screen.getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    expect(screen.queryByRole("button", { name: "Edit mode" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Iterate" })).toBeNull();
+    fireEvent.click(chipForPair("Loc 001 ↔ Loc 002"));
+    expect(screen.getByRole("region", { name: "Iterate" })).toBeTruthy();
+    removeConnection("Loc 001 ↔ Loc 002");
     expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
     expect(screen.getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
     // Side padding lives on a wrapper, not the grid, so chip pixels stay in the gutter.
@@ -285,7 +306,7 @@ describe("BtFlowGlobalViewModal", () => {
     }
     expect(screen.queryByRole("columnheader", { name: "Δ%" })).toBeNull();
     // EB on both legs is a fit, so there is no notice yet.
-    expect(screen.queryByText(/should not be compared directly/)).toBeNull();
+    expect(screen.queryByText(/have no direct connection/)).toBeNull();
     const loc001 = screen.getAllByRole("group", { name: "Direction for Loc 001" })[0];
     const loc002Cards = screen.getAllByRole("group", { name: "Direction for Loc 002" });
     const loc002 = loc002Cards[0];
@@ -296,7 +317,7 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getAllByRole("columnheader", { name: "Loc 001 NB" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("columnheader", { name: "Loc 001 WB" })).toBeNull();
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
-    expect(screen.getByText("Note: Loc 001 NB and Loc 002 EB should not be compared directly.")).toBeTruthy();
+    expect(screen.getByText("Loc 001 and Loc 002 have no direct connection.")).toBeTruthy();
     fireEvent.click(within(loc002).getByRole("button", { name: "NB" }));
     expect(within(loc002).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(loc002OtherCard).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
@@ -335,7 +356,7 @@ describe("BtFlowGlobalViewModal", () => {
     expect(within(loc002Cards[0]).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("columnheader", { name: "Loc 001 SB" })).toBeTruthy();
     expect(screen.getAllByRole("columnheader", { name: "Loc 002 EB" }).length).toBeGreaterThan(0);
-    expect(screen.getByText("Note: Loc 001 SB and Loc 002 EB should not be compared directly.")).toBeTruthy();
+    expect(screen.getByText("Loc 001 and Loc 002 have no direct connection.")).toBeTruthy();
     fireEvent.click(within(loc002Cards[0]).getByRole("button", { name: "NB" }));
     expect(within(loc002Cards[0]).getByRole("button", { name: "NB" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(loc002Cards[1]).getByRole("button", { name: "EB" }).getAttribute("aria-pressed")).toBe("true");
@@ -438,14 +459,58 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByTestId("global-view-sheet").style.width).not.toBe("");
   });
 
-  it("shows vacant-side dots only while Edit is on", () => {
+  it("lets zoom out stop at 100% whether Fit is above or below 100", () => {
+    const level = () => parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+    const zoomOut = () => screen.getByRole("button", { name: "Zoom out" });
+    const zoomIn = () => screen.getByRole("button", { name: "Zoom in" });
+
+    const wide = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(2000);
+    const tall = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1200);
+    try {
+      renderModal({
+        pins: [pinA, pinB],
+        labels: { "pin-a": "001", "pin-b": "002" },
+        corridorPairs: [{ a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" }],
+      });
+      expect(level()).toBeGreaterThan(100);
+      expect(zoomOut().disabled).toBe(false);
+      for (let i = 0; i < 8 && level() > 100; i += 1) {
+        fireEvent.click(zoomOut());
+      }
+      expect(level()).toBe(100);
+      expect(zoomOut().disabled).toBe(true);
+    } finally {
+      cleanup();
+      wide.mockRestore();
+      tall.mockRestore();
+    }
+
+    const midW = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    const midH = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    try {
+      renderModal();
+      expect(level()).toBeLessThan(100);
+      for (let i = 0; i < 8 && level() < 100; i += 1) {
+        fireEvent.click(zoomIn());
+      }
+      expect(level()).toBe(100);
+      fireEvent.click(zoomIn());
+      expect(level()).toBeGreaterThan(100);
+      fireEvent.click(zoomOut());
+      expect(level()).toBe(100);
+    } finally {
+      midW.mockRestore();
+      midH.mockRestore();
+    }
+  });
+
+  it("keeps vacant-side dots on without an Edit mode toggle", () => {
     renderModal({
       corridorPairs: [
         { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
       ],
     });
-    expect(screen.queryAllByTestId("global-view-vacant-leg")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
+    expect(screen.queryByRole("button", { name: "Edit mode" })).toBeNull();
     const dots = screen.getAllByTestId("global-view-vacant-leg");
     expect(dots.length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
@@ -453,8 +518,6 @@ describe("BtFlowGlobalViewModal", () => {
     expect(document.querySelectorAll('[data-connect-hover="true"]').length).toBeGreaterThan(0);
     fireEvent.mouseLeave(dots[0]);
     expect(document.querySelectorAll('[data-connect-hover="true"]')).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    expect(screen.queryAllByTestId("global-view-vacant-leg")).toHaveLength(0);
   });
 
   it("saves a dragged vacant-dot connection so Grid and Iterate receive the same pair", () => {
@@ -466,7 +529,6 @@ describe("BtFlowGlobalViewModal", () => {
       corridorOverrides: { removed: [], added: [], streets: {} },
       onCorridorOverridesChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
     const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
     const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
     from.setPointerCapture = () => {};
@@ -491,7 +553,6 @@ describe("BtFlowGlobalViewModal", () => {
       corridorOverrides: { removed: [], added: [], streets: {} },
       onCorridorOverridesChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
     const from = screen.getByRole("button", { name: "Vacant north of Loc 001" });
     const to = screen.getByRole("button", { name: "Vacant north of Loc 002" });
     from.setPointerCapture = () => {};
@@ -511,8 +572,7 @@ describe("BtFlowGlobalViewModal", () => {
       corridorOverrides: { removed: [], added: [], streets: {} },
       onCorridorOverridesChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    removeConnection("Loc 001 ↔ Loc 002");
     expect(onCorridorOverridesChange).toHaveBeenCalledTimes(1);
     const next = onCorridorOverridesChange.mock.calls[0][0];
     expect(next.removed).toContain("001|002");
@@ -536,17 +596,13 @@ describe("BtFlowGlobalViewModal", () => {
       corridorOverrides: { removed: [], added: [], streets: {} },
       onCorridorOverridesChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    const pairText = (left, right) => (text) => (
-      text === `Loc ${left} ↔ Loc ${right}` || text === `Loc ${right} ↔ Loc ${left}`
-    );
-    expect(screen.getByText(pairText("015", "a003"))).toBeTruthy();
-    expect(screen.getByText(pairText("016", "a003"))).toBeTruthy();
-    expect(screen.getByText(pairText("015", "016"))).toBeTruthy();
-    fireEvent.click(screen.getByText(pairText("015", "a003")));
-    expect(screen.queryByText(pairText("015", "a003"))).toBeNull();
-    expect(screen.getByText(pairText("016", "a003"))).toBeTruthy();
-    expect(screen.getByText(pairText("015", "016"))).toBeTruthy();
+    expect(chipForPair(pairChipText("015", "a003"))).toBeTruthy();
+    expect(chipForPair(pairChipText("016", "a003"))).toBeTruthy();
+    expect(chipForPair(pairChipText("015", "016"))).toBeTruthy();
+    removeConnection(pairChipText("015", "a003"));
+    expect(chipForPair(pairChipText("015", "a003"))).toBeFalsy();
+    expect(chipForPair(pairChipText("016", "a003"))).toBeTruthy();
+    expect(chipForPair(pairChipText("015", "016"))).toBeTruthy();
     expect(onCorridorOverridesChange.mock.calls[0][0].removed).toEqual(["015|a003"]);
   });
 
@@ -582,7 +638,6 @@ describe("BtFlowGlobalViewModal", () => {
       onSchematicLayoutChange,
     };
     const { rerender } = renderModal(props);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
     const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
     const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
     fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
@@ -644,8 +699,7 @@ describe("BtFlowGlobalViewModal", () => {
       onCorridorOverridesChange,
       onSchematicLayoutChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    removeConnection("Loc 001 ↔ Loc 002");
     const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
     const to = screen.getByRole("button", { name: "Vacant north of Loc 003" });
     from.setPointerCapture = () => {};
@@ -690,9 +744,9 @@ describe("BtFlowGlobalViewModal", () => {
       />,
     );
     await waitFor(() => {
-      expect(screen.getByText("Loc 001 ↔ Loc 003")).toBeTruthy();
+      expect(chipForPair("Loc 001 ↔ Loc 003")).toBeTruthy();
     });
-    expect(screen.queryByText("Loc 001 ↔ Loc 002")).toBeNull();
+    expect(chipForPair("Loc 001 ↔ Loc 002")).toBeFalsy();
   });
 
   it("undoes and redoes an unconnect", () => {
@@ -703,14 +757,8 @@ describe("BtFlowGlobalViewModal", () => {
     });
     expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(true);
     expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
+    removeConnection("Loc 001 ↔ Loc 002");
     expect(onCorridorOverridesChange.mock.calls[0][0].removed).toContain("001|002");
-    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Redo" }).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
     expect(screen.getByRole("button", { name: "Undo" }).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(onCorridorOverridesChange.mock.calls.at(-1)[0].removed).not.toContain("001|002");
@@ -725,9 +773,8 @@ describe("BtFlowGlobalViewModal", () => {
       corridorOverrides: { removed: [], added: [], streets: {} },
       onCorridorOverridesChange,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit mode" }));
-    fireEvent.click(screen.getByText("Loc 001 ↔ Loc 002"));
-    fireEvent.click(screen.getByText("Loc 002 ↔ Loc 003"));
+    removeConnection("Loc 001 ↔ Loc 002");
+    removeConnection("Loc 002 ↔ Loc 003");
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
@@ -1086,9 +1133,9 @@ describe("BtFlowGlobalViewModal", () => {
     expect(screen.getByRole("button", { name: "Open in new tab" })).toBeTruthy();
   });
 
-  it("hides Open in new tab when this canvas is already a standalone view tab", () => {
-    renderModal();
-    expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
+  it("still shows Open in new tab when the handler is passed on a view tab", () => {
+    renderModal({ onOpenInNewTab: vi.fn() });
+    expect(screen.getByRole("button", { name: "Open in new tab" })).toBeTruthy();
   });
 
   it("keeps schematic zoom tools without Flow Type checkboxes", () => {
@@ -1104,7 +1151,7 @@ describe("BtFlowGlobalViewModal", () => {
     expect(toolbar.contains(zoom)).toBe(true);
     expect(toolbar.className).toMatch(/shrink-0/);
     expect(viewport.contains(toolbar)).toBe(false);
-    expect(screen.getByRole("button", { name: "Edit mode" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit mode" })).toBeNull();
     expect(screen.getByRole("button", { name: "Redo" })).toBeTruthy();
   });
 
@@ -1131,5 +1178,201 @@ describe("BtFlowGlobalViewModal", () => {
   it("explains an empty project instead of drawing an empty grid", () => {
     renderModal({ pins: [], corridorPairs: [] });
     expect(screen.getByText(/No locations yet/)).toBeTruthy();
+  });
+
+  it("keeps east-west percentages as stacked pills and north-south ones as columns", () => {
+    renderModal();
+    const eastWest = [...document.querySelectorAll("[data-chip-stack]")];
+    expect(eastWest.length).toBeGreaterThan(0);
+    expect(eastWest.every((node) => node.getAttribute("data-chip-stack") === "h")).toBe(true);
+    expect(document.querySelectorAll("[data-chip-orient='horizontal']").length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-chip-orient='vertical']")).toBeNull();
+
+    cleanup();
+    const north = { id: "015", lat: 34.08, lng: -118.02 };
+    const south = { id: "016", lat: 34.07, lng: -118.02 };
+    const nsSlots = {
+      "015": slots({ SL: "100", ST: "80" }),
+      "016": slots({ NL: "50", NT: "90" }),
+    };
+    renderModal({
+      pins: [north, south],
+      labels: { "015": "015", "016": "016" },
+      cells: nsSlots,
+      nodeSlots: { "015": ALL_SLOTS, "016": ALL_SLOTS },
+      corridorPairs: [
+        { a: north, b: south, key: "015|016", approachA: "south", approachB: "north" },
+      ],
+    });
+    const northSouth = [...document.querySelectorAll("[data-chip-stack]")];
+    expect(northSouth.length).toBeGreaterThan(0);
+    expect(northSouth.every((node) => node.getAttribute("data-chip-stack") === "v")).toBe(true);
+    expect(document.querySelectorAll("[data-chip-orient='vertical']").length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-chip-orient='horizontal']")).toBeNull();
+    expect(northSouth[0].querySelectorAll("[data-chip-sep='h']").length).toBeGreaterThan(0);
+    expect(northSouth[0].textContent).not.toMatch(/\|/);
+    expect(northSouth[0].textContent).not.toMatch(/→/);
+    expect(northSouth[0].textContent).not.toMatch(/Loc 015 ↔ Loc 016/);
+
+    cleanup();
+    const tmc = { id: "001", lat: 34.09, lng: -118.04 };
+    const atr = { id: "a001", lat: 34.07, lng: -118.04 };
+    renderModal({
+      pins: [tmc, atr],
+      labels: { "001": "001", a001: "a001" },
+      cells: {
+        "001": slots({ SL: "50", ST: "40" }),
+        a001: slots({ NL: "200", NT: "180" }),
+      },
+      nodeSlots: { "001": ALL_SLOTS, a001: ALL_SLOTS },
+      corridorPairs: [
+        { a: tmc, b: atr, key: "001|a001", approachA: "south", approachB: "north" },
+      ],
+    });
+    expect(document.querySelector("[data-chip-stack]").getAttribute("data-chip-stack")).toBe("v");
+    expect(document.querySelectorAll("[data-chip-orient='vertical']").length).toBeGreaterThan(0);
+  });
+
+  it("parks a turn's percentages off the L", () => {
+    renderModal({
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west" },
+      ],
+      corridorOverrides: { removed: [], added: [], streets: {} },
+    });
+    const from = screen.getByRole("button", { name: "Vacant south of Loc 001" });
+    const to = screen.getByRole("button", { name: "Vacant west of Loc 003" });
+    from.setPointerCapture = () => {};
+    from.releasePointerCapture = () => {};
+    fireEvent.pointerDown(from, { pointerId: 1, clientX: 10, clientY: 10, button: 0 });
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(to, { pointerId: 1, clientX: 40, clientY: 50, button: 0 });
+    const park = document.querySelector("[data-chip-stack='park']");
+    expect(park).toBeTruthy();
+    const parkOrients = [...park.querySelectorAll("[data-chip-orient]")];
+    expect(parkOrients.every((node) => node.getAttribute("data-chip-orient") === "vertical")).toBe(true);
+    expect(park.textContent).not.toMatch(/→/);
+    if (park.textContent.includes("%")) {
+      expect(park.querySelectorAll("[data-chip-sep='h']").length).toBeGreaterThan(0);
+    }
+  });
+
+  it("opens iterate for the clicked pair and shrinks the right panel", () => {
+    renderModal();
+    fireEvent.click(chipForPair("Loc 001 ↔ Loc 002"));
+    const panel = screen.getByRole("region", { name: "Iterate" });
+    expect(within(panel).getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shrink iterate panel" }).className).toMatch(/opacity-0/);
+    expect(screen.getByRole("button", { name: "Shrink iterate panel" }).className).toMatch(/group-hover\/iterate:opacity-100/);
+    const highlighted = () => [...document.querySelectorAll("[data-iterate='true']")]
+      .map((node) => node.getAttribute("data-loc-code"))
+      .sort();
+    expect(highlighted()).toEqual(["001", "002"]);
+    fireEvent.click(chipForPair("Loc 002 ↔ Loc 003"));
+    const open = screen.getByRole("region", { name: "Iterate" });
+    expect(within(open).getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect(within(open).getByText("Loc 002 ↔ Loc 003")).toBeTruthy();
+    expect(screen.getByTestId("global-view-iterate-scroll").className).toMatch(/overflow-y-auto/);
+    expect(highlighted()).toEqual(["001", "002", "003"]);
+    fireEvent.click(screen.getByRole("button", { name: "Shrink iterate panel" }));
+    const expand = screen.getByRole("button", { name: "Expand iterate panel" });
+    expect(expand).toBeTruthy();
+    expect(expand.className).toMatch(/opacity-100/);
+    expect(expand.className).toMatch(/h-11/);
+    fireEvent.click(expand);
+    expect(screen.getByRole("button", { name: "Shrink iterate panel" })).toBeTruthy();
+  });
+
+  it("does not show the TMC street name in the iterate panel", () => {
+    renderModal({
+      corridorPairs: [
+        { a: pinA, b: pinB, key: "pin-a|pin-b", approachA: "east", approachB: "west", street: "Havana Ave" },
+        { a: pinB, b: pinC, key: "pin-b|pin-c", approachA: "east", approachB: "west", street: "Lincoln St" },
+      ],
+    });
+    fireEvent.click(chipForPair("Loc 001 ↔ Loc 002"));
+    fireEvent.click(chipForPair("Loc 002 ↔ Loc 003"));
+    const panel = screen.getByRole("region", { name: "Iterate" });
+    expect(within(panel).queryByText("Havana Ave")).toBeNull();
+    expect(within(panel).queryByText("Lincoln St")).toBeNull();
+    expect(within(panel).queryByText(/North \/ south corridor/)).toBeNull();
+    expect(within(panel).queryByText(/East \/ west corridor/)).toBeNull();
+    expect(within(panel).getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+  });
+
+  it("keeps iterate after Global View is hidden and shown again", () => {
+    const { rerender } = renderModal();
+    fireEvent.click(chipForPair("Loc 001 ↔ Loc 002"));
+    expect(screen.getByRole("region", { name: "Iterate" })).toBeTruthy();
+    const shared = {
+      onClose: () => {},
+      pins,
+      labels,
+      cells,
+      nodeSlots,
+      corridorPairs,
+      projectId: "P-1",
+      theme,
+      d: false,
+    };
+    rerender(<BtFlowGlobalViewModal open={false} {...shared} />);
+    expect(screen.queryByRole("region", { name: "Global View" })).toBeNull();
+    rerender(<BtFlowGlobalViewModal open {...shared} />);
+    expect(screen.getByRole("region", { name: "Iterate" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Iterate" })).getByText("Loc 001 ↔ Loc 002")).toBeTruthy();
+    expect([...document.querySelectorAll("[data-iterate='true']")].map((node) => node.getAttribute("data-loc-code")).sort())
+      .toEqual(["001", "002"]);
+  });
+
+  it("opens iterate from a north-south percentage", () => {
+    const north = { id: "015", lat: 34.08, lng: -118.02 };
+    const south = { id: "016", lat: 34.07, lng: -118.02 };
+    renderModal({
+      pins: [north, south],
+      labels: { "015": "015", "016": "016" },
+      cells: {},
+      nodeSlots: {},
+      corridorPairs: [
+        { a: north, b: south, key: "015|016", approachA: "south", approachB: "north" },
+      ],
+    });
+    fireEvent.click(chipForPair(pairChipText("015", "016")));
+    expect(within(screen.getByRole("region", { name: "Iterate" })).getByText(pairChipText("015", "016"))).toBeTruthy();
+    expect([...document.querySelectorAll("[data-iterate='true']")].map((node) => node.getAttribute("data-loc-code")).sort())
+      .toEqual(["015", "016"]);
+  });
+
+  it("shows interval rows in the iterate panel like Map View", () => {
+    const file = {
+      intervals: ["9/12/2024 7:00", "9/12/2024 7:15"],
+      movements: ["ET", "WT", "EL", "WL"],
+      series: {
+        ET: { values: [40, 60] },
+        WT: { values: [40, 60] },
+        EL: { values: [10, 10] },
+        WL: { values: [10, 10] },
+      },
+    };
+    renderModal({
+      pinFileMap: { "pin-a": file, "pin-b": file, "pin-c": file },
+    });
+    fireEvent.click(chipForPair("Loc 001 ↔ Loc 002"));
+    const panel = screen.getByRole("region", { name: "Iterate" });
+    expect(within(panel).getByText("7:00 am")).toBeTruthy();
+    expect(within(panel).getByText("7:15 am")).toBeTruthy();
+    expect(within(panel).getAllByText("Total").length).toBeGreaterThan(0);
+  });
+
+  it("removes a connection from a right-click on the line", () => {
+    const onCorridorOverridesChange = vi.fn();
+    renderModal({
+      corridorOverrides: { removed: [], added: [], streets: {} },
+      onCorridorOverridesChange,
+    });
+    const line = screen.getByTestId("global-view-sheet").querySelector("svg g");
+    fireEvent.contextMenu(line);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    expect(onCorridorOverridesChange).toHaveBeenCalled();
+    expect(onCorridorOverridesChange.mock.calls[0][0].removed.length).toBeGreaterThan(0);
   });
 });

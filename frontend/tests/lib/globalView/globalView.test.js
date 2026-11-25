@@ -55,7 +55,12 @@ import {
   globalViewGutterX,
   globalViewGutterY,
   globalViewLinkChipBox,
+  globalViewComparisonChipWidth,
+  globalViewComparisonParts,
+  globalViewChipBoundLabel,
   globalViewLinkSegments,
+  globalViewChipStack,
+  globalViewParkChipNudge,
   placeGlobalViewLinkChips,
   shiftGlobalViewGroup,
 } from "../../../src/lib/globalView.js";
@@ -2221,7 +2226,8 @@ describe("placeGlobalViewLinkChips", () => {
       }
       return best;
     };
-    expect(distToLine(chip.left, chip.top)).toBeLessThan(1);
+    expect(distToLine(chip.left, chip.top)).toBeGreaterThan(14);
+    expect(distToLine(chip.left, chip.top)).toBeLessThan(30);
     const onBlock = placed.cells.some((cell) => {
       const left = cell.col * tile.pitchX;
       const top = cell.row * tile.pitchY;
@@ -2489,7 +2495,9 @@ describe("placeGlobalViewLinkChips", () => {
     for (let i = 1; i < own.points.length; i += 1) {
       ownDist = Math.min(ownDist, dist(chip.left, chip.top, own.points[i - 1], own.points[i]));
     }
-    expect(ownDist).toBeLessThan(2);
+    expect(ownDist).toBeGreaterThan(14);
+    expect(ownDist).toBeLessThan(30);
+    expect(ownDist).toBeLessThan(nearest);
   });
 
   it("does not stack two elbow percentages on the same spot", () => {
@@ -2608,7 +2616,7 @@ describe("placeGlobalViewLinkChips", () => {
     expect(longGap).toBeGreaterThan("125% | +4283 | -56%".length * 8);
   });
 
-  it("moves the line and the location boxes apart when a turn percentage covers a block", () => {
+  it("parks a turn's vertical percentages off the L without covering a block", () => {
     const link = {
       key: "t-045-024",
       direction: "h",
@@ -2631,9 +2639,12 @@ describe("placeGlobalViewLinkChips", () => {
       { key: "045", row: 0, col: 0, code: "045" },
       { key: "024", row: 1, col: 1, code: "024" },
     ];
+    expect(globalViewChipStack(link)).toBe("park");
+    const parked = globalViewLinkChipBox(link);
+    expect(parked.width).toBeLessThan(globalViewComparisonChipWidth(link.comparisons[0]));
     const gapX = globalViewGutterX([link], { minGap: 148 });
     const gapY = globalViewGutterY([link], { minGap: 88 });
-    expect(gapX).toBeGreaterThan(148);
+    expect(gapX).toBeGreaterThanOrEqual(148);
     const pitch = { tileW: 172, tileH: 156, pitchX: 172 + gapX, pitchY: 156 + gapY };
     const [line] = globalViewLinkSegments(cells, [link], pitch);
     const [chip] = placeGlobalViewLinkChips(cells, [link], pitch);
@@ -2653,7 +2664,8 @@ describe("placeGlobalViewLinkChips", () => {
       }
       return best;
     };
-    expect(distToLine(chip.left, chip.top)).toBeLessThan(1);
+    expect(distToLine(chip.left, chip.top)).toBeGreaterThan(14);
+    expect(distToLine(chip.left, chip.top)).toBeLessThan(30);
     for (const cell of cells) {
       const left = cell.col * pitch.pitchX;
       const top = cell.row * pitch.pitchY;
@@ -2774,6 +2786,71 @@ describe("placeGlobalViewLinkChips", () => {
     expect(omitConnectsOnTakenSlots(percentages, connects)).toEqual(connects);
     expect(globalViewConnectCandidates(cells, [], "008", 1, 0).map((item) => item.partnerKey).sort())
       .toEqual(["005", "007", "012"]);
+  });
+});
+
+describe("globalViewChipStack", () => {
+  it("stacks north-south percentages and rows east-west ones", () => {
+    expect(globalViewChipStack({ sideA: "north", sideB: "south", direction: "v" })).toBe("v");
+    expect(globalViewChipStack({ sideA: "south", sideB: "north", direction: "v" })).toBe("v");
+    expect(globalViewChipStack({ sideA: "east", sideB: "west", direction: "h" })).toBe("h");
+    expect(globalViewChipStack({ sideA: "west", sideB: "east", direction: "h" })).toBe("h");
+  });
+
+  it("parks a turn off the L on more than one loc set", () => {
+    const ne = { sideA: "north", sideB: "east", direction: "v" };
+    const sw = { sideA: "south", sideB: "west", direction: "h" };
+    const nw = { sideA: "north", sideB: "west", direction: "v" };
+    const se = { sideA: "south", sideB: "east", direction: "h" };
+    expect(globalViewChipStack(ne)).toBe("park");
+    expect(globalViewChipStack(sw)).toBe("park");
+    expect(globalViewChipStack(nw)).toBe("park");
+    expect(globalViewChipStack(se)).toBe("park");
+    expect(globalViewParkChipNudge(ne)).toEqual({ dx: 20, dy: -20 });
+    expect(globalViewParkChipNudge(sw)).toEqual({ dx: -20, dy: 20 });
+    expect(globalViewParkChipNudge({ sideA: "east", sideB: "west" })).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it("stacks east-west pills and lays north-south ones as columns", () => {
+    const long = "2030% | +203 | -95%";
+    const row = globalViewLinkChipBox({
+      aCode: "001",
+      bCode: "002",
+      sideA: "east",
+      sideB: "west",
+      comparisons: [
+        { bound: "EB", text: long },
+        { bound: "WB", text: "2843% | +199 | -97%" },
+      ],
+    });
+    const stack = globalViewLinkChipBox({
+      aCode: "015",
+      bCode: "016",
+      sideA: "north",
+      sideB: "south",
+      comparisons: [
+        { bound: "NB", text: long },
+        { bound: "SB", text: "2843% | +199 | -97%" },
+      ],
+    });
+    const atr = globalViewLinkChipBox({
+      aCode: "001",
+      bCode: "a001",
+      sideA: "south",
+      sideB: "north",
+      comparisons: [
+        { bound: "NB", text: long },
+        { bound: "SB", text: "2843% | +199 | -97%" },
+      ],
+    });
+    expect(row.height).toBe(70);
+    expect(stack.width).toBeLessThan(row.width);
+    expect(atr.height).toBe(stack.height);
+    expect(stack.width).toBeLessThan(globalViewComparisonChipWidth({ bound: "NB", text: long }));
+    expect(globalViewComparisonParts({ text: long })).toEqual(["2030%", "+203", "-95%"]);
+    expect(globalViewChipBoundLabel("NB → WB")).toBe("NB");
+    expect(globalViewChipBoundLabel("EB → SB")).toBe("EB");
+    expect(globalViewChipBoundLabel("WB")).toBe("WB");
   });
 });
 

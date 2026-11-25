@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AllFlowSheetModal } from "./AllFlowSheetModal.jsx";
 import {
   EDIT_TAB_CLOSED,
+  EDIT_TAB_DRAFT,
   EDIT_TAB_FOCUS,
   EDIT_TAB_INIT,
   EDIT_TAB_READY,
@@ -110,6 +111,10 @@ export function AllFlowEditTabPage({ token }) {
       initialImportMatches={payload.importMatches}
       projectId={payload.projectId}
       versionStudy={payload.versionStudy}
+      flowFilter={payload.flowFilter}
+      onLiveChanges={(draft, importMatches) => {
+        postEditTab(token, { type: EDIT_TAB_DRAFT, draft, importMatches });
+      }}
       onSaveChanges={(draft, importMatches) => requestEditTabSave(token, draft, importMatches)}
       onClose={leave}
       d={d}

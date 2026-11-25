@@ -121,6 +121,12 @@ function saveEdit(movements) {
   fireEvent.click(within(dialog).getByRole("button", { name: /^save changes$/i }));
 }
 
+function typeEdit(movements) {
+  fireEvent.click(screen.getByRole("button", { name: /Edit data/ }));
+  const dialog = screen.getByRole("dialog", { name: "Edit data" });
+  for (const movement of movements) typeCell(dialog, `5/13/2026 7:00 ${movement}`, "40");
+}
+
 describe("Save changes reaches Iterate mode", () => {
   beforeEach(() => {
     sessionStorage.clear();
@@ -193,5 +199,29 @@ describe("Save changes reaches Iterate mode", () => {
 
     saveEdit(ATR_MOVEMENTS);
     await waitFor(() => expect(screen.getByTestId("iterate-a").textContent).not.toBe(before));
+  });
+
+  it.each([
+    [["001", "002"]],
+    [["003", "007"]],
+  ])("TMC locations %j: Iterate rows read typed counts before Save changes", async (codes) => {
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: tmcPair([codes[0], 3], [codes[1], 4]) }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+      />,
+    );
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Cars" }));
+    await startIterate(codes);
+    const before = screen.getByTestId("iterate-a").textContent;
+
+    typeEdit(TMC_MOVEMENTS);
+    await waitFor(() => expect(screen.getByTestId("iterate-a").textContent).not.toBe(before));
+    expect(screen.getByRole("dialog", { name: "Edit data" })).toBeTruthy();
   });
 });

@@ -160,6 +160,97 @@ export function snapPeriodToAvailableTimes(wantFrom, wantTo, availableTimes) {
 }
 
 /**
+ * Split observed TMC intervals into AM, Noon, and PM windows. Clock presets
+ * are the default; a missing-interval gap can mark the end of a morning block.
+ * A gap that jumps from morning directly into PM leaves Noon empty instead of
+ * cutting the PM data to manufacture a Noon range. Zero-count intervals remain
+ * valid whenever their timestamp exists.
+ */
+export function deriveFlowPeriodRanges(availableTimes) {
+  const times = [...new Set((availableTimes || [])
+    .map(Number)
+    .filter((time) => Number.isFinite(time) && time >= 0 && time < 24 * 60))]
+    .sort((a, b) => a - b);
+  if (!times.length) {
+    return {
+      AM: { from: null, to: null },
+      NOON: { from: null, to: null },
+      PM: { from: null, to: null },
+    };
+  }
+  const range = (values) => values.length
+    ? { from: values[0], to: values[values.length - 1] }
+    : { from: null, to: null };
+  const onlyInWindow = (from, to) => times.every((time) => time >= from && time <= to);
+  // If the collection only has times inside one configured period, keep all
+  // its intervals in that period. Gaps within that period must not create
+  // artificial Noon/PM (or AM/PM) ranges.
+  if (onlyInWindow(PERIOD_DEFAULTS.AM.from, PERIOD_DEFAULTS.AM.to)) {
+    return { AM: range(times), NOON: range([]), PM: range([]) };
+  }
+  if (onlyInWindow(PERIOD_DEFAULTS.NOON.from, PERIOD_DEFAULTS.NOON.to)) {
+    return { AM: range([]), NOON: range(times), PM: range([]) };
+  }
+  if (onlyInWindow(PERIOD_DEFAULTS.PM.from, PERIOD_DEFAULTS.PM.to)) {
+    return { AM: range([]), NOON: range([]), PM: range(times) };
+  }
+
+  // A missing 15-minute slot creates spacing greater than the normal cadence.
+  const gaps = [];
+  for (let index = 0; index < times.length - 1; index += 1) {
+    if (times[index + 1] - times[index] > 15) {
+      gaps.push({ before: times[index], after: times[index + 1] });
+    }
+  }
+
+  const morning = [];
+  const noon = [];
+  const evening = [];
+  const hasNoonData = times.some((time) => (
+    time >= PERIOD_DEFAULTS.NOON.from && time <= PERIOD_DEFAULTS.NOON.to
+  ));
+  // Only treat a long jump from the morning into PM as an AM/PM-only day
+  // when there are no observed intervals in the configured Noon window.
+  // This still works when there are several other gaps within AM or PM.
+  const morningAfternoonGap = !hasNoonData && gaps.find(({ before, after }) => (
+    before < PERIOD_DEFAULTS.NOON.from
+    && after >= PERIOD_DEFAULTS.PM.from
+  ));
+  const morningNoonGap = !morningAfternoonGap && times[0] < PERIOD_DEFAULTS.NOON.from
+    ? gaps.find(({ after }) => (
+      after >= PERIOD_DEFAULTS.NOON.from
+      && after < PERIOD_DEFAULTS.PM.from
+    ))
+    : null;
+
+  if (morningAfternoonGap) {
+    // Two observed blocks only: morning is AM, afternoon is PM, Noon is empty.
+    morning.push(...times.filter((time) => time <= morningAfternoonGap.before));
+    evening.push(...times.filter((time) => time >= morningAfternoonGap.after));
+  } else if (morningNoonGap) {
+    // Scan the ordered gaps for the first morning-to-Noon break, then use the
+    // configured Noon/PM clock boundary for every interval after that break.
+    // Additional gaps inside any period remain missing slots in that period;
+    // they do not create extra periods or push later data into the wrong one.
+    morning.push(...times.filter((time) => time <= morningNoonGap.before));
+    for (const time of times.filter((value) => value >= morningNoonGap.after)) {
+      if (time < PERIOD_DEFAULTS.PM.from) noon.push(time);
+      else evening.push(time);
+    }
+  } else {
+    // No morning boundary gap: keep the configured clock windows. Gaps around
+    // the Noon/PM transition naturally leave one or the other period empty.
+    morning.push(...times.filter((time) => time <= PERIOD_DEFAULTS.AM.to));
+    noon.push(...times.filter((time) => (
+      time >= PERIOD_DEFAULTS.NOON.from && time <= PERIOD_DEFAULTS.NOON.to
+    )));
+    evening.push(...times.filter((time) => time >= PERIOD_DEFAULTS.PM.from));
+  }
+
+  return { AM: range(morning), NOON: range(noon), PM: range(evening) };
+}
+
+/**
  * Keep From/To on a time the dropdown can show.
  * A saved minute that is not in the CSV list leaves the select blank.
  */
@@ -209,58 +300,76 @@ export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
 }
 
 /**
- * Move adjacent All Flow period boundaries together so the ranges stay ordered
- * on consecutive available intervals without overlapping each other.
+ * Move adjacent All Flow period boundaries together so ranges stay ordered
+ * without overlap. Trailing periods may be empty when an earlier period is
+ * extended to the last available interval.
  */
 export function adjustFlowPeriodRanges(currentRanges, periodId, side, value, availableTimes = []) {
   if (!Array.isArray(availableTimes) || availableTimes.length < 4) return null;
-  const indexOf = (time, fallback) => {
-    const index = availableTimes.indexOf(time);
-    return index >= 0 ? index : fallback;
-  };
-  let amFrom = indexOf(currentRanges.AM?.from, 0);
-  let amTo = indexOf(currentRanges.AM?.to, amFrom);
-  let noonFrom = indexOf(currentRanges.NOON?.from, amTo + 1);
-  let noonTo = indexOf(currentRanges.NOON?.to, noonFrom);
-  let pmFrom = indexOf(currentRanges.PM?.from, noonTo + 1);
-  const pmTo = indexOf(currentRanges.PM?.to, availableTimes.length - 1);
-  const chosen = indexOf(Number(value), 0);
   const last = availableTimes.length - 1;
+  const rangeIndexes = (range) => {
+    if (range?.from == null || range?.to == null) return null;
+    const from = availableTimes.indexOf(range.from);
+    const to = availableTimes.indexOf(range.to);
+    return from >= 0 && to >= from ? { from, to } : null;
+  };
+  const amRange = rangeIndexes(currentRanges.AM);
+  const noonRange = rangeIndexes(currentRanges.NOON);
+  const pmRange = rangeIndexes(currentRanges.PM);
+  let amFrom = amRange?.from ?? 0;
+  let amTo = amRange?.to ?? -1;
+  let noonFrom = noonRange?.from ?? (amRange ? amRange.to + 1 : 0);
+  let noonTo = noonRange?.to ?? (pmRange ? pmRange.from - 1 : -1);
+  let pmFrom = pmRange?.from ?? last + 1;
+  let pmTo = pmRange?.to ?? last;
+  const chosen = availableTimes.indexOf(Number(value));
+  if (chosen < 0) return null;
 
-  amFrom = Math.max(0, Math.min(amFrom, last));
-  if (periodId === "AM" && side === "to") {
-    amTo = Math.max(amFrom, Math.min(chosen, last - 3));
+  const emptyRange = { from: null, to: null };
+  const makeRange = (from, to) => from >= 0 && from <= to && to <= last
+    ? { from: availableTimes[from], to: availableTimes[to] }
+    : emptyRange;
+
+  if (periodId === "AM" && side === "from") {
+    amFrom = chosen;
+    if (amTo < amFrom) amTo = amFrom;
+    if (noonFrom <= amTo) noonFrom = amTo + 1;
+  } else if (periodId === "AM" && side === "to") {
+    amTo = Math.max(amFrom, chosen);
     noonFrom = amTo + 1;
-    noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+    if (noonTo < noonFrom) noonTo = noonFrom;
     pmFrom = noonTo + 1;
   } else if (periodId === "NOON" && side === "from") {
-    noonFrom = Math.max(amFrom + 1, Math.min(chosen, last - 2));
-    amTo = noonFrom - 1;
-    noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
+    noonFrom = chosen;
+    // Move the AM boundary up to the selected Noon start. This can make AM
+    // empty when Noon is moved to the first available interval.
+    amTo = Math.min(amTo, noonFrom - 1);
+    if (noonTo < noonFrom) noonTo = noonFrom;
     pmFrom = noonTo + 1;
   } else if (periodId === "NOON" && side === "to") {
-    noonTo = Math.max(amFrom + 2, Math.min(chosen, last - 1));
-    amTo = Math.min(amTo, noonTo - 1);
-    noonFrom = amTo + 1;
+    // Keep the selected Noon start, even when AM is blank. The old code
+    // rebuilt Noon From from AM To here, making the two controls fight each
+    // other whenever AM had been set to Select.
+    noonTo = Math.max(noonFrom, chosen);
+    amTo = Math.min(amTo, noonFrom - 1);
     pmFrom = noonTo + 1;
   } else if (periodId === "PM" && side === "from") {
-    pmFrom = Math.max(amFrom + 3, Math.min(chosen, pmTo));
+    pmFrom = chosen;
     noonTo = pmFrom - 1;
-    if (amTo + 1 > noonTo) amTo = noonTo - 1;
-    noonFrom = amTo + 1;
+    if (noonTo < noonFrom) {
+      amTo = Math.min(amTo, pmFrom - 1);
+      noonFrom = amTo + 1;
+    }
+  } else if (periodId === "PM" && side === "to") {
+    pmTo = Math.max(pmFrom, chosen);
   } else {
     return null;
   }
 
-  // Keep each range ordered and put adjacent ranges on consecutive intervals.
-  amTo = Math.max(amFrom, Math.min(amTo, last - 3));
-  noonFrom = amTo + 1;
-  noonTo = Math.max(noonFrom, Math.min(noonTo, last - 1));
-  pmFrom = noonTo + 1;
   return {
-    AM: { from: availableTimes[amFrom], to: availableTimes[amTo] },
-    NOON: { from: availableTimes[noonFrom], to: availableTimes[noonTo] },
-    PM: { from: availableTimes[pmFrom], to: availableTimes[Math.max(pmFrom, pmTo)] },
+    AM: makeRange(amFrom, Math.min(amTo, last)),
+    NOON: makeRange(Math.max(noonFrom, amTo + 1), Math.min(noonTo, last)),
+    PM: makeRange(Math.max(pmFrom, noonTo + 1), Math.min(pmTo, last)),
   };
 }
 
@@ -3022,6 +3131,11 @@ export function iterateLocHeader(code, fallbackLabel = "") {
   if (indexes.length) return `Loc ${normalizeLocIndex(indexes[0])}`;
   if (/^\d+$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
   return raw || "Loc";
+}
+
+/** TMC, ATR, and mixed pairs use the same unlinked copy. */
+export function noDirectConnectionNotice(headA, headB) {
+  return `${headA} and ${headB} have no direct connection.`;
 }
 
 /** Badges that involve this pin (as either side of an adjacent pair). */

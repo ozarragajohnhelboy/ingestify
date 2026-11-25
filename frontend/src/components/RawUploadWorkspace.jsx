@@ -1229,7 +1229,7 @@ export default function RawUploadWorkspace({
                                     : "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                               }`}
                             >
-                              {algReviewDecisions[selectedReviewKey(row.key)] === "accepted" ? "Accepted" : "Accept"}
+                              {algReviewDecisions[selectedReviewKey(row.key)] === "accepted" ? "Manual counts used" : "Use manual counts"}
                             </button>
                             <button
                               type="button"
@@ -1244,7 +1244,7 @@ export default function RawUploadWorkspace({
                                     : "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
                               }`}
                             >
-                              {algReviewDecisions[selectedReviewKey(row.key)] === "rejected" ? "Rejected" : "Reject"}
+                              {algReviewDecisions[selectedReviewKey(row.key)] === "rejected" ? "Left as is" : "Leave as is"}
                             </button>
                           </div>
                         ) : null}
@@ -1755,7 +1755,11 @@ export default function RawUploadWorkspace({
                       );
                     })}
                   </div>
-                  {u.locationIdsNotFound ? (
+                  {u.duplicateLocationIds?.length ? (
+                    <p role="alert" className={`mt-2 text-xs ${u.d ? "text-red-300" : "text-red-700"}`}>
+                      Duplicate Location / Custom ID found: {u.duplicateLocationIds.join(", ")}. Each location must have a unique ID before processing.
+                    </p>
+                  ) : u.locationIdsNotFound ? (
                     <p role="alert" className={`mt-2 text-xs ${u.d ? "text-amber-300" : "text-amber-700"}`}>
                       No Location ID was found for this project. Please check if the Project ID contains folders with assigned Location IDs.
                     </p>

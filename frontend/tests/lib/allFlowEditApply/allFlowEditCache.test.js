@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cacheFromSavedEdits,
   editCount,
+  editFieldCount,
   editsForSave,
   mergeEdits,
   omitEditKeys,
@@ -43,6 +44,69 @@ describe("mergeEdits", () => {
 
   it("ignores a bad count", () => {
     expect(editCount(mergeEdits({}, [change({ to: -1 }), change({ to: Number.NaN })]))).toBe(0);
+  });
+});
+
+describe("editFieldCount", () => {
+  it("counts TMC cells as one field each, on two loc sets", () => {
+    const cache = mergeEdits({}, [
+      change({ loc: "001" }),
+      change({ loc: "015", classKey: "HT", movement: "ET" }),
+    ]);
+    expect(editCount(cache)).toBe(2);
+    expect(editFieldCount(cache)).toBe(2);
+  });
+
+  it("does not count the ATR volume mirror of a class edit, on two loc sets", () => {
+    const a003 = mergeEdits({}, [
+      change({ study: "atr", loc: "a003", classKey: "FHWA2", from: 7, to: 17 }),
+      change({ study: "atr", loc: "a003", classKey: "", from: 10, to: 20 }),
+    ]);
+    expect(editCount(a003)).toBe(2);
+    expect(editFieldCount(a003)).toBe(1);
+
+    const a004 = mergeEdits({}, [
+      change({ study: "atr", loc: "a004", interval: "5/5/2026 7:00", classKey: "FHWA1", from: 1, to: 2 }),
+      change({ study: "atr", loc: "a004", interval: "5/5/2026 7:00", classKey: "", from: 5, to: 6 }),
+      change({ study: "atr", loc: "a004", interval: "5/5/2026 7:15", classKey: "FHWA3", from: 3, to: 4 }),
+      change({ study: "atr", loc: "a004", interval: "5/5/2026 7:15", classKey: "", from: 8, to: 9 }),
+    ]);
+    expect(editCount(a004)).toBe(4);
+    expect(editFieldCount(a004)).toBe(2);
+  });
+
+  it("counts an ATR volume-only edit as one field", () => {
+    const cache = mergeEdits({}, [
+      change({ study: "atr", loc: "a001", classKey: "", from: 4, to: 9 }),
+    ]);
+    expect(editFieldCount(cache)).toBe(1);
+  });
+
+  it("counts TMC and ATR class fields together without the volume mirror, on two loc sets", () => {
+    const first = mergeEdits({}, [
+      change({ loc: "001", classKey: "Cars" }),
+      change({ study: "atr", loc: "a003", classKey: "FHWA2", from: 7, to: 17 }),
+      change({ study: "atr", loc: "a003", classKey: "", from: 10, to: 20 }),
+    ]);
+    expect(editCount(first)).toBe(3);
+    expect(editFieldCount(first)).toBe(2);
+
+    const second = mergeEdits({}, [
+      change({ loc: "015", classKey: "HT", movement: "ET" }),
+      change({ study: "atr", loc: "a004", classKey: "FHWA1", from: 1, to: 2 }),
+      change({ study: "atr", loc: "a004", classKey: "", from: 5, to: 6 }),
+    ]);
+    expect(editCount(second)).toBe(3);
+    expect(editFieldCount(second)).toBe(2);
+  });
+
+  it("counts TMC and ATR volume edits as one field each when there is no class mirror", () => {
+    const cache = mergeEdits({}, [
+      change({ loc: "001", classKey: "Cars" }),
+      change({ study: "atr", loc: "a001", classKey: "", from: 4, to: 9 }),
+    ]);
+    expect(editCount(cache)).toBe(2);
+    expect(editFieldCount(cache)).toBe(2);
   });
 });
 

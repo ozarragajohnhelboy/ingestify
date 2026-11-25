@@ -51,6 +51,13 @@ export function sanitizeAllFlowViewMode(value) {
   return ALL_FLOW_VIEW_MODES.includes(mode) ? mode : "";
 }
 
+/** False when a standalone view tab must stay on `lockViewMode`. */
+export function allFlowViewModeChangeAllowed(lockViewMode, next) {
+  const locked = sanitizeAllFlowViewMode(lockViewMode);
+  if (!locked) return true;
+  return sanitizeAllFlowViewMode(next) === locked;
+}
+
 /** Child view tabs stay on the URL view. Host All Flow still opens on Global View. */
 export function allFlowStartViewMode(initialViewMode) {
   return sanitizeAllFlowViewMode(initialViewMode) || "global";

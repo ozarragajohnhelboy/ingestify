@@ -92,6 +92,64 @@ export function isOverlayPin(pin, labels = {}, atrStudy) {
   return pinIsAtrStation(pin, labels) !== Boolean(atrStudy);
 }
 
+export function pinsIncludeOverlay(pins, labels = {}, atrStudy) {
+  return (pins || []).some((pin) => isOverlayPin(pin, labels, atrStudy));
+}
+
+function locIdentity(raw, labels, pinId) {
+  const fromLabel = normalizeLocIndex(labels?.[pinId]);
+  if (fromLabel) return fromLabel;
+  const token = String(raw || "").replace(/^atr:/i, "").trim();
+  return normalizeLocIndex(token) || token;
+}
+
+function addLiveIdentityTokens(into, raw) {
+  const token = String(raw || "").trim();
+  if (!token) return;
+  const stripped = token.replace(/^atr:/i, "").trim();
+  for (const part of [token, stripped]) {
+    if (!part) continue;
+    into.add(part);
+    const normalized = normalizeLocIndex(part);
+    if (normalized) into.add(normalized);
+  }
+}
+
+/** Every loc token a live pin row or map pin might use after remap. */
+function livePinIdentityTokens(row = {}, labels = {}, pinId = "") {
+  const into = new Set();
+  addLiveIdentityTokens(into, row.pin_key);
+  addLiveIdentityTokens(into, row.loc_index);
+  addLiveIdentityTokens(into, row.locIndex);
+  addLiveIdentityTokens(into, row.code);
+  addLiveIdentityTokens(into, row.location_key);
+  addLiveIdentityTokens(into, row.locationKey);
+  addLiveIdentityTokens(into, labels[pinId]);
+  addLiveIdentityTokens(into, pinPersistenceKey(row, labels));
+  return into;
+}
+
+/**
+ * True when a live snapshot has none of this tab's overlay loc keys.
+ * A new view tab hydrates from the saved study-only layout; applying that
+ * would wipe overlay pins the open tab still has.
+ */
+export function liveIncomingOmitsOverlayPins(currentPins, currentLabels, incomingRows, atrStudy) {
+  if (atrStudy === undefined || atrStudy === null) return false;
+  const overlays = (currentPins || []).filter((pin) => isOverlayPin(pin, currentLabels, atrStudy));
+  if (!overlays.length) return false;
+  const incomingKeys = new Set();
+  for (const row of incomingRows || []) {
+    for (const key of livePinIdentityTokens(row)) incomingKeys.add(key);
+  }
+  return overlays.every((pin) => {
+    for (const key of livePinIdentityTokens(pin, currentLabels, pin.id)) {
+      if (incomingKeys.has(key)) return false;
+    }
+    return true;
+  });
+}
+
 function savedRowIsOverlay(row, atrStudy) {
   const code = row?.code || row?.loc_index || row?.pin_key;
   return isOverlayPin({ locationKey: row?.location_key, locIndex: code }, {}, atrStudy);
@@ -169,6 +227,93 @@ export function savedKmzDataProjects(ui, atrStudy = false) {
   return {
     tmc: "",
     atr: atrStudy ? clean(ui?.atr_data_project_id) : "",
+  };
+}
+
+/** Live tabs keep overlay KMZ project IDs so the other study can load volume. */
+export function liveKmzDataProjects(ui) {
+  const clean = (value) => String(value || "").trim();
+  return {
+    tmc: clean(ui?.tmc_data_project_id),
+    atr: clean(ui?.atr_data_project_id),
+  };
+}
+
+/** Persist custom AM/Noon/PM ranges without persisting the selected period radio. */
+export function serializeAllFlowTimeRanges(timeRangesByStudy = {}) {
+  const serializeOverrides = (study) => {
+    const saved = study?.periodRangeOverrides;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = saved?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return { periodRangeOverrides };
+  };
+
+  return {
+    tmc: serializeOverrides(timeRangesByStudy.tmc),
+    atr: serializeOverrides(timeRangesByStudy.atr),
+  };
+}
+
+/** Restore custom period ranges while always opening on Whole Collection Hours. */
+export function restoreAllFlowTimeRanges(saved, current = {}) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return current;
+
+  const restoreStudy = (study, fallback) => {
+    if (!study || typeof study !== "object" || Array.isArray(study)) return fallback;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = study.periodRangeOverrides?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return {
+      activePeriods: ["WHOLE_DAY"],
+      fromMin: null,
+      toMin: null,
+      periodRangeOverrides,
+    };
+  };
+
+  return {
+    ...current,
+    tmc: restoreStudy(saved.tmc, current.tmc),
+    atr: restoreStudy(saved.atr, current.atr),
+  };
+}
+
+/** Copy saved AM/Noon/PM overrides onto live tabs without resetting the selected period. */
+export function mergeAllFlowTimeRangeOverrides(saved, current = {}) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return current;
+  const mergeStudy = (study, fallback) => {
+    if (!study || typeof study !== "object" || Array.isArray(study)) return fallback;
+    const periodRangeOverrides = {};
+    for (const period of ["AM", "NOON", "PM"]) {
+      const range = study.periodRangeOverrides?.[period];
+      if (!range || typeof range !== "object") continue;
+      periodRangeOverrides[period] = {
+        from: Number.isFinite(range.from) ? range.from : null,
+        to: Number.isFinite(range.to) ? range.to : null,
+      };
+    }
+    return {
+      ...fallback,
+      periodRangeOverrides,
+    };
+  };
+  return {
+    ...current,
+    tmc: mergeStudy(saved.tmc, current.tmc),
+    atr: mergeStudy(saved.atr, current.atr),
   };
 }
 
@@ -260,6 +405,43 @@ export function iteratePinIdsFromSavedKeys(savedKeys, mapPins, labels) {
   return savedKeys
     .map((key) => keyToId.get(normalizeLocIndex(key) || String(key || "").trim()))
     .filter(Boolean);
+}
+
+/**
+ * Keep existing React pin ids when a live snapshot uses the same loc keys.
+ * New KMZ pins keep the ids hydrate created.
+ */
+export function remapHydratedPinIds(hydrated, currentPins = [], currentLabels = {}) {
+  if (!hydrated?.mapPins?.length) return hydrated;
+  const oldIdByKey = new Map();
+  for (const pin of currentPins) {
+    const key = pinPersistenceKey(pin, currentLabels);
+    if (key) oldIdByKey.set(key, pin.id);
+  }
+  const idMap = {};
+  const mapPins = hydrated.mapPins.map((pin) => {
+    const key = pinPersistenceKey(pin, hydrated.labels, hydrated.pinNameEdits);
+    const oldId = key ? oldIdByKey.get(key) : "";
+    if (!oldId || oldId === pin.id) return pin;
+    idMap[pin.id] = oldId;
+    return { ...pin, id: oldId };
+  });
+  const remap = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+    const out = {};
+    for (const [id, value] of Object.entries(obj)) out[idMap[id] || id] = value;
+    return out;
+  };
+  return {
+    ...hydrated,
+    mapPins,
+    labels: remap(hydrated.labels),
+    pinNameEdits: remap(hydrated.pinNameEdits),
+    cells: remap(hydrated.cells),
+    nodeSlots: remap(hydrated.nodeSlots),
+    pinGridArrowsById: remap(hydrated.pinGridArrowsById),
+    nodeKeys: (hydrated.nodeKeys || []).map((id) => idMap[id] || id),
+  };
 }
 
 /** Pin ids → loc codes for All Flow ui.selected_pin_keys. */
