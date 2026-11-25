@@ -30,7 +30,7 @@ import {
 import { trjSearchStatusMessage } from "../lib/trjSearchStatus.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
-import { AlgAllFlowButton } from "./AlgAllFlowButton.jsx";
+import { AlgAllFlowButton, ModifiedReportButton } from "./AlgAllFlowButton.jsx";
 import {
   ALG_DIRECTION_PAIRS,
   algAlgorithmMovements,
@@ -590,6 +590,19 @@ export default function RawUploadWorkspace({
   const [algClassColumnFilters, setAlgClassColumnFilters] = useState({});
   const algFinishButtonRef = useRef(null);
   const algFinishScrollPendingRef = useRef(false);
+  const lastAutoAlgSavedCheckKeyRef = useRef("");
+  const algSavedCheckLocationKey = (u.locationIds || [])
+    .map((id) => String(id || "").trim())
+    .filter(Boolean)
+    .join(",");
+  useEffect(() => {
+    const projectId = String(u.projectId || "").trim();
+    if (!u.isTrjUpload || !u.result || !projectId || !algSavedCheckLocationKey) return;
+    const key = `${projectId}|${algSavedCheckLocationKey}|${u.result?.ingest_summary?.run_trans_id || ""}`;
+    if (lastAutoAlgSavedCheckKeyRef.current === key) return;
+    lastAutoAlgSavedCheckKeyRef.current = key;
+    void u.onCheckSavedAlgReport?.();
+  }, [u.isTrjUpload, u.result, u.projectId, u.onCheckSavedAlgReport, algSavedCheckLocationKey]);
   const activeAlgReportResult = algReportViewingSaved
     ? u.algReportSavedResult
     : u.algReportResult;
@@ -683,6 +696,19 @@ export default function RawUploadWorkspace({
     return map;
   }, [metrocountResultRows]);
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
+  const trjAnalyticsSource = useMemo(() => ({
+    ...(u.dbValidationResult || {}),
+    ...(u.dbAnalyticsResult || {}),
+    project_code: u.dbAnalyticsResult?.project_code
+      || u.dbValidationResult?.project_code
+      || u.projectId,
+    zone_results: u.dbAnalyticsResult?.zone_results,
+    zone_validations: u.dbValidationResult?.zone_validations
+      || u.dbAnalyticsResult?.zone_validations,
+    location_ids: u.dbAnalyticsResult?.location_ids
+      || u.dbValidationResult?.location_ids
+      || u.locationIds,
+  }), [u.dbAnalyticsResult, u.dbValidationResult, u.locationIds, u.projectId]);
   const btListedFiles = u.isBtUpload
     ? (u.mixedProjectCodes ? u.btActiveFileItems : u.fileItems) || []
     : [];
@@ -935,7 +961,19 @@ export default function RawUploadWorkspace({
               +ALG Report
             </button>
             {u.algReportSavedResult?.found ? (
-              <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
+              <>
+                <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
+                <ModifiedReportButton
+                  d={u.d}
+                  projectId={u.projectId}
+                  locationIds={u.locationIds}
+                  analyticsRows={trjAnalyticsRows}
+                  validationResult={u.dbValidationResult}
+                  analyticsLoading={u.dbAnalyticsLoading}
+                  analyticsSource={trjAnalyticsSource}
+                  savedAlgLocations={u.algReportSavedResult?.locations || []}
+                />
+              </>
             ) : null}
           </div>
           <BackToUploadButton
@@ -3378,7 +3416,19 @@ export default function RawUploadWorkspace({
                         </button>
                       ) : null}
                       {u.isTrjUpload && u.algReportSavedResult?.found ? (
-                        <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
+                        <>
+                          <AlgAllFlowButton projectId={u.projectId} ready d={u.d} />
+                          <ModifiedReportButton
+                            d={u.d}
+                            projectId={u.projectId}
+                            locationIds={u.locationIds}
+                            analyticsRows={trjAnalyticsRows}
+                            validationResult={u.dbValidationResult}
+                            analyticsLoading={u.dbAnalyticsLoading}
+                            analyticsSource={trjAnalyticsSource}
+                            savedAlgLocations={u.algReportSavedResult?.locations || []}
+                          />
+                        </>
                       ) : null}
                     </div>
                   </div>
@@ -3676,19 +3726,7 @@ export default function RawUploadWorkspace({
                     analyticsLoading={u.dbAnalyticsLoading}
                     showLocationFilter
                     locationIds={u.locationIds}
-                    analyticsSource={{
-                      ...(u.dbValidationResult || {}),
-                      ...(u.dbAnalyticsResult || {}),
-                      project_code: u.dbAnalyticsResult?.project_code
-                        || u.dbValidationResult?.project_code
-                        || u.projectId,
-                      zone_results: u.dbAnalyticsResult?.zone_results,
-                      zone_validations: u.dbValidationResult?.zone_validations
-                        || u.dbAnalyticsResult?.zone_validations,
-                      location_ids: u.dbAnalyticsResult?.location_ids
-                        || u.dbValidationResult?.location_ids
-                        || u.locationIds,
-                    }}
+                    analyticsSource={trjAnalyticsSource}
                   />
                 )}
               </div>

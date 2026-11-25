@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
+import { Fragment, useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
 import * as XLSX from "xlsx";
 import { exportTrjReport, fetchSavedAlgReport } from "../api/upload.js";
 import {
@@ -148,6 +148,309 @@ function trjClassKey(type, includeBikes) {
 // as-is (the charts/tooltips format those themselves).
 function trjClassLabel(key) {
   return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
+}
+
+export function ModifiedReportTable({ group, classKeys, changeOnly, d }) {
+  const tableViewportRef = useRef(null);
+  const [tableViewportWidth, setTableViewportWidth] = useState(0);
+  const visibleColumns = group.columns.map((column, columnIndex) => ({ column, columnIndex })).filter(({ columnIndex }) => (
+    !changeOnly || classKeys.some((classKey) => {
+      const raw = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+      const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? raw);
+      return raw !== modified;
+    })
+  ));
+  const border = d ? "border-slate-700" : "border-slate-200";
+  const headBg = d ? "bg-[#101827]" : "bg-slate-50";
+  const timeColumnWidth = 96;
+  const countColumnWidth = Math.max(56, (tableViewportWidth - timeColumnWidth) / Math.max(1, classKeys.length));
+  const differenceColumnWidth = 80;
+
+  useEffect(() => {
+    const viewport = tableViewportRef.current;
+    if (!viewport) return undefined;
+    const measure = () => setTableViewportWidth(viewport.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={tableViewportRef} className={`min-h-0 min-w-0 flex-1 overflow-auto rounded-xl border ${d ? "border-slate-700 bg-[#0b1423]" : "border-slate-200 bg-white"}`}>
+      <table className="w-max border-collapse text-[10px]">
+        <colgroup>
+          <col style={{ width: timeColumnWidth }} />
+          {classKeys.map((classKey) => <col key={`count-col-${classKey}`} style={{ width: countColumnWidth }} />)}
+          {classKeys.map((classKey) => <col key={`diff-col-${classKey}`} style={{ width: differenceColumnWidth }} />)}
+        </colgroup>
+        <thead className={`sticky top-0 z-10 ${headBg}`}>
+          <tr>
+            <th rowSpan={2} style={{ width: timeColumnWidth }} className={`border-b px-2 py-2 text-left font-semibold uppercase tracking-wide ${border} ${headBg}`}>Time</th>
+            <th colSpan={classKeys.length} style={{ width: classKeys.length * countColumnWidth }} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border} ${headBg}`}>Algorithm Counts</th>
+            <th colSpan={classKeys.length} className={`border-b px-2 py-2 text-center font-semibold uppercase tracking-wide ${border}`}>Difference</th>
+          </tr>
+          <tr>
+            {classKeys.map((classKey) => <th key={`count-head-${classKey}`} style={{ width: countColumnWidth }} className={`border-b px-0.5 py-2 text-center font-semibold ${border} ${headBg}`}>{trjClassLabel(classKey)}</th>)}
+            {classKeys.map((classKey) => <th key={`diff-head-${classKey}`} style={{ width: differenceColumnWidth }} className={`border-b px-1 py-2 text-center font-semibold ${border}`}>{trjClassLabel(classKey)}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {visibleColumns.map(({ column, columnIndex }) => {
+            return (
+              <tr key={`${group.locationId}-${column.ts}`} className={d ? "hover:bg-slate-800/50" : "hover:bg-slate-50"}>
+                <th style={{ width: timeColumnWidth }} className={`whitespace-nowrap border-b px-2 py-1.5 text-left font-medium ${border}`}>{column.label}</th>
+                {classKeys.map((classKey) => {
+                  const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+                  const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
+                  const difference = modified - original;
+                  const changed = difference !== 0;
+                  return (
+                    <td key={classKey} style={{ width: countColumnWidth }} className={`border-b px-0.5 py-1.5 text-center tabular-nums text-[8px] ${border} ${d ? "bg-[#0b1423] text-slate-100" : "bg-white text-slate-900"} ${changed ? (d ? "!bg-indigo-500/15" : "!bg-indigo-50") : ""}`}>
+                      {changed ? (
+                        <div className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap text-[8px] leading-3" title={`Original: ${original}; Modified: ${modified}; Difference: ${difference}`}>
+                          <span className={`${d ? "text-slate-400" : "text-slate-500"} line-through decoration-1`} title="Original count">{original.toLocaleString()}</span>
+                          <span className="font-semibold" title="Modified count">{modified.toLocaleString()}</span>
+                          <span className={`rounded-full px-1 py-px font-semibold ${d ? "bg-rose-500/15 text-rose-300" : "bg-rose-100 text-rose-700"}`} title="Difference">
+                            {difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()}
+                          </span>
+                        </div>
+                      ) : <span className="font-semibold">{original.toLocaleString()}</span>}
+                    </td>
+                  );
+                })}
+                {classKeys.map((classKey) => {
+                  const original = Number(group.countsByClass[classKey]?.[columnIndex] || 0);
+                  const modified = Number(group.modifiedCountsByClass[classKey]?.[columnIndex] ?? original);
+                  const difference = modified - original;
+                  return <td key={`diff-${classKey}`} aria-label={`${trjClassLabel(classKey)} difference: ${difference}`} style={{ width: differenceColumnWidth }} className={`border-b px-1 py-1.5 text-center text-[9px] font-semibold tabular-nums ${border} ${difference ? (d ? "bg-rose-500/10 text-rose-300" : "bg-rose-50 text-rose-700") : (d ? "text-slate-500" : "text-slate-400")}`}>{difference ? (difference > 0 ? `+${difference.toLocaleString()}` : difference.toLocaleString()) : ""}</td>;
+                })}
+              </tr>
+            );
+          })}
+          {!visibleColumns.length ? <tr><td colSpan={classKeys.length * 2 + 1} className={`px-4 py-8 text-center ${d ? "text-slate-400" : "text-slate-500"}`}>{changeOnly ? "No changed rows in this location." : "No class data available."}</td></tr> : null}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function classIntervalHasEdits(interval) {
+  const hasAppliedEdits = Array.isArray(interval?.applied_class_edits) && interval.applied_class_edits.length > 0;
+  const hasAcceptedManualCounts = interval?.review_decision === "accepted"
+    && Object.values(interval?.manual_class_counts || {}).some((value) => value !== "" && value != null);
+  return hasAppliedEdits || hasAcceptedManualCounts;
+}
+
+function ModifiedReportWorkspace({ groups, classKeys, savedAlgLocations, projectId, d }) {
+  const movementOptions = useMemo(() => [...new Set(groups.flatMap((group) => group.movementNames || []))].sort(), [groups]);
+  const [movementFilter, setMovementFilter] = useState("all");
+  const filteredGroups = useMemo(() => groups.map((group) => {
+    if (movementFilter === "all") return group;
+    const countsByClass = group.movementCountsByClass?.[movementFilter] || {};
+    const modifiedCountsByClass = group.modifiedCountsByMovement?.[movementFilter] || {};
+    return {
+      ...group,
+      countsByClass: Object.fromEntries(classKeys.map((key) => [key, countsByClass[key] || group.columns.map(() => 0)])),
+      modifiedCountsByClass: Object.fromEntries(classKeys.map((key) => [key, modifiedCountsByClass[key] || countsByClass[key] || group.columns.map(() => 0)])),
+    };
+  }), [classKeys, groups, movementFilter]);
+  const locations = useMemo(() => filteredGroups.map((group) => {
+    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
+    const totals = group.columns.reduce((sum, _column, index) => {
+      for (const classKey of classKeys) {
+        const original = Number(group.countsByClass[classKey]?.[index] || 0);
+        const modified = Number(group.modifiedCountsByClass[classKey]?.[index] ?? original);
+        sum.original += original;
+        sum.modified += modified;
+        if (original !== modified) sum.cellsChanged += 1;
+      }
+      return sum;
+    }, { original: 0, modified: 0, cellsChanged: 0 });
+    return { ...group, report, totals, editsMade: (report?.class_intervals || []).filter(classIntervalHasEdits).length };
+  }), [classKeys, filteredGroups, savedAlgLocations]);
+  const [selectedId, setSelectedId] = useState("");
+  const [search, setSearch] = useState("");
+  const [locationFilter, setLocationFilter] = useState("all");
+  const [changeOnly, setChangeOnly] = useState(false);
+  const visibleLocations = locations.filter((item) => {
+    const matchesSearch = !search || `${item.label} ${item.locationId}`.toLowerCase().includes(search.toLowerCase());
+    const modified = item.totals.cellsChanged > 0;
+    return matchesSearch && (locationFilter === "all" || modified);
+  });
+  const activeLocation = visibleLocations.find((item) => locationIndexesMatch(item.locationId, selectedId)) || visibleLocations[0] || locations[0];
+  const summary = locations.reduce((sum, item) => ({
+    original: sum.original + item.totals.original,
+    modified: sum.modified + item.totals.modified,
+    cellsChanged: sum.cellsChanged + item.totals.cellsChanged,
+    edited: sum.edited + Number(item.totals.cellsChanged > 0),
+    editsMade: sum.editsMade + item.editsMade,
+  }), { original: 0, modified: 0, cellsChanged: 0, edited: 0, editsMade: 0 });
+  const net = summary.modified - summary.original;
+  const pct = summary.original ? (net / summary.original) * 100 : 0;
+  const themedText = d ? "text-slate-100" : "text-slate-900";
+  const mutedText = d ? "text-slate-400" : "text-slate-500";
+  const panel = d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white";
+  return (
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${themedText}`}>
+      <div className={`grid shrink-0 grid-cols-2 gap-3 border-b px-5 py-3 sm:grid-cols-5 ${d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white"}`}>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Modification report</div><div className="text-sm font-semibold">Project {projectId || "—"}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Locations</div><div className="text-lg font-bold">{locations.length}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Edited</div><div className="text-lg font-bold">{summary.edited}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Edits made · Cells changed</div><div className="text-lg font-bold">{summary.editsMade} · {summary.cellsChanged}</div></div>
+        <div><div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>Net difference</div><div className="text-lg font-bold">{net.toLocaleString()} <span className="text-xs font-medium">{pct.toFixed(1)}%</span></div></div>
+      </div>
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)]">
+        <aside className={`flex min-h-0 flex-col border-b lg:border-b-0 lg:border-r ${d ? "border-slate-700 bg-[#0a1220]" : "border-slate-200 bg-white"}`}>
+          <div className="space-y-2 p-3">
+            <div className="text-xs font-semibold">Locations ({locations.length})</div>
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search locations" aria-label="Search locations" className={`w-full rounded-lg border px-2.5 py-2 text-xs outline-none ${d ? "border-slate-700 bg-[#070d1a] placeholder:text-slate-500" : "border-slate-200 bg-white placeholder:text-slate-400"}`} />
+            <div className="flex gap-1.5"><button type="button" onClick={() => setLocationFilter("all")} className={`rounded-full px-3 py-1 text-xs font-semibold ${locationFilter === "all" ? "bg-indigo-600 text-white" : panel}`}>All</button><button type="button" onClick={() => setLocationFilter("modified")} className={`rounded-full px-3 py-1 text-xs font-semibold ${locationFilter === "modified" ? "bg-indigo-600 text-white" : panel}`}>Modified {locations.filter((item) => item.totals.cellsChanged > 0).length}</button></div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {visibleLocations.map((item) => {
+              const delta = item.totals.modified - item.totals.original;
+              const selected = locationIndexesMatch(item.locationId, activeLocation?.locationId);
+              return <button key={item.locationId} type="button" onClick={() => setSelectedId(item.locationId)} className={`flex w-full items-center justify-between gap-2 border-t px-3 py-3 text-left ${d ? "border-slate-800" : "border-slate-100"} ${selected ? (d ? "bg-indigo-500/15" : "bg-indigo-50") : ""}`}><span className="min-w-0"><span className="block truncate text-xs font-semibold">Location {item.locationId}</span><span className={`block truncate text-[10px] ${mutedText}`}>{item.columns.length} time rows</span></span><span className="shrink-0 text-right"><span className={`block text-xs font-bold tabular-nums ${delta ? (d ? "text-rose-300" : "text-rose-700") : mutedText}`}>{delta > 0 ? `+${delta}` : delta}</span><span className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${item.totals.cellsChanged ? (d ? "bg-indigo-500/15 text-indigo-200" : "bg-indigo-100 text-indigo-700") : (d ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500")}`}>{item.totals.cellsChanged ? "Modified" : "Not edited"}</span></span></button>;
+            })}
+            {!visibleLocations.length ? <p className={`p-4 text-xs ${mutedText}`}>No matching locations.</p> : null}
+          </div>
+        </aside>
+        <main className={`flex min-h-0 flex-col gap-3 p-3 sm:p-4 ${d ? "bg-[#080f1c]" : "bg-slate-50"}`}>
+          {activeLocation ? <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h3 className="text-lg font-bold">Location {activeLocation.locationId}</h3></div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold">Movement<select value={movementFilter} onChange={(event) => setMovementFilter(event.target.value)} className={`rounded-lg border px-2 py-2 text-xs outline-none ${d ? "border-slate-700 bg-[#0a1220] text-slate-100" : "border-slate-200 bg-white text-slate-900"}`}><option value="all">All</option>{movementOptions.map((movement) => <option key={movement} value={movement}>{movement}</option>)}</select></label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><input type="checkbox" checked={changeOnly} onChange={(event) => setChangeOnly(event.target.checked)} className="h-4 w-4 accent-indigo-600" />Change only</label>
+              </div>
+            </div>
+            <ModifiedReportTable group={activeLocation} classKeys={classKeys} changeOnly={changeOnly} d={d} />
+            <div className={`flex flex-wrap gap-x-5 gap-y-1 text-[10px] ${mutedText}`}><span><b>Original</b> · source count</span><span><b>Modified</b> · saved count</span><span><b>Diff</b> · modified − original</span></div>
+          </> : <div className={`grid flex-1 place-items-center text-sm ${mutedText}`}>No locations available.</div>}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function PlainClassPatternTables({ groups, classKeys, savedAlgLocations, intervalMinutes, projectId, d }) {
+  const modifiedGroups = groups.map((group) => {
+    const report = savedAlgLocations.find((item) => locationIndexesMatch(item?.location_id, group.locationId));
+    const deltasByTime = new Map();
+    const deltasByMovementAndTime = new Map();
+    for (const interval of Array.isArray(report?.class_intervals) ? report.class_intervals : []) {
+      if (!classIntervalHasEdits(interval)) continue;
+      const bucket = bucketTsToInterval(interval?.interval_start, intervalMinutes);
+      if (!bucket) continue;
+      const movement = String(interval?.movement || "").trim().toUpperCase();
+      if (!deltasByTime.has(bucket)) deltasByTime.set(bucket, {});
+      const timeDeltas = deltasByTime.get(bucket);
+      let movementDeltas = null;
+      if (movement) {
+        if (!deltasByMovementAndTime.has(movement)) deltasByMovementAndTime.set(movement, new Map());
+        const byBucket = deltasByMovementAndTime.get(movement);
+        if (!byBucket.has(bucket)) byBucket.set(bucket, {});
+        movementDeltas = byBucket.get(bucket);
+      }
+      const baseline = interval?.original_class_counts || interval?.algorithm_class_counts || {};
+      const finalCounts = interval?.class_counts || {};
+      for (const classKey of classKeys) {
+        const difference = (Number(finalCounts[classKey]) || 0) - (Number(baseline[classKey]) || 0);
+        if (!difference) continue;
+        timeDeltas[classKey] = (timeDeltas[classKey] || 0) + difference;
+        if (movementDeltas) movementDeltas[classKey] = (movementDeltas[classKey] || 0) + difference;
+      }
+    }
+    const movementNames = [...new Set([...(group.movementNames || []), ...deltasByMovementAndTime.keys()])].sort();
+    const modifiedCountsByMovement = Object.fromEntries(movementNames.map((movement) => {
+      const byBucket = deltasByMovementAndTime.get(movement);
+      const rawCounts = group.movementCountsByClass?.[movement] || {};
+      return [movement, Object.fromEntries(classKeys.map((classKey) => [
+        classKey,
+        group.columns.map((column, index) => byBucket?.has(column.ts)
+          ? Math.max(0, Number(rawCounts[classKey]?.[index] || 0) + (Number(byBucket.get(column.ts)[classKey]) || 0))
+          : (rawCounts[classKey]?.[index] || 0)),
+      ]))];
+    }));
+    const modifiedCountsByClass = Object.fromEntries(classKeys.map((classKey) => [
+      classKey,
+      group.columns.map((column, index) => Math.max(
+        0,
+        Number(group.countsByClass[classKey]?.[index] || 0) + (Number(deltasByTime.get(column.ts)?.[classKey]) || 0),
+      )),
+    ]));
+    return {
+      ...group,
+      countsByClass: modifiedCountsByClass,
+      movementNames,
+      modifiedCountsByMovement,
+    };
+  });
+
+  return (
+    <ModifiedReportWorkspace
+      groups={groups.map((group, index) => ({
+        ...modifiedGroups[index],
+        countsByClass: group.countsByClass,
+        modifiedCountsByClass: modifiedGroups[index].countsByClass,
+      }))}
+      classKeys={classKeys}
+      savedAlgLocations={savedAlgLocations}
+      projectId={projectId}
+      d={d}
+    />
+  );
+}
+
+function plainClassCountsForFiles(files, classKeys, intervalMinutes) {
+  const byBucket = new Map();
+  const byMovement = new Map();
+  for (const file of Array.isArray(files) ? files : []) {
+    for (const row of Array.isArray(file?.rows) ? file.rows : []) {
+      if (!row.interval_start) continue;
+      const bucket = bucketTsToInterval(row.interval_start, intervalMinutes);
+      if (!bucket) continue;
+      if (!byBucket.has(bucket)) byBucket.set(bucket, {});
+      const values = byBucket.get(bucket);
+      const movement = String(row?.movement || "").trim().toUpperCase();
+      if (movement) {
+        if (!byMovement.has(movement)) byMovement.set(movement, new Map());
+        const movementBuckets = byMovement.get(movement);
+        if (!movementBuckets.has(bucket)) movementBuckets.set(bucket, {});
+        const movementValues = movementBuckets.get(bucket);
+        for (const [key, count] of trjRowClassCounts(row, false)) {
+          movementValues[key] = (movementValues[key] ?? 0) + count;
+        }
+      }
+      for (const [key, count] of trjRowClassCounts(row, false)) {
+        values[key] = (values[key] ?? 0) + count;
+      }
+    }
+  }
+  const timestamps = [...byBucket.keys()].sort();
+  const firstDay = String(timestamps[0] || "").slice(0, 10);
+  const lastDay = String(timestamps.at(-1) || "").slice(0, 10);
+  const includeDate = firstDay !== lastDay || intervalMinutes >= 1440;
+  return {
+    columns: timestamps.map((ts) => ({
+      ts,
+      label: fmtBucketLabel(ts, intervalMinutes, includeDate),
+    })),
+    countsByClass: Object.fromEntries(classKeys.map((classKey) => [
+      classKey,
+      timestamps.map((ts) => byBucket.get(ts)?.[classKey] ?? 0),
+    ])),
+    movementNames: [...byMovement.keys()].sort(),
+    movementCountsByClass: Object.fromEntries([...byMovement.entries()].map(([movement, buckets]) => [
+      movement,
+      Object.fromEntries(classKeys.map((classKey) => [
+        classKey,
+        timestamps.map((ts) => buckets.get(ts)?.[classKey] ?? 0),
+      ])),
+    ])),
+  };
 }
 
 function trjRowClassCounts(row, includeBikes) {
@@ -1476,6 +1779,7 @@ async function fetchSavedAlgReportsByLocation(projectId, locationIds, runTransId
 function TrjAnalyticsContent({
   analyticsRows: allAnalyticsRows,
   d,
+  projectId = "",
   timeMode = "raw",
   validationResult = null,
   analyticsLoading = false,
@@ -1491,6 +1795,8 @@ function TrjAnalyticsContent({
   modifiedExportKinds = null,
   exportLocationIds = [],
   isModifiedLoading = false,
+  classTablesOnly = false,
+  savedAlgLocations = [],
 }) {
   const isDeliverableAnalytics = variant === "deliverable";
   const locationChoices = useMemo(
@@ -1519,7 +1825,7 @@ function TrjAnalyticsContent({
   const [includeBikes, setIncludeBikes] = useState(false);
   const preserveScroll = usePreserveScrollAction();
   const [chartTab, setChartTab] = useState("overview");
-  const [overviewTab, setOverviewTab] = useState("volume");
+  const [overviewTab, setOverviewTab] = useState(classTablesOnly ? "class" : "volume");
   const [dateFilter, setDateFilter] = useState("all");
   const [selectedDays, setSelectedDays] = useState(ALL_WEEKDAYS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -1612,7 +1918,7 @@ function TrjAnalyticsContent({
   const trjLargeUpload = isTrjLargeUpload(trjSourceFileCount);
 
   const volumeAnalyticsActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "volume");
-  const classHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "class");
+  const classHeatmapActive = classTablesOnly || !trjLargeUpload || (chartTab === "overview" && overviewTab === "class");
   const speedHeatmapActive = !trjLargeUpload || (chartTab === "overview" && overviewTab === "speed");
   const detailsAnalyticsActive = !trjLargeUpload || chartTab === "details";
   const qualityAnalyticsActive = !trjLargeUpload || chartTab === "quality";
@@ -2573,6 +2879,29 @@ function TrjAnalyticsContent({
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
   }, [classHeatmapActive, rows, classTypeKeys, missingFileKeys, includeBikes, intervalMinutes]);
+  const plainClassGroups = useMemo(() => {
+    if (!classTablesOnly) return [];
+    const ids = [...new Set([
+      ...(Array.isArray(locationIds) ? locationIds : []),
+      ...(Array.isArray(analyticsSource?.location_ids) ? analyticsSource.location_ids : []),
+    ].map((id) => String(id || "").trim()).filter(Boolean))];
+    const classKeys = classHeatmap.rows.map((row) => row.type);
+    const sourceForLocation = Array.isArray(analyticsSource?.results) && analyticsSource.results.length
+      ? analyticsSource
+      : { ...(analyticsSource || {}), results: allAnalyticsRows };
+    const groupIds = ids.length ? ids : [""];
+    return groupIds.map((locationId) => {
+      const files = !locationId || ids.length === 1
+        ? analyticsRows
+        : buildTrjAnalyticsRowsForLocation(sourceForLocation, locationId, ids);
+      const counts = plainClassCountsForFiles(files, classKeys, intervalMinutes);
+      return {
+        locationId,
+        label: locationId ? `Location ${locationId}` : "All Locations",
+        ...counts,
+      };
+    });
+  }, [allAnalyticsRows, analyticsRows, analyticsSource, classHeatmap.rows, classTablesOnly, intervalMinutes, locationIds]);
   classHeatmapExportRef.current = {
     rows,
     intervals: { columns: classHeatmap.columns, minutes: intervalMinutes },
@@ -4118,6 +4447,19 @@ function TrjAnalyticsContent({
           No analytics data available — only successfully processed files with count data appear here.
         </p>
       </div>
+    );
+  }
+
+  if (classTablesOnly) {
+    return (
+      <PlainClassPatternTables
+        groups={plainClassGroups}
+        classKeys={ALL_FHWA_CLASS_KEYS}
+        savedAlgLocations={savedAlgLocations}
+        intervalMinutes={intervalMinutes}
+        projectId={projectId || analyticsSource?.project_code || validationResult?.project_code || ""}
+        d={d}
+      />
     );
   }
 
@@ -6307,6 +6649,7 @@ function TrjAnalyticsContent({
 export default function TrjAnalytics(props) {
   const {
     variant = "trj",
+    classTablesOnly = false,
     d,
     projectId: projectIdProp,
     locationId: locationIdProp,
@@ -6349,7 +6692,7 @@ export default function TrjAnalytics(props) {
   const savedAlgReportLookupKey = JSON.stringify([projectId, runTransId, reportLocationIds]);
 
   useEffect(() => {
-    if (variant === "deliverable") return undefined;
+    if (variant === "deliverable" || classTablesOnly) return undefined;
     const locationIds = JSON.parse(reportLocationIdsKey);
     setSavedAlgReports([]);
     setSavedAlgReportsLoadedFor("");
@@ -6368,7 +6711,7 @@ export default function TrjAnalytics(props) {
     return () => {
       active = false;
     };
-  }, [projectId, reportLocationIdsKey, runTransId, savedAlgReportLookupKey, variant]);
+  }, [classTablesOnly, projectId, reportLocationIdsKey, runTransId, savedAlgReportLookupKey, variant]);
 
   const currentLocationIds = useMemo(() => JSON.parse(reportLocationIdsKey), [reportLocationIdsKey]);
   const savedAlgReportsReady = savedAlgReportsLoadedFor === savedAlgReportLookupKey;
@@ -6409,10 +6752,10 @@ export default function TrjAnalytics(props) {
   }, [modifiedFile?.id, modifiedRowsResult, modifiedRowsResultMatches, modifiedSourceRows]);
 
   useEffect(() => {
-    if (variant !== "deliverable" && dataView === "modified-raw" && savedAlgReportsReady && !activeSavedAlgReports.length) {
+    if (!classTablesOnly && variant !== "deliverable" && dataView === "modified-raw" && savedAlgReportsReady && !activeSavedAlgReports.length) {
       setDataView("raw");
     }
-  }, [activeSavedAlgReports.length, dataView, savedAlgReportsReady, variant]);
+  }, [activeSavedAlgReports.length, classTablesOnly, dataView, savedAlgReportsReady, variant]);
 
   useEffect(() => {
     if (variant === "deliverable" || dataView !== "modified-raw" || !activeSavedAlgReports.length) {
@@ -6492,6 +6835,10 @@ export default function TrjAnalytics(props) {
 
   if (variant === "deliverable") {
     return <TrjAnalyticsContent {...props} />;
+  }
+
+  if (classTablesOnly) {
+    return <TrjAnalyticsContent {...props} dataView="raw" classTablesOnly />;
   }
 
   return (

@@ -678,7 +678,6 @@ export default function UnifiedAnalyticsDashboard({ d, theme, active = true }) {
             <AnalyticsAlgReport
               projectId={result.project_id}
               locationId={result.location_id}
-              runTransId={result?.trj?.run_trans_id || ""}
               d={d}
               theme={theme}
             />
