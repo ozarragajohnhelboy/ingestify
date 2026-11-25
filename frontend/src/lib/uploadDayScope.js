@@ -292,6 +292,9 @@ function sliceFileToCountDays(file, allowKeys) {
   if (file.class_series && typeof file.class_series === "object") {
     next.class_series = sliceClassSeries(file.class_series, keep);
   }
+  if (file.manual_class_series && typeof file.manual_class_series === "object") {
+    next.manual_class_series = sliceClassSeries(file.manual_class_series, keep);
+  }
   if (Array.isArray(file.nonstandard_time)) {
     next.nonstandard_time = keep.map((index) => file.nonstandard_time[index]);
   }

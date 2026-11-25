@@ -1,12 +1,13 @@
 """Saving and reading the reviewed class rows of an ALG report."""
 
 from datetime import datetime, timezone
+import json
 from unittest.mock import MagicMock
 import uuid
 
 import pytest
 
-from app.trj.alg_class_atr import attach_class_series, class_series_for_file
+from app.trj.alg_class_atr import attach_class_series, class_series_for_file, manual_series_for_file
 from app.trj.alg_class_save import (
     check_class_volume,
     class_rows_for_save,
@@ -292,6 +293,44 @@ def test_class_series_follow_the_file_intervals_and_ignore_other_locations() -> 
     )
     assert keys == ["FHWA2", "FHWA5"]
     assert series == {"WT": {"FHWA2": {"values": [9, 0]}, "FHWA5": {"values": [1, 0]}}}
+
+
+def _manual_payload(movement: str, manual: dict) -> str:
+    return json.dumps({"source": "alg_class_report", "movement": movement, "manual_class_counts": manual})
+
+
+def test_manual_series_only_fills_the_intervals_with_a_manual_count() -> None:
+    rows = [
+        ("a001", "run-1", SLOT, _manual_payload("WT", {"FHWA2": 9, "FHWA5": None})),
+        ("a001", "run-1", datetime(2026, 5, 5, 7, 15), _manual_payload("WT", {})),
+        ("a002", "run-1", SLOT, _manual_payload("WT", {"FHWA2": 50})),
+        ("a001", "run-0", SLOT, _manual_payload("WT", {"FHWA2": 60})),
+        ("a001", "run-1", SLOT, _manual_payload("NT", {"FHWA2": 70})),
+        ("a001", "run-1", SLOT, "not json"),
+    ]
+    series = manual_series_for_file(
+        rows,
+        loc_index="a001",
+        trans_id="run-1",
+        intervals=["5/5/2026 7:00", "5/5/2026 7:15"],
+        movements=["WT"],
+        label_for=_label,
+    )
+    assert series == {"WT": {"FHWA2": {"values": [9, None]}}}
+
+
+def test_attach_class_series_adds_manual_series_without_touching_the_algorithm_counts() -> None:
+    atr_file = {"intervals": ["5/5/2026 7:00"], "movements": ["WT"]}
+    class_rows = [("a001", "run-1", SLOT, "WT", "FHWA2", 8)]
+    manual_rows = [("a001", "run-1", SLOT, _manual_payload("WT", {"FHWA2": 11}))]
+    attach_class_series(
+        atr_file, class_rows, loc_index="a001", trans_id="run-1", label_for=_label, manual_rows=manual_rows
+    )
+    assert atr_file["class_series"] == {"WT": {"FHWA2": {"values": [8]}}}
+    assert atr_file["manual_class_series"] == {"WT": {"FHWA2": {"values": [11]}}}
+    plain = {"intervals": ["5/5/2026 7:00"], "movements": ["WT"]}
+    attach_class_series(plain, class_rows, loc_index="a001", trans_id="run-1", label_for=_label)
+    assert "manual_class_series" not in plain
 
 
 def test_attach_class_series_skips_a_report_without_class_rows() -> None:

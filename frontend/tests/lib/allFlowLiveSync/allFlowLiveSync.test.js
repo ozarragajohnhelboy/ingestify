@@ -159,5 +159,17 @@ describe("allFlowLiveSync", () => {
         },
       }),
     );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({
+        ...tmc,
+        ui: { ...tmc.ui, atr_class_groups: [{ label: "Cars", classes: ["FHWA1"], on: false }] },
+      }),
+    );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({ ...tmc, ui: { ...tmc.ui, peds_on: true } }),
+    );
+    expect(allFlowLiveFingerprint(tmc)).not.toBe(
+      allFlowLiveFingerprint({ ...tmc, ui: { ...tmc.ui, active_periods: ["PM"] } }),
+    );
   });
 });

@@ -66,6 +66,8 @@ export function allFlowLiveFingerprint(state) {
     ui.to_min ?? "",
     periods,
     selectedPins,
+    liveDigestPart(ui.atr_class_groups),
+    ui.peds_on ? "1" : "0",
     liveDigestPart(ui.corridor_overrides),
     liveDigestPart(ui.global_view_layout),
     liveDigestPart(ui.time_ranges_by_study),

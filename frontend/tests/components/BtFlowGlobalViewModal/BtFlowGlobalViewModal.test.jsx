@@ -810,6 +810,34 @@ describe("BtFlowGlobalViewModal", () => {
     expect(sheet.style.transform).toBe("translate(36px, 28px)");
   });
 
+  it("zooms with the scroll wheel after locations load", () => {
+    const { rerender } = renderModal({
+      pins: [],
+      labels: {},
+      cells: {},
+      nodeSlots: {},
+      corridorPairs: [],
+    });
+    expect(screen.queryByTestId("global-view-viewport")).toBeNull();
+    rerender(
+      <BtFlowGlobalViewModal
+        open
+        pins={pins}
+        labels={labels}
+        cells={cells}
+        nodeSlots={nodeSlots}
+        corridorPairs={corridorPairs}
+        projectId="P-1"
+        theme={theme}
+        d={false}
+      />,
+    );
+    const view = screen.getByTestId("global-view-viewport");
+    const start = parseInt(screen.getByLabelText("Zoom level").textContent, 10);
+    fireEvent.wheel(view, { deltaY: -120, clientX: 40, clientY: 30 });
+    expect(parseInt(screen.getByLabelText("Zoom level").textContent, 10)).toBeGreaterThan(start);
+  });
+
   it("still zooms with the scroll wheel after a theme change", () => {
     const { rerender } = renderModal();
     rerender(

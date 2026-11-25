@@ -18,7 +18,7 @@ function editAmount(basisValue, percentage) {
   return Math.sign(exact) * Math.floor(Math.abs(exact) + 0.5);
 }
 
-function transferClassCounts(classCounts, edit) {
+export function transferClassCounts(classCounts, edit) {
   if (!classCounts) return classCounts;
   const basisValue = Math.max(0, Number(classCounts[edit.basisClass]) || 0);
   if (edit.formula === ALG_CLASS_ADJUST_FORMULA) {

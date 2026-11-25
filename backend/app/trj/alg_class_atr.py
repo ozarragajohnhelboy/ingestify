@@ -7,6 +7,7 @@ numbers split by class, on the same intervals, so All Flow can add chosen classe
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable
 
 from sqlalchemy import text as sa_text
@@ -27,6 +28,24 @@ def saved_class_rows(conn: Any, project_code: str) -> list[tuple[Any, ...]]:
             JOIN dim_loc l ON l.loc_id = j.loc_id
             JOIN dim_proj p ON p.proj_id = l.proj_id
             LEFT JOIN dim_vehicle_type v ON v.vehicle_type_id = o.vehicle_type_id
+            WHERE LOWER(p.project_code) = LOWER(:project_code)
+              AND j.payload LIKE :prefix
+            ORDER BY j.interval_start
+            """
+        ),
+        {"project_code": project_code, "prefix": f"{CLASS_PAYLOAD_PREFIX}%"},
+    ).fetchall()
+
+
+def saved_manual_rows(conn: Any, project_code: str) -> list[tuple[Any, ...]]:
+    """The saved payload of every finished class row: loc index, run, interval, payload."""
+    return conn.execute(
+        sa_text(  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
+            """
+            SELECT BTRIM(l.loc_index), j.trans_id::text, j.interval_start, j.payload
+            FROM tbl_deliv_job_trans j
+            JOIN dim_loc l ON l.loc_id = j.loc_id
+            JOIN dim_proj p ON p.proj_id = l.proj_id
             WHERE LOWER(p.project_code) = LOWER(:project_code)
               AND j.payload LIKE :prefix
             ORDER BY j.interval_start
@@ -69,6 +88,49 @@ def class_series_for_file(
     return sorted(keys, key=_class_number), series
 
 
+def _payload_manual(raw: Any) -> tuple[str, dict[str, Any]]:
+    """(movement, manual class counts) of one saved class row. Bad payloads read as empty."""
+    try:
+        payload = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return "", {}
+    if not isinstance(payload, dict):
+        return "", {}
+    manual = payload.get("manual_class_counts")
+    return str(payload.get("movement") or "").strip().upper(), manual if isinstance(manual, dict) else {}
+
+
+def manual_series_for_file(
+    rows: list[tuple[Any, ...]],
+    *,
+    loc_index: str,
+    trans_id: str,
+    intervals: list[str],
+    movements: list[str],
+    label_for: Callable[[Any], str | None],
+) -> dict[str, dict[str, dict[str, list[int | None]]]]:
+    """{movement: {class: {"values": [...]}}} of the manual counts, None where nothing was counted.
+
+    Only the intervals the analyst typed a manual count for carry numbers, like the ALG report.
+    """
+    index_by_label = {label: index for index, label in enumerate(intervals)}
+    series: dict[str, dict[str, dict[str, list[int | None]]]] = {}
+    for row_loc, row_run, interval_start, payload_raw in rows:
+        if row_loc != loc_index or row_run != trans_id:
+            continue
+        movement, manual = _payload_manual(payload_raw)
+        index = index_by_label.get(label_for(interval_start) or "")
+        if index is None or movement not in movements:
+            continue
+        for raw_key, raw_value in manual.items():
+            class_key = str(raw_key or "").strip().upper()
+            if class_key not in FHWA_CLASS_KEYS or raw_value is None:
+                continue
+            by_class = series.setdefault(movement, {})
+            by_class.setdefault(class_key, {"values": [None] * len(intervals)})["values"][index] = int(raw_value)
+    return series
+
+
 def attach_class_series(
     atr_file: dict[str, Any],
     rows: list[tuple[Any, ...]],
@@ -76,8 +138,13 @@ def attach_class_series(
     loc_index: str,
     trans_id: str,
     label_for: Callable[[Any], str | None],
+    manual_rows: list[tuple[Any, ...]] | None = None,
 ) -> None:
-    """Add class_keys and class_series to an ATR file when its report saved class counts."""
+    """Add class_keys and class_series to an ATR file when its report saved class counts.
+
+    With manual_rows the saved manual class counts are added as manual_class_series. The
+    algorithm class_series is never changed by them.
+    """
     keys, series = class_series_for_file(
         rows,
         loc_index=loc_index,
@@ -89,3 +156,13 @@ def attach_class_series(
     if keys:
         atr_file["class_keys"] = keys
         atr_file["class_series"] = series
+        manual = manual_series_for_file(
+            manual_rows or [],
+            loc_index=loc_index,
+            trans_id=trans_id,
+            intervals=atr_file.get("intervals") or [],
+            movements=atr_file.get("movements") or [],
+            label_for=label_for,
+        )
+        if manual:
+            atr_file["manual_class_series"] = manual

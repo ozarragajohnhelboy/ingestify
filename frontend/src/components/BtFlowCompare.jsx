@@ -996,7 +996,7 @@ export function BtFlowCompareModal({
     setAtrVolumeOn(false);
   }, [atrClassGroups, atrClassKeys]);
 
-  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds sheets in Edit data. */
+  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds files on the map. */
   const [pedsOn, setPedsOn] = useState(false);
   const [flowTypeTab, setFlowTypeTab] = useState("vehicles");
   /** One selected day shows that count date. Several days show their span. */
@@ -2002,7 +2002,7 @@ export function BtFlowCompareModal({
       onAtrGroupsChange: handleAtrClassGroupsChange,
     })
     : [];
-  /** Edit data lists only the sheets that are checked in Flow Type. */
+  /** Flow Type filter for the map. Edit data ignores this and lists every sheet. */
   const sheetFlowFilter = useMemo(() => ({
     tmcTypes: selectedTypes,
     pedsOn,
@@ -2673,6 +2673,8 @@ export function BtFlowCompareModal({
     nodeSlots: withoutEditedPins(nodeSlots, labels, editCache),
     pinGridArrowsById,
     iterateAdjByPairKey,
+    activePeriods,
+    pedsOn,
     ui: {
       selected_types: selectedTypes,
       atr_volume_on: atrVolumeOn,
@@ -2747,6 +2749,8 @@ export function BtFlowCompareModal({
         tmc_data_project_id: String(snap.tmcDataProjectId || "").trim() || undefined,
         atr_data_project_id: String(snap.atrDataProjectId || "").trim() || undefined,
         atr_view: Boolean(snap.atrView),
+        active_periods: Array.isArray(snap.activePeriods) ? snap.activePeriods : undefined,
+        peds_on: Boolean(snap.pedsOn),
       },
     });
     const liveFp = allFlowLiveFingerprint(livePayload);
@@ -2875,11 +2879,16 @@ export function BtFlowCompareModal({
 
     const ui = (hydrated && hydrated.ui) || (state?.ui && typeof state.ui === "object" ? state.ui : {}) || {};
     if (typeof ui.atr_view === "boolean") setAtrView(Boolean(ui.atr_view));
-    if (Array.isArray(ui.selected_types) && ui.selected_types.length) {
+    if (Array.isArray(ui.selected_types)) {
       const remapped = remapSelectedFlowTypes(ui.selected_types, types);
       setSelectedTypes(remapped.length ? remapped : ui.selected_types);
     }
     if (typeof ui.atr_volume_on === "boolean") setAtrVolumeOn(ui.atr_volume_on);
+    if (typeof ui.peds_on === "boolean") setPedsOn(ui.peds_on);
+    if (Array.isArray(ui.atr_class_groups)) {
+      skipAtrClassDefaultRef.current = true;
+      setAtrClassGroups(sanitizeAtrClassGroups(ui.atr_class_groups));
+    }
     if (ui.time_ranges_by_study && typeof ui.time_ranges_by_study === "object") {
       setTimeRangesByStudy((previous) => mergeAllFlowTimeRangeOverrides(ui.time_ranges_by_study, previous));
     }
@@ -2974,6 +2983,7 @@ export function BtFlowCompareModal({
     selectedTypes,
     atrVolumeOn,
     atrClassGroups,
+    pedsOn,
     selectedKeys,
     iterateMode,
     fromMin,
