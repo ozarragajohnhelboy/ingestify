@@ -19,7 +19,6 @@ describe("BtFlowMapToolbar clear selected pins", () => {
         theme={theme}
         d={false}
         viewMode="map"
-        iterateMode
         selectedCount={2}
         onClearSelectedPins={onClear}
       />,
@@ -34,7 +33,6 @@ describe("BtFlowMapToolbar clear selected pins", () => {
         theme={theme}
         d={false}
         viewMode="map"
-        iterateMode
         selectedCount={0}
       />,
     );
@@ -47,7 +45,6 @@ describe("BtFlowMapToolbar clear selected pins", () => {
         theme={theme}
         d={false}
         viewMode="legs"
-        iterateMode
         selectedCount={3}
         onClearSelectedPins={() => {}}
       />,
@@ -142,7 +139,74 @@ describe("BtFlowMapToolbar Grid view flag", () => {
       return;
     }
     expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /view whole map/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /map view/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /global view/i })).toBeTruthy();
+  });
+});
+
+describe("BtFlowMapToolbar view buttons", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("orders Global View, Map View, then Grid view and has no Iterate Mode", () => {
+    const onViewModeChange = vi.fn();
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="map"
+        onViewModeChange={onViewModeChange}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /iterate mode/i })).toBeNull();
+    const toolbar = screen.getByRole("toolbar", { name: /map tools/i });
+    const labels = [...toolbar.querySelectorAll("button")].map((btn) => btn.textContent.trim());
+    const globalAt = labels.indexOf("Global View");
+    const gridAt = labels.indexOf("Grid view");
+    const mapAt = labels.indexOf("Map View");
+    expect(globalAt).toBeGreaterThanOrEqual(0);
+    expect(mapAt).toBeGreaterThan(globalAt);
+    if (BT_FLOW_GRID_VIEW_ENABLED) {
+      expect(gridAt).toBeGreaterThan(mapAt);
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^global view$/i }));
+    expect(onViewModeChange).toHaveBeenCalledWith("global");
+    fireEvent.click(screen.getByRole("button", { name: /^map view$/i }));
+    expect(onViewModeChange).toHaveBeenCalledWith("map");
+  });
+
+  it("presses Global View without pressing Grid view", () => {
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="global"
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /^map view$/i }).getAttribute("aria-pressed")).toBe("false");
+    if (BT_FLOW_GRID_VIEW_ENABLED) {
+      expect(screen.getByRole("button", { name: /grid view/i }).getAttribute("aria-pressed")).toBe("false");
+      expect(screen.queryByRole("button", { name: /edit connections/i })).toBeNull();
+    }
+  });
+
+  it("switches to Grid view from its own button", () => {
+    const onViewModeChange = vi.fn();
+    render(
+      <BtFlowMapToolbar
+        theme={theme}
+        d={false}
+        viewMode="map"
+        onViewModeChange={onViewModeChange}
+      />,
+    );
+    if (!BT_FLOW_GRID_VIEW_ENABLED) {
+      expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", { name: /grid view/i }));
+    expect(onViewModeChange).toHaveBeenCalledWith("legs");
   });
 });

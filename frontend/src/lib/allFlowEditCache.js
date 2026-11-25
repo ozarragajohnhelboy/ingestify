@@ -24,6 +24,28 @@ export function editCount(cache) {
   return editEntries(cache).length;
 }
 
+function atrClassSlot(entry) {
+  return `${entry.loc}|${String(entry.movement || "").trim().toUpperCase()}|${entry.interval}`;
+}
+
+/**
+ * Fields the user typed. An ATR class edit also writes a volume mirror so Totals
+ * stay the class sum; that mirror is not a field on the Edit data badge.
+ */
+export function editFieldCount(cache) {
+  const entries = editEntries(cache);
+  const classSlots = new Set();
+  for (const entry of entries) {
+    if (entry.study === "atr" && entry.classKey) classSlots.add(atrClassSlot(entry));
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.study === "atr" && !entry.classKey && classSlots.has(atrClassSlot(entry))) continue;
+    count += 1;
+  }
+  return count;
+}
+
 function isCount(value) {
   return Number.isFinite(value) && value >= 0;
 }

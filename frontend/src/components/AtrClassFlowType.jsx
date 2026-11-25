@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  ATR_CLASS_GROUP_LABELS,
+  ATR_COMBINE_LABELS,
   atrClassNumber,
   declareAtrClassGroup,
   removeAtrClassGroup,
@@ -82,7 +82,7 @@ export default function AtrClassFlowType({
   selectCls,
 }) {
   const [checked, setChecked] = useState([]);
-  const [label, setLabel] = useState(ATR_CLASS_GROUP_LABELS[0]);
+  const [label, setLabel] = useState(ATR_COMBINE_LABELS[0]);
   const available = undeclaredAtrClassKeys(classKeys, groups);
   const pending = pendingClassKeys(checked, available);
   const classLocked = Boolean(disabled || volumeOn);
@@ -140,7 +140,7 @@ export default function AtrClassFlowType({
           disabled={classLocked || !available.length}
           onChange={(event) => setLabel(event.target.value)}
         >
-          {ATR_CLASS_GROUP_LABELS.map((item) => <option key={item} value={item}>{item}</option>)}
+          {ATR_COMBINE_LABELS.map((item) => <option key={item} value={item}>{item}</option>)}
         </select>
         <button
           type="button"

@@ -4,11 +4,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { BtFlowCompareModal } from "@/components/BtFlowCompare.jsx";
 import { fetchAllFlowState, fetchBtAtrFlow } from "@/api/ops.js";
 import { leaveAllFlowTab } from "@/lib/ingestifyTabs.js";
+import { leaveAllFlowViewTab } from "@/lib/allFlowViewTab.js";
 import { getUploadTheme } from "@/lib/uploadTheme.js";
 
 vi.mock("@/components/BtFlowCompareMap.jsx", () => ({
-  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected, onSkipAtrKmz }) => (
-    <div data-testid="flow-compare-map" data-flow-type-selected={flowTypeSelected ? "yes" : "no"}>
+  default: ({ sidebarFilters, atrView, onAtrViewChange, flowTypeSelected, onSkipAtrKmz, iterateMode }) => (
+    <div
+      data-testid="flow-compare-map"
+      data-flow-type-selected={flowTypeSelected ? "yes" : "no"}
+      data-iterate-mode={iterateMode ? "on" : "off"}
+    >
       <button type="button" onClick={() => onAtrViewChange?.(!atrView)}>
         ATR/ADT view
       </button>
@@ -30,6 +35,15 @@ vi.mock("@/api/ops.js", () => ({
 vi.mock("@/lib/ingestifyTabs.js", () => ({
   leaveAllFlowTab: vi.fn(() => Promise.resolve("closed")),
 }));
+
+vi.mock("@/lib/allFlowViewTab.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    leaveAllFlowViewTab: vi.fn(() => Promise.resolve("closed")),
+    startAllFlowViewHostResponder: () => () => {},
+  };
+});
 
 vi.mock("@/lib/visualViewportBox.js", () => ({
   useVisualViewportBox: () => ({ width: 1200, height: 800, offsetTop: 0, offsetLeft: 0 }),
@@ -189,8 +203,9 @@ describe("BtFlowCompareModal ATR/ADT view", () => {
     expect(await screen.findByRole("checkbox", { name: "Volume" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Cars" })).toBeNull();
     expect(screen.getByText("Time Period")).toBeTruthy();
-    expect(screen.getByLabelText("AM from")).toBeTruthy();
-    expect(screen.getByLabelText("AM to")).toBeTruthy();
+    expect(screen.getByText("Whole Collection Hours")).toBeTruthy();
+    expect(screen.queryByLabelText("AM from")).toBeNull();
+    expect(screen.queryByLabelText("AM to")).toBeNull();
     expect(await screen.findByText(/Upload the ATR KMZ/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
@@ -249,8 +264,8 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(screen.getByTestId("flow-compare-map").getAttribute("data-flow-type-selected")).toBe("yes");
     expect(screen.queryByText(/No locations found for Flow Compare/i)).toBeNull();
     await waitFor(() => expect(fetchBtAtrFlow).toHaveBeenCalledWith("26-770145"));
-    // From and To list the ALG counts' times, since there is no TMC data to take them from.
-    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    // ATR shows its available collection range as a label, without period selectors.
+    expect(await screen.findByText(/7:00 am.*7:15 am/)).toBeTruthy();
   });
 
   it("locks the TMC tools until a TMC KMZ brings in BT data", async () => {
@@ -276,7 +291,7 @@ describe("BtFlowCompareModal ATR study", () => {
     expect(screen.getByText("Time Period").closest("fieldset").disabled).toBe(true);
   });
 
-  it("keeps the ALG times after switching to the TMC tools", async () => {
+  it("keeps the collection hours visible when switching to the locked TMC tools", async () => {
     vi.mocked(fetchBtAtrFlow).mockResolvedValue({ ok: true, files: [alg] });
     render(
       <BtFlowCompareModal
@@ -289,11 +304,10 @@ describe("BtFlowCompareModal ATR study", () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
-    const timesBefore = screen.getAllByRole("option").map((option) => option.textContent);
+    expect(await screen.findByText(/7:00 am.*7:15 am/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
     expect(await screen.findByText(/Upload the TMC KMZ to use the TMC tools/i)).toBeTruthy();
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(timesBefore);
+    expect(screen.getByText(/7:00 am.*7:15 am/)).toBeTruthy();
     expect(fetchBtAtrFlow).toHaveBeenCalledTimes(1);
   });
 
@@ -342,8 +356,7 @@ describe("BtFlowCompareModal ATR study", () => {
 
     await screen.findByRole("checkbox", { name: "Volume" });
     await waitFor(() => {
-      expect(screen.getByLabelText("AM from").value).toBe("0");
-      expect(screen.getByLabelText("AM to").value).toBe(String(9 * 60 + 45));
+      expect(screen.getByText(/12:00 am.*11:45 pm/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
@@ -358,8 +371,7 @@ describe("BtFlowCompareModal ATR study", () => {
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
     await screen.findByRole("checkbox", { name: "Volume" });
     await waitFor(() => {
-      expect(screen.getByLabelText("AM from").value).toBe("0");
-      expect(screen.getByLabelText("AM to").value).toBe(String(9 * 60 + 45));
+      expect(screen.getByText(/12:00 am.*11:45 pm/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "ATR/ADT view" }));
@@ -417,6 +429,78 @@ describe("BtFlowCompareModal ATR study", () => {
   });
 });
 
+describe("BtFlowCompareModal default view", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const flowFile = (projectId, loc) => ({
+    file_name: `${projectId} Cars-${loc}.csv`,
+    object_name: `Flowed/CSV/${projectId} Cars-${loc}.csv`,
+    movements: ["NL"],
+    intervals: ["5/13/2026 7:00"],
+    series: { NL: { values: [1] } },
+  });
+
+  it.each([
+    ["map", "26-010051", "001"],
+    ["legs", "26-430168", "015"],
+  ])("opens on Global View even when the saved layout was %s", async (savedView, projectId, loc) => {
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: loc, loc_index: loc, code: loc, lat: 34.07, lng: -118.02 }],
+        ui: { view_mode: savedView },
+      },
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [flowFile(projectId, loc)] }}
+        projectId={projectId}
+        theme={theme}
+        d={false}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
+    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /^map view$/i }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-iterate-mode")).toBe("off");
+  });
+
+  it.each([
+    ["map", "26-010051", "001", /^map view$/i],
+    ["legs", "26-430168", "015", /^grid view$/i],
+  ])("keeps a %s view-child tab on that canvas after hydrate", async (view, projectId, loc, name) => {
+    vi.mocked(fetchAllFlowState).mockResolvedValueOnce({
+      state: {
+        version: 1,
+        pins: [{ pin_key: loc, loc_index: loc, code: loc, lat: 34.07, lng: -118.02 }],
+        ui: { view_mode: "global" },
+      },
+    });
+    render(
+      <BtFlowCompareModal
+        open
+        onClose={() => {}}
+        result={{ files: [flowFile(projectId, loc)] }}
+        projectId={projectId}
+        theme={theme}
+        d={false}
+        variant="page"
+        initialViewMode={view}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
+    expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /^global view$/i }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("flow-compare-map").getAttribute("data-iterate-mode")).toBe(
+      view === "map" ? "on" : "off",
+    );
+  });
+});
+
 describe("BtFlowCompareModal close control", () => {
   afterEach(() => {
     cleanup();
@@ -466,6 +550,32 @@ describe("BtFlowCompareModal close control", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
     await waitFor(() => {
       expect(leaveAllFlowTab).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("closes a view-child tab against host All Flow, not Ingestify", async () => {
+    vi.mocked(leaveAllFlowTab).mockClear();
+    vi.mocked(leaveAllFlowViewTab).mockClear();
+    render(
+      <BtFlowCompareModal
+        open
+        result={{ files: [carsFile] }}
+        projectId="26-010051"
+        theme={theme}
+        d={false}
+        variant="page"
+        initialViewMode="map"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Close tab" }));
+    await waitFor(() => {
+      expect(leaveAllFlowViewTab).toHaveBeenCalledTimes(1);
+    });
+    expect(leaveAllFlowTab).not.toHaveBeenCalled();
+    expect(leaveAllFlowViewTab.mock.calls[0][0]).toEqual({
+      projectId: "26-010051",
+      atrStudy: false,
     });
   });
 

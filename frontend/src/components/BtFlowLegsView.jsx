@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OpenInNewTabButton } from "./OpenInNewTabButton.jsx";
 import {
   ARROW_APPROACHES,
   ARROW_TEMPLATES,
@@ -1734,6 +1735,7 @@ export function BtFlowLegsView({
   mapSyncRequest = null,
   cameraApiRef = null,
   gridVisible = true,
+  onOpenInNewTab = null,
   theme,
   d,
 }) {
@@ -2840,7 +2842,7 @@ export function BtFlowLegsView({
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="text-sm font-semibold text-slate-800">No locations pinned yet</p>
           <p className="max-w-sm text-xs text-slate-500">
-            Open View Whole Map to place pins, then return here to arrange direction legs.
+            Open Map View to place pins, then return here to arrange direction legs.
           </p>
         </div>
         <div className="pointer-events-none absolute bottom-3 left-3 z-20">
@@ -3118,27 +3120,17 @@ export function BtFlowLegsView({
         >
           −
         </button>
-        <button
-          type="button"
-          onClick={fitAllLocations}
-          title="Fit all locations"
-          aria-label="Fit all locations"
-          className={`flex h-8 w-8 items-center justify-center rounded-md border shadow-md ${
-            d
-              ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
-              : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-          }`}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
-            <path
-              d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
+        {onOpenInNewTab ? (
+          <OpenInNewTabButton
+            onClick={onOpenInNewTab}
+            iconSize={15}
+            className={`flex h-8 w-8 items-center justify-center rounded-md border shadow-md ${
+              d
+                ? "border-[#1e3052] bg-[#0b1730] text-slate-100 hover:bg-[#122447]"
+                : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+            }`}
+          />
+        ) : null}
       </div>
 
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-1.5">

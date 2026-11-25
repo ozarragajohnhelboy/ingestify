@@ -9,6 +9,7 @@ import {
   readBtFlowCompareStandaloneToken,
 } from "./lib/btFlowCompareLaunch.js";
 import { readAllFlowEditTabToken } from "./lib/allFlowEditTab.js";
+import { readAllFlowViewMode } from "./lib/allFlowViewTab.js";
 import "./index.css";
 import { startIngestifyTabResponder } from "./lib/ingestifyTabs.js";
 import { readThemeIsDark } from "./lib/themePreference.js";
@@ -22,6 +23,7 @@ document.body.style.color = bootstrapTheme ? "#c8dff8" : "#1e293b";
 const editTabToken = readAllFlowEditTabToken();
 const flowCompareToken = editTabToken ? null : readBtFlowCompareStandaloneToken();
 const flowCompareData = flowCompareToken ? consumeBtFlowCompareStandaloneData(flowCompareToken) : null;
+const allFlowViewMode = flowCompareToken ? readAllFlowViewMode() : "";
 
 // New tab opens with noopener → empty sessionStorage. Restore JWT before any /api call
 // (project-locations, geocode-driven auto-view) so the map can leave Wellington.
@@ -41,6 +43,7 @@ function bootTree() {
         files={flowCompareData?.files || []}
         loadAllLocations={Boolean(flowCompareData?.loadAllLocations)}
         atrStudy={Boolean(flowCompareData?.atrStudy)}
+        initialViewMode={allFlowViewMode}
       />
     );
   }

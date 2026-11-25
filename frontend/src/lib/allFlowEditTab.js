@@ -1,6 +1,7 @@
 /**
  * Edit data in its own browser tab. The All Flow tab keeps the files and applies
- * "Save changes" live. The edit tab asks for the payload over BroadcastChannel
+ * typed draft counts live (Iterate / Map / Grid) without waiting for Save changes.
+ * The edit tab asks for the payload over BroadcastChannel
  * (same pattern as ingestifyTabs — window.open uses noopener).
  */
 
@@ -20,6 +21,7 @@ const CLOSE_GRACE_MS = 300;
 export const EDIT_TAB_READY = "ready";
 export const EDIT_TAB_INIT = "init";
 export const EDIT_TAB_SAVE = "save";
+export const EDIT_TAB_DRAFT = "draft";
 export const EDIT_TAB_SAVED = "saved";
 export const EDIT_TAB_FOCUS = "focus";
 export const EDIT_TAB_CLOSED = "closed";
@@ -111,7 +113,7 @@ export function postEditTab(token, data) {
  * All Flow tab: answer READY with the stashed payload, apply SAVE, notice CLOSED.
  * Call this before window.open so the first READY is not missed.
  */
-export function startEditTabHost(token, { onSave, onClosed } = {}) {
+export function startEditTabHost(token, { onSave, onDraft, onClosed } = {}) {
   stopEditTabHost(token);
   const channel = openChannel(token);
   if (!channel) return () => {};
@@ -130,6 +132,14 @@ export function startEditTabHost(token, { onSave, onClosed } = {}) {
         channel.postMessage({ type: EDIT_TAB_PONG, id: msg.id });
       } catch {
         /* child may already be gone */
+      }
+      return;
+    }
+    if (msg?.type === EDIT_TAB_DRAFT) {
+      try {
+        onDraft?.(msg.draft, msg.importMatches);
+      } catch {
+        /* host apply is best-effort */
       }
       return;
     }
