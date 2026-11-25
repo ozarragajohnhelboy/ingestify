@@ -20,6 +20,17 @@ export function algVisibleColumnKeys(filters, groupId, keys) {
   return keys.slice(Math.min(start, end), Math.max(start, end) + 1);
 }
 
+/**
+ * The filters in effect while a class edit is being previewed: only Algorithm Counts shows until the
+ * user turns another group on. That choice is kept in `editVisible`, apart from the normal `visible`,
+ * so ending the edit restores the columns shown before it. The FHWA ranges are shared.
+ */
+export function algEditingColumnFilters(filters) {
+  return Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [
+    id, { ...filters[id], visible: filters[id]?.editVisible ?? id === "algorithm" },
+  ]));
+}
+
 export function algColumnRange(filters, groupId, keys, edge, value) {
   const current = filters[groupId] || {};
   const from = keys.includes(current.from) ? current.from : keys[0];
