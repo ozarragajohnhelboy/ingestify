@@ -996,7 +996,7 @@ export function BtFlowCompareModal({
     setAtrVolumeOn(false);
   }, [atrClassGroups, atrClassKeys]);
 
-  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds sheets in Edit data. */
+  /** Peds box on the TMC Bikes and Pedestrians tab. It only picks the Peds files on the map. */
   const [pedsOn, setPedsOn] = useState(false);
   const [flowTypeTab, setFlowTypeTab] = useState("vehicles");
   /** One selected day shows that count date. Several days show their span. */
@@ -1992,7 +1992,7 @@ export function BtFlowCompareModal({
       onAtrGroupsChange: handleAtrClassGroupsChange,
     })
     : [];
-  /** Edit data lists only the sheets that are checked in Flow Type. */
+  /** Flow Type filter for the map. Edit data ignores this and lists every sheet. */
   const sheetFlowFilter = useMemo(() => ({
     tmcTypes: selectedTypes,
     pedsOn,

@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 
 from app.db import get_engine
-from app.trj.alg_class_atr import attach_class_series, saved_class_rows
+from app.trj.alg_class_atr import attach_class_series, saved_class_rows, saved_manual_rows
 
 ATR_BUCKET_MINUTES = 15
 ALG_PAYLOAD_PREFIX = '{"source":"alg_report",%'
@@ -170,6 +170,7 @@ def fetch_project_atr_files(project_code: str) -> list[dict[str, Any]]:
     with engine.connect() as conn:
         rows = _saved_alg_rows(conn, project_code)
         class_rows = saved_class_rows(conn, project_code)
+        manual_rows = saved_manual_rows(conn, project_code)
     latest = _latest_run_by_loc(rows)
     files: list[dict[str, Any]] = []
     for atr_code, stored_id in atr_zones_to_codes(list(latest)):
@@ -184,7 +185,12 @@ def fetch_project_atr_files(project_code: str) -> list[dict[str, Any]]:
         )
         if built:
             attach_class_series(
-                built, class_rows, loc_index=stored_id, trans_id=trans_id, label_for=_bucket_label
+                built,
+                class_rows,
+                loc_index=stored_id,
+                trans_id=trans_id,
+                label_for=_bucket_label,
+                manual_rows=manual_rows,
             )
             files.append(built)
     return files

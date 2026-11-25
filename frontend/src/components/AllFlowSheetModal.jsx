@@ -9,8 +9,12 @@ import {
   SAVED_MESSAGE,
   SAVING_MESSAGE,
 } from "./AllFlowEditActions.jsx";
+import { AllFlowClassEditPanel } from "./AllFlowClassEditPanel.jsx";
+import { AllFlowClassGroupPanel } from "./AllFlowClassGroupPanel.jsx";
 import { AllFlowSheetGrid } from "./AllFlowSheetGrid.jsx";
 import { AllFlowSheetLegend } from "./AllFlowSheetLegend.jsx";
+import { planClassPanelEdit } from "../lib/allFlowClassEdit.js";
+import { applyClassColumnView, classSheetKeys } from "../lib/allFlowClassView.js";
 import { applyAllFlowEdits } from "../lib/allFlowEditApply.js";
 import { editCount, mergeEdits, omitEditKeys } from "../lib/allFlowEditCache.js";
 import {
@@ -190,7 +194,7 @@ export function AllFlowSheetModal({
   initialImportMatches,
   projectId,
   versionStudy,
-  flowFilter = null,
+  flowFilter: _flowFilter = null,
   mode = "modal",
   onSaveChanges,
   onLiveChanges,
@@ -231,9 +235,10 @@ export function AllFlowSheetModal({
   const showStudyTabs = hasTmc && hasAtr;
   const activeAtr = hasAtr && (!hasTmc || studyIsAtr);
   const studyVersion = activeAtr ? "ATR" : "TMC";
+  // Flow Type filters the map only. Edit data always lists every sheet of the study.
   const args = useMemo(
-    () => ({ atrStudy: activeAtr, tmcFiles, atrFiles, projectId, flowFilter }),
-    [activeAtr, tmcFiles, atrFiles, projectId, flowFilter],
+    () => ({ atrStudy: activeAtr, tmcFiles, atrFiles, projectId }),
+    [activeAtr, tmcFiles, atrFiles, projectId],
   );
   const locations = useMemo(() => sheetLocations(args), [args]);
   const activeLoc = locations.find((item) => item.key === locKey)?.key || locations[0]?.key || "";
@@ -242,6 +247,8 @@ export function AllFlowSheetModal({
     [args, activeLoc],
   );
   const sheet = sheets.find((item) => item.id === sheetId) || sheets[0] || null;
+  const [columnFilters, setColumnFilters] = useState({});
+  const viewSheet = useMemo(() => applyClassColumnView(sheet, columnFilters), [sheet, columnFilters]);
   const dirty = !sameEdits(draft, baseline);
   const liveDraftRef = useRef(draft);
   const skipLiveRef = useRef(false);
@@ -306,11 +313,27 @@ export function AllFlowSheetModal({
   }, []);
 
   const handleCommit = useCallback((target, rowIndex, colIndex, raw) => {
-    const changes = planCellEdit({ sheet: target, rowIndex, colIndex, raw });
+    const viewCol = target?.columns?.[colIndex];
+    let source = target;
+    let sourceIndex = colIndex;
+    if (viewCol?.group) {
+      if (viewCol.group !== "algorithm" || !sheet) return false;
+      source = sheet;
+      sourceIndex = sheet.columns.findIndex((column) => column.label === viewCol.label);
+      if (sourceIndex < 0) return false;
+    }
+    const changes = planCellEdit({ sheet: source, rowIndex, colIndex: sourceIndex, raw });
     if (!changes.length) return false;
     setHistory((prev) => pushDraft(prev, mergeEdits(prev.present, changes)));
     return true;
-  }, []);
+  }, [sheet]);
+  /** Editing Panel: Move or Adjust a class over a time range of the full (unfiltered) sheet. */
+  const handleClassPanelEdit = useCallback((edit) => {
+    const changes = planClassPanelEdit({ sheet, edit });
+    if (!changes.length) return false;
+    setHistory((prev) => pushDraft(prev, mergeEdits(prev.present, changes)));
+    return true;
+  }, [sheet]);
   const handleUndo = useCallback(() => setHistory(undoDraft), []);
   const handleRedo = useCallback(() => setHistory(redoDraft), []);
   const handleReset = useCallback(async () => {
@@ -479,7 +502,26 @@ export function AllFlowSheetModal({
           ) : null}
         </div>
         <AllFlowSheetLegend d={d} theme={theme} />
-        <AllFlowSheetGrid sheet={sheet} draft={draft} onCommit={handleCommit} d={d} />
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <AllFlowSheetGrid sheet={viewSheet} draft={draft} onCommit={handleCommit} d={d} />
+          <AllFlowClassGroupPanel
+            keys={classSheetKeys(sheet)}
+            filters={columnFilters}
+            onFiltersChange={setColumnFilters}
+            d={d}
+            theme={theme}
+          >
+            <AllFlowClassEditPanel
+              key={sheet?.id}
+              sheet={sheet}
+              onApply={handleClassPanelEdit}
+              onUndo={handleUndo}
+              canUndo={canUndoDraft(history)}
+              d={d}
+              theme={theme}
+            />
+          </AllFlowClassGroupPanel>
+        </div>
         {sheets.length ? (
           <div className={divider}>
             <SheetTabs sheets={sheets} activeId={sheet?.id} onPick={setSheetId} d={d} />

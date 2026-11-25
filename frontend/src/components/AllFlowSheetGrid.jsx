@@ -8,6 +8,43 @@ function cellKey(sheet, rowIndex, colIndex) {
   return ref ? allFlowEditKey({ ...ref, interval: sheet.rows[rowIndex].interval }) : "";
 }
 
+function columnId(column) {
+  return column.group ? `${column.group}:${column.label}` : column.label;
+}
+
+/** Width of one count column on a class sheet; wide sheets scroll sideways instead of squeezing. */
+const COLUMN_REM = 3.25;
+
+function cellLabel(row, column) {
+  if (column.group && column.group !== "algorithm") return `${row.interval} ${column.groupLabel} ${column.label}`;
+  return `${row.interval} ${column.label}`;
+}
+
+function headerGroups(columns) {
+  if (!columns.some((column) => column.group)) return null;
+  const groups = [];
+  for (const column of columns) {
+    const last = groups[groups.length - 1];
+    if (last && last.id === column.group) last.count += 1;
+    else groups.push({ id: column.group, label: column.groupLabel || "", count: 1 });
+  }
+  return groups;
+}
+
+/** One thicker right edge between column groups, not on every FHWA column. */
+function isGroupSplit(columns, index, hasTotal) {
+  const column = columns[index];
+  if (!column?.group) return false;
+  const next = columns[index + 1];
+  return next ? next.group !== column.group : Boolean(hasTotal);
+}
+
+function gridLine(border, split, splitColor) {
+  return split
+    ? `border-b ${border} border-r-2 ${splitColor}`
+    : `border-b border-r ${border}`;
+}
+
 function moveFocus(table, rowIndex, colIndex) {
   const next = table?.querySelector(`[data-cell="${rowIndex}:${colIndex}"]`);
   if (next) {
@@ -16,7 +53,7 @@ function moveFocus(table, rowIndex, colIndex) {
   }
 }
 
-function EditableCell({ value, edited, label, cellId, onCommit, onMove, d }) {
+function EditableCell({ value, edited, label, cellId, onCommit, onMove, align, d }) {
   const [text, setText] = useState(String(value));
   useEffect(() => {
     setText(String(value));
@@ -56,7 +93,7 @@ function EditableCell({ value, edited, label, cellId, onCommit, onMove, d }) {
           event.currentTarget.blur();
         }
       }}
-      className={`h-full w-full min-w-0 px-1 py-1 text-right text-[11px] outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500 ${tone}`}
+      className={`h-full w-full min-w-0 px-1 py-1 ${align} text-[11px] outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500 ${tone}`}
     />
   );
 }
@@ -75,62 +112,105 @@ export function AllFlowSheetGrid({ sheet, draft, onCommit, d }) {
   const muted = lockedTone(d);
   const width = 1 + sheet.columns.length + (sheet.rowTotalHeader ? 1 : 0);
   const metaCount = sheet.meta.length;
-  const headerRow = metaCount + 1;
-  const cellCls = `border px-1 py-1 text-right text-[11px] tabular-nums ${border}`;
+  const groups = headerGroups(sheet.columns);
+  const headerRows = groups ? 2 : 1;
+  const headerRow = metaCount + headerRows;
+  const hasTotal = Boolean(sheet.rowTotalHeader);
+  // Class sheets center the counts so 13 narrow FHWA columns stay readable.
+  const align = sheet.kind === "atr-class-direction" ? "text-center" : "text-right";
+  // Separate borders keep the sticky header solid; collapsed borders let scrolled rows show through.
+  const splitColor = d ? "border-r-slate-400" : "border-r-slate-500";
+  const line = gridLine(border, false);
+  const frozen = "sticky left-0 z-[1]";
+  const frozenTime = `sticky left-8 z-[1] ${d ? "bg-[#0b1730]" : "bg-white"}`;
+  const cellCls = `${line} px-1 py-1 ${align} text-[11px] tabular-nums`;
+  const groupHead = `px-0.5 py-1 text-center text-[9px] font-semibold uppercase tracking-wider ${head}`;
+  const edge = (index) => gridLine(border, isGroupSplit(sheet.columns, index, hasTotal), splitColor);
+  const wide = sheet.kind === "atr-class-direction";
+  const tableStyle = wide
+    ? { width: `${2 + 7.5 + sheet.columns.length * COLUMN_REM + (sheet.rowTotalHeader ? 3 : 0)}rem`, minWidth: "100%" }
+    : undefined;
 
   return (
-    <div className="min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto" data-testid="sheet-scroll">
-      <table className={`w-full table-fixed border-collapse text-[11px] ${plain}`} data-testid="sheet-grid" ref={tableRef}>
+    <div
+      className={`relative z-0 min-h-0 min-w-0 w-full flex-1 overflow-y-auto ${wide ? "overflow-x-auto" : "overflow-x-hidden"}`}
+      data-testid="sheet-scroll"
+    >
+      <table
+        className={`${wide ? "" : "w-full"} table-fixed border-separate border-spacing-0 border-l border-t text-[11px] ${border} ${plain}`}
+        style={tableStyle}
+        data-testid="sheet-grid"
+        ref={tableRef}
+      >
         <colgroup>
           <col className="w-8" />
           <col className="w-[7.5rem]" />
           {sheet.columns.map((column) => (
-            <col key={column.label} />
+            <col key={columnId(column)} style={wide ? { width: `${COLUMN_REM}rem` } : undefined} />
           ))}
           {sheet.rowTotalHeader ? <col className="w-12" /> : null}
         </colgroup>
-        <thead className={`sticky top-0 z-10 ${d ? "bg-[#0b1730]" : "bg-slate-100"}`} data-testid="sheet-head">
+        <thead className="sticky top-0 z-20" data-testid="sheet-head">
           {sheet.meta.map((entry, index) => (
             <tr key={entry[0]}>
-              <td className={`border ${border} ${gutter} px-1 py-1 text-center text-[10px]`}>{index + 1}</td>
-              <td className={`border px-1.5 py-1 text-left text-[11px] font-semibold ${border} ${d ? "bg-[#0b1730]" : "bg-white"}`}>{entry[0]}</td>
-              <td className={`border px-1.5 py-1 text-left text-[11px] ${border} ${d ? "bg-[#0b1730]" : "bg-white"}`} colSpan={Math.max(1, width - 1)}>{entry[1]}</td>
+              <td className={`${line} ${frozen} ${gutter} px-1 py-1 text-center text-[10px]`}>{index + 1}</td>
+              <td className={`${line} ${frozenTime} px-1.5 py-1 text-left text-[11px] font-semibold`}>{entry[0]}</td>
+              <td className={`${line} px-1.5 py-1 text-left text-[11px] ${d ? "bg-[#0b1730]" : "bg-white"}`} colSpan={Math.max(1, width - 1)}>{entry[1]}</td>
             </tr>
           ))}
+          {groups ? (
+            <tr data-testid="sheet-group-head">
+              <td className={`${line} ${frozen} ${gutter} px-1 py-1 text-center text-[10px]`}>{metaCount + 1}</td>
+              <td className={`${line} sticky left-8 z-[1] px-1.5 py-1 ${head}`} />
+              {groups.map((group, index) => (
+                <td
+                  key={group.id}
+                  colSpan={group.count}
+                  className={`${gridLine(border, index < groups.length - 1 || hasTotal, splitColor)} ${groupHead}`}
+                >
+                  {group.label}
+                </td>
+              ))}
+              {sheet.rowTotalHeader ? <td className={`${line} px-1 py-1 ${head}`} /> : null}
+            </tr>
+          ) : null}
           <tr data-testid="sheet-col-head">
-            <td className={`border ${border} ${gutter} px-1 py-1 text-center text-[10px]`}>{headerRow}</td>
-            <td className={`border px-1.5 py-1 text-left text-[11px] font-bold ${border} ${head}`}>{sheet.timeHeader}</td>
-            {sheet.columns.map((column) => (
-              <td key={column.label} className={`border px-0.5 py-1 text-center text-[10px] font-bold leading-tight ${border} ${head}`}>
+            <td className={`${line} ${frozen} ${gutter} px-1 py-1 text-center text-[10px]`}>{headerRow}</td>
+            <td className={`${line} sticky left-8 z-[1] px-1.5 py-1 text-left text-[11px] font-bold ${head}`}>{sheet.timeHeader}</td>
+            {sheet.columns.map((column, index) => (
+              <td key={columnId(column)} className={`${edge(index)} px-0.5 py-1 text-center text-[10px] font-bold leading-tight ${head}`}>
                 {column.label}
               </td>
             ))}
             {sheet.rowTotalHeader ? (
-              <td className={`border px-1 py-1 text-center text-[10px] font-bold ${border} ${head}`}>{sheet.rowTotalHeader}</td>
+              <td className={`${line} px-1 py-1 text-center text-[10px] font-bold ${head}`}>{sheet.rowTotalHeader}</td>
             ) : null}
           </tr>
         </thead>
         <tbody>
           {sheet.rows.map((row, rowIndex) => (
             <tr key={`${row.interval}|${rowIndex}`}>
-              <td className={`border ${border} ${gutter} px-1 py-1 text-center text-[10px]`}>{headerRow + rowIndex + 1}</td>
-              <td className={`border px-1 py-1 text-left text-[11px] whitespace-nowrap overflow-hidden text-ellipsis ${border}`}>{row.interval}</td>
+              <td className={`${line} ${frozen} ${gutter} px-1 py-1 text-center text-[10px]`}>{headerRow + rowIndex + 1}</td>
+              <td className={`${line} ${frozenTime} px-1 py-1 text-left text-[11px] whitespace-nowrap overflow-hidden text-ellipsis`}>{row.interval}</td>
               {sheet.columns.map((column, colIndex) => {
                 const editable = column.editable && row.editable;
                 const value = row.values[colIndex];
+                const label = cellLabel(row, column);
                 if (!editable) {
-                  return <td key={column.label} className={`${cellCls} ${muted}`}>{value}</td>;
+                  const tone = column.group ? plain : muted;
+                  return <td key={columnId(column)} aria-label={label} className={`${edge(colIndex)} px-1 py-1 ${align} text-[11px] tabular-nums ${tone}`}>{value}</td>;
                 }
                 const key = cellKey(sheet, rowIndex, colIndex);
                 return (
-                  <td key={column.label} className={`border p-0 ${border} overflow-hidden`}>
+                  <td key={columnId(column)} className={`${edge(colIndex)} p-0 overflow-hidden`}>
                     <EditableCell
                       value={value}
                       edited={Boolean(draft && Object.prototype.hasOwnProperty.call(draft, key))}
-                      label={`${row.interval} ${column.label}`}
+                      label={label}
                       cellId={`${rowIndex}:${colIndex}`}
                       onCommit={(raw) => onCommit(sheet, rowIndex, colIndex, raw)}
                       onMove={(step) => moveFocus(tableRef.current, rowIndex + step, colIndex)}
+                      align={align}
                       d={d}
                     />
                   </td>
@@ -143,12 +223,12 @@ export function AllFlowSheetGrid({ sheet, draft, onCommit, d }) {
           ))}
           {sheet.summary ? (
             <tr>
-              <td className={`border ${border} ${gutter} px-1 py-1 text-center text-[10px]`}>
+              <td className={`${line} ${frozen} ${gutter} px-1 py-1 text-center text-[10px]`}>
                 {headerRow + sheet.rows.length + 1}
               </td>
-              <td className={`border px-1.5 py-1 text-left text-[11px] font-bold ${border} ${head}`}>Total</td>
+              <td className={`${line} sticky left-8 z-[1] px-1.5 py-1 text-left text-[11px] font-bold ${head}`}>Total</td>
               {sheet.summary.map((value, index) => (
-                <td key={sheet.columns[index].label} className={`${cellCls} font-bold ${head}`}>{value}</td>
+                <td key={sheet.columns[index].label} className={`${edge(index)} px-1 py-1 ${align} text-[11px] tabular-nums font-bold ${head}`}>{value}</td>
               ))}
             </tr>
           ) : null}

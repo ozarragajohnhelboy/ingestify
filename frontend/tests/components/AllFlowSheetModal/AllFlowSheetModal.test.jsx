@@ -526,21 +526,23 @@ describe("AllFlowSheetModal", () => {
     expect(within(screen.getByTestId("sheet-grid")).getByText("60")).toBeTruthy();
   });
 
-  it("TMC flow filter: only the checked types are tabs, on any loc set", () => {
+  it("TMC: Edit data keeps every type even when Flow Type has one type checked", () => {
     renderModal({
       tmcFilesBase: [cars("001"), trucks("001"), cars("014", [20, 30])],
       flowFilter: { tmcTypes: ["Trucks"], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
     });
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Trucks"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Cars", "Trucks"]);
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "014" } });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Cars"]);
     cleanup();
     renderModal({
       tmcFilesBase: [cars("001"), trucks("001")],
-      flowFilter: { tmcTypes: ["Cars", "Trucks"], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
+      flowFilter: { tmcTypes: ["Trucks"], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
     });
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Cars", "Trucks"]);
   });
 
-  it("ATR class flow filter: only the checked classes make direction sheets", () => {
+  it("ATR class: Edit data keeps every class and Totals even when Flow Type checks one class", () => {
     renderModal({
       atrStudy: true,
       tmcFilesBase: [],
@@ -549,7 +551,151 @@ describe("AllFlowSheetModal", () => {
       projectId: "26-770145",
       flowFilter: { tmcTypes: [], pedsOn: false, atrVolumeOn: false, atrClasses: ["FHWA2"] },
     });
-    expect(screen.queryByRole("tab", { name: "Totals" })).toBeNull();
-    expect(screen.getAllByRole("tab").length).toBeGreaterThan(0);
+    expect(screen.getByRole("tab", { name: "Totals" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA3" })).toBeTruthy();
+  });
+
+  it("ATR class: Volume checked in Flow Type still shows the class direction sheets", () => {
+    renderModal({
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrClass("a001", "001")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+      flowFilter: { tmcTypes: [], pedsOn: false, atrVolumeOn: true, atrClasses: [] },
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["NT", "Totals"]);
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" })).toBeTruthy();
+  });
+
+  it("ATR volume: Edit data still shows Totals when Volume is unchecked", () => {
+    renderModal({
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrVolume("a003", "003")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+      flowFilter: { tmcTypes: [], pedsOn: false, atrVolumeOn: false, atrClasses: [] },
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Totals"]);
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 NT" }).value).toBe("10");
+  });
+
+  it("class sheet: the Columns panel shows the manual counts and filters without losing edits", () => {
+    renderModal({
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [{ ...atrClass("a001", "001"), manual_class_series: { NT: { FHWA2: { values: [9, null] } } } }],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    });
+    const panel = screen.getByRole("complementary", { name: "Class columns panel" });
+    for (const name of ["Algorithm Counts", "Manual Counts", "Difference", "Percentage"]) {
+      expect(within(panel).getByRole("button", { name: `${name} columns` })).toBeTruthy();
+    }
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("7");
+    expect(screen.getByLabelText("5/5/2026 7:00 Manual Counts FHWA2").textContent).toBe("9");
+    expect(screen.getByLabelText("5/5/2026 7:15 Manual Counts FHWA2").textContent).toBe("");
+    expect(screen.getByLabelText("5/5/2026 7:00 Manual Counts FHWA2").className).not.toMatch(/bg-slate-200/);
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").className).not.toMatch(/bg-slate-200/);
+    const groupHead = screen.getByTestId("sheet-group-head");
+    expect(within(groupHead).getByText("Algorithm Counts").className).toContain("border-r-2");
+    expect(within(groupHead).getByText("Manual Counts").className).toContain("border-r-2");
+    const colHead = screen.getByTestId("sheet-col-head");
+    expect(within(colHead).getAllByText("FHWA3")[0].className).toContain("border-r-2");
+    expect(within(colHead).getAllByText("FHWA2")[0].className).not.toContain("border-r-2");
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("2");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("22.2%");
+    expect(screen.getByLabelText("5/5/2026 7:15 Difference FHWA2").textContent).toBe("");
+    typeCell("5/5/2026 7:00 FHWA2", "8");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("8");
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("1");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("11.1%");
+    fireEvent.change(within(panel).getByLabelText("Algorithm Counts FHWA from"), { target: { value: "3" } });
+    expect(screen.queryByRole("textbox", { name: "5/5/2026 7:00 FHWA2" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA3" })).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "Difference columns" }));
+    expect(screen.queryByLabelText("5/5/2026 7:00 Difference FHWA2")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "Reset columns" }));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("8");
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("1");
+  });
+
+  it("class sheet: an algorithm edit at a time with a manual count stays after Save changes", async () => {
+    const files = [{ ...atrClass("a001", "001"), manual_class_series: { NT: { FHWA2: { values: [9, null] } } } }];
+    const props = {
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: files,
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    };
+    const { onSaveChanges } = renderModal(props);
+    typeCell("5/5/2026 7:00 FHWA2", "40");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("40");
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("-31");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344.4%");
+    fireEvent.click(screen.getByRole("button", { name: /^save changes$/i }));
+    await waitFor(() => expect(onSaveChanges).toHaveBeenCalled());
+    const draft = onSaveChanges.mock.calls[0][0];
+    cleanup();
+    renderModal({ ...props, initialEdits: draft });
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("40");
+    expect(screen.getByLabelText("5/5/2026 7:00 Manual Counts FHWA2").textContent).toBe("9");
+    expect(screen.getByLabelText("5/5/2026 7:00 Difference FHWA2").textContent).toBe("-31");
+    expect(screen.getByLabelText("5/5/2026 7:00 Percentage FHWA2").textContent).toBe("-344.4%");
+  });
+
+  it("class sheet: shrinks the right panel in the modal and in a tab", () => {
+    const props = {
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrClass("a001", "001"), atrClass("a014", "014")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    };
+    renderModal(props);
+    expect(screen.getByRole("form", { name: "Editing Panel" })).toBeTruthy();
+    const shrink = screen.getByRole("button", { name: "Shrink class columns panel" });
+    expect(shrink.className).toMatch(/opacity-0/);
+    fireEvent.click(shrink);
+    expect(screen.queryByRole("form", { name: "Editing Panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset columns" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand class columns panel" }));
+    expect(screen.getByRole("form", { name: "Editing Panel" })).toBeTruthy();
+    cleanup();
+    renderModal({ ...props, mode: "tab" });
+    fireEvent.click(screen.getByRole("button", { name: "Shrink class columns panel" }));
+    expect(screen.queryByRole("form", { name: "Editing Panel" })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "a014" } });
+    expect(screen.getByRole("button", { name: "Expand class columns panel" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand class columns panel" }));
+    expect(screen.getByRole("form", { name: "Editing Panel" })).toBeTruthy();
+  });
+
+  it("class sheet: the Editing Panel moves counts, undoes, and stays off TMC sheets", () => {
+    renderModal({
+      atrStudy: true,
+      tmcFilesBase: [],
+      atrFilesBase: [atrClass("a001", "001")],
+      versionStudy: "ATR",
+      projectId: "26-770145",
+    });
+    const form = screen.getByRole("form", { name: "Editing Panel" });
+    fireEvent.change(within(form).getByLabelText("Class"), { target: { value: "FHWA2" } });
+    fireEvent.change(within(form).getByLabelText("Apply edits to"), { target: { value: "FHWA3" } });
+    fireEvent.change(within(form).getByLabelText("Percentage"), { target: { value: "50" } });
+    fireEvent.change(within(form).getByLabelText("Time range end"), { target: { value: "0" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Apply edits" }));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("3");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA3" }).value).toBe("7");
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:15 FHWA2" }).value).toBe("8");
+    fireEvent.click(within(form).getByRole("button", { name: "Undo edits" }));
+    expect(screen.getByRole("textbox", { name: "5/5/2026 7:00 FHWA2" }).value).toBe("7");
+    cleanup();
+    renderModal();
+    expect(screen.queryByRole("form", { name: "Editing Panel" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Class columns panel" })).toBeNull();
   });
 });

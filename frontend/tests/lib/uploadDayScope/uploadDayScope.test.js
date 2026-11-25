@@ -219,6 +219,26 @@ describe("uploadDayScope", () => {
     expect(both).toHaveLength(2);
   });
 
+  it("slices the class and manual class series with the same days as the intervals", () => {
+    const classFile = (loc) => ({
+      file_name: `26-770145 Class-${loc}`,
+      object_name: `Day 1/26-770145 Class-${loc}`,
+      intervals: ["3/17/2026 7:00", "3/18/2026 7:00"],
+      movements: ["NT"],
+      series: { NT: { values: [10, 20] } },
+      class_series: { NT: { FHWA2: { values: [1, 2] } } },
+      manual_class_series: { NT: { FHWA2: { values: [null, 5] } } },
+    });
+    for (const loc of ["a001", "a014"]) {
+      const file = classFile(loc);
+      const other = counted("Day 2", "001", ["3/17/2026", "3/18/2026"]);
+      const scope = inspectCountDayScope([file, other]);
+      const [sliced] = filterFilesByCountDays([file, other], ["3/18/2026"], scope);
+      expect(sliced.class_series.NT.FHWA2.values).toEqual([2]);
+      expect(sliced.manual_class_series.NT.FHWA2.values).toEqual([5]);
+    }
+  });
+
   it("drops unparseable intervals when a file already has dated rows", () => {
     const mixed = {
       file_name: "26-020098 Cars-001.csv",
