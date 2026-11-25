@@ -1,6 +1,6 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useState } from "react";
-import { ALG_REPORT_COLUMN_GROUPS, algColumnRange, algToggleColumnKey } from "../lib/algReportColumns.js";
+import { ALG_REPORT_COLUMN_GROUPS, algColumnRange, algEditingColumnFilters, algToggleColumnKey } from "../lib/algReportColumns.js";
 
 function FhwaInput({ value, onChange, ...props }) {
   const [draft, setDraft] = useState(String(value));
@@ -30,9 +30,14 @@ export function algPanelColors(d) {
   };
 }
 
-/** Controls presentation only; review, totals and saved data use the complete report. */
-export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, d, theme }) {
+/**
+ * Controls presentation only; review, totals and saved data use the complete report.
+ * While `editing` (a class edit is being previewed) the eyes show and change what the preview displays.
+ */
+export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, editing = false, d, theme }) {
   const { border, input } = algPanelColors(d);
+  const shownFilters = editing ? algEditingColumnFilters(filters) : filters;
+  const visibleKey = editing ? "editVisible" : "visible";
   return (
     <section aria-label={`${kind} columns panel`} className={`w-full max-w-[29rem] rounded-xl border p-2 ${border} ${theme.cardInner}`}>
       <div className="mb-1.5 flex items-center justify-between gap-3">
@@ -41,7 +46,7 @@ export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, 
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {ALG_REPORT_COLUMN_GROUPS.map(({ id, label }) => {
-          const filter = filters[id] || {};
+          const filter = shownFilters[id] || {};
           const keys = keysByGroup[id] || [];
           const directionsVisible = keys.some((key) => !filter.hiddenKeys?.includes(key));
           const visible = filter.visible !== false && (kind === "Class" || !keys.length || directionsVisible);
@@ -57,7 +62,7 @@ export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, 
                   ...current,
                   [id]: {
                     ...current[id],
-                    visible: !visible,
+                    [visibleKey]: !visible,
                     ...(kind === "Volume" && !visible ? { hiddenKeys: [] } : {}),
                   },
                 }))}

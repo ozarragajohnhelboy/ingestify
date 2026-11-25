@@ -401,10 +401,14 @@ describe("alg report files", () => {
   });
 
   it("shows Difference / Manual as the percentage, and nothing without a usable manual count", () => {
-    expect(algPercentage(11, 10)).toBe("9.1%");
+    expect(algPercentage(11, 10)).toBe("9%");
     expect(algPercentage(2, 0)).toBe("100%");
     expect(algPercentage(10, 10)).toBe("0%");
-    expect(algPercentage(9, 10)).toBe("-11.1%");
+    expect(algPercentage(9, 10)).toBe("-11%");
+    expect(algPercentage(6, 7)).toBe("-17%");
+    expect(algPercentage(200, 167)).toBe("17%");
+    expect(algPercentage(200, 233)).toBe("-17%");
+    expect(algPercentage(1000, 1001)).toBe("0%");
     expect(algPercentage("", 3)).toBe("");
     expect(algPercentage(0, 0)).toBe("");
   });

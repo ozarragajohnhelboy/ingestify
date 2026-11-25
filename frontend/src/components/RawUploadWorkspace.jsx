@@ -21,7 +21,12 @@ import {
   savedAlgClassState,
   withSavedAlgClassSheets,
 } from "../lib/algClassReportData.js";
-import { applyAlgClassPercentageEdits, applyAlgClassPercentageEdit } from "../lib/algClassPercentageEdit.js";
+import {
+  algClassDecisionsWithoutEdited,
+  algClassDraftPreviews,
+  applyAlgClassPercentageEdits,
+  applyAlgClassPercentageEdit,
+} from "../lib/algClassPercentageEdit.js";
 import { trjSearchStatusMessage } from "../lib/trjSearchStatus.js";
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import { classIntervalsForAlgSave } from "../lib/algClassSave.js";
@@ -852,22 +857,19 @@ export default function RawUploadWorkspace({
       ...current,
       [selectedAlgLocation.location_id]: [...(current[selectedAlgLocation.location_id] || []), edit],
     }));
-    setAlgReviewDecisions((current) => Object.fromEntries(
-      Object.entries(current).filter(([key]) => !key.startsWith(`${selectedAlgLocation.location_id}|`)),
-    ));
+    setAlgReviewDecisions((current) => algClassDecisionsWithoutEdited(current, selectedAlgLocation, edit));
     setAlgReviewMessage("");
   };
 
   const handleUndoAlgClassPercentageEdit = () => {
     const locationId = selectedAlgLocation?.location_id;
-    if (!locationId || !algClassEditsByLocation[locationId]?.length) return;
+    const lastEdit = algClassEditsByLocation[locationId]?.at(-1);
+    if (!lastEdit) return;
     setAlgClassEditsByLocation((current) => ({
       ...current,
       [locationId]: (current[locationId] || []).slice(0, -1),
     }));
-    setAlgReviewDecisions((current) => Object.fromEntries(
-      Object.entries(current).filter(([key]) => !key.startsWith(`${locationId}|`)),
-    ));
+    setAlgReviewDecisions((current) => algClassDecisionsWithoutEdited(current, selectedAlgLocation, lastEdit));
     setAlgReviewMessage("");
   };
 
@@ -1041,6 +1043,7 @@ export default function RawUploadWorkspace({
                   onChange={algClassTabActive ? setAlgClassColumnFilters : setAlgVolumeColumnFilters}
                   keysByGroup={algClassTabActive ? Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS])) : algKeysByGroup}
                   kind={algClassTabActive ? "Class" : "Volume"}
+                  editing={algClassTabActive && !algReportViewingSaved && algClassDraftPreviews(algClassDraftEdit)}
                   d={u.d}
                   theme={u.theme}
                 />

@@ -133,14 +133,14 @@ export function buildAlgClassReportRows(trjIntervals, classSheet, trjMovement = 
 
 /** Rows of every Class sheet of a location, each with the TRJ movement it reads. */
 export function algClassSections(location) {
-  return (location?.class_sheets || []).map((sheet) => ({
-    ...sheet,
-    rows: buildAlgClassReportRows(
-      location?.source_intervals,
-      sheet,
-      algClassTrjMovement(location, sheet.sheetName),
-    ),
-  }));
+  return (location?.class_sheets || []).map((sheet) => {
+    const trjMovement = algClassTrjMovement(location, sheet.sheetName);
+    return {
+      ...sheet,
+      trjMovement,
+      rows: buildAlgClassReportRows(location?.source_intervals, sheet, trjMovement),
+    };
+  });
 }
 
 export function algClassDecisionKey(locationId, sheetName, rowKey) {
