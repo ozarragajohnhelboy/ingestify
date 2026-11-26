@@ -17,6 +17,7 @@ import {
   tickAllFlowLoadPercent,
 } from "../lib/allFlowLoadProgress.js";
 import { ALL_FLOW_VIEW_LABELS, sanitizeAllFlowViewMode } from "../lib/allFlowViewTab.js";
+import { readThemeIsDark, writeThemeIsDark } from "../lib/themePreference.js";
 import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 
 const BtFlowCompareModal = lazy(() =>
@@ -58,7 +59,14 @@ export function BtFlowCompareStandalonePage({
   atrStudy = false,
   initialViewMode = "",
 }) {
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkMode] = useState(readThemeIsDark);
+  const toggleTheme = useCallback(() => {
+    setIsDarkMode((value) => {
+      const next = !value;
+      writeThemeIsDark(next);
+      return next;
+    });
+  }, []);
   const d = isDarkMode;
   const theme = useMemo(() => getUploadTheme(d), [d]);
   // ATR study: BT data belongs to the TMC project named by the TMC KMZ, not to this project.
@@ -345,7 +353,7 @@ export function BtFlowCompareStandalonePage({
             theme={theme}
             d={d}
             variant="page"
-            onToggleTheme={() => setIsDarkMode((value) => !value)}
+            onToggleTheme={toggleTheme}
             onLayoutReady={handleLayoutReady}
             vehicleClassReady={vehicleClassReady}
             countDatesReady={countDatesReady}
