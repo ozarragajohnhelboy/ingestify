@@ -1222,6 +1222,8 @@ def save_alg_report_intervals(
     engine = get_engine()
     if engine is None:
         raise RuntimeError("Database is not configured.")
+    from app.trj.alg_volume_edit import validate_volume_edits
+
     class_review = class_intervals is not None
 
     normalized_intervals: list[dict[str, Any]] = []
@@ -1296,7 +1298,7 @@ def save_alg_report_intervals(
                 if review_decision == "accepted" and manual_count is not None
                 else original_count
             )
-            if not class_review and movement_counts[movement] != expected_count:
+            if not class_review and not item.get("applied_volume_edits") and movement_counts[movement] != expected_count:
                 raise ValueError(f"Saved {movement} count does not match its review decision.")
         normalized_intervals.append(
             {
@@ -1306,6 +1308,7 @@ def save_alg_report_intervals(
                 "movement_changed": movement_changed,
                 "original_algorithm_counts": original_algorithm_counts,
                 "manual_counts": manual_counts,
+                "applied_volume_edits": item.get("applied_volume_edits", []),
                 "review_decision": review_decision,
             }
         )
@@ -1313,8 +1316,9 @@ def save_alg_report_intervals(
     if not normalized_intervals:
         raise ValueError("At least one ALG report interval is required.")
     normalized_class_intervals = normalize_class_intervals(class_intervals or [])
+    before_volume_edits = validate_volume_edits(normalized_intervals, normalized_class_intervals, class_review)
     if class_review:
-        check_class_volume(normalized_intervals, normalized_class_intervals)
+        check_class_volume(before_volume_edits, normalized_class_intervals)
 
     payload_prefix = '{"source":"alg_report",'
     parent_rows: list[dict[str, Any]] = []
@@ -1400,6 +1404,7 @@ def save_alg_report_intervals(
                     "original_trj_movements": item["original_trj_movements"],
                     "original_algorithm_counts": item["original_algorithm_counts"],
                     "manual_counts": item["manual_counts"],
+                    "applied_volume_edits": item["applied_volume_edits"],
                     "review_decision": item["review_decision"],
                 },
                 ensure_ascii=False,
@@ -1595,6 +1600,7 @@ def fetch_saved_alg_report_intervals(
                 "movement_changed": bool(payload.get("movement_changed", False)),
                 "original_trj_movements": payload.get("original_trj_movements") or {},
                 "manual_counts": payload.get("manual_counts") or {},
+                "applied_volume_edits": payload.get("applied_volume_edits") or [],
                 "review_decision": payload.get("review_decision"),
             },
         )

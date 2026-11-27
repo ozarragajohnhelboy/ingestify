@@ -5,6 +5,7 @@ import { AllFlowLoadProgress } from "./AllFlowLoadProgress.jsx";
 import { BtFlowMapToolbar } from "./BtFlowMapToolbar.jsx";
 import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 import { getUploadTheme } from "../lib/uploadTheme.js";
+import { onAlgReportSaved } from "../lib/algReportChanged.js";
 import { UploadDayPicker } from "./UploadDayPicker.jsx";
 import { AllFlowExportControl } from "./AllFlowExportControl.jsx";
 import { fetchAllFlowEdits, fetchBtAtrFlow, saveAllFlowEdits, saveAllFlowState } from "../api/ops.js";
@@ -956,6 +957,8 @@ export function BtFlowCompareModal({
     setAtrFiles(null);
     setAtrLoadError("");
   }, [atrStudy, projectId]);
+
+  useEffect(() => onAlgReportSaved(atrDataProjectId, () => setAtrFiles(null)), [atrDataProjectId]);
 
   const handleTmcDataProjectChange = useCallback((next) => {
     const id = String(next || "").trim();

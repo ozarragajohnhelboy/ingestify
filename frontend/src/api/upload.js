@@ -1,4 +1,5 @@
 import { api } from "./client.js";
+import { announceAlgReportSaved } from "../lib/algReportChanged.js";
 import { emptyBtPlotStats, mergeBtPlotStats, summarizeBtPlotFiles } from "../lib/btPlotStats.js";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
 import { isNetworkInterruptionError, withTransientStatusRetry } from "../lib/networkRetry.js";
@@ -112,6 +113,7 @@ export async function saveAlgReportIntervals(payload, requestId) {
     headers: correlationHeaders(requestId),
     timeout: 120000,
   });
+  announceAlgReportSaved(payload.project_id);
   return data;
 }
 
