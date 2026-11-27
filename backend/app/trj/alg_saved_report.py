@@ -101,6 +101,8 @@ def _location_report(location_id: str, rows: list[tuple[Any, ...]]) -> dict[str,
                 "movement_counts": {},
                 "original_algorithm_counts": payload.get("original_algorithm_counts") or {},
                 "manual_counts": payload.get("manual_counts") or {},
+                "applied_volume_edits": payload.get("applied_volume_edits") or [],
+                "original_trj_movements": payload.get("original_trj_movements") or {},
                 "review_decision": payload.get("review_decision"),
             },
         )

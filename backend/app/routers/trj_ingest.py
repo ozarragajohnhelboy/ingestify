@@ -300,7 +300,15 @@ class AlgReportResponse(BaseModel):
     intervals: list[AlgReportInterval] = Field(default_factory=list)
 
 
+class AlgVolumeEdit(BaseModel):
+    mode: str
+    direction: str
+    target: str | None = None
+    percentage: float = Field(..., strict=True, allow_inf_nan=False)
+
+
 class AlgReportSaveInterval(BaseModel):
+    applied_volume_edits: list[AlgVolumeEdit] = Field(default_factory=list)
     interval_start: datetime
     movement_counts: dict[str, int] = Field(..., min_length=1)
     original_trj_movements: dict[str, str] = Field(default_factory=dict)

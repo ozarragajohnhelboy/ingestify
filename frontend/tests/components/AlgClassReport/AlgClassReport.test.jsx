@@ -591,12 +591,15 @@ describe("AlgClassReport", () => {
     expect(Array.from(emptyCells).slice(27, 53).every((cell) => cell.textContent === "")).toBe(true);
   });
 
-  it.each(["accepted", "rejected"])("preserves the original comparison after a row is %s", (decision) => {
+  it.each([
+    ["accepted", "9", "0", "0%"],
+    ["rejected", "8", "1", "11%"],
+  ])("compares Difference and Percentage with the shown Algorithm count after a row is %s", (decision, algorithm, difference, percentage) => {
     renderReport({ decisions: { "006|NT|2026-10-15T06:30:00": decision } });
     const cells = screen.getByText("10/15/2026 6:30").closest("tr").cells;
-    expect(cells[2].textContent).toBe(decision === "accepted" ? "9" : "8");
-    expect(cells[28].textContent).toBe("1");
-    expect(cells[41].textContent).toBe("11%");
+    expect(cells[2].textContent).toBe(algorithm);
+    expect(cells[28].textContent).toBe(difference);
+    expect(cells[41].textContent).toBe(percentage);
   });
 
   it("highlights a row that still needs a review decision", () => {

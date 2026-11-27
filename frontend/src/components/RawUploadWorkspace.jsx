@@ -8,9 +8,19 @@ import { buildMcFileDataQuality } from "./mcAnalytics/useMcAnalyticsData.js";
 import { formatMcQualityRowLabel } from "./mcAnalytics/utils.js";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AlgReportModal from "./AlgReportModal.jsx";
-import AlgClassReport, { ClassEditingPanel } from "./AlgClassReport.jsx";
+import AlgClassReport, { ChangedCount, ClassEditingPanel, editedTone, previewTone, signedCount } from "./AlgClassReport.jsx";
 import AlgColumnsPanel from "./AlgColumnsPanel.jsx";
-import { ALG_REPORT_COLUMN_GROUPS, algVisibleColumnKeys } from "../lib/algReportColumns.js";
+import { ALG_REPORT_COLUMN_GROUPS, algEditingColumnFilters, algVisibleColumnKeys } from "../lib/algReportColumns.js";
+import AlgVolumeEditPanel from "./AlgVolumeEditPanel.jsx";
+import { algGroupStart, algGroupStyle, algPreviewStart } from "../lib/algReportGroupStyles.js";
+import {
+  volumeAlgorithmIntervals,
+  volumeEditCoversInterval,
+  volumeEditedMovements,
+  volumeEditRowPreview,
+  volumeIntervalsForSave,
+  volumeRowHasCounts,
+} from "../lib/algVolumeEdit.js";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 import {
   ALG_CLASS_KEYS,
@@ -43,7 +53,6 @@ import {
   intervalsForAlgSave,
   nextAlgLocationId,
   volumeDecisionsForAll,
-  algCompareCount,
   remapAlgLocation,
   remapAlgManualCounts,
   reviewProgress,
@@ -555,6 +564,17 @@ function useRevealedItemCount(items, enabled) {
   return Math.min(shown, total);
 }
 
+/** The EDIT PANEL badge, like the class table: "—%" until valid, Adjust signed (+20% / −10%). */
+function volumePercentLabel(draft) {
+  const raw = draft?.percentage;
+  const percentage = Number(raw);
+  if (raw === "" || raw == null || !Number.isFinite(percentage)) return "—%";
+  if (draft.mode !== "adjust") return percentage >= 0 && percentage <= 100 ? `${percentage}%` : "—%";
+  if (percentage > 0) return `+${percentage}%`;
+  if (percentage < 0) return `−${-percentage}%`;
+  return "0%";
+}
+
 export default function RawUploadWorkspace({
   u,
   fromHomeUpload,
@@ -588,6 +608,10 @@ export default function RawUploadWorkspace({
   const [algVolumeManualCountsOnly, setAlgVolumeManualCountsOnly] = useState(false);
   const [algVolumeColumnFilters, setAlgVolumeColumnFilters] = useState({});
   const [algClassColumnFilters, setAlgClassColumnFilters] = useState({});
+  const [algVolumeNonZeroOnly, setAlgVolumeNonZeroOnly] = useState(false);
+  const [algVolumeEdits, setAlgVolumeEdits] = useState({});
+  const [algVolumeDraftEdit, setAlgVolumeDraftEdit] = useState(null);
+  const [algClassMaximized, setAlgClassMaximized] = useState(false);
   const algFinishButtonRef = useRef(null);
   const algFinishScrollPendingRef = useRef(false);
   const lastAutoAlgSavedCheckKeyRef = useRef("");
@@ -625,8 +649,24 @@ export default function RawUploadWorkspace({
   const algKeysByGroup = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [
     id, id === "algorithm" ? algorithmMovements : manualMovements,
   ]));
+  // While the volume Editing Panel has a direction picked, the table shows an EDIT PANEL preview
+  // (and, like the class table, only Algorithm Counts unless the Columns panel turns others on).
+  const algVolumePreview = !algReportViewingSaved && (algVolumeDraftEdit?.direction || algVolumeDraftEdit?.target)
+    ? {
+      draft: algVolumeDraftEdit,
+      adjust: algVolumeDraftEdit.mode === "adjust",
+      direction: algVolumeDraftEdit.direction,
+      target: algVolumeDraftEdit.mode === "adjust" ? "" : algVolumeDraftEdit.target,
+      percentLabel: volumePercentLabel(algVolumeDraftEdit),
+    }
+    : null;
+  const algVolumeShownFilters = algVolumePreview ? algEditingColumnFilters(algVolumeColumnFilters) : algVolumeColumnFilters;
+  // Columns after the four groups: the EDIT PANEL preview while drafting, else the review Action column.
+  const algVolumeTrailingColumns = algVolumePreview
+    ? (algVolumePreview.adjust ? 2 : 3)
+    : (selectedAlgLocation?.class_sheets?.length ? 0 : 1);
   const algVisibleMovements = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => {
-    const visible = algVisibleColumnKeys(algVolumeColumnFilters, id, algKeysByGroup[id]);
+    const visible = algVisibleColumnKeys(algVolumeShownFilters, id, algKeysByGroup[id]);
     return [id, algKeysByGroup[id].map((movement, index) => ({ movement, index })).filter(({ movement }) => visible.includes(movement))];
   }));
   const selectedDirectionKey = selectedAlgLocation
@@ -648,16 +688,46 @@ export default function RawUploadWorkspace({
     : {};
   const algHasClassSheets = Boolean(selectedAlgLocation?.class_sheets?.length);
   const algClassTabActive = algHasClassSheets && algReportTab === "class";
-  const algReportIntervals = selectedAlgLocation?.intervals || [];
+  const selectedVolumeEdits = useMemo(
+    () => algVolumeEdits[selectedAlgLocation?.location_id] || [],
+    [algVolumeEdits, selectedAlgLocation?.location_id],
+  );
+  // Volume intervals while reviewing:
+  // - algorithm: TRJ (or class-review) volume with the volume edits applied — what the Editing Panel edits and previews;
+  // - shown: the same, except rows whose manual counts were accepted show (and save) the manual counts.
+  // A finished (saved) report already holds its final counts.
+  const { algVolumeAlgorithmIntervals, algReportIntervals } = useMemo(() => {
+    const saved = selectedAlgLocation?.intervals || [];
+    if (!selectedAlgLocation || algReportViewingSaved) {
+      return { algVolumeAlgorithmIntervals: saved, algReportIntervals: saved };
+    }
+    const built = intervalsForAlgSave(selectedAlgLocation, algManualCounts, algReviewDecisions).intervals;
+    if (!built) return { algVolumeAlgorithmIntervals: saved, algReportIntervals: saved };
+    try {
+      return {
+        algVolumeAlgorithmIntervals: volumeAlgorithmIntervals(built, selectedVolumeEdits, algHasClassSheets),
+        algReportIntervals: volumeIntervalsForSave(built, selectedVolumeEdits, algHasClassSheets),
+      };
+    } catch {
+      const unedited = volumeIntervalsForSave(built, [], algHasClassSheets);
+      return { algVolumeAlgorithmIntervals: volumeAlgorithmIntervals(built, [], algHasClassSheets), algReportIntervals: unedited };
+    }
+  }, [selectedAlgLocation, algReportViewingSaved, algManualCounts, algReviewDecisions, selectedVolumeEdits, algHasClassSheets]);
+  // While previewing, rows show the Algorithm Counts being edited (review decisions are hidden, like the class table).
+  const algTableIntervals = algVolumePreview ? algVolumeAlgorithmIntervals : algReportIntervals;
   const algReportRows = useMemo(
-    () => rowsForAlgLocation(algReportIntervals, algManualCounts),
-    [algReportIntervals, algManualCounts],
+    () => rowsForAlgLocation(algTableIntervals, algManualCounts),
+    [algTableIntervals, algManualCounts],
   );
   const algVisibleReportRows = useMemo(
-    () => !algReportViewingSaved && !algHasClassSheets && algVolumeManualCountsOnly
-      ? algReportRows.filter((row) => hasAlgManualCount(row.manual))
-      : algReportRows,
-    [algHasClassSheets, algReportRows, algReportViewingSaved, algVolumeManualCountsOnly],
+    () => algReportRows.filter((row) => (
+      (algReportViewingSaved || algHasClassSheets || !algVolumeManualCountsOnly || hasAlgManualCount(row.manual))
+      && (!algVolumeNonZeroOnly || volumeRowHasCounts(row))
+      // Only the rows the edit will touch are shown while a time range is chosen.
+      && (!algVolumePreview || !(algVolumePreview.draft.startTime || algVolumePreview.draft.endTime)
+        || volumeEditCoversInterval(row.interval || { interval_start: row.key }, algVolumePreview.draft))
+    )),
+    [algHasClassSheets, algReportRows, algReportViewingSaved, algVolumeManualCountsOnly, algVolumeNonZeroOnly, algVolumePreview],
   );
   const algReviewState = useMemo(
     () => reviewProgress(algLocations, algManualByLocation, algReviewDecisions),
@@ -683,6 +753,7 @@ export default function RawUploadWorkspace({
     ? u.algReportSavedError
     : u.algReportSavedError?.summary || null;
   const algTableBorder = u.d ? "border-slate-700" : "border-slate-300";
+  const previewStart = algPreviewStart(u.d);
   const metrocountQualityById = useMemo(() => {
     const map = new Map();
     for (const row of metrocountResultRows || []) {
@@ -744,6 +815,8 @@ export default function RawUploadWorkspace({
   };
 
   const openSavedAlgReport = () => {
+    setAlgVolumeEdits({});
+    setAlgVolumeNonZeroOnly(false);
     const saved = u.algReportSavedResult;
     const locations = algLocationList(saved);
     if (!saved?.found || !locations.length) return;
@@ -774,6 +847,8 @@ export default function RawUploadWorkspace({
   };
 
   const handleAlgReportFilesSelected = (reports) => {
+    setAlgVolumeEdits({});
+    setAlgVolumeNonZeroOnly(false);
     const manuals = {};
     for (const report of reports || []) {
       manuals[report.locationId] = report.manualCounts || {};
@@ -801,6 +876,7 @@ export default function RawUploadWorkspace({
   const handleAlgDirectionChange = (pair) => {
     const locationId = selectedAlgLocation?.location_id;
     if (!locationId) return;
+    setAlgVolumeEdits((current) => ({ ...current, [locationId]: [] }));
     const directionKey = algDirectionSelectionKey(u.projectId, selectedAlgLocation);
     const nextDirections = { ...algDirectionPairs, [directionKey]: pair };
     setAlgDirectionPairs(nextDirections);
@@ -899,6 +975,38 @@ export default function RawUploadWorkspace({
     setAlgReviewMessage("");
   };
 
+  /**
+   * Like a class edit, a volume edit changes Algorithm Counts, so the review decisions of the rows it
+   * touches are cleared and those rows need a decision again (only files without Class sheets have them).
+   */
+  const volumeDecisionsWithoutEdited = (current, edit) => {
+    if (!selectedAlgLocation || algHasClassSheets) return current;
+    const next = { ...current };
+    for (const row of rowsForAlgLocation(selectedAlgLocation.intervals, algManualCounts)) {
+      if (volumeEditCoversInterval(row.interval || { interval_start: row.key }, edit)) {
+        delete next[reviewStorageKey(selectedAlgLocation.location_id, row.key)];
+      }
+    }
+    return next;
+  };
+
+  const handleAlgVolumeEdit = (edit) => {
+    if (!selectedAlgLocation || algReportViewingSaved || algDirectionLocked) return;
+    const locationId = selectedAlgLocation.location_id;
+    setAlgVolumeEdits((current) => ({ ...current, [locationId]: [...(current[locationId] || []), edit] }));
+    setAlgReviewDecisions((current) => volumeDecisionsWithoutEdited(current, edit));
+    setAlgReviewMessage("");
+  };
+
+  const handleUndoAlgVolumeEdit = () => {
+    const locationId = selectedAlgLocation?.location_id;
+    const lastEdit = algVolumeEdits[locationId]?.at(-1);
+    if (!lastEdit) return;
+    setAlgVolumeEdits((current) => ({ ...current, [locationId]: (current[locationId] || []).slice(0, -1) }));
+    setAlgReviewDecisions((current) => volumeDecisionsWithoutEdited(current, lastEdit));
+    setAlgReviewMessage("");
+  };
+
   const handleAlgReportFinish = async () => {
     if (algReportViewingSaved) {
       setAlgReportPageOpen(false);
@@ -927,10 +1035,17 @@ export default function RawUploadWorkspace({
         setAlgReviewMessage(built.error || classBuilt.error);
         return;
       }
+      let intervals;
+      try {
+        intervals = volumeIntervalsForSave(built.intervals, algVolumeEdits[location.location_id], Boolean(location.class_sheets?.length));
+      } catch (error) {
+        setAlgReviewMessage(`Location ${location.location_id}: ${error.message}`);
+        return;
+      }
       const saved = await u.onSaveAlgReport?.({
         locationId: location.location_id,
         runTransId: u.algReportResult?.run_trans_id,
-        intervals: built.intervals,
+        intervals,
         classIntervals: classBuilt.classIntervals,
       });
       if (!saved) return;
@@ -941,6 +1056,20 @@ export default function RawUploadWorkspace({
 
   const typedAlgIds = typedAlgLocationIds(u.locationIds);
   const selectedReviewKey = (rowKey) => reviewStorageKey(selectedAlgLocation?.location_id || "", rowKey);
+  // Shown beside the Columns panel, or inside the class report's full-screen view while maximized.
+  const classEditingPanel = selectedAlgLocation ? (
+    <ClassEditingPanel
+      key={selectedAlgLocation.location_id}
+      sections={algClassSections(selectedAlgLocation)}
+      onApply={handleAlgClassPercentageEdit}
+      onUndo={handleUndoAlgClassPercentageEdit}
+      onDraftChange={setAlgClassDraftEdit}
+      appliedEdits={algClassEditsByLocation[selectedAlgLocation.location_id] || []}
+      readOnly={algDirectionLocked}
+      d={u.d}
+      theme={u.theme}
+    />
+  ) : null;
 
   if (u.isTrjUpload && algReportPageOpen) {
     return (
@@ -1073,7 +1202,7 @@ export default function RawUploadWorkspace({
                 />
               ) : null}
               </div>
-              <div className={algClassTabActive && !algReportViewingSaved
+              <div className={!algReportViewingSaved
                 ? "grid min-w-0 items-stretch gap-3 xl:grid-cols-[repeat(2,minmax(0,29rem))]"
                 : ""}>
                 <AlgColumnsPanel
@@ -1081,22 +1210,28 @@ export default function RawUploadWorkspace({
                   onChange={algClassTabActive ? setAlgClassColumnFilters : setAlgVolumeColumnFilters}
                   keysByGroup={algClassTabActive ? Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS])) : algKeysByGroup}
                   kind={algClassTabActive ? "Class" : "Volume"}
-                  editing={algClassTabActive && !algReportViewingSaved && algClassDraftPreviews(algClassDraftEdit)}
+                  editing={algClassTabActive
+                    ? !algReportViewingSaved && algClassDraftPreviews(algClassDraftEdit)
+                    : Boolean(algVolumePreview)}
                   d={u.d}
                   theme={u.theme}
                 />
-                {algClassTabActive && !algReportViewingSaved ? (
-                  <ClassEditingPanel
-                    key={selectedAlgLocation?.location_id}
-                    sections={algClassSections(selectedAlgLocation)}
-                    onApply={handleAlgClassPercentageEdit}
-                    onUndo={handleUndoAlgClassPercentageEdit}
-                    onDraftChange={setAlgClassDraftEdit}
-                    appliedEdits={algClassEditsByLocation[selectedAlgLocation?.location_id] || []}
-                    readOnly={algDirectionLocked}
+                {!algClassTabActive && !algReportViewingSaved ? (
+                  <AlgVolumeEditPanel
+                    key={`${selectedAlgLocation.location_id}-${selectedDirectionValue}`}
+                    intervals={algVolumeAlgorithmIntervals}
+                    movements={algorithmMovements}
                     d={u.d}
                     theme={u.theme}
+                    disabled={algDirectionLocked || u.algReportSaving}
+                    appliedEdits={selectedVolumeEdits}
+                    onDraftChange={setAlgVolumeDraftEdit}
+                    onApply={handleAlgVolumeEdit}
+                    onUndo={handleUndoAlgVolumeEdit}
                   />
+                ) : null}
+                {algClassTabActive && !algReportViewingSaved ? (
+                  algClassMaximized ? null : classEditingPanel
                 ) : null}
               </div>
               </div>
@@ -1113,6 +1248,8 @@ export default function RawUploadWorkspace({
                   onColumnFiltersChange={setAlgClassColumnFilters}
                   showColumnsPanel={false}
                   previewEdit={algReportViewingSaved ? null : algClassDraftEdit}
+                  editingPanel={algClassMaximized && !algReportViewingSaved ? classEditingPanel : null}
+                  onMaximizedChange={setAlgClassMaximized}
                   d={u.d}
                   theme={u.theme}
                   border={algTableBorder}
@@ -1120,60 +1257,106 @@ export default function RawUploadWorkspace({
                 </div>
               ) : algReportRows.length ? (
             <div>
-              {!algHasClassSheets && !algReportViewingSaved ? (
-                <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <span className={`text-[11px] ${u.theme.textSub}`}>
+                  {algVolumePreview
+                    ? "Preview: EDIT PANEL shows the counts after the edit. Apply edits updates Algorithm Counts."
+                    : "Difference = Manual − Algorithm. Percentage = Difference / Manual."}
+                </span>
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   <AlgManualCountsCheckbox
-                    checked={algVolumeManualCountsOnly}
-                    onChange={setAlgVolumeManualCountsOnly}
+                    label="Show non-zero counts only"
+                    checked={algVolumeNonZeroOnly}
+                    onChange={setAlgVolumeNonZeroOnly}
                     d={u.d}
                   />
-                  <AlgReviewAllButtons
-                    disabled={algDirectionLocked}
-                    onAcceptAll={() => handleAlgVolumeDecideAll("accepted")}
-                    onRejectAll={() => handleAlgVolumeDecideAll("rejected")}
-                    d={u.d}
-                  />
+                  {!algHasClassSheets && !algReportViewingSaved ? (
+                    <>
+                      <AlgManualCountsCheckbox
+                        checked={algVolumeManualCountsOnly}
+                        onChange={setAlgVolumeManualCountsOnly}
+                        d={u.d}
+                      />
+                      {/* Review decisions are hidden while previewing an edit, like the class table. */}
+                      {!algVolumePreview ? (
+                        <AlgReviewAllButtons
+                          disabled={algDirectionLocked}
+                          onAcceptAll={() => handleAlgVolumeDecideAll("accepted")}
+                          onRejectAll={() => handleAlgVolumeDecideAll("rejected")}
+                          d={u.d}
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
                 </div>
-              ) : null}
-            <div className={`max-h-[700px] overflow-auto rounded-lg border ${algDirectionLocked ? "opacity-60" : ""}`}>
-              <table className={`w-max min-w-full border-collapse border ${algTableBorder} text-sm ${u.theme.text}`}>
-                <thead className={`sticky top-0 ${u.theme.cardInner}`}>
+              </div>
+            <div className={`max-h-[700px] overflow-auto rounded-lg border ${algTableBorder} ${algDirectionLocked ? "opacity-60" : ""}`}>
+              {/* border-separate keeps the header rules (and each category's colors) on the sticky header while scrolling. */}
+              <table className={`w-max min-w-full border-separate border-spacing-0 text-sm ${u.theme.text}`}>
+                <thead className={`sticky top-0 z-10 ${u.theme.cardInner}`}>
                   <tr>
                     <th rowSpan={2} className={`min-w-[8rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                       TIME
                     </th>
                     {ALG_REPORT_COLUMN_GROUPS.filter(({ id }) => algVisibleMovements[id].length).map(({ id, label }) => (
-                      <th key={id} colSpan={algVisibleMovements[id].length} className={`border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                      <th
+                        key={id}
+                        colSpan={algVisibleMovements[id].length}
+                        className={`border-r ${algTableBorder} px-2 py-2 text-center text-xs font-bold uppercase tracking-wider ${algGroupStyle(id, u.d).band} ${algGroupStyle(id, u.d).start}`}
+                      >
                         {label}
                       </th>
                     ))}
-                    {!algHasClassSheets ? (
+                    {algVolumePreview ? (
+                      <th colSpan={algVolumeTrailingColumns} aria-label="Edit panel" className={`border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted} ${previewTone(u.d)} ${previewStart}`}>
+                        <span className="inline-flex items-center gap-1.5">
+                          Edit panel
+                          <span
+                            title={algVolumePreview.adjust ? "Percentage the direction changes by" : "Percentage being moved"}
+                            className={`rounded px-1 text-[10px] font-bold normal-case tracking-normal ${u.d ? "bg-amber-400/25 text-amber-100" : "bg-yellow-200 text-yellow-950"}`}
+                          >
+                            {algVolumePreview.percentLabel}
+                          </span>
+                        </span>
+                      </th>
+                    ) : !algHasClassSheets ? (
                       <th rowSpan={2} className={`min-w-[8.5rem] border-b border-l ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                         Action
                       </th>
                     ) : null}
                   </tr>
                   <tr>
-                    {algVisibleMovements.algorithm.map(({ movement, index }) => (
-                      <th key={`algorithm-${movement}-${index}`} className={`min-w-[3.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                        {movement}
+                    {ALG_REPORT_COLUMN_GROUPS.flatMap(({ id }) => algVisibleMovements[id].map(({ movement, index }, position) => {
+                      const edited = id === "algorithm"
+                        && algTableIntervals.some((interval) => volumeEditedMovements(interval).has(movement));
+                      return (
+                        <th
+                          key={`${id}-${movement}-${index}`}
+                          className={`min-w-[3.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${
+                            edited ? editedTone(u.d) : algGroupStyle(id, u.d).sub
+                          } ${algGroupStart(id, position, u.d)}`}
+                        >
+                          {movement}
+                        </th>
+                      );
+                    }))}
+                    {algVolumePreview ? [
+                      {
+                        key: "basis",
+                        label: algVolumePreview.adjust ? (algVolumePreview.direction || "---") : `${algVolumePreview.direction || "---"} −`,
+                        tone: algVolumePreview.adjust ? u.theme.textMuted : (u.d ? "text-rose-300" : "text-rose-700"),
+                      },
+                      ...(algVolumePreview.adjust ? [] : [{
+                        key: "target",
+                        label: `${algVolumePreview.target || "---"} +`,
+                        tone: u.d ? "text-emerald-300" : "text-emerald-700",
+                      }]),
+                      { key: "total", label: algVolumePreview.adjust ? "Counts changed" : "Counts moved", tone: u.theme.textMuted },
+                    ].map(({ key, label, tone }, position) => (
+                      <th key={`preview-${key}`} className={`min-w-[5.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold ${previewTone(u.d)} ${tone} ${position === 0 ? previewStart : ""}`}>
+                        {label}
                       </th>
-                    ))}
-                    {algVisibleMovements.manual.map(({ movement, index }) => (
-                      <th key={`manual-${movement}-${index}`} className={`min-w-[3.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                        {movement}
-                      </th>
-                    ))}
-                    {algVisibleMovements.difference.map(({ movement, index }) => (
-                      <th key={`difference-${movement}-${index}`} className={`min-w-[3.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                        {movement}
-                      </th>
-                    ))}
-                    {algVisibleMovements.percentage.map(({ movement, index }) => (
-                      <th key={`percentage-${movement}-${index}`} className={`min-w-[3.5rem] border-b border-r ${algTableBorder} px-2 py-2 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                        {movement}
-                      </th>
-                    ))}
+                    )) : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -1182,6 +1365,7 @@ export default function RawUploadWorkspace({
                       key={row.key}
                       className={`transition-colors ${
                         algHasClassSheets
+                          || algVolumePreview
                           || !hasAlgManualCount(row.manual)
                           || algReviewDecisions[selectedReviewKey(row.key)]
                           ? ""
@@ -1193,17 +1377,23 @@ export default function RawUploadWorkspace({
                       <td className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center font-mono text-xs`}>
                         {formatAlgIntervalStart(row.key)}
                       </td>
-                      {algVisibleMovements.algorithm.map(({ movement, index }) => {
+                      {algVisibleMovements.algorithm.map(({ movement, index }, position) => {
                         const manualValue = row.manual?.[manualMovements[index]];
                         const hasAcceptedManualValue = algReviewDecisions[selectedReviewKey(row.key)] === "accepted"
                           && manualValue !== null
                           && manualValue !== undefined
                           && manualValue !== "";
-                        const algorithmValue = hasAcceptedManualValue
-                          ? manualValue
-                          : row.interval?.movement_counts?.[movement] ?? 0;
+                        const algorithmValue = row.interval?.movement_counts?.[movement] ?? 0;
+                        // Amber like the class table; an accepted manual count replaces the edited count, so it is not marked.
+                        const edited = volumeEditedMovements(row.interval).has(movement)
+                          && (Boolean(algVolumePreview) || !hasAcceptedManualValue);
                         return (
-                          <td key={`algorithm-${movement}-${index}`} className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums`}>
+                          <td
+                            key={`algorithm-${movement}-${index}`}
+                            className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums ${
+                              edited ? editedTone(u.d) : algGroupStyle("algorithm", u.d).cell
+                            } ${algGroupStart("algorithm", position, u.d)}`}
+                          >
                             {algReportViewingSaved && hasAcceptedManualValue ? (
                               <div className="flex flex-col items-center">
                                 <span>{algorithmValue}</span>
@@ -1215,42 +1405,71 @@ export default function RawUploadWorkspace({
                           </td>
                         );
                       })}
-                      {algVisibleMovements.manual.map(({ movement, index }) => (
-                        <td key={`manual-${movement}-${index}`} className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums`}>
+                      {algVisibleMovements.manual.map(({ movement, index }, position) => (
+                        <td
+                          key={`manual-${movement}-${index}`}
+                          className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums ${algGroupStyle("manual", u.d).cell} ${algGroupStart("manual", position, u.d)}`}
+                        >
                           {row.manual?.[movement] ?? ""}
                         </td>
                       ))}
-                      {algVisibleMovements.difference.map(({ movement, index }) => {
-                        const algorithmValue = algCompareCount(row.interval, algorithmMovements[index], algHasClassSheets);
+                      {algVisibleMovements.difference.map(({ movement, index }, position) => {
+                        const algorithmValue = (row.interval?.movement_counts?.[algorithmMovements[index]] ?? 0);
                         const difference = algDifference(row.manual?.[movement], algorithmValue);
                         return (
                           <td
                             key={`difference-${movement}-${index}`}
                             className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums ${
                               difference !== "" && difference !== 0 ? (u.d ? "font-semibold text-rose-300" : "font-semibold text-rose-700") : ""
-                            }`}
+                            } ${algGroupStyle("difference", u.d).cell} ${algGroupStart("difference", position, u.d)}`}
                           >
                             {difference}
                           </td>
                         );
                       })}
-                      {algVisibleMovements.percentage.map(({ movement, index }) => {
+                      {algVisibleMovements.percentage.map(({ movement, index }, position) => {
                         const percent = algPercentage(
                           row.manual?.[movement],
-                          algCompareCount(row.interval, algorithmMovements[index], algHasClassSheets),
+                          (row.interval?.movement_counts?.[algorithmMovements[index]] ?? 0),
                         );
                         return (
                           <td
                             key={`percentage-${movement}-${index}`}
                             className={`border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums ${
                               percent !== "" && percent !== "0%" ? (u.d ? "font-semibold text-rose-300" : "font-semibold text-rose-700") : ""
-                            }`}
+                            } ${algGroupStyle("percentage", u.d).cell} ${algGroupStart("percentage", position, u.d)}`}
                           >
                             {percent}
                           </td>
                         );
                       })}
-                      {!algHasClassSheets ? (
+                      {algVolumePreview ? (() => {
+                        const cell = `border-b border-r ${algTableBorder} px-2 py-1.5 text-center tabular-nums ${previewTone(u.d)}`;
+                        const result = volumeEditRowPreview(row.interval, algVolumePreview.draft, algorithmMovements);
+                        if (!result) {
+                          return Array.from({ length: algVolumeTrailingColumns }, (_, index) => (
+                            <td key={`preview-${index}`} className={`${cell} ${index === 0 ? previewStart : ""}`} />
+                          ));
+                        }
+                        const change = typeof result.change === "number" ? result.change : 0;
+                        const counts = row.interval?.movement_counts || {};
+                        const changes = [{ before: counts[algVolumePreview.direction] ?? 0, after: result.basis, delta: change }];
+                        if (!algVolumePreview.adjust) {
+                          changes.push({ before: counts[algVolumePreview.target] ?? 0, after: algVolumePreview.target ? result.target : "", delta: -change });
+                        }
+                        let total = "";
+                        if (result.change !== "") total = !change ? "0" : algVolumePreview.adjust ? signedCount(change) : String(-change);
+                        return (
+                          <>
+                            {changes.map(({ before, after, delta }, index) => (
+                              <td key={`preview-${index}`} className={`${cell} ${index === 0 ? previewStart : ""}`}>
+                                <ChangedCount before={before} after={after} delta={delta} d={u.d} />
+                              </td>
+                            ))}
+                            <td className={`${cell} font-semibold`}>{total}</td>
+                          </>
+                        );
+                      })() : !algHasClassSheets ? (
                       <td className={`border-b border-l ${algTableBorder} px-2 py-1.5`}>
                         {hasAlgManualCount(row.manual) ? (
                           <div className="flex items-center justify-center gap-2">
@@ -1294,14 +1513,33 @@ export default function RawUploadWorkspace({
                       <td
                         colSpan={1 + algVisibleMovements.algorithm.length + algVisibleMovements.manual.length
                           + algVisibleMovements.difference.length + algVisibleMovements.percentage.length
-                          + (algHasClassSheets ? 0 : 1)}
+                          + algVolumeTrailingColumns}
                         className={`px-3 py-6 text-center text-sm ${u.theme.textSub}`}
                       >
-                        No volume rows with manual counts to show.
+                        No volume rows match the selected filters.
                       </td>
                     </tr>
                   )}
                 </tbody>
+                <tfoot className={`sticky bottom-0 ${u.theme.cardInner}`}>
+                  <tr>
+                    <th className={`border-t border-r ${algTableBorder} px-2 py-1.5 text-center text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Total</th>
+                    {algVisibleMovements.algorithm.map(({ movement, index }, position) => (
+                      <td
+                        key={`total-${movement}-${index}`}
+                        className={`border-t border-r ${algTableBorder} px-2 py-1.5 text-center font-semibold tabular-nums ${algGroupStyle("algorithm", u.d).sub} ${algGroupStart("algorithm", position, u.d)}`}
+                      >
+                        {algTableIntervals.reduce((sum, row) => sum + (row.movement_counts?.[movement] || 0), 0)}
+                      </td>
+                    ))}
+                    {algVisibleMovements.manual.length + algVisibleMovements.difference.length + algVisibleMovements.percentage.length + algVolumeTrailingColumns > 0 ? (
+                      <td
+                        colSpan={algVisibleMovements.manual.length + algVisibleMovements.difference.length + algVisibleMovements.percentage.length + algVolumeTrailingColumns}
+                        className={`border-t ${algTableBorder}`}
+                      />
+                    ) : null}
+                  </tr>
+                </tfoot>
               </table>
             </div>
             </div>

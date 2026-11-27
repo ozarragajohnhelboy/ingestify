@@ -1,6 +1,7 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ALG_REPORT_COLUMN_GROUPS, algColumnRange, algEditingColumnFilters, algToggleColumnKey } from "../lib/algReportColumns.js";
+import { algGroupStyle } from "../lib/algReportGroupStyles.js";
 
 function FhwaInput({ value, onChange, ...props }) {
   const [draft, setDraft] = useState(String(value));
@@ -52,7 +53,8 @@ export default function AlgColumnsPanel({ filters, onChange, keysByGroup, kind, 
           const visible = filter.visible !== false && (kind === "Class" || !keys.length || directionsVisible);
           const Icon = visible ? Eye : EyeOff;
           return (
-            <div key={id} className={`min-w-0 rounded-lg border p-1.5 ${border}`}>
+            // The colored left rule matches the category's color in the report table.
+            <div key={id} className={`min-w-0 rounded-lg border p-1.5 ${border} ${algGroupStyle(id, d).start}`}>
               <button
                 type="button"
                 aria-label={`${label} columns`}

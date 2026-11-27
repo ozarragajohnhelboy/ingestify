@@ -20,6 +20,7 @@ import {
 import AlgReviewAllButtons from "./AlgReviewAllButtons.jsx";
 import AlgManualCountsCheckbox from "./AlgManualCountsCheckbox.jsx";
 import AlgColumnsPanel, { algPanelColors } from "./AlgColumnsPanel.jsx";
+import { algGroupStart, algGroupStyle, algPreviewStart } from "../lib/algReportGroupStyles.js";
 import { ALG_REPORT_COLUMN_GROUPS, algEditingColumnFilters, algVisibleColumnKeys } from "../lib/algReportColumns.js";
 
 const CLASS_KEYS_BY_GROUP = Object.fromEntries(ALG_REPORT_COLUMN_GROUPS.map(({ id }) => [id, ALG_CLASS_KEYS]));
@@ -66,12 +67,12 @@ function DecisionButtons({ row, decision, onDecide, readOnly, d }) {
   );
 }
 
-function previewTone(d) {
+export function previewTone(d) {
   return d ? "bg-sky-500/10" : "bg-sky-50";
 }
 
 /** Edited class names and cells. Stronger than the yellow of a row that still needs a review decision. */
-function editedTone(d) {
+export function editedTone(d) {
   return d ? "bg-amber-400/30 text-amber-100" : "bg-yellow-200 text-yellow-950";
 }
 
@@ -88,10 +89,16 @@ function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
       <tr>
         <th rowSpan={2} className={`sticky left-0 z-20 min-w-[6.5rem] ${theme.cardInner} ${group}`}>TIME</th>
         {ALG_REPORT_COLUMN_GROUPS.filter(({ id }) => columns[id].length).map(({ id, label }) => (
-          <th key={id} colSpan={columns[id].length} className={group}>{label}</th>
+          <th
+            key={id}
+            colSpan={columns[id].length}
+            className={`border-r ${border} px-1 py-1 text-center text-[9px] font-bold uppercase tracking-wider ${algGroupStyle(id, d).band} ${algGroupStyle(id, d).start}`}
+          >
+            {label}
+          </th>
         ))}
         {preview ? (
-          <th colSpan={preview.adjust ? 2 : 3} aria-label="Edit panel" className={`${group} ${previewTone(d)}`}>
+          <th colSpan={preview.adjust ? 2 : 3} aria-label="Edit panel" className={`${group} ${previewTone(d)} ${algPreviewStart(d)}`}>
             <span className="inline-flex items-center gap-1.5">
               Edit panel
               <span
@@ -107,15 +114,15 @@ function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
         )}
       </tr>
       <tr>
-        {ALG_REPORT_COLUMN_GROUPS.flatMap(({ id, label }) => columns[id].map((classKey) => (
+        {ALG_REPORT_COLUMN_GROUPS.flatMap(({ id, label }) => columns[id].map((classKey, position) => (
           <th
             key={`${id}-${classKey}`}
             title={`${label} ${classKey}`}
             className={`min-w-[2.4rem] border-b border-r ${border} px-0.5 py-0.5 text-center text-[8px] font-semibold ${
               id === "algorithm" && editedClassKeys.has(classKey)
                 ? editedTone(d)
-                : theme.textMuted
-            }`}
+                : algGroupStyle(id, d).sub
+            } ${algGroupStart(id, position, d)}`}
           >
             {classKey}
           </th>
@@ -124,7 +131,7 @@ function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
           <>
             <th
               title={`${preview.basisClass || "Class"} after the edit: Algorithm Counts plus or minus the counts changed`}
-              className={`${previewSub} ${theme.textMuted}`}
+              className={`${previewSub} ${theme.textMuted} ${algPreviewStart(d)}`}
             >
               {preview.basisClass || "---"}
             </th>
@@ -139,7 +146,7 @@ function ClassHeader({ border, theme, columns, editedClassKeys, preview, d }) {
           <>
             <th
               title={`${preview.basisClass || "Class"} after the edit: Algorithm Counts minus the counts moved`}
-              className={`${previewSub} ${d ? "text-rose-300" : "text-rose-700"}`}
+              className={`${previewSub} ${d ? "text-rose-300" : "text-rose-700"} ${algPreviewStart(d)}`}
             >
               {preview.basisClass || "---"} −
             </th>
@@ -174,12 +181,12 @@ function pendingRowClass(pending, d) {
   return d ? "bg-amber-300/15" : "bg-yellow-100";
 }
 
-function signedCount(delta) {
+export function signedCount(delta) {
   return delta > 0 ? `+${cellText(delta)}` : `−${cellText(-delta)}`;
 }
 
 /** A count the draft edit changes, written as a sum: old count (muted), the change, then the new count (e.g. 81 −8 = 73). */
-function ChangedCount({ before, after, delta, d }) {
+export function ChangedCount({ before, after, delta, d }) {
   if (after === "" || after == null) return "";
   if (!delta) return cellText(after);
   const muted = d ? "text-slate-500" : "text-slate-400";
@@ -203,8 +210,9 @@ function changeTitle(classKey, before, after, delta) {
 
 function PreviewCells({ result, row, preview, cell, d }) {
   const tone = `${cell} ${previewTone(d)}`;
+  const start = (index) => (index === 0 ? algPreviewStart(d) : "");
   if (!result) {
-    return Array.from({ length: preview.adjust ? 2 : 3 }, (_, index) => <td key={index} className={tone} />);
+    return Array.from({ length: preview.adjust ? 2 : 3 }, (_, index) => <td key={index} className={`${tone} ${start(index)}`} />);
   }
   // `change` is the basis class's signed change ("" until the edit is complete); a Move target gains the opposite.
   const change = typeof result.change === "number" ? result.change : 0;
@@ -220,7 +228,7 @@ function PreviewCells({ result, row, preview, cell, d }) {
   return (
     <>
       {changes.map(({ classKey, before, after, delta }, index) => (
-        <td key={index} className={tone} title={changeTitle(classKey, before, after, delta)}>
+        <td key={index} className={`${tone} ${start(index)}`} title={changeTitle(classKey, before, after, delta)}>
           <ChangedCount before={before} after={after} delta={delta} d={d} />
         </td>
       ))}
@@ -236,34 +244,36 @@ function ClassRow({ row, sheetName, decision, onDecide, readOnly, d, theme, bord
   const pending = !preview && hasManualCount(row.manualCounts) && !decision;
   // Frozen cells need opaque backgrounds so scrolling counts cannot show through.
   const frozenBackground = pending ? (d ? "bg-[#2d3028]" : "bg-yellow-100") : theme.cardInner;
+  // Difference and Percentage compare with the Algorithm count as shown, so "Manual counts used" updates them too.
+  const shownCount = (classKey) => (preview ? row.counts[classKey] : algClassDisplayCount(row, classKey, decision));
   return (
     <tr className={pendingRowClass(pending, d)}>
       <td className={`sticky left-0 z-[1] ${frozenBackground} whitespace-nowrap border-b border-r ${border} px-1 py-1 text-center font-mono text-[9px]`}>{row.dateTime}</td>
-      {columns.algorithm.map((classKey) => (
+      {columns.algorithm.map((classKey, position) => (
         <td
           key={`alg-${classKey}`}
-          className={`${cell} ${editedClassKeys.has(classKey) ? editedTone(d) : ""}`}
+          className={`${cell} ${editedClassKeys.has(classKey) ? editedTone(d) : algGroupStyle("algorithm", d).cell} ${algGroupStart("algorithm", position, d)}`}
         >
-          {cellText(preview ? row.counts[classKey] : algClassDisplayCount(row, classKey, decision))}
+          {cellText(shownCount(classKey))}
         </td>
       ))}
-      {columns.manual.map((classKey) => (
+      {columns.manual.map((classKey, position) => (
         <td
           key={`manual-${classKey}`}
-          className={cell}
-          title={classManualHover(row.manualCounts[classKey], row.counts[classKey])}
+          className={`${cell} ${algGroupStyle("manual", d).cell} ${algGroupStart("manual", position, d)}`}
+          title={classManualHover(row.manualCounts[classKey], shownCount(classKey))}
         >
           {cellText(row.manualCounts[classKey])}
         </td>
       ))}
-      {columns.difference.map((classKey) => (
-        <td key={`difference-${classKey}`} className={cell}>
-          {cellText(algDifference(row.manualCounts[classKey], row.counts[classKey]))}
+      {columns.difference.map((classKey, position) => (
+        <td key={`difference-${classKey}`} className={`${cell} ${algGroupStyle("difference", d).cell} ${algGroupStart("difference", position, d)}`}>
+          {cellText(algDifference(row.manualCounts[classKey], shownCount(classKey)))}
         </td>
       ))}
-      {columns.percentage.map((classKey) => (
-        <td key={`percentage-${classKey}`} className={cell}>
-          {algPercentage(row.manualCounts[classKey], row.counts[classKey])}
+      {columns.percentage.map((classKey, position) => (
+        <td key={`percentage-${classKey}`} className={`${cell} ${algGroupStyle("percentage", d).cell} ${algGroupStart("percentage", position, d)}`}>
+          {algPercentage(row.manualCounts[classKey], shownCount(classKey))}
         </td>
       ))}
       {preview ? (
@@ -405,7 +415,7 @@ function editRangeText(startLabel, endLabel, inDirection) {
 }
 
 /** Fixed (non-editable) marker showing whether a class is reduced or increased by the edit. */
-function SignBadge({ sign, label, d }) {
+export function SignBadge({ sign, label, d }) {
   const Icon = sign === "-" ? Minus : Plus;
   const tone = sign === "-"
     ? (d ? "bg-rose-500/20 text-rose-300" : "bg-rose-100 text-rose-700")
@@ -753,11 +763,18 @@ export default function AlgClassReport({
   onColumnFiltersChange,
   showColumnsPanel = true,
   previewEdit = null,
+  editingPanel = null,
+  onMaximizedChange,
   d,
   theme,
   border,
 }) {
   const [maximized, setMaximized] = useState(false);
+  // The caller hides its own Editing Panel while maximized; this view shows `editingPanel` instead.
+  useEffect(() => {
+    onMaximizedChange?.(maximized);
+  }, [maximized, onMaximizedChange]);
+  useEffect(() => () => onMaximizedChange?.(false), [onMaximizedChange]);
   const [showManualCountsOnly, setShowManualCountsOnly] = useState(false);
   const [showNonZeroOnly, setShowNonZeroOnly] = useState(false);
   const [localColumnFilters, setLocalColumnFilters] = useState({});
@@ -865,7 +882,10 @@ export default function AlgClassReport({
         leading={<h2 className={`text-base font-bold ${theme.text}`}>Class report · {location.location_id}</h2>}
       />
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mb-3"><AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" editing={Boolean(preview)} d={d} theme={theme} /></div>
+        <div className={`mb-3 ${editingPanel ? "grid min-w-0 items-stretch gap-3 xl:grid-cols-[repeat(2,minmax(0,29rem))]" : ""}`}>
+          <AlgColumnsPanel filters={filters} onChange={setFilters} keysByGroup={CLASS_KEYS_BY_GROUP} kind="Class" editing={Boolean(preview)} d={d} theme={theme} />
+          {editingPanel}
+        </div>
         <ClassSections {...shared} heightCls="max-h-[calc(100vh-8rem)]" />
       </div>
     </div>
